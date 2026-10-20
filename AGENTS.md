@@ -545,10 +545,24 @@ Start with [current direction](ROADMAP.md), [current execution](RUNBOOK.md), and
 
 ## Policy Loading Contract
 
-- `AGENTS.md` is a routing surface, not a one-time pointer.
-- Re-read the relevant policy files under `docs/dev/policies/` at the start of any non-trivial turn.
-- Re-read the relevant policy files when task scope changes mid-session.
-- When behavior is ambiguous, prefer re-reading policy over improvising from stale assumptions.
+This repository opts into the bounded [policy-context pilot](docs/dev/policies/0053-policy-context-pilot.md). Canonical Markdown remains authoritative; `.governance/policy-context.json` declares reviewed, hash-bound decision packets.
+
+For a supported task, call governance MCP `gov_policy` with the matching profile and task kind before substantive work:
+
+| Profile | Task kinds |
+| --- | --- |
+| agent-browser-documentation | documentation |
+| agent-browser-implementation | implementation, review |
+| agent-browser-planning | planning |
+| agent-browser-runtime | runtime |
+
+Retain the complete current packet and its decision digest. At a scope, authority, effect, target, or validation change, recheck with `known_decision_digest`; an unchanged response permits reuse of that retained packet. After context loss, request a full packet again. Check each applicable profile when work spans task kinds.
+
+Use compact packets by default. Read cited canonical sections when details are unresolved; request source text only when needed. Supply explicit, source-attributed action facts for authority and effects. A packet does not invent authorization or require renewed permission for an already authorized action.
+
+If MCP is unavailable, the packet is non-current, the task is unsupported, or a conflict remains unresolved, read the relevant canonical files directly. Follow returned `fallback_paths`; use `gov_list` or the real files under `docs/dev/policies/` to locate other applicable modules. Do not bulk-load the policy directory or follow nonexistent ordinal aliases.
+
+Review canonical changes before explicitly refreshing manifest hashes. Never automatically bless drift. The pilot covers one logical repository, including its worktrees; each checkout binds its own source hashes. It does not authorize runtime effects or resume paused work.
 
 ## Scope
 
@@ -574,104 +588,3 @@ Apply the explicit category and state role mapping, keeping lane and effect labe
 ### Domain docs
 
 Use the existing single-context CONTEXT.md and applicable ADRs. See [domain documentation](docs/agents/domain.md) and [Codex conventions](docs/agents/codex-stack.md).
-
-## Policy Re-read Triggers
-
-- re-read planning-related policy before opening, revising, or closing a substantive plan
-- re-read documentation-related policy before changing docs, contracts, or canonical authorities
-- re-read validation and closeout policy before claiming work complete
-- re-read runtime or environment-boundary policy before touching live state, tenant state, deploy state, or off-repo operator data
-- re-read branch, commit, and integration policy before starting a multi-file or multi-step implementation slice
-
-## Policy Entry
-
-This repo keeps its durable repo-local policy under `docs/dev/policies/`.
-
-Read and follow:
-- `docs/dev/policies/0001-policy-management.md`
-- `docs/dev/policies/0002-policy-upgrade-management.md`
-- `docs/dev/policies/0003-policy-adoption-feedback-loop.md`
-- `docs/dev/policies/0004-git-worktree-hygiene.md`
-- `docs/dev/policies/0005-commit-history-discipline.md`
-- `docs/dev/policies/0006-branch-and-integration-strategy.md`
-- `docs/dev/policies/0007-commit-and-push-cadence.md`
-- `docs/dev/policies/0008-versioning-and-release.md`
-- `docs/dev/policies/0009-turn-closeout.md`
-- `docs/dev/policies/0010-validation-and-handoff.md`
-- `docs/dev/policies/0011-graph-backed-memory-usage.md`
-- `docs/dev/policies/0012-codegraph-usage.md`
-- `docs/dev/policies/0014-website-surface-targeting.md`
-- `docs/dev/policies/0015-db-backed-state-governance.md`
-- `docs/dev/policies/0016-live-drift-reconciliation.md`
-- `docs/dev/policies/0017-backup-and-recovery-operations.md`
-- `docs/dev/policies/0018-visual-release-qa.md`
-- `docs/dev/policies/0019-web-interface-quality.md`
-- `docs/dev/policies/0020-documentation-change-control.md`
-- `docs/dev/policies/0021-subagent-workflow-optimization.md`
-- `docs/dev/policies/0022-preview-artifact-review.md`
-- `docs/dev/policies/0023-upstream-fork-maintenance.md`
-- `docs/dev/policies/0024-notes-and-memories.md`
-- `docs/dev/policies/0026-subagent-runtime-governance.md`
-- `docs/dev/policies/0028-goal-execution-governance.md`
-- `docs/dev/policies/0029-parallel-plan-design.md`
-- `docs/dev/policies/0031-runtime-vs-product-boundary.md`
-- `docs/dev/policies/0032-runtime-state-governance.md`
-- `docs/dev/policies/0033-tenant-isolation-and-operator-state.md`
-- `docs/dev/policies/0034-fieldwork-productization.md`
-- `docs/dev/policies/0035-monolith-extraction-discipline.md`
-- `docs/dev/policies/0036-architecture-guardrails.md`
-- `docs/dev/policies/0037-active-lane-coordination.md`
-- `docs/dev/policies/0038-multi-agent-reconciliation.md`
-- `docs/dev/policies/0039-policy-harvest-loop.md`
-- `docs/dev/policies/0042-code-testing-discipline.md`
-- `docs/dev/policies/0043-roadmap-runbook-governance.md`
-- `docs/dev/policies/0044-planning-discipline.md`
-- `docs/dev/policies/0045-model-selection-and-calibration.md`
-- `docs/dev/policies/0046-work-item-traceability.md`
-- `docs/dev/policies/0047-multi-session-development-operating-model.md`
-- `docs/dev/policies/0048-forge-issue-reporting.md`
-- `docs/dev/policies/0049-github-issue-operations.md`
-- `docs/dev/policies/0050-collaborative-development-workflow.md`
-- `docs/dev/policies/0051-shared-runtime-effect-custody.md`
-- `docs/dev/policies/0052-session-and-worktree-admission.md`
-- `docs/dev/policies/0053-policy-context-pilot.md`
-- `docs/dev/policies/0054-browser-product-contract.md`
-- `docs/dev/policies/0055-policy-management.md`
-- `docs/dev/policies/0056-policy-upgrade-management.md`
-- `docs/dev/policies/0057-policy-adoption-feedback-loop.md`
-- `docs/dev/policies/0058-notes-and-memories.md`
-- `docs/dev/policies/0059-graph-backed-memory-usage.md`
-- `docs/dev/policies/0060-codegraph-usage.md`
-- `docs/dev/policies/0061-planning-discipline.md`
-- `docs/dev/policies/0062-model-selection-and-calibration.md`
-- `docs/dev/policies/0063-goal-execution-governance.md`
-- `docs/dev/policies/0064-parallel-plan-design.md`
-- `docs/dev/policies/0065-roadmap-runbook-governance.md`
-- `docs/dev/policies/0066-work-item-traceability.md`
-- `docs/dev/policies/0067-runtime-vs-product-boundary.md`
-- `docs/dev/policies/0068-runtime-state-governance.md`
-- `docs/dev/policies/0069-tenant-isolation-and-operator-state.md`
-- `docs/dev/policies/0070-development-runtime-isolation.md`
-- `docs/dev/policies/0071-fieldwork-productization.md`
-- `docs/dev/policies/0072-monolith-extraction-discipline.md`
-- `docs/dev/policies/0073-architecture-guardrails.md`
-- `docs/dev/policies/0074-code-testing-discipline.md`
-- `docs/dev/policies/0075-documentation-change-control.md`
-- `docs/dev/policies/0076-git-worktree-hygiene.md`
-- `docs/dev/policies/0077-active-lane-coordination.md`
-- `docs/dev/policies/0078-commit-history-discipline.md`
-- `docs/dev/policies/0079-branch-and-integration-strategy.md`
-- `docs/dev/policies/0080-commit-and-push-cadence.md`
-- `docs/dev/policies/0081-multi-agent-reconciliation.md`
-- `docs/dev/policies/0082-subagent-workflow-optimization.md`
-- `docs/dev/policies/0083-versioning-and-release.md`
-- `docs/dev/policies/0084-turn-closeout.md`
-- `docs/dev/policies/0085-validation-and-handoff.md`
-- `docs/dev/policies/0086-policy-harvest-loop.md`
-- `docs/dev/policies/0087-subagent-runtime-governance.md`
-- `docs/dev/policies/0088-preview-artifact-review.md`
-- `docs/dev/policies/0089-policy-context-pilot.md`
-- `docs/dev/policies/0090-collaborative-development-workflow.md`
-- `docs/dev/policies/0091-forge-issue-reporting.md`
-- `docs/dev/policies/0092-github-issue-operations.md`
-- `docs/dev/policies/0093-upstream-fork-maintenance.md`

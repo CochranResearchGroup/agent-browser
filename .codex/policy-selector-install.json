@@ -1,20 +1,20 @@
 {
   "bundle_git_url": "https://github.com/CochranResearchGroup/agent-policies.git",
-  "bundle_ref": "v0.1.34",
+  "bundle_ref": "v0.1.26",
   "install_relpath": ".codex/skills/repo-policy-selector",
   "installed_bundle_release": {
     "bundle_name": "repo-policy-selector",
-    "bundle_version": "0.1.34",
+    "bundle_version": "0.1.26",
     "policy_library": {
       "catalog_path": "policy-library/catalog.yaml",
-      "content_sha256": "38870d55dab14ac689dbbbcbf5a5305a3fd70cf30874418431a3db64c2119c42",
+      "content_sha256": "1129e37be16efbf571954f80d06ea7115eb8f244acbd327003abe37e2dadaa96",
       "relative_root": "policy-library",
       "schema_path": "policy-library/SCHEMA.md"
     },
-    "release_ref": "v0.1.34",
+    "release_ref": "v0.1.26",
     "schema_version": 1,
-    "source_commit": "8b59d04f16fee097b809edf59483c150a946e1f0",
-    "source_ref": "8b59d04f16fee097b809edf59483c150a946e1f0",
+    "source_commit": "ead42f7d6932fedc9dea83111b234f954a6afa4d",
+    "source_ref": "ead42f7d6932fedc9dea83111b234f954a6afa4d",
     "source_repo_root": "/home/ecochran76/workspace.local/agent-policies",
     "source_tree_state": "clean-ref"
   },
