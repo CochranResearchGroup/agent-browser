@@ -140,6 +140,6 @@ Development startup: [diagnostics](references/cli-and-service.md#development-hos
 
 ## Read browser mode
 
-Inspect with `browser_command` action `mode` and `taskId`, or CLI `agent-browser --json mcp browser-mode TASK`. Native: `native_capture`/`native_input` need readiness; top-level `policyOverrideId`/`requestId` bind existing grants. Delivery is not login proof. Discover `mode_convert` for relaunch or `profile_duplicate` for copies; retain operation IDs. [Controls](references/cli-and-service.md#browser-mode-inspection).
+Inspect via `browser_command` action `mode` with `taskId`. Native capture/input need readiness; top-level `policyOverrideId`/`requestId` bind grants. Discover `mode_convert` or `profile_duplicate`; inspect original IDs after reload. Confirm launch retries, `restore_previous`, or `finish_without_opening` on the original operation; reconcile uncertainty. [Controls](references/cli-and-service.md#browser-mode-inspection).
 
 Diagnostics retain `?view=service:<name>` and selection query fields.
