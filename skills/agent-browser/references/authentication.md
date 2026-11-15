@@ -454,3 +454,28 @@ consumer input policy must be ready for the exact target; viewer readiness alone
 is insufficient. Public `ready` and legacy `local_ready` desktop states require
 matching lifecycle identity and enabled input policy; Native control remains separate. Owner decisions, delivery and exact browser binding gate input. Managed-task receiving is product-owned: do not ask operators to create per-task enrollment or read vault secrets as a fallback. Approval comes through the Auth dashboard or Slack via Receipts. `browser_control` status/view inspect ordinary managed tasks; explicit return also supports standalone handoffs after exact-process and fresh same-target verification. Takeover/override keep hosted-app requirements. Passive view does not return a human hold. Signed return uses an exact read scope; pending mode changes and peer bindings stay intact. Activity drift is tolerated; mode relaunch retains handoff control. Task-briefing PIDs need live verification. Keep unknown
 attempts on their original requests; never replay private use.
+
+## Retained journey intervention
+
+The verified connected Auth helper exposes `beginJourney(intent)`,
+`inspectJourney({journeyId})`, `stopJourney({journeyId,expectedEpoch})` and
+`resumeJourney({journeyId,expectedEpoch})`. They forward Auth's existing retained
+journey operations. Current Auth policy owns eligibility; these methods neither
+mint a grant nor replace the original password, delivery or input attempts.
+`requestedAt` on begin is the original user request time, including preparation.
+
+`interveneJourney({journeyId,expectedEpoch,taskId,browserId,expectedBrowserEpoch,
+reason,browser})` accepts the existing Browser MCP client's `callTool(name,args)`
+port. It invokes `browser_control` takeover before contacting Auth, verifies the
+addressed browser and new epoch, and attempts the same journey's stop. The result
+is `browser_held`, including pending Browser outcomes and `helperStop` observed or
+unconfirmed. It never automatically returns or overrides control. A failed Auth
+connection therefore cannot veto containment. An unknown Browser takeover must
+be inspected before another control action; it must not be blindly retried.
+
+This uses existing cooperative human-held control, not a per-agent exclusive
+lease. Reconcile the original uncertain effects, verify the helper stopped and
+use explicit Browser return or override before further automation. If Auth is
+unavailable, its stop remains unconfirmed; retain the Browser hold and use the
+supported low-level recovery path under the existing task authority. No new
+approval is introduced for covered actions, and no authority is invented.

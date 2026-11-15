@@ -39,6 +39,15 @@ Reuse the same handoff after a CDP-free exit; reconcile interrupted conversions 
 A confirmed mode change restarts the same profile, retains its tabs and session names, and updates every attached task to the replacement process. After exit, the old PID and desktop assignment are historical records, not reasons to refuse the replacement. The supported workspace chooser includes Chrome and Chromium; Chrome for Testing is identified separately and excluded.
 Retained handoff recovery: [guide](references/cli-and-service.md#retained-handoff-recovery).
 
+For an Auth-assisted retained journey, the connected Auth helper provides
+`beginJourney`, `inspectJourney`, `stopJourney` and `resumeJourney`. Use the
+original request time for `requestedAt`. To contain a misbehaving helper,
+`interveneJourney` first takes the addressed hosted Browser into human-held
+control, then attempts to stop the same Auth journey. Auth being unavailable
+does not prevent that hold. Preserve pending outcomes; do not automatically
+return control, replay input or treat this hold as a per-agent lease. See
+[authentication intervention](references/authentication.md#retained-journey-intervention).
+
 After human input, use Give control back or `browser_control`, then `browser_continue` with the same `taskId`. Preserve edits and the [pending-mode boundary](references/cli-and-service.md#retained-handoff-recovery).
 
 Nested login outlines require same-frame boundary or bounded connected-field proof; conflicting mask/value evidence stays unverified. Distinct controls retain ambiguity.

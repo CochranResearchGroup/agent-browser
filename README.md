@@ -1238,6 +1238,17 @@ personal/company account choice remain distinct holds. Source recovery belongs
 to Auth Receipts; saved-password fallback requires the exact owned Native target
 and input readiness before selection.
 
+Both connected Auth helpers expose `beginJourney`, `inspectJourney`, `stopJourney`
+and `resumeJourney` for Auth's retained authentication journey. Pass the original
+user request time as `requestedAt` when preparation already began; a latency miss
+does not cancel the journey. Auth owns orchestration, policy and progress.
+`interveneJourney` uses the existing hosted `browser_control` takeover first,
+then stops the same Auth journey. It returns human-held Browser control and any
+original pending outcomes even when Auth is unavailable. It never returns
+control, replays input or creates credential authority. Inspect an unconfirmed
+stop and reconcile pending effects before explicit return or override. This is
+cooperative Browser control, not an exclusive per-agent lease.
+
 `connectHostedAuthHelper()` uses standalone Auth Receipts by default. Owner setup
 selects Auth's verified SDK candidate at
 `${XDG_DATA_HOME:-~/.local/share}/auth-receipts/client/current`; Bots is not required.

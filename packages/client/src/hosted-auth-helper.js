@@ -77,8 +77,39 @@ function ownerAuthHelper(client,installation,callerTaskId,followCredentialLogin,
   };
   const invalid=()=>Object.assign(Error('Invalid owner login request'),{code:'auth_invalid_request'});
   const bound=(request,requestId)=>{if(!request||request.requestId!==requestId||request.mode!=='private'||request.operation!=='login')throw invalid();return request;};
+  const journeyCall=async(operation,options,allowed)=>{
+    if(!options||typeof options!=='object'||Array.isArray(options)||Object.keys(options).some(key=>!allowed.includes(key)))throw invalid();
+    return client.call(operation,options);
+  };
   return {
     callerTaskId,installation,
+    /** Retain Auth's existing journey identity; Auth validates current authority.
+     * requestedAt covers caller preparation time, not a new grant deadline. */
+    beginJourney:options=>journeyCall('begin_authentication_journey',options,['idempotencyKey','delegationId','websiteOrigin','account','targetId','purpose','expiresAt','requestedAt']),
+    inspectJourney:options=>journeyCall('inspect_authentication_journey',options,['journeyId']),
+    stopJourney:options=>journeyCall('stop_authentication_journey',options,['journeyId','expectedEpoch']),
+    resumeJourney:options=>journeyCall('resume_authentication_journey',options,['journeyId','expectedEpoch']),
+    /** Contain the helper through Browser's existing cooperative takeover before
+     * asking Auth to stop. A helper outage cannot prevent this Browser hold.
+     * This is human-held control, not a per-agent lease or permission for input.
+     * Pending effects remain original and are never replayed or auto-returned. */
+    async interveneJourney(options){
+      const allowed=['journeyId','expectedEpoch','taskId','browserId','expectedBrowserEpoch','reason','browser'];
+      if(!options||Object.keys(options).some(key=>!allowed.includes(key))||
+        ['journeyId','taskId','browserId','reason'].some(key=>typeof options[key]!=='string'||!options[key].trim())||
+        !Number.isSafeInteger(options.expectedEpoch)||options.expectedEpoch<0||!Number.isSafeInteger(options.expectedBrowserEpoch)||options.expectedBrowserEpoch<0||typeof options.browser?.callTool!=='function')throw invalid();
+      const {journeyId,expectedEpoch,taskId,browserId,expectedBrowserEpoch,reason,browser}=options;
+      const reply=await browser.callTool('browser_control',{taskId,operation:'takeover',expectedEpoch:expectedBrowserEpoch,actor:callerTaskId,reason});
+      let data;
+      try{const raw=reply?.content?.find(block=>block.type==='text')?.text;if(typeof raw!=='string'||raw.length>1048576)throw 0;const envelope=JSON.parse(raw);if(reply.isError||envelope.success!==true)throw 0;data=envelope.data;}catch{throw Object.assign(Error('Browser takeover unconfirmed; inspect its original control before another action'),{code:'browser_control_takeover_unconfirmed'});}
+      if(data?.taskId!==taskId||data.browserId!==browserId||data.control?.owner!=='human'||data.control.epoch!==expectedBrowserEpoch+1)throw Object.assign(Error('Browser takeover binding changed; inspect original control'),{code:'browser_control_takeover_unconfirmed'});
+      const result={state:'browser_held',journeyId,taskId,browserId,control:data.control,retryAllowed:false};
+      try{
+        const journey=await client.call('stop_authentication_journey',{journeyId,expectedEpoch});
+        if(journey?.journeyId!==journeyId||journey.state!=='stopped'||!Number.isSafeInteger(journey.control?.epoch)||journey.control.epoch<expectedEpoch)throw Object.assign(Error('Journey stop unconfirmed'),{code:'auth_journey_stop_unconfirmed'});
+        return {...result,helperStop:'observed',journey};
+      }catch(error){return {...result,helperStop:'unconfirmed',heldFor:typeof error?.code==='string'?error.code:'auth_journey_stop_unconfirmed'};}
+    },
     /** Read-only IM/Mail proposals through the verified Auth SDK. This neither
      * grants authority nor invokes Auth credential use or a private receiver.
      * @param {{tenant:string,smsSuffix?:string,emailHint?:string,im?:{callTool:(request:any)=>Promise<any>},mail?:{callTool:(request:any)=>Promise<any>}} options */

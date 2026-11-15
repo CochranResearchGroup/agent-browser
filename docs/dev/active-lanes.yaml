@@ -2,6 +2,21 @@
 schema_version: 1
 work_item_tracking: required
 lanes:
+  - id: AUTH-406-BRIDGE
+    product_lane: PL-AUTH
+    objective: Retain one Auth journey and contain a misbehaving helper through existing Browser control
+    plan: docs/dev/maintenance/auth406-journey-bridge.md
+    branch: auth/auth406-journey-bridge
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/auth-receipts#409]
+    plan_state: OPEN
+    custody_state: ACTIVE_WORKTREE
+    dependencies: []
+    overlaps: [AUTH354-LOGIN-CHANNEL-DISCOVERY]
+    reconciled_overlaps: ["Additive hosted/enrolled helper wrappers preserve request/advance/follow and discovery; integration coordinated by Auth406; no runtime or provider effects"]
+    validation_status: Four helper scripts and TypeScript consumer checks pass; source-only bridge, no installed journey acceptance
+    updated_at: 2026-11-15
   - id: CDP-TOGGLE-707
     product_lane: PL-BUGFIX
     objective: Complete operator-commanded mode restart with tabs and all session consumers preserved

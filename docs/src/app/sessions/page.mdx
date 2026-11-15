@@ -653,3 +653,18 @@ not recreate a lost draft by replaying navigation or previous input.
 
 Native input keeps its existing Native owner and cooperative journal; it does not
 obtain a CDP task-operation receipt or an invented provider receipt ID.
+
+## Retained Auth journeys
+
+The verified connected Auth helper exposes `beginJourney`, `inspectJourney`,
+`stopJourney` and `resumeJourney`. Auth owns orchestration and progress; callers
+retain the original journey identity and pass the original request time as
+`requestedAt` so preparation remains in latency reporting.
+
+`interveneJourney` first applies the existing hosted Browser takeover and then
+attempts to stop the same Auth journey. Auth unavailability cannot veto that
+Browser hold. The result retains pending outcomes and reports whether stop was
+observed. It never automatically returns control or replays an input. This is
+cooperative human-held control, not a per-agent lease; reconcile uncertainty and
+explicitly return or override control before further automation. See the
+[intervention contract](https://github.com/CochranResearchGroup/agent-browser/blob/main/skills/agent-browser/references/authentication.md#retained-journey-intervention).

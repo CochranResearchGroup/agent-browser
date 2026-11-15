@@ -5336,6 +5336,9 @@ Examples:
 agent-browser auth - Manage authentication profiles
 
 Standalone website login helpers consume the verified Auth Receipts client SDK.
+Connected helpers expose beginJourney/inspectJourney/stopJourney/resumeJourney.
+interveneJourney takes hosted Browser control before Auth stop; pending effects remain held.
+No automatic return, per-agent lease, new grant or input replay is implied.
 Bots is not required; private discovery stays inside Auth Receipts.
 SDK: genuine Codex callers use connectHostedAuthHelper; enrolled applications use connectEnrolledAuthHelper with explicit discovery and operation context.
 Current owner login uses discover_credentials with service/account intent.
