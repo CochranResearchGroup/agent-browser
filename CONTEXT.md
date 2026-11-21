@@ -303,6 +303,8 @@ still gate the effect.
 
 **Pressure inactivity**: An opt-in threshold on each live tab, independent of ordinary tab lifetime and link validity. Disposable count and byte quotas can retire a browser only when every live target is eligible and current activity authority permits it. Link deletion does not make peer work eligible. Broader host resource governance remains a separate program.
 
+Disposable quota relief considers unreferenced profiles before profiles that require browser or session retirement. The selected group still requires cleanup authority before any effect.
+
 
 **Disposable profile**: Browser data allocated for temporary work and eligible for configured inactivity cleanup only after required references are released.
 

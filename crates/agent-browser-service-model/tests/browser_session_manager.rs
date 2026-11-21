@@ -2660,6 +2660,50 @@ fn scheduled_profile_cleanup_retains_activity_exclusion_through_deletion() {
 }
 
 #[test]
+fn disposable_open_uses_unreferenced_capacity_before_probing_an_older_browser() {
+    let mut catalog = catalog_with_disposable_policy();
+    catalog
+        .disposable_policies
+        .get_mut("default")
+        .unwrap()
+        .maximum_retained_profiles = 2;
+    let mut state = BrowserSessionState::default();
+    let mut effects = FixtureEffects {
+        browser_live: true,
+        ..Default::default()
+    };
+    let mut manager = BrowserSessionManager::new(
+        &mut state,
+        &catalog,
+        &mut effects,
+        BrowserSessionManagerConfig::default(),
+    );
+    let older = manager
+        .open(OpenBrowserSession::disposable("older", "default", 1_000))
+        .unwrap();
+    let orphan = manager
+        .open(OpenBrowserSession::disposable("finished", "default", 2_000))
+        .unwrap();
+    manager
+        .close_session(&orphan.session_id, SessionEndReason::ExplicitClose, 2_001)
+        .unwrap();
+    effects.closes.clear();
+    effects.idle_retirement_error_browser = Some(older.browser_id.clone());
+
+    BrowserSessionManager::new(
+        &mut state,
+        &catalog,
+        &mut effects,
+        BrowserSessionManagerConfig::default(),
+    )
+    .open(OpenBrowserSession::disposable("new", "default", 3_000))
+    .unwrap();
+    assert!(state.sessions.contains_key(&older.session_id));
+    assert!(effects.closes.is_empty());
+    assert_eq!(effects.disposable_deletions, [orphan.profile_id]);
+}
+
+#[test]
 fn quota_preserves_orphan_profile_when_cleanup_authority_denies() {
     let mut catalog = catalog_with_disposable_policy();
     catalog
@@ -2699,7 +2743,7 @@ fn quota_preserves_orphan_profile_when_cleanup_authority_denies() {
 }
 
 #[test]
-fn quota_checks_later_orphan_before_closing_first_browser_and_releases_on_failure() {
+fn quota_checks_entire_group_and_releases_guard_when_orphan_cleanup_fails() {
     let mut catalog = catalog_with_disposable_policy();
     let mut state = BrowserSessionState::default();
     let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2741,7 +2785,8 @@ fn quota_checks_later_orphan_before_closing_first_browser_and_releases_on_failur
         .unwrap_err();
     assert_eq!(error, "synthetic_delete_failure");
     assert!(!active.load(std::sync::atomic::Ordering::SeqCst));
-    assert_eq!(effects.closes, [first.browser_id]);
+    assert!(effects.closes.is_empty());
+    assert!(state.sessions.contains_key(&first.session_id));
     assert!(state.disposable_profiles.contains_key(&first.profile_id));
     assert!(state.disposable_profiles.contains_key(&orphan.profile_id));
     effects.disposable_delete_error = None;
@@ -2749,6 +2794,7 @@ fn quota_checks_later_orphan_before_closing_first_browser_and_releases_on_failur
         .enforce_disposable_quota("default", &BTreeSet::new(), 1, 0, 3_002)
         .unwrap();
     assert_eq!(result.deleted_disposable_profile_ids.len(), 2);
+    assert_eq!(effects.closes, [first.browser_id]);
     assert!(state.disposable_profiles.is_empty());
     assert!(!active.load(std::sync::atomic::Ordering::SeqCst));
 }

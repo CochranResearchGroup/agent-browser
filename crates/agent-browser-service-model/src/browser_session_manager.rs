@@ -3912,12 +3912,14 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                     .values()
                     .any(|browser| browser.profile_id == allocation.profile.id);
             let protected = protected_session || browser_without_session;
+            let has_references = !sessions.is_empty() || browser_without_session;
             let last_activity_at_ms = sessions
                 .iter()
                 .map(|session| session.last_activity_at_ms)
                 .max()
                 .unwrap_or(allocation.created_at_ms);
             candidates.push((
+                has_references,
                 last_activity_at_ms,
                 allocation.created_at_ms,
                 allocation.profile.id.clone(),
@@ -3937,12 +3939,15 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             return Ok(ReapBrowserSessionsResult::default());
         }
 
-        candidates
-            .sort_by(|left, right| (left.0, left.1, &left.2).cmp(&(right.0, right.1, &right.2)));
+        // Choose unreferenced profiles first. They still require cleanup
+        // authority, but do not need to qualify a different browser's close.
+        candidates.sort_by(|left, right| {
+            (left.0, left.1, left.2, &left.3).cmp(&(right.0, right.1, right.2, &right.3))
+        });
         let mut projected_count = target_count;
         let mut projected_bytes = target_bytes;
         let mut selected = Vec::new();
-        for (_, _, profile_id, bytes, protected) in candidates {
+        for (_, _, _, profile_id, bytes, protected) in candidates {
             if projected_count <= policy.maximum_retained_profiles
                 && projected_bytes <= policy.maximum_total_bytes
             {
