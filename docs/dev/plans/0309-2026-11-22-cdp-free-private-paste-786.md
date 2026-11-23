@@ -13,8 +13,8 @@ Synthetic validation tip: f428e5118c9034025ad49dc24abf366c7bd1074a
 | Ticket | Blocks | State | Owner | Writes and validation |
 | --- | --- | --- | --- | --- |
 | #787 Synthetic private paste | #788 | closed | Primary | Remote View owns private delivery and clipboard isolation. Auth Receipts owns approval and custody. Agent Browser owns the task seam. Validate on the existing synthetic native browser path. |
-| #788 Paste recovery | #789 | integrated, composed acceptance open | paste_recovery788 | Same-request outcome and cleanup recovery through the existing workflow. Validate proven no-paste and uncertain delivery. |
-| #789 Synchrony acceptance | none | pending | Worker after #788 validates | Verify stock Chrome CDP-free, one authorized attempt and the intended account. Retain a provider failure as a distinct outcome. |
+| #788 Paste recovery | #789 | closed | paste_recovery788 | Same-request outcome and cleanup recovery through the existing workflow. Validate proven no-paste and uncertain delivery. |
+| #789 Synchrony acceptance | none | running | synchrony789 | Verify stock Chrome CDP-free, one authorized attempt and the intended account. Retain a provider failure as a distinct outcome. |
 
 Tracker parent and native edges verified. Review and TDD remediation passes
 remain at zero. The synthetic slice has local source checkpoints and disposable
@@ -186,3 +186,13 @@ The workstation's supervised runtime host and ingress select the new
 generation. Dashboard ingress remains on the old generation with the new
 one staged. Recovery reported missing dashboard custody. The optimized
 candidate is ready for a subsequent supported recovery.
+
+## Resumed acceptance
+
+The composed recovery run passed with the optimized Agent Browser
+candidate and source-bound Remote View release. The test used one original
+Auth approval and one attempt across refocus and a lost reply. Readback
+returned acknowledged input and submission not attempted. The separate
+native submission verified the synthetic account. The disposable process,
+container, network and volume censuses were empty. Issue 788 closed.
+The Synchrony acceptance worker owns issue 789.
