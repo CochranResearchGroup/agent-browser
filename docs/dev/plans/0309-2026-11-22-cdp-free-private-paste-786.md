@@ -177,3 +177,12 @@ native launch but returned manual_login_native_window_unavailable before
 Auth. Its disposable Chrome residue was reclaimed by exact fixture
 ownership and the follow-up process census was empty. No live Synchrony
 credential submission occurred. The review and TDD passes remain unused.
+
+An instrumented repeat confirmed that both X11 displays were reachable.
+The assigned display contained a 10 by 10 Chrome auxiliary window but no
+window-manager-listed Chrome window at the failed focus attempt. The
+fixture's final process, container, network and volume censuses were empty.
+The workstation's supervised runtime host and ingress select the new
+generation. Dashboard ingress remains on the old generation with the new
+one staged. Recovery reported missing dashboard custody. The optimized
+candidate is ready for a subsequent supported recovery.
