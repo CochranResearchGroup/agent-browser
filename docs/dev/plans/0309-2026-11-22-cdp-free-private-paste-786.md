@@ -12,13 +12,13 @@ Synthetic validation tip: f428e5118c9034025ad49dc24abf366c7bd1074a
 
 | Ticket | Blocks | State | Owner | Writes and validation |
 | --- | --- | --- | --- | --- |
-| #787 Synthetic private paste | #788 | validated | Primary | Remote View owns private delivery and clipboard isolation. Auth Receipts owns approval and custody. Agent Browser owns the task seam. Validate on the existing synthetic native browser path. |
-| #788 Paste recovery | #789 | running | paste_recovery788 | Same-request outcome and cleanup recovery through the existing workflow. Validate proven no-paste and uncertain delivery. |
+| #787 Synthetic private paste | #788 | closed | Primary | Remote View owns private delivery and clipboard isolation. Auth Receipts owns approval and custody. Agent Browser owns the task seam. Validate on the existing synthetic native browser path. |
+| #788 Paste recovery | #789 | integrated, composed acceptance open | paste_recovery788 | Same-request outcome and cleanup recovery through the existing workflow. Validate proven no-paste and uncertain delivery. |
 | #789 Synchrony acceptance | none | pending | Worker after #788 validates | Verify stock Chrome CDP-free, one authorized attempt and the intended account. Retain a provider failure as a distinct outcome. |
 
 Tracker parent and native edges verified. Review and TDD remediation passes
 remain at zero. The synthetic slice has local source checkpoints and disposable
-runtime evidence. All tracker issues remain open.
+runtime evidence. #787 is closed. #788 and #789 remain open.
 
 ## Admission and provider seam
 
@@ -154,3 +154,26 @@ Provider checkpoint: f1e793d91fb9e4df3838e615d565477d956b8545.
 Auth checkpoint: 6251a49bfa3981636f5bf05638b721695d885cc4.
 The synthetic journey is validated locally. Tracker closure remains separate
 from publication and integration on the component main branches.
+
+## Integration and remaining acceptance
+
+Agent Browser PR 790, Remote View PR 1008, and Auth Receipts PR 465
+merged. Issue 787 closed on the composed stock Chrome synthetic result.
+The Remote View owner adopted its release package. The Auth owner adopted
+the qualified candidate and confirmed the new receiver import. The Agent
+Browser supervised host and runtime ingress agree on the new executable.
+The workstation transaction remains open because forward recovery could
+not find the staged dashboard custody record.
+
+The recovery worker integrated Remote View 4d181fad and Auth 05e31000.
+Six focused Auth recovery cases passed, as did the exact stock Chrome X11
+refocus and clipboard isolation test. Remote View integration tests
+reported 268 passes and four skips. Both library viewer timeouts passed
+in isolated reruns. The exact Auth suite reported 2,059 passes, two skips,
+and two isolated-rerun passes after aggregate timeouts.
+
+Composed recovery remains unverified. The optimized repeat reached the
+native launch but returned manual_login_native_window_unavailable before
+Auth. Its disposable Chrome residue was reclaimed by exact fixture
+ownership and the follow-up process census was empty. No live Synchrony
+credential submission occurred. The review and TDD passes remain unused.
