@@ -1897,10 +1897,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(launch_action["kind"], "service_request");
-        assert_eq!(
-            launch_action["request"]["browserBuild"],
-            "chromiumQ"
-        );
+        assert_eq!(launch_action["request"]["browserBuild"], "chromiumQ");
         assert_eq!(
             launch_action["request"]["displayIsolation"],
             "private_virtual_display"
