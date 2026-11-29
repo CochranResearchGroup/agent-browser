@@ -578,10 +578,7 @@ async fn test_remote_view_route_checkout_refreshes_stale_display_allocation_iden
     let persisted = store.load().unwrap();
     let allocation = &persisted.display_allocations["display-a"];
     assert_eq!(allocation.profile_id.as_deref(), Some("current-profile"));
-    assert_eq!(
-        allocation.browser_build.as_deref(),
-        Some("chromiumQ")
-    );
+    assert_eq!(allocation.browser_build.as_deref(), Some("chromiumQ"));
     assert_eq!(allocation.host, Some(ServiceBrowserHost::RemoteHeaded));
     assert_eq!(allocation.pid_hints, Some(json!({ "browserPid": 4242 })));
     let _ = fs::remove_dir_all(&home);

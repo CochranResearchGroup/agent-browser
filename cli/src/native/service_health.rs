@@ -6096,10 +6096,7 @@ mod tests {
             Some("persist-session")
         );
         assert_eq!(allocation.profile_id.as_deref(), Some("work"));
-        assert_eq!(
-            allocation.browser_build.as_deref(),
-            Some("chromiumQ")
-        );
+        assert_eq!(allocation.browser_build.as_deref(), Some("chromiumQ"));
         assert_eq!(allocation.host, Some(BrowserHost::RemoteHeaded));
         assert_eq!(allocation.state, "ready");
         assert_eq!(

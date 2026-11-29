@@ -146,11 +146,12 @@ fn parse_service_profile_lookup(
             });
         };
         cmd[field] = if field == "browserBuild" {
-            let build = crate::native::service_model::BrowserBuild::parse_label(value)
-                .ok_or_else(|| ParseError::InvalidValue {
+            let build = crate::native::service_model::BrowserBuild::parse_label(value).ok_or_else(
+                || ParseError::InvalidValue {
                     message: format!("Invalid --browser-build value: {}", value),
                     usage: SERVICE_PROFILE_LOOKUP_USAGE,
-                })?;
+                },
+            )?;
             json!(build.label())
         } else {
             json!(value)
@@ -8982,10 +8983,7 @@ mod tests {
 
         let cmd = parse_command(&args("service status"), &flags).unwrap();
 
-        assert_eq!(
-            cmd["launchConfig"]["defaultBrowserBuild"],
-            "chromiumQ"
-        );
+        assert_eq!(cmd["launchConfig"]["defaultBrowserBuild"], "chromiumQ");
         assert_eq!(cmd["launchConfig"]["stealthCdpChromiumRequired"], true);
         assert_eq!(cmd["launchConfig"]["stealthCdpChromiumReady"], false);
         assert_eq!(

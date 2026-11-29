@@ -6683,10 +6683,7 @@ mod tests {
             },
         );
 
-        assert_eq!(
-            target_only_plan["query"]["browserBuild"],
-            "chromiumQ"
-        );
+        assert_eq!(target_only_plan["query"]["browserBuild"], "chromiumQ");
         assert_eq!(
             target_only_plan["browserCapabilityEvidence"]["selectedPreferenceBinding"]["id"],
             "default-new-identities-use-stealthcdp"

@@ -6565,7 +6565,7 @@ fn call_service_browser_capability_preflight(
     session: &str,
 ) -> Result<Value, JsonRpcError> {
     let browser_build = optional_browser_build_argument(arguments)?
-    .ok_or_else(|| JsonRpcError::invalid_params("browserBuild is required"))?;
+        .ok_or_else(|| JsonRpcError::invalid_params("browserBuild is required"))?;
     let service_name = optional_string_argument(arguments, "serviceName")?;
     let agent_name = optional_string_argument(arguments, "agentName")?;
     let task_name = optional_string_argument(arguments, "taskName")?;
@@ -10839,14 +10839,18 @@ fn optional_enum_string_argument<'a>(
     Ok(value)
 }
 
-fn optional_browser_build_argument(arguments: &Value) -> Result<Option<&'static str>, JsonRpcError> {
+fn optional_browser_build_argument(
+    arguments: &Value,
+) -> Result<Option<&'static str>, JsonRpcError> {
     optional_string_argument(arguments, "browserBuild")?
         .map(|value| {
             crate::native::service_model::BrowserBuild::parse_label(value)
                 .map(|build| build.label())
-                .ok_or_else(|| JsonRpcError::invalid_params(
-                    "browserBuild must be one of stock_chrome, chromiumQ, cdp_free_headed",
-                ))
+                .ok_or_else(|| {
+                    JsonRpcError::invalid_params(
+                        "browserBuild must be one of stock_chrome, chromiumQ, cdp_free_headed",
+                    )
+                })
         })
         .transpose()
 }
@@ -16310,10 +16314,7 @@ mod tests {
             payload["data"]["decision"]["serviceRequest"]["available"],
             false
         );
-        assert_eq!(
-            payload["data"]["query"]["browserBuild"],
-            "chromiumQ"
-        );
+        assert_eq!(payload["data"]["query"]["browserBuild"], "chromiumQ");
         assert_eq!(payload["data"]["query"]["browserHost"], "remote_headed");
         assert_eq!(
             payload["data"]["query"]["viewStreamProvider"],

@@ -22,6 +22,9 @@ use crate::validation::is_valid_session_name;
 const SUPERVISOR_SCHEMA_VERSION: &str = "agent-browser.session-supervisor.v1";
 const SUPERVISOR_UNIT_NAME: &str = "agent-browser-runtime-host.service";
 const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(5);
+// User manager reloads may need to process many units and generators.
+// Enable can request a manager reload after updating the unit symlinks.
+const SYSTEMCTL_RELOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const SYSTEMCTL_POLL_INTERVAL: Duration = Duration::from_millis(25);
 static SYSTEMCTL_OUTPUT_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -1340,7 +1343,12 @@ fn run_systemctl_output(args: &[&str]) -> Result<Output, String> {
         .unwrap_or_else(|_| "systemctl".to_string());
     let mut command = Command::new(command);
     command.args(args);
-    run_command_with_timeout(command, SYSTEMCTL_TIMEOUT)
+    let timeout = match args {
+        ["--user", "daemon-reload" | "enable", ..] => SYSTEMCTL_RELOAD_TIMEOUT,
+        _ => SYSTEMCTL_TIMEOUT,
+    };
+    run_command_with_timeout(command, timeout)
+        .map_err(|error| format!("systemctl {}: {error}", args.join(" ")))
 }
 
 fn run_command_with_timeout(mut command: Command, timeout: Duration) -> Result<Output, String> {
