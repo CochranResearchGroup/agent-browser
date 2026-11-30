@@ -678,6 +678,18 @@ impl BrowserSessionEffects for RuntimeSessionEffects {
             Self::Remote(effects) => effects.idle_browser_close_holds(browser),
         }
     }
+    fn idle_browser_is_empty(&mut self, browser: &ManagedBrowserInstance) -> Result<bool, String> {
+        match self {
+            Self::Local(effects) => effects.idle_browser_is_empty(browser),
+            Self::Remote(effects) => effects.idle_browser_is_empty(browser),
+        }
+    }
+    fn close_empty_browser(&mut self, browser: &ManagedBrowserInstance) -> Result<(), String> {
+        match self {
+            Self::Local(effects) => effects.close_empty_browser(browser),
+            Self::Remote(effects) => effects.close_empty_browser(browser),
+        }
+    }
     fn acquire_profile_cleanup_guard(
         &mut self,
         allocation: &agent_browser_service_model::ManagedDisposableProfile,
@@ -793,6 +805,17 @@ impl BrowserSessionEffects for RuntimeSessionEffects {
         match self {
             Self::Local(effects) => effects.close_tab(browser, tab),
             Self::Remote(effects) => effects.close_tab(browser, tab),
+        }
+    }
+    fn expire_tab(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+        tab: &ManagedBrowserTab,
+        now_ms: u64,
+    ) -> Result<bool, agent_browser_service_model::BrowserTabExpiryError> {
+        match self {
+            Self::Local(effects) => effects.expire_tab(browser, tab, now_ms),
+            Self::Remote(effects) => effects.expire_tab(browser, tab, now_ms),
         }
     }
     fn navigate(

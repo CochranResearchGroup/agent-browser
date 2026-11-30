@@ -1706,6 +1706,24 @@ impl<
             Vec::new()
         })
     }
+    fn idle_browser_is_empty(&mut self, browser: &ManagedBrowserInstance) -> Result<bool, String> {
+        self.require_operation()?;
+        self.effects.idle_browser_is_empty(browser)
+    }
+    fn close_empty_browser(&mut self, browser: &ManagedBrowserInstance) -> Result<(), String> {
+        self.require_operation()?;
+        if self.retirements.values().any(|record| {
+            !record.is_terminal()
+                && record
+                    .intent
+                    .scopes
+                    .iter()
+                    .any(|scope| scope.browser.id == browser.id)
+        }) {
+            return self.close_browser(browser);
+        }
+        self.effects.close_empty_browser(browser)
+    }
     fn acquire_profile_cleanup_guard(
         &mut self,
         allocation: &crate::ManagedDisposableProfile,
@@ -1805,7 +1823,24 @@ impl<
                     .iter()
                     .find(|scope| scope.browser.id == browser.id)
                     .ok_or("browser_session_idle_custody_identity_changed")?;
-                self.effects.apply_idle_retirement_effect(scope, None)?;
+                match self.effects.apply_idle_retirement_effect(scope, None) {
+                    Err(error)
+                        if matches!(
+                            error.as_str(),
+                            "browser_session_idle_live_targets"
+                                | "browser_session_idle_inventory_unavailable"
+                        ) =>
+                    {
+                        let mut deferred = record.clone();
+                        deferred
+                            .defer_unattempted_browser_close(&effect)
+                            .map_err(|_| "browser_session_idle_readback_required")?;
+                        self.update_retirement(record, deferred)?;
+                        self.operation_retirements.remove(&record.intent.id);
+                        return Err(error);
+                    }
+                    outcome => outcome?,
+                }
             } else {
                 self.refresh_manual_native_context(browser)?;
                 self.effects.close_browser(browser)?;
@@ -1879,6 +1914,23 @@ impl<
             self.settle_retirement_effect(record, &effect)?;
         }
         Ok(())
+    }
+    fn expire_tab(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+        tab: &ManagedBrowserTab,
+        now_ms: u64,
+    ) -> Result<bool, BrowserTabExpiryError> {
+        self.require_operation()?;
+        if self
+            .retirements
+            .values()
+            .any(|record| record.has_conflicting_tab_effect(&browser.id, &tab.id))
+        {
+            return Err("browser_session_idle_readback_required".to_string().into());
+        }
+        self.refresh_manual_native_context(browser)?;
+        self.effects.expire_tab(browser, tab, now_ms)
     }
     fn navigate(
         &mut self,

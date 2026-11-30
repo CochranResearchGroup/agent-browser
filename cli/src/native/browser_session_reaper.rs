@@ -16,7 +16,8 @@ pub(super) fn error_code(reason: &str) -> &str {
     if code.len() <= 96
         && (code.starts_with("browser_")
             || code.starts_with("remote_view_")
-            || code.starts_with("service_"))
+            || code.starts_with("service_")
+            || code.starts_with("tab_close_"))
         && code
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
@@ -69,9 +70,13 @@ pub(super) fn public_retention_holds(
         .collect()
 }
 
-/// Historical passive observation for a currently addressed browser. This is
-/// never used as permission to retire or as evidence that a hold is still live.
-pub(crate) fn last_observation_for(browser_id: &str) -> Option<Value> {
+/// Historical passive observation for the addressed task or containing browser.
+/// Its hold records describe the prior pass and never authorize a new effect.
+pub(crate) fn last_observation_for(
+    browser_id: &str,
+    session_id: &str,
+    tab_id: Option<&str>,
+) -> Option<Value> {
     use std::io::Read;
     let path = super::service_store::default_service_state_path()
         .ok()?
@@ -79,13 +84,37 @@ pub(crate) fn last_observation_for(browser_id: &str) -> Option<Value> {
     let file = std::fs::File::open(path).ok()?;
     let mut raw = Vec::new();
     file.take(128 * 1024).read_to_end(&mut raw).ok()?;
-    let receipt: Value = serde_json::from_slice(&raw).ok()?;
+    let receipt = serde_json::from_slice(&raw).ok()?;
+    scoped_observation(&receipt, browser_id, session_id, tab_id)
+}
+
+fn scoped_observation(
+    receipt: &Value,
+    browser_id: &str,
+    session_id: &str,
+    tab_id: Option<&str>,
+) -> Option<Value> {
     let completed_at_ms = receipt["completedAtMs"].as_u64()?;
-    let digest = format!("{:x}", Sha256::digest(browser_id.as_bytes()));
+    let digest = |id: &str| format!("{:x}", Sha256::digest(id.as_bytes()));
+    let browser = digest(browser_id);
+    let session = digest(session_id);
+    let tab = tab_id.map(digest);
     let holds: Vec<_> = receipt["retentionHolds"]
         .as_array()?
         .iter()
-        .filter(|hold| hold["browserIdSha256"].as_str() == Some(digest.as_str()))
+        .filter(|hold| {
+            if hold["browserIdSha256"].as_str() != Some(browser.as_str()) {
+                return false;
+            }
+            let target = hold["targetIdSha256"].as_str();
+            match hold["scope"].as_str() {
+                Some("browser") => target == Some(browser.as_str()),
+                Some("session") => target == Some(session.as_str()),
+                Some("tab") => tab.as_deref().is_some_and(|id| target == Some(id)),
+                // Historical broader jobs do not establish an exact task association.
+                _ => false,
+            }
+        })
         .map(|hold| {
             json!({
                 "scope": hold["scope"],
@@ -164,6 +193,41 @@ mod tests {
     use super::*;
     use serde_json::Value;
     use std::cell::Cell;
+
+    #[test]
+    fn retention_observation_reports_only_the_addressed_target_and_broader_browser() {
+        let make_hold = |scope: &str, id: &str, browser_id: &str| {
+            agent_browser_service_model::BrowserRetentionHold {
+                scope: scope.into(),
+                target_id: id.into(),
+                browser_id: browser_id.into(),
+                reason_code: "active_lease".into(),
+                evidence_id: None,
+                expires_at_ms: Some(900),
+                recovery: "Release the claim or wait for its expiry.".into(),
+            }
+        };
+        let mut held_tab = make_hold("tab", "tab", "owned");
+        held_tab.reason_code = "tab_close_effect_uncertain:private detail".into();
+        let holds = public_retention_holds(&[
+            make_hold("tab", "peer-tab", "owned"),
+            make_hold("session", "peer-session", "owned"),
+            held_tab,
+            make_hold("session", "task", "owned"),
+            make_hold("browser", "owned", "owned"),
+            make_hold("browser", "other", "other"),
+        ]);
+        let receipt = json!({"completedAtMs": 100, "retentionHolds": holds});
+        let observation = scoped_observation(&receipt, "owned", "task", Some("tab")).unwrap();
+        assert_eq!(observation["receiptCompletedAtMs"], 100);
+        let projected = observation["holds"].as_array().unwrap();
+        assert_eq!(projected.len(), 3);
+        assert_eq!(projected[0]["targetIdSha256"], holds[2]["targetIdSha256"]);
+        assert_eq!(projected[0]["expiresAtMs"], 900);
+        assert_eq!(projected[0]["reasonCode"], "tab_close_effect_uncertain");
+        assert_eq!(projected[1]["scope"], "session");
+        assert_eq!(projected[2]["scope"], "browser");
+    }
 
     #[test]
     fn background_pass_persists_failure_and_next_success_without_replaying_effects() {

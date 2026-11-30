@@ -118,6 +118,58 @@ fn fixture() -> (
 }
 
 #[test]
+fn audited_occupied_browser_deferral_retries_but_a_new_unknown_dispatch_cannot() {
+    let (state, provider, prepared) = fixture();
+    let intent = BrowserIdleRetirementIntent::new(
+        "11111111-1111-4111-8111-111111111111",
+        provider,
+        &state,
+        &["browser-a".into()],
+    )
+    .unwrap();
+    let mut admitted = BrowserIdleRetirementRecord::new(intent).unwrap();
+    admitted.begin_preparation().unwrap();
+    admitted.record_prepared(prepared).unwrap();
+    let effect = BrowserIdleRetirementEffect::CloseBrowser {
+        browser_id: "browser-a".into(),
+    };
+    assert_eq!(
+        admitted.begin_effect(effect.clone()).unwrap(),
+        BrowserIdleRetirementEffectAdmission::New
+    );
+    assert_eq!(
+        admitted.begin_effect(effect.clone()).unwrap(),
+        BrowserIdleRetirementEffectAdmission::PendingReadback
+    );
+
+    let mut custody = serde_json::to_value(&admitted).unwrap();
+    custody["effects"][0]["browserCloseDeferrals"] = json!(1);
+    custody["effects"][0]["retryable"] = json!(true);
+    let deferred: BrowserIdleRetirementRecord = serde_json::from_value(custody).unwrap();
+    admitted.validate_successor(&deferred).unwrap();
+    assert!(!deferred.has_effect_attempts());
+    let mut unchanged = deferred.clone();
+    unchanged.record_publication(&state).unwrap();
+    assert!(unchanged.has_owner_resolution());
+    assert!(!unchanged.has_settled_browser_close("browser-a"));
+
+    let mut restarted = deferred.clone();
+    assert_eq!(
+        restarted.begin_effect(effect.clone()).unwrap(),
+        BrowserIdleRetirementEffectAdmission::New
+    );
+    deferred.validate_successor(&restarted).unwrap();
+    assert_eq!(
+        restarted.begin_effect(effect).unwrap(),
+        BrowserIdleRetirementEffectAdmission::PendingReadback
+    );
+    assert_eq!(
+        serde_json::to_value(restarted).unwrap()["effects"][0]["browserCloseDeferrals"],
+        1
+    );
+}
+
+#[test]
 fn idle_retirement_custody_requires_ordered_settlement_and_never_readmits_an_unknown_effect() {
     let (state, provider, prepared) = fixture();
     let intent = BrowserIdleRetirementIntent::new(

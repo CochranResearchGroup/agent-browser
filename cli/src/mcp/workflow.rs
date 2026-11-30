@@ -391,7 +391,7 @@ pub(super) fn inspect_briefing(task_id: &str) -> Result<Value, String> {
         "artifacts":{"status":if !artifact_references.is_empty(){"recorded_references_not_revalidated"}else{"not_recorded"},
             "references":artifact_references},
         "tabLifetime":tab_lifetime,"retentionHolds":retention_holds,
-        "lastRetentionObservation":BrowserSessionSqliteStore::last_retention_observation(&task.browser_id),
+        "lastRetentionObservation":BrowserSessionSqliteStore::last_retention_observation(&task.browser_id, &task.id, tab.map(|tab| tab.id.as_str())),
         "assistance":assistance,"control":{"epoch":control["epoch"],"owner":if control_recorded {control["owner"].clone()} else {json!("unverified")},
             "pauseReads":control["pauseReads"],"cooperativeOnly":true},
         "uncertainOperations":uncertain,"uncertaintyTruncated":uncertainty_truncated,

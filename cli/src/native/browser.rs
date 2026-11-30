@@ -2061,9 +2061,26 @@ impl BrowserManager {
         &mut self,
         target_id: &str,
     ) -> Result<Value, String> {
-        let target_index = page_index_for_target_id(&self.pages, target_id).ok_or_else(|| {
-            format!("Target ID {target_id} was not found in the attached tab list")
-        })?;
+        self.close_target_with_readback(target_id, false).await
+    }
+
+    pub(super) async fn expire_owned_target(&mut self, target_id: &str) -> Result<(), String> {
+        self.close_target_with_readback(target_id, true)
+            .await
+            .map(|_| ())
+    }
+
+    async fn close_target_with_readback(
+        &mut self,
+        target_id: &str,
+        owned_expiry: bool,
+    ) -> Result<Value, String> {
+        let target_index = page_index_for_target_id(&self.pages, target_id);
+        if target_index.is_none() && !owned_expiry {
+            return Err(format!(
+                "Target ID {target_id} was not found in the attached tab list"
+            ));
+        }
         let before = self
             .physical_page_target_ids()
             .await
@@ -2073,7 +2090,7 @@ impl BrowserManager {
                 "tab_close_target_missing: requested target is absent; no close sent".to_string(),
             );
         }
-        if before.len() <= 1 {
+        if before.len() <= 1 && !owned_expiry {
             return Err("Cannot close the last tab".to_string());
         }
         let acknowledgement: Value = tokio::time::timeout(
@@ -2126,13 +2143,15 @@ impl BrowserManager {
             // observe here: never resend the close command or select a peer.
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        self.pages.remove(target_index);
-        if target_index < self.active_page_index {
-            self.active_page_index -= 1;
+        if let Some(index) = target_index {
+            self.pages.remove(index);
+            if index < self.active_page_index {
+                self.active_page_index -= 1;
+            }
+            self.active_page_index = self
+                .active_page_index
+                .min(self.pages.len().saturating_sub(1));
         }
-        self.active_page_index = self
-            .active_page_index
-            .min(self.pages.len().saturating_sub(1));
         Ok(json!({
             "targetId": target_id,
             "closed": target_index,
@@ -3980,13 +3999,65 @@ mod tests {
     async fn exact_tab_close_requires_acknowledged_target_removal_and_preserves_peers() {
         // Exercise real CDP transport with only the owned target attached, as
         // happens after retained-handle recovery. Physical peers stay unattached.
-        for (close_ok, delayed, after_ids, expected_ok) in [
-            (true, false, vec!["peer-a", "peer-b"], true),
-            (true, true, vec!["peer-a", "peer-b"], true),
-            (false, false, vec!["peer-a", "owned", "peer-b"], false),
-            (true, false, vec!["peer-a", "owned", "peer-b"], false),
-            (true, false, vec!["peer-b"], false),
+        let peers = ["peer-a", "owned", "peer-b"];
+        for (expiry, attached, before_ids, close_ok, delayed, after_ids, expected_ok) in [
+            (
+                false,
+                true,
+                peers.as_slice(),
+                true,
+                false,
+                vec!["peer-a", "peer-b"],
+                true,
+            ),
+            (
+                false,
+                true,
+                peers.as_slice(),
+                true,
+                true,
+                vec!["peer-a", "peer-b"],
+                true,
+            ),
+            (
+                false,
+                true,
+                peers.as_slice(),
+                false,
+                false,
+                peers.to_vec(),
+                false,
+            ),
+            (
+                false,
+                true,
+                peers.as_slice(),
+                true,
+                false,
+                peers.to_vec(),
+                false,
+            ),
+            (
+                false,
+                true,
+                peers.as_slice(),
+                true,
+                false,
+                vec!["peer-b"],
+                false,
+            ),
+            (true, false, ["owned"].as_slice(), true, false, vec![], true),
+            (
+                true,
+                false,
+                peers.as_slice(),
+                true,
+                false,
+                vec!["peer-a", "peer-b"],
+                true,
+            ),
         ] {
+            let before_ids = before_ids.to_vec();
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let commands = StdArc::new(StdMutex::new(Vec::<Value>::new()));
@@ -4005,13 +4076,13 @@ mod tests {
                         "Target.getTargets" => {
                             inventories += 1;
                             let ids = if inventories == 1 || (delayed && inventories == 2) {
-                                vec!["peer-a", "owned", "peer-b"]
+                                before_ids.clone()
                             } else {
                                 after_ids.clone()
                             };
                             json!({"targetInfos": ids.iter().map(|id| json!({
                                 "targetId":id,"type":"page","title":"","url":"about:blank",
-                                "attached": *id == "owned"
+                                "attached": attached && *id == "owned"
                             })).collect::<Vec<_>>()})
                         }
                         "Target.closeTarget" => {
@@ -4037,13 +4108,16 @@ mod tests {
                 retained_profile: None,
                 verified_local_download_source: None,
                 ws_url: format!("ws://{address}"),
-                pages: vec![PageInfo {
-                    target_id: "owned".into(),
-                    session_id: "owned-session".into(),
-                    url: "about:blank".into(),
-                    title: String::new(),
-                    target_type: "page".into(),
-                }],
+                pages: attached
+                    .then(|| PageInfo {
+                        target_id: "owned".into(),
+                        session_id: "owned-session".into(),
+                        url: "about:blank".into(),
+                        title: String::new(),
+                        target_type: "page".into(),
+                    })
+                    .into_iter()
+                    .collect(),
                 active_page_index: 0,
                 default_timeout_ms: 1000,
                 download_path: None,
@@ -4052,9 +4126,9 @@ mod tests {
                 bootstrap_mode: CdpBootstrapMode::Eager,
                 eager_session_ids: HashSet::new(),
             };
-            let result = manager.tab_close_target_id_for_release("owned").await;
+            let result = manager.close_target_with_readback("owned", expiry).await;
             assert_eq!(result.is_ok(), expected_ok, "{result:?}");
-            assert_eq!(manager.pages.is_empty(), expected_ok);
+            assert_eq!(manager.pages.is_empty(), expected_ok || !attached);
             assert_eq!(
                 commands
                     .lock()

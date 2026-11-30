@@ -349,6 +349,19 @@ pub trait BrowserSessionEffects {
         })
     }
 
+    /// Read physical page occupancy independently of the tracked tab registry.
+    fn idle_browser_is_empty(&mut self, _browser: &ManagedBrowserInstance) -> Result<bool, String> {
+        Ok(true)
+    }
+
+    /// Recheck physical occupancy within the close effect.
+    fn close_empty_browser(&mut self, browser: &ManagedBrowserInstance) -> Result<(), String> {
+        if !self.idle_browser_is_empty(browser)? {
+            return Err("browser_session_idle_live_targets".into());
+        }
+        self.close_browser(browser)
+    }
+
     /// Revalidate current activity and retain adapter admission exclusion until
     /// the caller finishes automatic close effects. None defers without effects.
     /// Provider-free adapters have no concurrent authority and use the fallback;
@@ -469,6 +482,19 @@ pub trait BrowserSessionEffects {
         browser: &ManagedBrowserInstance,
         tab: &ManagedBrowserTab,
     ) -> Result<(), String>;
+
+    /// Returns whether this operation closed the target. A false result
+    /// requires a verified absent target.
+    fn expire_tab(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+        tab: &ManagedBrowserTab,
+        _now_ms: u64,
+    ) -> Result<bool, BrowserTabExpiryError> {
+        self.close_tab(browser, tab)
+            .map(|()| true)
+            .map_err(Into::into)
+    }
 
     fn navigate(
         &mut self,
@@ -713,6 +739,19 @@ pub struct CloseBrowserSessionResult {
     pub disposition: SessionCloseDisposition,
 }
 
+/// Evidence from an automatic tab close that did not reach a terminal outcome.
+#[derive(Debug)]
+pub enum BrowserTabExpiryError {
+    Retained(Box<BrowserRetentionHold>),
+    Readback(String),
+}
+
+impl From<String> for BrowserTabExpiryError {
+    fn from(error: String) -> Self {
+        Self::Readback(error)
+    }
+}
+
 /// Current reason an automatic retirement cannot proceed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -830,6 +869,8 @@ pub struct BrowserTabLifetime {
 pub enum BrowserTabEndReason {
     ExplicitClose,
     InactivityExpired,
+    TargetAlreadyAbsent,
+    BorrowedTargetReleased,
     SessionEnded,
     BrowserEnded,
 }
@@ -3350,7 +3391,7 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             tab_id,
             BrowserTabEndReason::ExplicitClose,
             activity_at_ms,
-            close_target,
+            |effects, browser, tab| close_target(effects, browser, tab).map(|()| true),
         )?;
         if !self
             .state
@@ -3373,23 +3414,22 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
         Ok(closed)
     }
 
-    fn close_named_tab(
+    fn expire_named_tab(
         &mut self,
         session_id: &str,
         tab_id: &str,
-        reason: BrowserTabEndReason,
         activity_at_ms: u64,
-    ) -> Result<CloseBrowserTabResult, String> {
+    ) -> Result<CloseBrowserTabResult, BrowserTabExpiryError> {
         self.close_named_tab_with(
             session_id,
             tab_id,
-            reason,
+            BrowserTabEndReason::InactivityExpired,
             activity_at_ms,
-            |effects, browser, tab| effects.close_tab(browser, tab),
+            |effects, browser, tab| effects.expire_tab(browser, tab, activity_at_ms),
         )
     }
 
-    fn close_named_tab_with(
+    fn close_named_tab_with<F: From<String>>(
         &mut self,
         session_id: &str,
         tab_id: &str,
@@ -3399,8 +3439,8 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             &mut E,
             &ManagedBrowserInstance,
             &ManagedBrowserTab,
-        ) -> Result<(), String>,
-    ) -> Result<CloseBrowserTabResult, String> {
+        ) -> Result<bool, F>,
+    ) -> Result<CloseBrowserTabResult, F> {
         let session = self
             .state
             .sessions
@@ -3414,7 +3454,9 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             .cloned()
             .ok_or_else(|| "browser_session_current_tab_missing".to_string())?;
         if tab.session_id != session.id {
-            return Err("browser_tab_session_attribution_mismatch".to_string());
+            return Err("browser_tab_session_attribution_mismatch"
+                .to_string()
+                .into());
         }
         let browser = self
             .state
@@ -3436,12 +3478,20 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             .is_some_and(|row| row.borrowed_tab_ids.contains(&tab.target_id));
         if borrowed && reason == BrowserTabEndReason::ExplicitClose {
             return Err(
-                "browser_attachment_borrowed_tab_close_forbidden: detach the task instead".into(),
+                "browser_attachment_borrowed_tab_close_forbidden: detach the task instead"
+                    .to_string()
+                    .into(),
             );
         }
-        if !borrowed {
-            close_target(self.effects, &browser, &tab)?;
-        }
+        let reason = if borrowed {
+            BrowserTabEndReason::BorrowedTargetReleased
+        } else if !close_target(self.effects, &browser, &tab)?
+            && reason == BrowserTabEndReason::InactivityExpired
+        {
+            BrowserTabEndReason::TargetAlreadyAbsent
+        } else {
+            reason
+        };
         self.state.tabs.remove(&tab.id);
         self.state.tab_lifetimes.remove(&tab.id);
         self.state.tab_metadata.remove(&tab.id);
@@ -3452,7 +3502,7 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             .values_mut()
             .filter(|link| link.tab_id == tab.id)
         {
-            link.target_expired = reason == BrowserTabEndReason::InactivityExpired;
+            link.target_expired = reason != BrowserTabEndReason::ExplicitClose;
         }
         self.state.tab_history.push(TerminalBrowserTab {
             id: tab.id.clone(),
@@ -3783,13 +3833,52 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
         Ok(())
     }
 
+    fn browser_inventory_hold(
+        browser: &ManagedBrowserInstance,
+        code: String,
+    ) -> BrowserRetentionHold {
+        let recovery = if code == "browser_session_idle_live_targets" {
+            "Wait for the remaining live tabs to close."
+        } else {
+            "Read the original browser's physical target inventory and retry."
+        };
+        BrowserRetentionHold::browser(browser, code, recovery)
+    }
+
+    fn reaper_browser_empty(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+        result: &mut ReapBrowserSessionsResult,
+    ) -> bool {
+        let code = match self.effects.idle_browser_is_empty(browser) {
+            Ok(true) => return true,
+            Ok(false) => "browser_session_idle_live_targets".to_owned(),
+            Err(error) => {
+                result
+                    .deferred_browser_errors
+                    .insert(browser.id.clone(), error.clone());
+                error
+            }
+        };
+        result
+            .retention_holds
+            .push(Self::browser_inventory_hold(browser, code));
+        false
+    }
+
     fn reaper_retirement_guard(
         &mut self,
         browser: &ManagedBrowserInstance,
+        needs_empty_inventory: bool,
         result: &mut ReapBrowserSessionsResult,
         protected: &mut BTreeSet<String>,
         externally_protected: &mut BTreeSet<String>,
     ) -> Option<Box<dyn BrowserIdleRetirementGuard>> {
+        if needs_empty_inventory && !self.reaper_browser_empty(browser, result) {
+            protected.extend(browser.active_session_ids.iter().cloned());
+            externally_protected.extend(browser.active_session_ids.iter().cloned());
+            return None;
+        }
         match self
             .effects
             .acquire_idle_retirement_guard(std::slice::from_ref(browser))
@@ -3853,7 +3942,8 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             })
             .map(|session| session.id.clone())
             .collect();
-        self.reap_task_scopes(now_ms, &protected, false)
+        let exact = self.reap_exact_task_tabs(now_ms, &protected);
+        self.reap_task_scopes(now_ms, &protected, false, exact)
     }
 
     pub fn reap_with_protected_sessions(
@@ -3861,7 +3951,65 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
         now_ms: u64,
         protected_session_ids: &BTreeSet<String>,
     ) -> Result<ReapBrowserSessionsResult, String> {
-        self.reap_task_scopes(now_ms, protected_session_ids, true)
+        let exact = self.reap_exact_task_tabs(now_ms, protected_session_ids);
+        self.reap_browser_maintenance(now_ms, protected_session_ids, exact)
+    }
+
+    /// Publish exact tab expiry before attempting browser or desktop cleanup.
+    pub fn reap_exact_task_tabs(
+        &mut self,
+        now_ms: u64,
+        protected_session_ids: &BTreeSet<String>,
+    ) -> ReapBrowserSessionsResult {
+        let mut result = ReapBrowserSessionsResult::default();
+        let retention_sessions = self.retention_sessions(now_ms);
+        let tab_protected_session_ids = self
+            .externally_protected_session_ids
+            .iter()
+            .chain(protected_session_ids)
+            .chain(&retention_sessions)
+            .collect::<BTreeSet<_>>();
+        let expired_tabs = self
+            .state
+            .tabs
+            .values()
+            .filter(|tab| {
+                self.tab_lifetime_expired(tab, now_ms)
+                    && !tab_protected_session_ids.contains(&tab.session_id)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for tab in expired_tabs {
+            if let Err(error) = self.expire_named_tab(&tab.session_id, &tab.id, now_ms) {
+                // Preserve the failed tab for exact readback. A broader
+                // retirement must not bypass its unsettled close.
+                let hold = match error {
+                    BrowserTabExpiryError::Retained(hold) => *hold,
+                    BrowserTabExpiryError::Readback(error) => BrowserRetentionHold {
+                        scope: "tab".into(),
+                        target_id: tab.id,
+                        browser_id: tab.browser_id,
+                        reason_code: error.split(':').next().unwrap_or_default().into(),
+                        evidence_id: Some(tab.target_id),
+                        expires_at_ms: None,
+                        recovery: "Read back the tracked target before retrying its close.".into(),
+                    },
+                };
+                result.retention_holds.push(hold);
+                continue;
+            }
+            result.expired_tab_ids.push(tab.id);
+        }
+        result
+    }
+
+    pub fn reap_browser_maintenance(
+        &mut self,
+        now_ms: u64,
+        protected_session_ids: &BTreeSet<String>,
+        exact: ReapBrowserSessionsResult,
+    ) -> Result<ReapBrowserSessionsResult, String> {
+        self.reap_task_scopes(now_ms, protected_session_ids, true, exact)
     }
 
     fn reap_task_scopes(
@@ -3869,8 +4017,32 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
         now_ms: u64,
         protected_session_ids: &BTreeSet<String>,
         disposable_maintenance: bool,
+        mut result: ReapBrowserSessionsResult,
     ) -> Result<ReapBrowserSessionsResult, String> {
-        let mut result = ReapBrowserSessionsResult::default();
+        let expired_tab_ids = result
+            .expired_tab_ids
+            .iter()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>();
+        let empty_shared_session_ids = self
+            .state
+            .tab_history
+            .iter()
+            .filter(|tab| expired_tab_ids.contains(tab.id.as_str()))
+            .filter(|tab| self.state.shared_browser_ids.contains(&tab.browser_id))
+            .filter(|tab| {
+                !self
+                    .state
+                    .tabs
+                    .values()
+                    .any(|active| active.session_id == tab.session_id)
+            })
+            .map(|tab| tab.session_id.clone())
+            .collect::<BTreeSet<_>>();
+        for id in empty_shared_session_ids {
+            self.close_session(&id, SessionEndReason::HeartbeatExpired, now_ms)?;
+            result.expired_session_ids.push(id);
+        }
         let retention_sessions = self.retention_sessions(now_ms);
         let protected_session_ids = protected_session_ids
             .union(&retention_sessions)
@@ -3881,6 +4053,13 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             .union(&protected_session_ids)
             .cloned()
             .collect::<BTreeSet<_>>();
+        // A broader effect must not bypass an exact close deferred this pass.
+        externally_protected_session_ids.extend(result.retention_holds.iter().filter_map(|hold| {
+            self.state
+                .tabs
+                .get(&hold.target_id)
+                .map(|tab| tab.session_id.clone())
+        }));
         let mut protected_session_ids = externally_protected_session_ids.clone();
         protected_session_ids.extend(self.state.remote_view_tab_handoffs.values().filter_map(
             |link| {
@@ -3968,96 +4147,27 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                 }
             }
         }
-        let expired_tabs = self
+        let expired_tab_browser_ids = self
             .state
-            .tabs
-            .values()
-            .filter(|tab| {
-                self.tab_lifetime_expired(tab, now_ms)
-                    && !externally_protected_session_ids.contains(&tab.session_id)
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        let expired_tab_browser_ids = expired_tabs
+            .tab_history
             .iter()
-            .map(|tab| tab.browser_id.clone())
+            .filter(|tab| {
+                matches!(
+                    tab.reason,
+                    BrowserTabEndReason::InactivityExpired
+                        | BrowserTabEndReason::TargetAlreadyAbsent
+                )
+            })
+            .map(|tab| tab.browser_id.as_str())
             .collect::<BTreeSet<_>>();
-        for tab in expired_tabs {
-            if externally_protected_session_ids.contains(&tab.session_id) {
-                continue;
-            }
-            let browser = self
-                .state
-                .browsers
-                .get(&tab.browser_id)
-                .cloned()
-                .ok_or("browser_session_browser_missing")?;
-            let Some(_retirement_guard) = self.reaper_retirement_guard(
-                &browser,
-                &mut result,
-                &mut protected_session_ids,
-                &mut externally_protected_session_ids,
-            ) else {
-                continue;
-            };
-            let last_session_tab = self
-                .state
-                .tabs
-                .values()
-                .filter(|candidate| candidate.session_id == tab.session_id)
-                .count()
-                == 1;
-            if last_session_tab {
-                let closed = match self.close_session(
-                    &tab.session_id,
-                    SessionEndReason::HeartbeatExpired,
-                    now_ms,
-                ) {
-                    Ok(closed) => closed,
-                    Err(error) => {
-                        self.defer_retirement_error(
-                            &browser,
-                            &tab.session_id,
-                            error,
-                            &mut result,
-                            &mut protected_session_ids,
-                            &mut externally_protected_session_ids,
-                        )?;
-                        continue;
-                    }
-                };
-                result.expired_session_ids.push(tab.session_id.clone());
-                if closed.disposition == SessionCloseDisposition::BrowserClosed {
-                    result.closed_browser_ids.push(closed.browser_id);
-                }
-            } else {
-                if let Err(error) = self.close_named_tab(
-                    &tab.session_id,
-                    &tab.id,
-                    BrowserTabEndReason::InactivityExpired,
-                    now_ms,
-                ) {
-                    self.defer_retirement_error(
-                        &browser,
-                        &tab.session_id,
-                        error,
-                        &mut result,
-                        &mut protected_session_ids,
-                        &mut externally_protected_session_ids,
-                    )?;
-                    continue;
-                }
-            }
-            result.expired_tab_ids.push(tab.id);
-        }
-        // A browser whose last tab expired has no remaining work merely
-        // because an empty peer session has a later heartbeat deadline.
+        // Revisit previously emptied browsers even after their expiry was
+        // published in an earlier pass with untracked physical tabs.
         let empty_peer_session_ids = self
             .state
             .sessions
             .values()
             .filter(|session| {
-                expired_tab_browser_ids.contains(&session.browser_id)
+                expired_tab_browser_ids.contains(session.browser_id.as_str())
                     && !self.state.shared_browser_ids.contains(&session.browser_id)
                     && !self
                         .state
@@ -4090,14 +4200,37 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                 .ok_or("browser_session_browser_missing")?;
             let Some(_retirement_guard) = self.reaper_retirement_guard(
                 &browser,
+                true,
                 &mut result,
                 &mut protected_session_ids,
                 &mut externally_protected_session_ids,
             ) else {
                 continue;
             };
-            let closed =
-                self.close_session(&session_id, SessionEndReason::HeartbeatExpired, now_ms)?;
+            let closed = match self.close_session_with(
+                &session_id,
+                SessionEndReason::HeartbeatExpired,
+                now_ms,
+                |effects, browser| effects.close_empty_browser(browser),
+            ) {
+                Ok(closed) => closed,
+                Err(error)
+                    if matches!(
+                        error.as_str(),
+                        "browser_session_idle_live_targets"
+                            | "browser_session_idle_inventory_unavailable"
+                    ) =>
+                {
+                    result
+                        .retention_holds
+                        .push(Self::browser_inventory_hold(&browser, error));
+                    externally_protected_session_ids
+                        .extend(browser.active_session_ids.iter().cloned());
+                    protected_session_ids.extend(browser.active_session_ids.iter().cloned());
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             result.expired_session_ids.push(session_id);
             if closed.disposition == SessionCloseDisposition::BrowserClosed {
                 result.closed_browser_ids.push(closed.browser_id);
@@ -4138,27 +4271,49 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                 .ok_or("browser_session_browser_missing")?;
             let Some(_retirement_guard) = self.reaper_retirement_guard(
                 &browser,
+                !self.state.shared_browser_ids.contains(&browser.id)
+                    && browser.active_session_ids.as_slice() == [session_id.as_str()]
+                    && !self.state.idle_closed_browsers.contains_key(&browser.id),
                 &mut result,
                 &mut protected_session_ids,
                 &mut externally_protected_session_ids,
             ) else {
                 continue;
             };
-            let closed =
-                match self.close_session(&session_id, SessionEndReason::HeartbeatExpired, now_ms) {
-                    Ok(closed) => closed,
-                    Err(error) => {
-                        self.defer_retirement_error(
-                            &browser,
-                            &session_id,
-                            error,
-                            &mut result,
-                            &mut protected_session_ids,
-                            &mut externally_protected_session_ids,
-                        )?;
-                        continue;
-                    }
-                };
+            let closed = match self.close_session_with(
+                &session_id,
+                SessionEndReason::HeartbeatExpired,
+                now_ms,
+                |effects, browser| effects.close_empty_browser(browser),
+            ) {
+                Ok(closed) => closed,
+                Err(error)
+                    if matches!(
+                        error.as_str(),
+                        "browser_session_idle_live_targets"
+                            | "browser_session_idle_inventory_unavailable"
+                    ) =>
+                {
+                    result
+                        .retention_holds
+                        .push(Self::browser_inventory_hold(&browser, error));
+                    externally_protected_session_ids
+                        .extend(browser.active_session_ids.iter().cloned());
+                    protected_session_ids.extend(browser.active_session_ids.iter().cloned());
+                    continue;
+                }
+                Err(error) => {
+                    self.defer_retirement_error(
+                        &browser,
+                        &session_id,
+                        error,
+                        &mut result,
+                        &mut protected_session_ids,
+                        &mut externally_protected_session_ids,
+                    )?;
+                    continue;
+                }
+            };
             result.expired_session_ids.push(session_id);
             if closed.disposition == SessionCloseDisposition::BrowserClosed {
                 result.closed_browser_ids.push(closed.browser_id);
@@ -4190,13 +4345,29 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
         for browser in idle_browsers {
             let Some(_retirement_guard) = self.reaper_retirement_guard(
                 &browser,
+                true,
                 &mut result,
                 &mut protected_session_ids,
                 &mut externally_protected_session_ids,
             ) else {
                 continue;
             };
-            self.effects.close_browser(&browser)?;
+            match self.effects.close_empty_browser(&browser) {
+                Ok(()) => (),
+                Err(error)
+                    if matches!(
+                        error.as_str(),
+                        "browser_session_idle_live_targets"
+                            | "browser_session_idle_inventory_unavailable"
+                    ) =>
+                {
+                    result
+                        .retention_holds
+                        .push(Self::browser_inventory_hold(&browser, error));
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
             self.state
                 .idle_closed_browsers
                 .insert(browser.id.clone(), now_ms);
@@ -4483,6 +4654,11 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                     .ok_or("browser_disposable_profile_missing_during_quota")
             })
             .collect::<Result<Vec<_>, _>>()?;
+        for browser in &browsers {
+            if !self.effects.idle_browser_is_empty(browser)? {
+                return Err("browser_session_idle_live_targets".into());
+            }
+        }
         let retirement_guard = self
             .effects
             .acquire_disposable_retirement_guard(&allocations, &browsers)?
@@ -4497,8 +4673,12 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                 .map(|session| session.id.clone())
                 .collect::<Vec<_>>();
             for session_id in session_ids {
-                let closed =
-                    self.close_session(&session_id, SessionEndReason::QuotaEvicted, now_ms)?;
+                let closed = self.close_session_with(
+                    &session_id,
+                    SessionEndReason::QuotaEvicted,
+                    now_ms,
+                    |effects, browser| effects.close_empty_browser(browser),
+                )?;
                 result.quota_evicted_session_ids.push(session_id);
                 if closed.disposition == SessionCloseDisposition::BrowserClosed {
                     result.closed_browser_ids.push(closed.browser_id);

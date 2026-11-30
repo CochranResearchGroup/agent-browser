@@ -297,7 +297,20 @@ still gate the effect.
 
 **Tab lifecycle ownership**: Shared responsibility for tracking activity and applying retention to an individual tab, independent of exclusive input control. A targeted Agent Browser read or action adopts that tab when interaction begins, even if its reply is lost; discovery alone leaves unknown tabs untouched and adoption claims neither the profile nor peer tabs.
 
-**Tab lifetime**: The independent, configurable retention of a task's tab. An unused human handoff can protect its tab according to the pending-human retention policy. Ending one tab preserves its peers; the browser closes when its last live tab ends.
+**Tab lifetime**: The independent, configurable retention of a task's tab.
+When its inactivity deadline passes, the tab retires unless current evidence
+establishes an active claim protecting that exact target. A pending human
+handoff qualifies according to its own retention policy. Tabs belonging to
+other clients are evaluated on their own deadlines and claims, including
+when they share the same browser and profile. The owner closes its browser
+when the last live tab ends.
+
+**Tab retirement scope**: Agent Browser evaluates the tabs it tracks. A target
+without an Agent Browser tab record receives no tab-level lifecycle action.
+
+**Stale tab**: A tracked tab whose target has no current live evidence.
+Reconciliation records the terminal tab state without claiming a physical
+close. Its handoff link retains its own validity.
 
 **Tab activity**: Work addressed to one tab by a person or an agent. Another tab's activity, inventory discovery and background health checks do not renew that tab's inactivity clock.
 
@@ -375,6 +388,8 @@ restart reads immutable custody instead of filling missing evidence from a live
 PID. Missing legacy evidence stays missing. Its first durable observation
 atomically promotes the database reader version. Retirement use of this evidence
 still requires separate effect and readback qualification.
+Exact-tab expiry considers claims that protect that target. Browser or desktop
+retirement evaluates current claims within the wider affected resource scope.
 Retirement preflight joins selected and peer launch evidence in fresh
 operation-local SQLite snapshots. It does not reload the aggregate per field or
 cache authority across passes; effect admission and publication retain their
