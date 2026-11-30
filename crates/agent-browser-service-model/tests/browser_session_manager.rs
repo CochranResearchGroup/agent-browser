@@ -78,6 +78,7 @@ struct FixtureEffects {
     qualified_adoption: Option<agent_browser_service_model::BrowserRecovery>,
     idle_retirement_permitted: Option<bool>,
     idle_retirement_error_browser: Option<String>,
+    idle_inventory_observations: BTreeMap<String, VecDeque<Result<bool, String>>>,
     retirement_guard_denied_browser: Option<String>,
     profile_cleanup_permitted: Option<bool>,
     profile_cleanup_denied_profile: Option<String>,
@@ -100,6 +101,7 @@ struct FixtureEffects {
     new_tab_requests: Vec<String>,
     tab_closes: Vec<(String, String)>,
     tab_close_failure_target: Option<String>,
+    absent_target: Option<String>,
     disposable_allocations: Vec<String>,
     disposable_deletions: Vec<String>,
     disposable_sizes: BTreeMap<String, u64>,
@@ -430,6 +432,16 @@ impl BrowserSessionEffects for FixtureEffects {
         })
     }
 
+    fn idle_browser_is_empty(
+        &mut self,
+        browser: &agent_browser_service_model::ManagedBrowserInstance,
+    ) -> Result<bool, String> {
+        self.idle_inventory_observations
+            .get_mut(&browser.id)
+            .and_then(VecDeque::pop_front)
+            .unwrap_or(Ok(true))
+    }
+
     fn close_browser(
         &mut self,
         browser: &agent_browser_service_model::ManagedBrowserInstance,
@@ -476,6 +488,20 @@ impl BrowserSessionEffects for FixtureEffects {
             return Err("synthetic_tab_close_unknown".into());
         }
         Ok(())
+    }
+
+    fn expire_tab(
+        &mut self,
+        browser: &agent_browser_service_model::ManagedBrowserInstance,
+        tab: &agent_browser_service_model::ManagedBrowserTab,
+        _now_ms: u64,
+    ) -> Result<bool, agent_browser_service_model::BrowserTabExpiryError> {
+        if self.absent_target.as_ref() == Some(&tab.target_id) {
+            return Ok(false);
+        }
+        self.close_tab(browser, tab)
+            .map(|()| true)
+            .map_err(Into::into)
     }
 
     fn navigate(
@@ -1374,6 +1400,208 @@ fn catalog_with_named_profile() -> BrowserProfileCatalog {
         schema_version: "agent-browser.browser-profile-catalog.v1".to_string(),
         profiles: BTreeMap::from([(profile.id.clone(), profile)]),
         disposable_policies: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn exact_tab_ttl_does_not_require_browser_retirement_authority() {
+    assert_exact_tab_expiry(false);
+}
+
+#[test]
+fn already_absent_expired_target_preserves_handoff_and_truthful_history() {
+    assert_exact_tab_expiry(true);
+}
+
+fn assert_exact_tab_expiry(already_absent: bool) {
+    use agent_browser_service_model::{retain_remote_view_tab_handoff, BrowserTabLifetime};
+    let catalog = catalog_with_named_profile();
+    let mut state = BrowserSessionState::default();
+    let mut effects = FixtureEffects {
+        browser_live: true,
+        ..FixtureEffects::default()
+    };
+    let config = BrowserSessionManagerConfig {
+        session_idle_timeout_ms: 1_000,
+        remote_view_desktops: Vec::new(),
+    };
+    let mut opened = Vec::new();
+    for (task, tab, time) in [("inactive", "inactive-tab", 100), ("peer", "peer-tab", 130)] {
+        effects.initial_tab = Some(BrowserTabAcquisition {
+            tab_id: tab.into(),
+            target_id: format!("target-{tab}"),
+            source: BrowserTabSource::SessionInitial,
+        });
+        let mut manager =
+            BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone());
+        let session = manager
+            .open(OpenBrowserSession::exact_profile(task, "profile-a", time))
+            .unwrap();
+        manager
+            .tab_for_navigation(&session.session_id, time)
+            .unwrap();
+        retain_remote_view_tab_handoff(&mut state, task, &session.session_id, tab).unwrap();
+        state.tab_lifetimes.insert(
+            tab.into(),
+            BrowserTabLifetime {
+                inactivity_ms: Some(30),
+                pressure_inactivity_ms: None,
+            },
+        );
+        opened.push(session);
+    }
+    assert_eq!(opened[0].browser_id, opened[1].browser_id);
+    effects.idle_retirement_error_browser = Some(opened[0].browser_id.clone());
+    effects.absent_target = already_absent.then(|| "target-inactive-tab".into());
+    let result = BrowserSessionManager::new(&mut state, &catalog, &mut effects, config)
+        .reap(130)
+        .unwrap();
+    assert_eq!(result.expired_tab_ids, ["inactive-tab"]);
+    let reason = if already_absent {
+        assert!(effects.tab_closes.is_empty());
+        agent_browser_service_model::BrowserTabEndReason::TargetAlreadyAbsent
+    } else {
+        assert_eq!(
+            effects.tab_closes,
+            [(opened[0].browser_id.clone(), "target-inactive-tab".into())]
+        );
+        agent_browser_service_model::BrowserTabEndReason::InactivityExpired
+    };
+    assert_eq!(state.tab_history.last().unwrap().reason, reason);
+    assert!(effects.closes.is_empty());
+    assert!(state.tabs.contains_key("peer-tab"));
+    assert!(state.remote_view_tab_handoffs["inactive"].target_expired);
+    assert!(!state.remote_view_tab_handoffs["peer"].target_expired);
+}
+
+#[test]
+fn deferred_empty_browser_cleanup_retries_retained_handoff_after_untracked_tab_leaves() {
+    use agent_browser_service_model::{retain_remote_view_tab_handoff, BrowserTabLifetime};
+    let mut catalog = catalog_with_named_profile();
+    let mut profile = catalog.profiles["profile-a"].clone();
+    profile.id = "profile-peer".into();
+    catalog.profiles.insert(profile.id.clone(), profile);
+    for observations in [
+        VecDeque::from([Ok(false)]),
+        VecDeque::from([Ok(true), Ok(false)]),
+        VecDeque::from([Err("browser_session_idle_inventory_unavailable".into())]),
+    ] {
+        let mut state = BrowserSessionState::default();
+        let mut effects = FixtureEffects {
+            browser_live: true,
+            ..Default::default()
+        };
+        let config = BrowserSessionManagerConfig {
+            session_idle_timeout_ms: 1_000,
+            ..Default::default()
+        };
+        let mut sessions = Vec::new();
+        for (task, profile) in [("expired", "profile-a"), ("peer", "profile-peer")] {
+            effects.initial_tab = Some(BrowserTabAcquisition {
+                tab_id: task.into(),
+                target_id: format!("physical-{task}"),
+                source: BrowserTabSource::SessionInitial,
+            });
+            let mut manager =
+                BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone());
+            let opened = manager
+                .open(OpenBrowserSession::exact_profile(task, profile, 100))
+                .unwrap();
+            manager.tab_for_navigation(&opened.session_id, 100).unwrap();
+            sessions.push(opened);
+        }
+        let (expired, peer) = (&sessions[0], &sessions[1]);
+        retain_remote_view_tab_handoff(&mut state, "original-link", &expired.session_id, "expired")
+            .unwrap();
+        state.tab_lifetimes.insert(
+            "expired".into(),
+            BrowserTabLifetime {
+                inactivity_ms: Some(30),
+                pressure_inactivity_ms: None,
+            },
+        );
+        effects
+            .idle_inventory_observations
+            .insert(expired.browser_id.clone(), observations);
+        let first = BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone())
+            .reap(130)
+            .unwrap();
+        assert_eq!(first.expired_tab_ids, ["expired"]);
+        assert!(first.closed_browser_ids.is_empty());
+        assert!(!first.retention_holds.is_empty());
+        assert!(state.browsers.contains_key(&expired.browser_id));
+        assert!(state.remote_view_tab_handoffs["original-link"].target_expired);
+        assert!(effects.closes.is_empty());
+
+        let next = BrowserSessionManager::new(&mut state, &catalog, &mut effects, config)
+            .reap(131)
+            .unwrap();
+        assert!(next.expired_tab_ids.is_empty());
+        assert_eq!(next.closed_browser_ids, [expired.browser_id.clone()]);
+        assert!(state.remote_view_tab_handoffs.contains_key("original-link"));
+        assert!(state.browsers.contains_key(&peer.browser_id));
+        assert!(state.tabs.contains_key("peer"));
+        assert_eq!(
+            effects.tab_closes,
+            [(expired.browser_id.clone(), "physical-expired".into())]
+        );
+    }
+}
+
+#[test]
+fn legacy_final_session_and_retained_browser_sweep_respect_physical_occupancy() {
+    use agent_browser_service_model::retain_remote_view_tab_handoff;
+    let catalog = catalog_with_named_profile();
+    for retain_handoff in [false, true] {
+        let mut state = BrowserSessionState::default();
+        let mut effects = FixtureEffects {
+            browser_live: true,
+            initial_tab: Some(BrowserTabAcquisition {
+                tab_id: "legacy-tab".into(),
+                target_id: "physical-legacy".into(),
+                source: BrowserTabSource::SessionInitial,
+            }),
+            ..Default::default()
+        };
+        let config = BrowserSessionManagerConfig {
+            session_idle_timeout_ms: 30,
+            ..Default::default()
+        };
+        let mut manager =
+            BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone());
+        let browser = manager
+            .open(OpenBrowserSession::exact_profile(
+                "legacy-task",
+                "profile-a",
+                100,
+            ))
+            .unwrap();
+        manager
+            .tab_for_navigation(&browser.session_id, 100)
+            .unwrap();
+        if retain_handoff {
+            retain_remote_view_tab_handoff(
+                &mut state,
+                "legacy-link",
+                &browser.session_id,
+                "legacy-tab",
+            )
+            .unwrap();
+        }
+        effects
+            .idle_inventory_observations
+            .insert(browser.browser_id.clone(), VecDeque::from([Ok(false)]));
+        let result = BrowserSessionManager::new(&mut state, &catalog, &mut effects, config)
+            .reap(130)
+            .unwrap();
+        assert!(effects.closes.is_empty());
+        assert!(result.closed_browser_ids.is_empty());
+        assert!(state.tabs.contains_key("legacy-tab"));
+        assert!(state.browsers.contains_key(&browser.browser_id));
+        assert!(result
+            .retention_holds
+            .iter()
+            .any(|hold| hold.reason_code == "browser_session_idle_live_targets"));
     }
 }
 
@@ -3222,7 +3450,7 @@ fn persisted_profile_pin_preserves_unpinned_default_in_both_launch_orders_and_re
 }
 
 #[test]
-fn borrowed_close_failure_protects_the_failed_tasks_remaining_expired_tabs() {
+fn borrowed_close_failure_preserves_the_unverified_tab_and_reaps_peers() {
     use agent_browser_service_model::{
         BrowserTabLifetime, ManagedBrowserInstance, ManagedBrowserSession, ManagedBrowserTab,
     };
@@ -3291,33 +3519,31 @@ fn borrowed_close_failure_protects_the_failed_tasks_remaining_expired_tabs() {
     .reap(130)
     .unwrap();
     assert!(!state.sessions.contains_key("good"));
-    assert_eq!(state.sessions["failed"], before.sessions["failed"]);
-    assert_eq!(state.tabs["b-failed-0"], before.tabs["b-failed-0"]);
     assert_eq!(
-        state.tabs.get("b-failed-1"),
-        before.tabs.get("b-failed-1"),
-        "newly protected task projection must survive the precomputed expiry list"
+        state.sessions["failed"].current_tab_id.as_deref(),
+        Some("b-failed-0")
     );
+    assert_eq!(state.tabs["b-failed-0"], before.tabs["b-failed-0"]);
+    assert!(!state.tabs.contains_key("b-failed-1"));
     assert!(
         !state.sessions.contains_key("later"),
         "a failed task cannot starve a distinct later eligible task on the same borrowed browser"
     );
-    assert_eq!(state.tab_history.len(), 2);
+    assert_eq!(state.tab_history.len(), 3);
     assert_eq!(
         effects.tab_closes,
         vec![
             ("borrowed".into(), "a-good".into()),
             ("borrowed".into(), "b-failed-0".into()),
+            ("borrowed".into(), "b-failed-1".into()),
             ("borrowed".into(), "c-good".into())
         ]
     );
-    assert_eq!(
-        result
-            .deferred_browser_errors
-            .get("borrowed")
-            .map(String::as_str),
-        Some("synthetic_tab_close_unknown")
-    );
+    assert!(result.retention_holds.iter().any(|hold| {
+        hold.scope == "tab"
+            && hold.target_id == "b-failed-0"
+            && hold.reason_code == "synthetic_tab_close_unknown"
+    }));
     assert!(effects.closes.is_empty());
 }
 

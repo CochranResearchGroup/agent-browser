@@ -1540,12 +1540,28 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         )
     }
 
+    fn reap_exact_phase(
+        &mut self,
+        now_ms: u64,
+        qualified: bool,
+        protected: &BTreeSet<String>,
+    ) -> Result<ReapBrowserSessionsResult, String> {
+        let mut manager = self.borrowed_retirement_manager()?;
+        if qualified {
+            manager.use_qualified_expiry();
+        }
+        let outcome = manager.reap_exact_task_tabs(now_ms, protected);
+        self.commit_state()?;
+        Ok(outcome)
+    }
+
     fn reap_phase(
         &mut self,
         now_ms: u64,
         borrowed_only: bool,
         qualified: bool,
         protected: &BTreeSet<String>,
+        exact: ReapBrowserSessionsResult,
     ) -> Result<ReapBrowserSessionsResult, String> {
         let manager = if borrowed_only {
             self.borrowed_retirement_manager()
@@ -1559,7 +1575,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             if borrowed_only {
                 manager.reap_borrowed_task_tabs(now_ms)
             } else {
-                manager.reap_with_protected_sessions(now_ms, protected)
+                manager.reap_browser_maintenance(now_ms, protected, exact)
             }
         });
         match result.and_then(|result| {
@@ -1592,7 +1608,13 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
     ) -> Result<ReapBrowserSessionsResult, String> {
         // Borrowed targets have no Native operation journal to recover. Publish
         // their qualified outcomes before unrelated Native/viewer/profile work.
-        let mut result = self.reap_phase(now_ms, true, qualified, &BTreeSet::new())?;
+        let mut result = self.reap_phase(
+            now_ms,
+            true,
+            qualified,
+            &BTreeSet::new(),
+            ReapBrowserSessionsResult::default(),
+        )?;
         let deferred_sessions = self
             .state
             .sessions
@@ -1643,7 +1665,8 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                 Err(reason) => observation_error = Some(reason),
             }
         }
-        let maintenance = self.reap_phase(now_ms, false, qualified, &deferred_sessions)?;
+        let exact = self.reap_exact_phase(now_ms, qualified, &deferred_sessions)?;
+        let maintenance = self.reap_phase(now_ms, false, qualified, &deferred_sessions, exact)?;
         result.expired_tab_ids.extend(maintenance.expired_tab_ids);
         result
             .expired_session_ids
@@ -5008,6 +5031,7 @@ mod tests {
         pending_intent: Option<BrowserLaunchIntent>,
         initial_tabs: bool,
         navigation_failure: bool,
+        browser_close_failure: bool,
         navigation_attempts: std::rc::Rc<std::cell::Cell<u32>>,
         acknowledgements: std::rc::Rc<std::cell::Cell<u32>>,
     }
@@ -5066,6 +5090,9 @@ mod tests {
         }
 
         fn close_browser(&mut self, _browser: &ManagedBrowserInstance) -> Result<(), String> {
+            if self.browser_close_failure {
+                return Err("synthetic_browser_cleanup_failed".into());
+            }
             Ok(())
         }
 
@@ -5592,6 +5619,91 @@ mod tests {
             "retained state unavailable"
         );
         assert!(host.is_none());
+    }
+
+    #[test]
+    fn exact_tab_history_and_handoff_survive_later_browser_cleanup_failure() {
+        use crate::connection::stable_time::{fixture_stamp, Fixture};
+        let _time = Fixture::observe_with(|| Ok(fixture_stamp(10_000)));
+        let directory = TempDirectory::new();
+        let legacy_path = directory.0.join("state.json");
+        fs::write(
+            &legacy_path,
+            serde_json::json!({"profiles":{"work":{"id":"work","name":"Work",
+                "userDataDir":directory.0.join("work"),"profileClass":"durable_named"}}})
+            .to_string(),
+        )
+        .unwrap();
+        let mut host = BrowserSessionHost::load(
+            BrowserSessionSqliteStore::open_or_migrate(&directory.0, &legacy_path)
+                .unwrap()
+                .0,
+            BrowserSessionEffectAdapter::new(FixtureRuntime {
+                live: true,
+                initial_tabs: true,
+                browser_close_failure: true,
+                ..FixtureRuntime::default()
+            }),
+            &legacy_path,
+            BrowserSessionHostConfig {
+                session_idle_timeout_ms: 1_000,
+                remote_view_desktops: vec![],
+                default_disposable_policy: None,
+                exact_url_history_maximum_bytes: 1024,
+            },
+        )
+        .unwrap();
+        let original = host
+            .open(OpenBrowserSession::exact_profile("task", "work", 100))
+            .unwrap();
+        let tab = host.tab_for_navigation(&original.session_id, 100).unwrap();
+        host.state.tab_lifetimes.insert(
+            tab.tab_id.clone(),
+            agent_browser_service_model::BrowserTabLifetime {
+                inactivity_ms: Some(30),
+                pressure_inactivity_ms: None,
+            },
+        );
+        let session = host.state.sessions[&original.session_id].clone();
+        let original_tab = host.state.tabs[&tab.tab_id].clone();
+        let destination = "https://example.test/saved";
+        let handoff = host
+            .retain_ordinary_task_handoff(
+                &session,
+                &original_tab,
+                &serde_json::json!({"url": destination}),
+                100,
+            )
+            .unwrap();
+        host.retain_handoff_destination(&tab.tab_id, destination);
+        host.commit_state().unwrap();
+
+        assert_eq!(
+            host.reap(130).unwrap_err(),
+            "synthetic_browser_cleanup_failed"
+        );
+        assert!(!host.state.tabs.contains_key(&tab.tab_id));
+        assert!(host.state.remote_view_tab_handoffs[&handoff.id].target_expired);
+        let history = host.state.tab_history.last().unwrap();
+        assert_eq!(history.id, tab.tab_id);
+        assert_eq!(
+            history.reason,
+            agent_browser_service_model::BrowserTabEndReason::InactivityExpired
+        );
+
+        host.recreate_expired_handoff(&handoff.id, 131, None, false)
+            .unwrap();
+        let restored =
+            agent_browser_service_model::resolve_remote_view_tab_handoff(&host.state, &handoff.id)
+                .unwrap();
+        assert_ne!(restored.tab.id, tab.tab_id);
+        assert_eq!(restored.session.profile_id, "work");
+        assert_eq!(restored.browser.id, original.browser_id);
+        assert!(host
+            .state
+            .navigation_history
+            .iter()
+            .any(|row| { row.tab_id == restored.tab.id && row.url == destination }));
     }
 
     #[test]

@@ -227,8 +227,12 @@ impl BrowserSessionSqliteStore {
         Ok(inspection)
     }
 
-    pub(crate) fn last_retention_observation(browser_id: &str) -> Option<serde_json::Value> {
-        super::browser_session_reaper::last_observation_for(browser_id)
+    pub(crate) fn last_retention_observation(
+        browser_id: &str,
+        session_id: &str,
+        tab_id: Option<&str>,
+    ) -> Option<serde_json::Value> {
+        super::browser_session_reaper::last_observation_for(browser_id, session_id, tab_id)
     }
 
     pub(crate) fn describe_tab_lifetime(
@@ -263,22 +267,27 @@ impl BrowserSessionSqliteStore {
         use agent_browser_service_model::BrowserRetentionHold;
         let mut holds =
             state.tab_retention_holds(tab, current.map(|time| time.earliest_utc_ms), true);
-        if let Some(browser) = state.browsers.get(&tab.browser_id) {
-            let observed =
-                super::service_store::load_default_service_state_snapshot().and_then(|service| {
-                    super::service_resources::managed_browser_idle_retention_holds(
+        if let Some(time) = current {
+            let service = super::service_store::load_default_service_state_snapshot();
+            match service {
+                Ok(service) => {
+                    if let Some(claim) = super::service_resources::exact_tab_expiry_claim(
                         &service,
-                        browser,
-                        &chrono::Utc::now().to_rfc3339(),
-                    )
-                });
-            match observed {
-                Ok(runtime_holds) => holds.extend(runtime_holds),
-                Err(error) => holds.push(BrowserRetentionHold::browser(
-                    browser,
-                    super::browser_session_reaper::error_code(&error),
-                    "Inspect runtime custody and retry after its evidence is available.",
-                )),
+                        tab,
+                        time.earliest_utc_ms,
+                    ) {
+                        holds.push(claim);
+                    }
+                }
+                Err(error) => holds.push(BrowserRetentionHold {
+                    scope: "tab".into(),
+                    target_id: tab.id.clone(),
+                    browser_id: tab.browser_id.clone(),
+                    reason_code: super::browser_session_reaper::error_code(&error).into(),
+                    evidence_id: None,
+                    expires_at_ms: None,
+                    recovery: "Read the service's current claims and retry.".into(),
+                }),
             }
         }
         // Handoff IDs are bearer locators and are already separately exposed

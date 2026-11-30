@@ -1123,8 +1123,12 @@ fn borrowed_tab_lifetime_does_not_require_native_browser_launch_custody() {
             )
             .reap(130)
             .unwrap();
-            assert_eq!(state.tabs.contains_key(&tab.id), blocked, "task TTL must preserve authority but not require custody of the borrowed browser: {result:?}");
-            assert_eq!(state.tabs.contains_key(&peer_tab.id), blocked);
+            assert!(
+                !state.tabs.contains_key(&tab.id),
+                "browser-wide admission does not control exact task TTL: {result:?}"
+            );
+            let peer_retained = blocked && !peer_uses_ttl;
+            assert_eq!(state.tabs.contains_key(&peer_tab.id), peer_retained);
             assert!(state.browsers.contains_key(&browser.id));
             assert!(result.deferred_browser_errors.is_empty());
             assert!(
@@ -1138,12 +1142,10 @@ fn borrowed_tab_lifetime_does_not_require_native_browser_launch_custody() {
                     .iter()
                     .filter(|e| e.starts_with("close:"))
                     .count(),
-                2 * usize::from(!blocked)
+                if peer_retained { 1 } else { 2 }
             );
-            if !blocked {
-                assert_eq!(state.tab_history.len(), 2);
-                assert!(result.closed_browser_ids.is_empty());
-            }
+            assert_eq!(state.tab_history.len(), if peer_retained { 1 } else { 2 });
+            assert!(result.closed_browser_ids.is_empty());
         }
     }
 }

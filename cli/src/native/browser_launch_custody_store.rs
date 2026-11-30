@@ -297,25 +297,29 @@ fn published_process_has_exited(
     browser: &agent_browser_service_model::ManagedBrowserInstance,
     prior: &[&BrowserLaunchCustodyRecord],
 ) -> bool {
-    match crate::process_identity::observe_process(browser.pid) {
-        crate::process_identity::ProcessObservation::Missing => true,
-        crate::process_identity::ProcessObservation::Observed(current) => {
-            let [record] = prior else {
-                return false;
-            };
-            record
-                .observed_process_identity
-                .as_ref()
-                .is_some_and(|original| {
-                    original.pid == browser.pid
-                        && !original.start_token.is_empty()
-                        && current
-                            .start_token
-                            .as_deref()
-                            .is_some_and(|token| !token.is_empty() && token != original.start_token)
-                })
-        }
-        _ => false,
+    let original = match prior {
+        [record] => record.observed_process_identity.as_ref(),
+        _ => None,
+    };
+    recorded_launch_process_has_exited(browser.pid, original)
+}
+
+fn recorded_launch_process_has_exited(
+    pid: u32,
+    original: Option<&agent_browser_service_model::RecordedProcessIdentity>,
+) -> bool {
+    use crate::process_identity::ProcessObservation;
+    match crate::process_identity::observe_process(pid) {
+        ProcessObservation::Missing => true,
+        ProcessObservation::Observed(current) => original.is_some_and(|original| {
+            original.pid == pid
+                && !original.start_token.is_empty()
+                && current
+                    .start_token
+                    .as_deref()
+                    .is_some_and(|token| !token.is_empty() && token != original.start_token)
+        }),
+        ProcessObservation::Failed { .. } => false,
     }
 }
 
@@ -495,6 +499,13 @@ impl BrowserSessionSqliteStore {
         } else {
             None
         };
+        if exact_claim.is_some_and(|claim| {
+            claim.observed_pid.is_some_and(|pid| {
+                !recorded_launch_process_has_exited(pid, claim.observed_process_identity.as_ref())
+            })
+        }) {
+            return Err(Error::LaunchPending);
+        }
         super::browser_session_runtime::prove_profile_launch_absence(profile)
             .map_err(|_| Error::Unavailable)?;
         for record in claims {
@@ -508,6 +519,68 @@ impl BrowserSessionSqliteStore {
             }
             records.reconciled_absent.insert(record.intent.intent_id);
         }
+        save_document(&transaction, DOCUMENT, SCHEMA, &records).map_err(|_| Error::Unavailable)?;
+        transaction.commit().map_err(|_| Error::Unavailable)
+    }
+
+    fn reconcile_orphaned_launch_claim(
+        &mut self,
+        claim: &BrowserLaunchCustodyRecord,
+    ) -> Result<(), LaunchCustodyStoreError> {
+        use LaunchCustodyStoreError as Error;
+        let original = claim
+            .observed_process_identity
+            .as_ref()
+            .ok_or(Error::InvalidRecord)?;
+        let profile_id = &claim.intent.profile_id;
+        let launch_id = &claim.intent.intent_id;
+        let transaction = self
+            .remote_view_mutation_connection()
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| Error::Unavailable)?;
+        let state = current(&transaction)?;
+        let catalog: agent_browser_service_model::BrowserProfileCatalog = load_optional_document(
+            &transaction,
+            "browser_profile_catalog",
+            "agent-browser.browser-profile-catalog.v1",
+        )
+        .map_err(|_| Error::Unavailable)?;
+        let mut records = ledger(&transaction)?;
+        if catalog.profiles.contains_key(profile_id)
+            || state.disposable_profiles.contains_key(profile_id)
+            || state.profile_operation_ids.contains_key(profile_id)
+            || state
+                .browsers
+                .values()
+                .any(|browser| &browser.profile_id == profile_id)
+            || state
+                .sessions
+                .values()
+                .any(|session| &session.profile_id == profile_id)
+            || claim.published
+            || records.reconciled_absent.contains(launch_id)
+            || records.records.get(launch_id) != Some(claim)
+            || records.records.values().any(|peer| {
+                peer.intent.intent_id != *launch_id
+                    && peer.intent.profile_id == *profile_id
+                    && !peer.published
+                    && !records.reconciled_absent.contains(&peer.intent.intent_id)
+            })
+        {
+            return Err(Error::Conflict);
+        }
+        let path = transaction
+            .path()
+            .map(std::path::Path::new)
+            .ok_or(Error::Unavailable)?;
+        let _worker_guard = hold_finished_initial_launch_worker(path, launch_id)
+            .map_err(|()| Error::LaunchPending)?;
+        if !recorded_launch_process_has_exited(original.pid, Some(original)) {
+            return Err(Error::LaunchPending);
+        }
+        // Settlement records only that this launch ended. No process, target,
+        // or Remote View assignment is affected by orphan reconciliation.
+        records.reconciled_absent.insert(launch_id.clone());
         save_document(&transaction, DOCUMENT, SCHEMA, &records).map_err(|_| Error::Unavailable)?;
         transaction.commit().map_err(|_| Error::Unavailable)
     }
@@ -932,17 +1005,13 @@ pub(super) fn reap_initial_launch_claims() -> Result<(), String> {
         return Ok(());
     };
     let mut store = BrowserSessionSqliteStore::open(directory)?;
+    reap_launch_claims_in_store(&mut store)
+}
+
+fn reap_launch_claims_in_store(store: &mut BrowserSessionSqliteStore) -> Result<(), String> {
     let records = store
         .unpublished_launch_records()
-        .map_err(|_| "remote_view_session_launch_readback_required")?
-        .into_iter()
-        .filter(|claim| {
-            matches!(
-                hold_finished_initial_launch_worker(&path, &claim.intent.intent_id),
-                Ok(Some(_))
-            )
-        })
-        .collect::<Vec<_>>();
+        .map_err(|_| "remote_view_session_launch_readback_required")?;
     if records.is_empty() {
         return Ok(());
     }
@@ -959,6 +1028,8 @@ pub(super) fn reap_initial_launch_claims() -> Result<(), String> {
         if let Some(profile) = profile {
             // Occupied, disputed and unverified claims remain available for exact Open readback.
             let _ = store.reconcile_absent_initial_launch(&record, &state, profile);
+        } else if record.observed_process_identity.is_some() {
+            let _ = store.reconcile_orphaned_launch_claim(&record);
         }
     }
     Ok(())
@@ -1668,6 +1739,91 @@ mod tests {
             assignment: serde_json::from_value(f["assignment"].clone()).unwrap(),
         }
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn scheduled_claim_reconciliation_preserves_qualified_missing_worker_history() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open(true);
+        let profile = agent_browser_service_model::BrowserProfileCatalogEntry {
+            id: "profile-a".into(),
+            name: "Synthetic vacant profile".into(),
+            user_data_dir: fixture.0.to_string_lossy().into_owned(),
+            kind: agent_browser_service_model::BrowserProfileKind::Named,
+            manual_login_url: None,
+        };
+        let catalog = agent_browser_service_model::BrowserProfileCatalog {
+            profiles: std::collections::BTreeMap::from([(profile.id.clone(), profile)]),
+            ..Default::default()
+        };
+        save_document(
+            store.remote_view_mutation_connection(),
+            "browser_profile_catalog",
+            "agent-browser.browser-profile-catalog.v1",
+            &catalog,
+        )
+        .unwrap();
+        let baseline = store.load_session_state().unwrap();
+        let cataloged = intent();
+        let mut orphan = intent();
+        orphan.profile_id = "removed-profile".into();
+        let mut unknown = intent();
+        unknown.profile_id = "unknown-profile".into();
+        let mut active = intent();
+        active.profile_id = "active-profile".into();
+        let mut live = intent();
+        live.profile_id = "live-profile".into();
+        for claim in [&cataloged, &orphan, &unknown, &active, &live] {
+            store.admit_launch_intent(claim, &baseline).unwrap();
+        }
+        let original = BrowserLaunch {
+            process_identity: Some(agent_browser_service_model::RecordedProcessIdentity {
+                pid: u32::MAX,
+                start_token: "linux:synthetic:original".into(),
+                executable_path: Some("/synthetic/chrome".into()),
+                browser_family: None,
+            }),
+            browser_id: "orphaned-original".into(),
+            pid: u32::MAX,
+            cdp_endpoint: "ws://127.0.0.1:9222/devtools/browser/original".into(),
+            desktop: Some(RemoteViewFixedDesktop {
+                desktop_id: orphan.assignment.desktop_id.clone(),
+                generation: orphan.assignment.generation,
+                friendly_route_label: "original".into(),
+            }),
+        };
+        store.observe_launch_intent(&orphan, &original).unwrap();
+        store.observe_launch_intent(&active, &original).unwrap();
+        let pid = std::process::id();
+        let crate::process_identity::ProcessObservation::Observed(current) =
+            crate::process_identity::observe_process(pid)
+        else {
+            panic!("cannot observe the current test process");
+        };
+        let live_launch = BrowserLaunch {
+            pid,
+            process_identity: Some(agent_browser_service_model::RecordedProcessIdentity {
+                pid,
+                start_token: current.start_token.unwrap(),
+                executable_path: current.executable_path,
+                browser_family: None,
+            }),
+            browser_id: "live-original".into(),
+            ..original
+        };
+        store.observe_launch_intent(&live, &live_launch).unwrap();
+        let worker = store.hold_initial_launch_worker(&active).unwrap();
+        let before = ledger(store.remote_view_mutation_connection()).unwrap();
+        reap_launch_claims_in_store(&mut store).unwrap();
+        let after = ledger(store.remote_view_mutation_connection()).unwrap();
+        assert_eq!(after.records, before.records);
+        assert_eq!(
+            after.reconciled_absent,
+            BTreeSet::from([cataloged.intent_id, orphan.intent_id])
+        );
+        assert_eq!(store.load_session_state().unwrap(), baseline);
+        drop(worker);
+    }
+
     #[test]
     fn exact_absent_unpublished_launch_settlement_preserves_history_and_checks_state() {
         let fixture = Fixture::new();

@@ -1453,6 +1453,90 @@ pub(crate) fn managed_browser_idle_retention_holds(
         }).collect())
 }
 
+/// A current service claim that protects this target. Browser and profile
+/// retirement have their own checks for broader work.
+pub(crate) fn exact_tab_expiry_claim(
+    state: &ServiceState,
+    tab: &agent_browser_service_model::ManagedBrowserTab,
+    now_ms: u64,
+) -> Option<agent_browser_service_model::BrowserRetentionHold> {
+    use super::service_model::{JobState, JobTarget, TabLifecycle};
+    use agent_browser_service_model::BrowserRetentionHold;
+
+    let timestamp_ms = |value: Option<&str>| {
+        value
+            .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+            .and_then(|value| u64::try_from(value.timestamp_millis()).ok())
+    };
+    let expiry = |value| timestamp_ms(value).filter(|deadline| now_ms < *deadline);
+    let hold = |reason: &str, evidence: &str, expires_at_ms, recovery: &str| BrowserRetentionHold {
+        scope: "tab".into(),
+        target_id: tab.id.clone(),
+        browser_id: tab.browser_id.clone(),
+        reason_code: reason.into(),
+        evidence_id: Some(evidence.into()),
+        expires_at_ms,
+        recovery: recovery.into(),
+    };
+    let boot = crate::process_identity::current_boot_epoch();
+    if let Some(session) = state.sessions.get(&tab.session_id).filter(|session| {
+        session.browser_ids.contains(&tab.browser_id)
+            && !session.lease.is_inactive()
+            && session
+                .boot_epoch
+                .as_ref()
+                .is_none_or(|epoch| Some(epoch) == boot.as_ref())
+    }) {
+        if let Some(deadline) = expiry(session.expires_at.as_deref()) {
+            return Some(hold(
+                "active_lease",
+                &session.id,
+                Some(deadline),
+                "Release the session lease or wait for its expiry.",
+            ));
+        }
+    }
+
+    for row in state.tabs.values().filter(|row| {
+        row.browser_id == tab.browser_id
+            && row.target_id.as_deref() == Some(tab.target_id.as_str())
+            && !matches!(row.lifecycle, TabLifecycle::Closed | TabLifecycle::Crashed)
+    }) {
+        if let Some((id, deadline)) = row
+            .work_lease_id
+            .as_deref()
+            .zip(expiry(row.work_lease_expires_at.as_deref()))
+        {
+            return Some(hold(
+                "active_tab_work_lease",
+                id,
+                Some(deadline),
+                "Release the tab work lease or wait for its expiry.",
+            ));
+        }
+        if let Some((job, deadline)) = state.jobs.values().find_map(|job| {
+            if job.state != JobState::Running
+                || job.completed_at.is_some()
+                || !matches!(&job.target, JobTarget::Tab(id) if id == &row.id)
+            {
+                return None;
+            }
+            let started = timestamp_ms(job.started_at.as_deref())?;
+            let timeout = job.timeout_ms.filter(|timeout| *timeout > 0)?;
+            let deadline = started.checked_add(timeout)?;
+            (started <= now_ms && now_ms < deadline).then_some((job, deadline))
+        }) {
+            return Some(hold(
+                "active_job",
+                &job.id,
+                Some(deadline),
+                "Wait for the active job's deadline or cancel it through its owner.",
+            ));
+        }
+    }
+    None
+}
+
 fn resource_lane_activity_at(
     state: &ServiceState,
     browser_id: &str,
@@ -3636,6 +3720,63 @@ fn linux_clock_ticks() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exact_tab_expiry_ignores_peer_and_expired_work_leases() {
+        use super::super::service_model::{
+            BrowserTab, JobState, JobTarget, ServiceJob, ServiceState, TabLifecycle,
+        };
+        use agent_browser_service_model::ManagedBrowserTab;
+
+        let tab = ManagedBrowserTab {
+            id: "managed-tab".into(),
+            target_id: "target".into(),
+            browser_id: "browser".into(),
+            session_id: "session".into(),
+            created_at_ms: 0,
+            last_activity_at_ms: 0,
+        };
+        let mut state = ServiceState::default();
+        for (id, target, expiry) in [
+            ("peer", "peer-target", "1970-01-01T00:00:03Z"),
+            ("service-tab", "target", "1970-01-01T00:00:01Z"),
+        ] {
+            state.tabs.insert(
+                id.into(),
+                BrowserTab {
+                    id: id.into(),
+                    browser_id: tab.browser_id.clone(),
+                    target_id: Some(target.into()),
+                    lifecycle: TabLifecycle::Ready,
+                    work_lease_id: Some(format!("{id}-lease")),
+                    work_lease_expires_at: Some(expiry.into()),
+                    ..Default::default()
+                },
+            );
+        }
+        assert_eq!(super::exact_tab_expiry_claim(&state, &tab, 1_000), None);
+        let hold = super::exact_tab_expiry_claim(&state, &tab, 999).unwrap();
+        assert_eq!(hold.reason_code, "active_tab_work_lease");
+        assert_eq!(hold.target_id, tab.id);
+        assert_eq!(hold.evidence_id.as_deref(), Some("service-tab-lease"));
+        assert_eq!(hold.expires_at_ms, Some(1_000));
+        assert!(hold.recovery.contains("Release the tab work lease"));
+        state.jobs.insert(
+            "running".into(),
+            ServiceJob {
+                id: "running".into(),
+                target: JobTarget::Tab("service-tab".into()),
+                state: JobState::Running,
+                started_at: Some("1970-01-01T00:00:01Z".into()),
+                timeout_ms: Some(50),
+                ..Default::default()
+            },
+        );
+        let job_hold = super::exact_tab_expiry_claim(&state, &tab, 1_049).unwrap();
+        assert_eq!(job_hold.reason_code, "active_job");
+        assert_eq!(job_hold.expires_at_ms, Some(1_050));
+        assert_eq!(super::exact_tab_expiry_claim(&state, &tab, 1_050), None);
+    }
+
     use super::super::service_model::{
         BrowserHost, BrowserProcess, BrowserProfile, BrowserSession, DisplayAllocation, LeaseState,
         ServiceBrowserProcessIdentity,
