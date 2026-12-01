@@ -6170,6 +6170,10 @@ Options:
                        Exact runtimeCensusDigest from transaction inspect, or none when null
   --json               Output install or doctor results as JSON
 
+Native workstation adoption supports Ubuntu 24.04 and 26.04 x86_64 with an enrolled
+Remote View provider and protected lease authority. Legacy host provisioning
+remains Ubuntu 24.04 only. Ownership and runtime-preservation checks still apply.
+
 Examples:
   agent-browser install
   agent-browser install chromiumQ

@@ -517,6 +517,12 @@ pnpm test:wsl-windows-chromium-profile-live  # Validate WSL Windows profile writ
 npm, Homebrew, and Cargo are not authoritative release channels for this fork.
 Use GitHub release binaries or build from source.
 
+Native Remote View workstation adoption supports Ubuntu 24.04 and 26.04 on
+x86_64. It verifies the enrolled Remote View and protected lease authority
+before activating services. Legacy RDP/Guacamole host provisioning remains
+limited to Ubuntu 24.04. Disk, executable, ownership and runtime-preservation
+checks apply to both native releases.
+
 ### From Source
 
 ```bash
