@@ -6173,6 +6173,8 @@ Options:
 Native workstation adoption supports Ubuntu 24.04 and 26.04 x86_64 with an enrolled
 Remote View provider and protected lease authority. Legacy host provisioning
 remains Ubuntu 24.04 only. Ownership and runtime-preservation checks still apply.
+AGENT_BROWSER_PRIVILEGED_GROUP in the managed dotenv file retains an existing
+authority's enrolled operator group; an explicit environment value takes precedence.
 
 Examples:
   agent-browser install

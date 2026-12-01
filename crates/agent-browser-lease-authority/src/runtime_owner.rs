@@ -815,11 +815,21 @@ impl RuntimeOwnerRegistry {
                 ))
             }
             RuntimeLifecycleIntent::BeginTransfer(request) => {
-                let current_owner = registry
-                    .owner(&request.profile_identity_digest)
-                    .cloned()
-                    .ok_or_else(|| "runtime_lifecycle_owner_missing".to_string())?;
+                let profile_identity_digest = request.profile_identity_digest.clone();
+                let current_owner = registry.owner(&profile_identity_digest).cloned();
+                let bootstrap_orphan = request.mode == BrowserAdoptionMode::OrphanAdoption
+                    && request.expected_owner_id.is_none()
+                    && request.expected_owner_generation == 0;
+                if current_owner.is_none() && !bootstrap_orphan {
+                    return Err("runtime_lifecycle_owner_missing".to_string());
+                }
                 let proposal = registry.begin_transfer(request).map_err(owner_error)?;
+                // The existing transfer validator creates an observation-only
+                // owner for a verified generation-zero orphan. Its lifecycle
+                // must be read after that ordinary bootstrap has succeeded.
+                let current_owner = current_owner
+                    .or_else(|| registry.owner(&profile_identity_digest).cloned())
+                    .ok_or_else(|| "runtime_lifecycle_owner_missing".to_string())?;
                 let mut lifecycle = take_or_bootstrap_lifecycle(registry, &current_owner)?;
                 if lifecycle.owner_generation != proposal.previous_owner_generation {
                     return Err("runtime_lifecycle_generation_mismatch".to_string());
@@ -1858,9 +1868,31 @@ fn store_lifecycle(
     registry: &mut RuntimeOwnerRegistry,
     lifecycle: RuntimeLifecycleRecord,
 ) -> Result<(), String> {
+    // Generation zero describes the observation-only source of a validated
+    // orphan transfer. It never describes a ready or effect-capable owner.
+    let observed_orphan_transfer = lifecycle.owner_generation == 0
+        && lifecycle.lifecycle_state == RuntimeLaneLifecycleState::Transferring
+        && lifecycle.cleanup_obligation_state == CleanupObligationState::Transferring
+        && registry
+            .owner(&lifecycle.profile_identity_digest)
+            .is_some_and(|owner| {
+                owner.owner_generation == 0
+                    && owner.state == ProfileOwnerState::Orphaned
+                    && owner.browser_id == lifecycle.logical_browser_id
+                    && owner.pending_transfer.as_ref().is_some_and(|proposal| {
+                        proposal.request.mode == BrowserAdoptionMode::OrphanAdoption
+                            && proposal.previous_owner_generation == 0
+                            && proposal.candidate_owner_generation == 1
+                            && !proposal.candidate_effect_capable
+                            && proposal.request.expected_owner_id.as_deref()
+                                == Some(owner.owner_id.as_str())
+                            && proposal.request.profile_identity_digest
+                                == lifecycle.profile_identity_digest
+                    })
+            });
     if lifecycle.logical_browser_id.trim().is_empty()
         || lifecycle.profile_identity_digest.trim().is_empty()
-        || lifecycle.owner_generation == 0
+        || (lifecycle.owner_generation == 0 && !observed_orphan_transfer)
     {
         return Err("runtime_lifecycle_record_invalid".to_string());
     }
@@ -2114,6 +2146,75 @@ mod tests {
                 .as_deref(),
             Some("boot:injected")
         );
+    }
+
+    #[test]
+    fn lifecycle_orphan_transfer_bootstraps_the_verified_owner_before_lifecycle() {
+        let mut request = cooperative_request();
+        request.mode = BrowserAdoptionMode::OrphanAdoption;
+        request.expected_owner_id = None;
+        request.expected_owner_generation = 0;
+        let mut direct = RuntimeOwnerRegistry::default();
+        assert!(direct.begin_transfer(request.clone()).is_ok());
+        let mut registry = RuntimeOwnerRegistry::default();
+        let transition = registry
+            .apply_lifecycle_transition(RuntimeLifecycleIntent::BeginTransfer(request.clone()))
+            .unwrap();
+        let RuntimeLifecycleTransition::TransferPrepared(proposal) = transition else {
+            panic!("expected the ordinary verified orphan transfer proposal");
+        };
+        assert_eq!(proposal.previous_owner_generation, 0);
+        assert_eq!(proposal.candidate_owner_generation, 1);
+        assert!(!proposal.candidate_effect_capable);
+        let owner = registry.owner(&request.profile_identity_digest).unwrap();
+        assert_eq!(owner.state, ProfileOwnerState::Orphaned);
+        assert_eq!(
+            registry.lifecycle_records()[&request.logical_browser_id].lifecycle_state,
+            RuntimeLaneLifecycleState::Transferring
+        );
+        assert!(!registry.authorizes(&OwnerAuthorityClaim::from_owner(owner)));
+
+        let mut invalid = cooperative_request();
+        invalid.mode = BrowserAdoptionMode::OrphanAdoption;
+        let mut missing = RuntimeOwnerRegistry::default();
+        assert!(missing
+            .apply_lifecycle_transition(RuntimeLifecycleIntent::BeginTransfer(invalid))
+            .is_err());
+        assert!(missing.owners().is_empty());
+    }
+
+    #[test]
+    fn lifecycle_zero_generation_requires_the_validated_observation_only_transfer() {
+        let mut request = cooperative_request();
+        request.mode = BrowserAdoptionMode::OrphanAdoption;
+        request.expected_owner_id = None;
+        request.expected_owner_generation = 0;
+        let mut registry = RuntimeOwnerRegistry::default();
+        registry.begin_transfer(request.clone()).unwrap();
+        let valid = RuntimeLifecycleRecord {
+            logical_browser_id: request.logical_browser_id.clone(),
+            profile_identity_digest: request.profile_identity_digest.clone(),
+            owner_generation: 0,
+            lifecycle_state: RuntimeLaneLifecycleState::Transferring,
+            cleanup_obligation_state: CleanupObligationState::Transferring,
+            ..RuntimeLifecycleRecord::default()
+        };
+        for state in [
+            RuntimeLaneLifecycleState::Unknown,
+            RuntimeLaneLifecycleState::Ready,
+        ] {
+            let mut invalid = valid.clone();
+            invalid.lifecycle_state = state;
+            assert_eq!(
+                store_lifecycle(&mut registry, invalid),
+                Err("runtime_lifecycle_record_invalid".to_string())
+            );
+        }
+        assert_eq!(
+            store_lifecycle(&mut RuntimeOwnerRegistry::default(), valid.clone()),
+            Err("runtime_lifecycle_record_invalid".to_string())
+        );
+        store_lifecycle(&mut registry, valid).unwrap();
     }
 
     #[test]

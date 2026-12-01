@@ -523,6 +523,13 @@ before activating services. Legacy RDP/Guacamole host provisioning remains
 limited to Ubuntu 24.04. Disk, executable, ownership and runtime-preservation
 checks apply to both native releases.
 
+Existing authority installations can retain their enrolled operator group with
+`AGENT_BROWSER_PRIVILEGED_GROUP` in the private managed dotenv file. Installation
+and verification load this setting while preserving explicit environment
+overrides. Verified orphan-browser adoption initializes its observation-only
+owner before preparing the lifecycle transfer; candidate effects remain disabled
+until the ordinary transfer commit succeeds.
+
 ### From Source
 
 ```bash
