@@ -1798,7 +1798,7 @@ export function WorkspaceNavigator() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ profileId: node.profileId }),
-        }, 35000);
+        }, 40000);
         const result = await response.json() as { success: boolean; data?: { url: string }; error?: string };
         if (!response.ok || !result.success || !result.data?.url) {
           throw new Error(result.error || "The assigned Google browser view is unavailable.");

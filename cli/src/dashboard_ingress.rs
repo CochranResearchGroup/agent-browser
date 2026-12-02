@@ -1481,6 +1481,10 @@ fn dashboard_ingress_request_identity(request: &[u8]) -> (String, String, String
             "service_browser_capability_registry".to_string(),
         ),
         "/api/service/request" => (raw_path.to_string(), "service_request".to_string()),
+        "/api/service/im-receipts/live-view" => (
+            raw_path.to_string(),
+            "im_receipts_live_view".to_string(),
+        ),
         "/api/session-tabs" => (raw_path.to_string(), "session_tabs".to_string()),
         "/api/sessions" => (raw_path.to_string(), "sessions_read".to_string()),
         "/api/models" => (raw_path.to_string(), "models_read".to_string()),
@@ -1527,6 +1531,11 @@ fn dashboard_ingress_first_response_timeout(request: &[u8]) -> Duration {
         // 90 seconds. Leave room for its response and the client's 95 seconds.
         // A delivered mutation still cannot replay to a fallback generation.
         return Duration::from_secs(100);
+    }
+    if request.starts_with(b"POST /api/service/im-receipts/live-view ") {
+        // Leave time for the app-owned assignment and window proof, including
+        // revocation after any failed post-grant verification.
+        return Duration::from_secs(35);
     }
     let native_handoff = request.starts_with(b"GET ")
         && std::str::from_utf8(request)
@@ -3408,6 +3417,16 @@ mod tests {
         assert_eq!(
             dashboard_ingress_first_response_timeout(b"PUT /api/command HTTP/1.1\r\n\r\n"),
             DASHBOARD_INGRESS_FIRST_RESPONSE_TIMEOUT
+        );
+    }
+
+    #[test]
+    fn im_receipts_viewer_respects_the_app_owner_deadline() {
+        assert_eq!(
+            dashboard_ingress_first_response_timeout(
+                b"POST /api/service/im-receipts/live-view HTTP/1.1\r\n\r\n",
+            ),
+            Duration::from_secs(35)
         );
     }
 
