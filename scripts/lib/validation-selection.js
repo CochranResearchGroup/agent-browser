@@ -70,7 +70,7 @@ function normalizeFiles(files) {
 function surfacesFor(file) {
   const surfaces = [];
   if (isDocsOrGovernance(file)) surfaces.push('docs');
-  if (file.startsWith('packages/dashboard/') || ['scripts/test-dashboard-failure-observation.js', 'scripts/test-dashboard-read-coordinator.ts', 'scripts/test-dashboard-view-streams.js', 'scripts/test-dashboard-guacamole-connection-sharing.ts', 'scripts/test-dashboard-launcher-eligibility.js', 'scripts/test-dashboard-service-trace.js', 'scripts/test-dashboard-superuser-operator-agent.js', 'scripts/test-dashboard-workspace-nodes.js', 'scripts/test-dashboard-profile-allocation.js', 'scripts/test-native-window-inventory.ts'].includes(file)) surfaces.push('dashboard');
+  if (file.startsWith('packages/dashboard/') || ['scripts/test-dashboard-failure-observation.js', 'scripts/test-dashboard-read-coordinator.ts', 'scripts/test-dashboard-view-streams.js', 'scripts/test-dashboard-guacamole-connection-sharing.ts', 'scripts/test-dashboard-launcher-eligibility.js', 'scripts/test-dashboard-service-trace.js', 'scripts/test-dashboard-superuser-operator-agent.js', 'scripts/test-dashboard-workspace-nodes.js', 'scripts/test-dashboard-workspace-navigator.js', 'scripts/test-dashboard-profile-allocation.js', 'scripts/test-native-window-inventory.ts'].includes(file)) surfaces.push('dashboard');
   if (isServiceClient(file) || isAuthCompositionSurface(file) || /^scripts\/test-login-(?:progress|discovery|recovery|verification|continuation|workflow)\.mjs$/.test(file)) surfaces.push('service-client');
   if (isRepositoryTooling(file)) surfaces.push('repository-tooling');
   if (isWorkstationOrRelease(file)) surfaces.push('workstation');
