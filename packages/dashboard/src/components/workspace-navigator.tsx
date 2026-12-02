@@ -1577,6 +1577,7 @@ export function WorkspaceNavigator() {
     setLauncherLaunchResult(null);
     try {
       const params = new URLSearchParams();
+      params.set("runtimeProfile", row.profileId);
       params.set("readinessProfileId", row.profileId);
       if (row.browserBuild && row.browserBuild !== "service default") params.set("browserBuild", row.browserBuild);
       if (row.targetServiceIds[0]) params.set("targetServiceId", row.targetServiceIds[0]);

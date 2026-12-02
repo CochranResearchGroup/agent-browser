@@ -638,3 +638,10 @@ for (const [label, text] of [
 }
 
 console.log('Dashboard workspace routing and retained compatibility checks passed');
+
+
+assert.match(
+  navigator,
+  /const fetchLauncherAccessPlan = useCallback\(async \(row: LauncherEligibilityRow\)[\s\S]*?params\.set\("runtimeProfile", row\.profileId\)[\s\S]*?\/access-plan\?/,
+  'The launcher must explicitly select the enrolled runtime profile so a readiness hint cannot substitute the browser-build default',
+);
