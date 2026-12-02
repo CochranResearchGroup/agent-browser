@@ -890,7 +890,7 @@ fn identity_json(identity: &DashboardAuthIdentity) -> serde_json::Value {
     })
 }
 
-fn json_response(status: &str, value: serde_json::Value) -> DashboardAuthResponse {
+pub(super) fn json_response(status: &str, value: serde_json::Value) -> DashboardAuthResponse {
     DashboardAuthResponse {
         status: status.to_string(),
         content_type: "application/json; charset=utf-8",

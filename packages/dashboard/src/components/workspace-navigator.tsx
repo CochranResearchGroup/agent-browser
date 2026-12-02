@@ -1790,6 +1790,31 @@ export function WorkspaceNavigator() {
   const performNodeAction = useCallback(async (node: WorkspaceNode, actionId: WorkspaceNodeActionId) => {
     const action = node.actions.find((candidate) => candidate.id === actionId);
     if (!action?.enabled) return;
+    if (action.id === "launch" && node.profileId?.startsWith("im-receipts-google-")) {
+      setWorkspaceActionLoadingId(`${node.id}:launch`);
+      setServiceError("");
+      try {
+        const response = await fetchWithTimeout(`${serviceBase(activePort)}/im-receipts/live-view`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ profileId: node.profileId }),
+        }, 35000);
+        const result = await response.json() as { success: boolean; data?: { url: string }; error?: string };
+        if (!response.ok || !result.success || !result.data?.url) {
+          throw new Error(result.error || "The assigned Google browser view is unavailable.");
+        }
+        const viewer = new URL(result.data.url);
+        if (viewer.protocol !== "https:" || !/^\/view\/[a-z0-9-]+$/i.test(viewer.pathname)) {
+          throw new Error("The Remote View address is invalid.");
+        }
+        window.location.assign(viewer.href);
+      } catch (error) {
+        setServiceError(error instanceof Error ? error.message : "The assigned Google browser view is unavailable.");
+      } finally {
+        setWorkspaceActionLoadingId(null);
+      }
+      return;
+    }
     if (action.id === "launch" && node.profileId) {
       setLauncherRequestedProfileId(node.profileId);
       setProfileDiscoveryQuery("");

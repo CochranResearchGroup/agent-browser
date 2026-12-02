@@ -637,6 +637,16 @@ for (const [label, text] of [
   );
 }
 
+const appOwnedOpen = navigator.match(
+  /if \(action.id === "launch" && node.profileId\?\.startsWith\("im-receipts-google-"\)\) \{([\s\S]*?)^    \}/m,
+)?.[1];
+assert.ok(appOwnedOpen, 'Google enrollments must have their own Open action');
+assert.match(appOwnedOpen, /\/im-receipts\/live-view/);
+assert.match(appOwnedOpen, /JSON\.stringify\(\{ profileId: node.profileId \}\)/);
+assert.match(appOwnedOpen, /window\.location\.assign\(viewer.href\)/);
+assert.doesNotMatch(appOwnedOpen, /setNewSessionOpen|execCommand/);
+assert.match(appOwnedOpen, /catch \(error\) \{[\s\S]*setServiceError[\s\S]*return;/);
+
 console.log('Dashboard workspace routing and retained compatibility checks passed');
 
 

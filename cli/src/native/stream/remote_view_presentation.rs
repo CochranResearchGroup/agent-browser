@@ -2,6 +2,89 @@
 
 use crate::native::browser_session_remote_view::{public_origin, resolve_handoff_desktop_route};
 
+/// The app owns profile resolution, live browser verification and the observe grant.
+pub(super) async fn open_im_receipts_live_view(body: &str) -> Result<String, String> {
+    let input: serde_json::Value =
+        serde_json::from_str(body).map_err(|_| "im_receipts_browser_profile_required")?;
+    let profile = input["profileId"]
+        .as_str()
+        .filter(|value| {
+            value.starts_with("im-receipts-google-")
+                && value.len() <= 128
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        })
+        .ok_or("im_receipts_browser_profile_required")?;
+    let origin = public_origin(
+        &std::env::var("AGENT_BROWSER_REMOTE_VIEW_PUBLIC_ORIGIN")
+            .map_err(|_| "remote_view_public_origin_missing")?,
+    )?;
+    let raw = std::env::var("IM_RECEIPTS_LOCAL_API_BASE_URL")
+        .map_err(|_| "im_receipts_local_api_missing")?;
+    let mut endpoint = url::Url::parse(&raw).map_err(|_| "im_receipts_local_api_invalid")?;
+    if endpoint.scheme() != "http"
+        || !matches!(
+            endpoint.host_str(),
+            Some("127.0.0.1" | "[::1]" | "localhost")
+        )
+        || !endpoint.username().is_empty()
+        || endpoint.password().is_some()
+    {
+        return Err("im_receipts_local_api_invalid".into());
+    }
+    endpoint.set_path("/v1/internal/google-browser/live-view");
+    endpoint.set_query(None);
+    endpoint.set_fragment(None);
+    endpoint.query_pairs_mut().append_pair("profile", profile);
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|_| "im_receipts_browser_view_unavailable")?
+        .post(endpoint)
+        .send()
+        .await
+        .map_err(|_| "im_receipts_browser_view_unavailable")?;
+    let accepted = response.status().is_success();
+    let payload: serde_json::Value = response
+        .json()
+        .await
+        .map_err(|_| "im_receipts_browser_view_unavailable")?;
+    if !accepted || payload["success"] != true {
+        return Err(payload["error"]["code"]
+            .as_str()
+            .filter(|code| {
+                code.len() <= 100
+                    && (code.starts_with("google_remote_view_")
+                        || *code == "google_browser_profile_not_enrolled")
+                    && code
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+            })
+            .unwrap_or("im_receipts_browser_view_unavailable")
+            .into());
+    }
+    let path = payload["data"]["path"]
+        .as_str()
+        .filter(|path| {
+            payload["data"]["capability"] == "observe"
+                && path.strip_prefix("/view/").is_some_and(|id| {
+                    !id.is_empty()
+                        && id.len() <= 128
+                        && id
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                })
+        })
+        .ok_or("im_receipts_browser_view_invalid")?;
+    origin
+        .join(path)
+        .map(|location| location.to_string())
+        .map_err(|_| "im_receipts_browser_view_invalid".into())
+}
+
 /// Return actionable terminal link failures without exposing internal identities
 /// or presenting a closed task as a transient provider outage.
 pub(super) fn failure_response(reason: &str, html: bool) -> String {

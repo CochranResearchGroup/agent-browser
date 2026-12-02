@@ -3383,6 +3383,8 @@ select an existing profile or name a new durable profile. The existing inventory
 rail keeps its search, grouping, collapse and resize controls. Remote View supplies
 the actual desktop, native input and recording controls.
 
+Open browser on an enrolled Im Receipts Google profile opens its verified live window directly in Remote View with view-only access.
+
 Manual tasks remain open until explicitly closed, including when the dashboard
 is closed. An existing compatible connected profile gets a separate task/tab.
 A CDP-free profile has one owned window: return to that task, choose another
