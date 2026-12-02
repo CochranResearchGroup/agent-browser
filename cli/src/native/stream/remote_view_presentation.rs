@@ -4,6 +4,18 @@ use crate::native::browser_session_remote_view::{public_origin, resolve_handoff_
 
 /// The app owns profile resolution, live browser verification and the observe grant.
 pub(super) async fn open_im_receipts_live_view(body: &str) -> Result<String, String> {
+    let origin = std::env::var("AGENT_BROWSER_REMOTE_VIEW_PUBLIC_ORIGIN")
+        .map_err(|_| "remote_view_public_origin_missing")?;
+    let base = std::env::var("IM_RECEIPTS_LOCAL_API_BASE_URL")
+        .map_err(|_| "im_receipts_local_api_missing")?;
+    request_im_receipts_live_view(body, &base, &origin).await
+}
+
+async fn request_im_receipts_live_view(
+    body: &str,
+    base: &str,
+    origin: &str,
+) -> Result<String, String> {
     let input: serde_json::Value =
         serde_json::from_str(body).map_err(|_| "im_receipts_browser_profile_required")?;
     let profile = input["profileId"]
@@ -16,13 +28,8 @@ pub(super) async fn open_im_receipts_live_view(body: &str) -> Result<String, Str
                     .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
         })
         .ok_or("im_receipts_browser_profile_required")?;
-    let origin = public_origin(
-        &std::env::var("AGENT_BROWSER_REMOTE_VIEW_PUBLIC_ORIGIN")
-            .map_err(|_| "remote_view_public_origin_missing")?,
-    )?;
-    let raw = std::env::var("IM_RECEIPTS_LOCAL_API_BASE_URL")
-        .map_err(|_| "im_receipts_local_api_missing")?;
-    let mut endpoint = url::Url::parse(&raw).map_err(|_| "im_receipts_local_api_invalid")?;
+    let origin = public_origin(origin)?;
+    let mut endpoint = url::Url::parse(base).map_err(|_| "im_receipts_local_api_invalid")?;
     if endpoint.scheme() != "http"
         || !matches!(
             endpoint.host_str(),
@@ -572,6 +579,72 @@ fn native_journey_confirmed(reply: &serde_json::Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn im_receipts_live_view_preserves_profile_and_accepts_only_observe_routes() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        const BODY: &str = r#"{"profileId":"im-receipts-google-voice-fixture"}"#;
+        for (status, payload, expected) in [
+            (
+                "200 OK",
+                r#"{"success":true,"data":{"path":"/view/fixture","capability":"observe"}}"#,
+                Ok("https://viewer.example.test/view/fixture".to_string()),
+            ),
+            (
+                "200 OK",
+                r#"{"success":true,"data":{"path":"/view/fixture","capability":"control"}}"#,
+                Err("im_receipts_browser_view_invalid".to_string()),
+            ),
+            (
+                "200 OK",
+                r#"{"success":true,"data":{"path":"//other.example.test/view/fixture","capability":"observe"}}"#,
+                Err("im_receipts_browser_view_invalid".to_string()),
+            ),
+            (
+                "404 Not Found",
+                r#"{"success":false,"error":{"code":"google_browser_profile_not_enrolled"}}"#,
+                Err("google_browser_profile_not_enrolled".to_string()),
+            ),
+            (
+                "409 Conflict",
+                r#"{"success":false,"error":{"code":"google_remote_view_owner_unverified"}}"#,
+                Err("google_remote_view_owner_unverified".to_string()),
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                assert_eq!(
+                    line,
+                    "POST /v1/internal/google-browser/live-view?profile=im-receipts-google-voice-fixture HTTP/1.1\r\n"
+                );
+                loop {
+                    line.clear();
+                    if stream.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                stream
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .await
+                    .unwrap();
+            });
+            assert_eq!(
+                request_im_receipts_live_view(BODY, &base, "https://viewer.example.test").await,
+                expected
+            );
+            server.await.unwrap();
+        }
+    }
 
     #[test]
     fn native_journey_requires_successful_owner_use_before_private_recording() {
