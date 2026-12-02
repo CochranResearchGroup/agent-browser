@@ -645,6 +645,7 @@ assert.match(appOwnedOpen, /\/im-receipts\/live-view/);
 assert.match(appOwnedOpen, /JSON\.stringify\(\{ profileId: node.profileId \}\)/);
 assert.match(appOwnedOpen, /window\.location\.assign\(viewer.href\)/);
 assert.doesNotMatch(appOwnedOpen, /setNewSessionOpen|execCommand/);
+assert.match(appOwnedOpen, /result.error !== "google_browser_profile_not_enrolled"/);
 assert.match(appOwnedOpen, /catch \(error\) \{[\s\S]*setServiceError[\s\S]*return;/);
 
 console.log('Dashboard workspace routing and retained compatibility checks passed');

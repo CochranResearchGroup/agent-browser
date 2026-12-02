@@ -47,18 +47,19 @@ pub(super) async fn open_im_receipts_live_view(body: &str) -> Result<String, Str
         .send()
         .await
         .map_err(|_| "im_receipts_browser_view_unavailable")?;
-    let accepted = response.status().is_success();
+    let status = response.status();
     let payload: serde_json::Value = response
         .json()
         .await
         .map_err(|_| "im_receipts_browser_view_unavailable")?;
-    if !accepted || payload["success"] != true {
+    if !status.is_success() || payload["success"] != true {
         return Err(payload["error"]["code"]
             .as_str()
             .filter(|code| {
                 code.len() <= 100
                     && (code.starts_with("google_remote_view_")
-                        || *code == "google_browser_profile_not_enrolled")
+                        || (status == reqwest::StatusCode::NOT_FOUND
+                            && *code == "google_browser_profile_not_enrolled"))
                     && code
                         .bytes()
                         .all(|byte| byte.is_ascii_lowercase() || byte == b'_')

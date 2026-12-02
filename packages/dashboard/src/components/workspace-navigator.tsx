@@ -1800,20 +1800,23 @@ export function WorkspaceNavigator() {
           body: JSON.stringify({ profileId: node.profileId }),
         }, 40000);
         const result = await response.json() as { success: boolean; data?: { url: string }; error?: string };
-        if (!response.ok || !result.success || !result.data?.url) {
-          throw new Error(result.error || "The assigned Google browser view is unavailable.");
+        if (result.error !== "google_browser_profile_not_enrolled") {
+          if (!response.ok || !result.success || !result.data?.url) {
+            throw new Error(result.error || "The assigned Google browser view is unavailable.");
+          }
+          const viewer = new URL(result.data.url);
+          if (viewer.protocol !== "https:" || !/^\/view\/[a-z0-9-]+$/i.test(viewer.pathname)) {
+            throw new Error("The Remote View address is invalid.");
+          }
+          window.location.assign(viewer.href);
+          return;
         }
-        const viewer = new URL(result.data.url);
-        if (viewer.protocol !== "https:" || !/^\/view\/[a-z0-9-]+$/i.test(viewer.pathname)) {
-          throw new Error("The Remote View address is invalid.");
-        }
-        window.location.assign(viewer.href);
       } catch (error) {
         setServiceError(error instanceof Error ? error.message : "The assigned Google browser view is unavailable.");
+        return;
       } finally {
         setWorkspaceActionLoadingId(null);
       }
-      return;
     }
     if (action.id === "launch" && node.profileId) {
       setLauncherRequestedProfileId(node.profileId);
