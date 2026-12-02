@@ -648,6 +648,11 @@ assert.doesNotMatch(appOwnedOpen, /setNewSessionOpen|execCommand/);
 assert.match(appOwnedOpen, /result.error !== "google_browser_profile_not_enrolled"/);
 assert.match(appOwnedOpen, /catch \(error\) \{[\s\S]*setServiceError[\s\S]*return;/);
 
+assert.match(appOwnedOpen, /imReceiptsBrowserViewError\(result.error\)/);
+for (const error of ["assignment_required", "assignment_stale", "owner_unverified", "profile_idle"]) {
+  assert.ok(navigator.includes(`case "google_remote_view_${error}":`), `Missing viewer feedback for ${error}`);
+}
+
 console.log('Dashboard workspace routing and retained compatibility checks passed');
 
 

@@ -255,6 +255,24 @@ function serviceBase(_activePort: number): string {
   return SERVICE_API_BASE;
 }
 
+function imReceiptsBrowserViewError(code: string | undefined): string {
+  switch (code) {
+    case "google_remote_view_assignment_required":
+      return "This profile has no assigned Remote View desktop.";
+    case "google_remote_view_assignment_stale":
+    case "google_remote_view_target_stale":
+      return "The assigned Remote View desktop is inactive or has changed. Try Open browser again.";
+    case "google_remote_view_profile_idle":
+      return "This profile has no running browser.";
+    case "google_remote_view_owner_unverified":
+    case "google_remote_view_exact_window_unverified":
+    case "google_remote_view_exact_window_changed":
+      return "Im Receipts could not verify the browser window on its assigned desktop.";
+    default:
+      return "The assigned Google browser view is unavailable.";
+  }
+}
+
 async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 10000): Promise<Response> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
@@ -1802,7 +1820,7 @@ export function WorkspaceNavigator() {
         const result = await response.json() as { success: boolean; data?: { url: string }; error?: string };
         if (result.error !== "google_browser_profile_not_enrolled") {
           if (!response.ok || !result.success || !result.data?.url) {
-            throw new Error(result.error || "The assigned Google browser view is unavailable.");
+            throw new Error(imReceiptsBrowserViewError(result.error));
           }
           const viewer = new URL(result.data.url);
           if (viewer.protocol !== "https:" || !/^\/view\/[a-z0-9-]+$/i.test(viewer.pathname)) {
