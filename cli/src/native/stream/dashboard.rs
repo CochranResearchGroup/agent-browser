@@ -4344,7 +4344,7 @@ mod tests {
                 .await
                 .unwrap();
             let mut response = Vec::new();
-            timeout(Duration::from_secs(5), client.read_to_end(&mut response))
+            timeout(Duration::from_secs(60), client.read_to_end(&mut response))
                 .await
                 .unwrap()
                 .unwrap();
@@ -4413,6 +4413,9 @@ mod tests {
                         break;
                     }
                     assert!(!line.to_ascii_lowercase().starts_with("cookie:"));
+                }
+                if action == "live-view" {
+                    tokio::time::sleep(Duration::from_secs(31)).await;
                 }
                 let payload = json!({"success":true,"data":{"path":"/view/fixture","capability":capability,"presentation":presentation}}).to_string();
                 stream.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}", payload.len()).as_bytes()).await.unwrap();

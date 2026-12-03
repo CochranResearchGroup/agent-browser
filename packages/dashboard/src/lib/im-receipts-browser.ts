@@ -20,6 +20,8 @@ export function imReceiptsBrowserViewError(code: string | undefined): string {
     case "google_remote_view_assignment_stale":
     case "google_remote_view_target_stale":
       return "The assigned Remote View desktop is inactive or has changed. Try Open browser again.";
+    case "im_receipts_browser_open_timeout":
+      return "Im Receipts did not finish opening the assigned browser in time.";
     case "google_remote_view_profile_idle":
       return "This profile has no running browser.";
     case "google_remote_view_profile_busy":
@@ -67,7 +69,8 @@ export async function requestImReceiptsBrowserView(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ profileId }),
-    signal: AbortSignal.timeout(40000),
+    // Keep the browser deadline outside the stable ingress deadline of 80s.
+    signal: AbortSignal.timeout(85000),
     redirect: 'error',
   });
   const result = await response.json() as { success?: boolean; data?: { url?: string }; error?: string };

@@ -1535,9 +1535,9 @@ fn dashboard_ingress_first_response_timeout(request: &[u8]) -> Duration {
         return Duration::from_secs(100);
     }
     if request.starts_with(b"POST /api/service/im-receipts/live-view ") {
-        // Leave time for the app-owned assignment and window proof, including
-        // revocation after any failed post-grant verification.
-        return Duration::from_secs(35);
+        // Leave time for the authenticated backend to deliver the app's reply.
+        return crate::native::stream::IM_RECEIPTS_OPEN_APP_TIMEOUT
+            + DASHBOARD_INGRESS_SERVICE_RESPONSE_GRACE;
     }
     if request.starts_with(b"POST /api/service/im-receipts/take-control ") {
         // The selected app owner can drain before starting the control browser.
@@ -3432,7 +3432,7 @@ mod tests {
             dashboard_ingress_first_response_timeout(
                 b"POST /api/service/im-receipts/live-view HTTP/1.1\r\n\r\n",
             ),
-            Duration::from_secs(35)
+            Duration::from_secs(80)
         );
         assert_eq!(
             dashboard_ingress_first_response_timeout(

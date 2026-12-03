@@ -11,6 +11,7 @@ pub(crate) use dashboard_auth::{
     verify_operator_focus, verify_operator_focus_scope, verify_operator_tab_close,
     OperatorFocusScope,
 };
+pub(crate) use remote_view_presentation::IM_RECEIPTS_OPEN_APP_TIMEOUT;
 mod discovery;
 mod foreign_cdp_control;
 mod guacamole_primary_binding;

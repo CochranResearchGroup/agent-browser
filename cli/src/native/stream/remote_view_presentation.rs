@@ -2,6 +2,12 @@
 
 use crate::native::browser_session_remote_view::{public_origin, resolve_handoff_desktop_route};
 
+// Cold Open includes assignment validation, a 20s Chrome launch, process
+// qualification, and the native window/grant checks. Individual app phases
+// stay bounded independently. The ingress and browser allow reply delivery.
+pub(crate) const IM_RECEIPTS_OPEN_APP_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(75);
+
 pub(super) fn is_im_receipts_browser_post(method: &str, path: &str) -> bool {
     method == "POST"
         && matches!(
@@ -38,6 +44,10 @@ pub(super) async fn authenticated_im_receipts_browser_response(
     };
     let (status, payload) = match result {
         Ok(location) => ("200 OK", json!({"success":true,"data":{"url":location}})),
+        Err(reason) if reason == "im_receipts_browser_open_timeout" => (
+            "504 Gateway Timeout",
+            json!({"success":false,"error":reason}),
+        ),
         Err(reason) => ("409 Conflict", json!({"success":false,"error":reason})),
     };
     super::dashboard_auth::json_response(status, payload)
@@ -116,25 +126,29 @@ async fn request_im_receipts_viewer(
             .append_pair("operationId", &operation_id.to_string())
             .append_pair("actor", actor);
     }
+    let request_error = |error: reqwest::Error| {
+        if control_actor.is_none() && error.is_timeout() {
+            "im_receipts_browser_open_timeout"
+        } else {
+            "im_receipts_browser_view_unavailable"
+        }
+    };
     let response = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(if control_actor.is_some() {
-            140
+        .timeout(if control_actor.is_some() {
+            std::time::Duration::from_secs(140)
         } else {
-            30
-        }))
+            IM_RECEIPTS_OPEN_APP_TIMEOUT
+        })
         .build()
         .map_err(|_| "im_receipts_browser_view_unavailable")?
         .post(endpoint)
         .send()
         .await
-        .map_err(|_| "im_receipts_browser_view_unavailable")?;
+        .map_err(request_error)?;
     let status = response.status();
-    let payload: serde_json::Value = response
-        .json()
-        .await
-        .map_err(|_| "im_receipts_browser_view_unavailable")?;
+    let payload: serde_json::Value = response.json().await.map_err(request_error)?;
     if !status.is_success() || payload["success"] != true {
         return Err(payload["error"]["code"]
             .as_str()
