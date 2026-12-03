@@ -264,6 +264,20 @@ function imReceiptsBrowserViewError(code: string | undefined): string {
       return "The assigned Remote View desktop is inactive or has changed. Try Open browser again.";
     case "google_remote_view_profile_idle":
       return "This profile has no running browser.";
+    case "google_remote_view_profile_busy":
+      return "This profile is in use. Try Open browser again when the operation finishes.";
+    case "google_remote_view_desktop_busy":
+      return "Another window is open on this profile's assigned desktop.";
+    case "google_remote_view_idle_start_binding_required":
+    case "google_remote_view_idle_start_binding_invalid":
+    case "google_remote_view_idle_start_profile_mismatch":
+      return "Im Receipts could not resolve this profile's startup configuration.";
+    case "google_remote_view_idle_start_cleanup_unverified":
+      return "Im Receipts could not verify that the failed startup browser closed.";
+    case "google_remote_view_sign_in_grant_unverified":
+      return "Im Receipts could not confirm the previous Remote View sign-in grant ended.";
+    case "google_remote_view_idle_start_owner_unverified":
+      return "Im Receipts could not verify the browser it started.";
     case "google_remote_view_owner_unverified":
     case "google_remote_view_exact_window_unverified":
     case "google_remote_view_exact_window_changed":

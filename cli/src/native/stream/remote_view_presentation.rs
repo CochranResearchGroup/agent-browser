@@ -74,10 +74,13 @@ async fn request_im_receipts_live_view(
             .unwrap_or("im_receipts_browser_view_unavailable")
             .into());
     }
-    let path = payload["data"]["path"]
+    let data = &payload["data"];
+    let allowed_capability = data["capability"] == "observe"
+        || (data["capability"] == "control" && data["presentation"] == "native_sign_in");
+    let path = data["path"]
         .as_str()
         .filter(|path| {
-            payload["data"]["capability"] == "observe"
+            allowed_capability
                 && path.strip_prefix("/view/").is_some_and(|id| {
                     !id.is_empty()
                         && id.len() <= 128
@@ -581,13 +584,18 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn im_receipts_live_view_preserves_profile_and_accepts_only_observe_routes() {
+    async fn im_receipts_live_view_preserves_profile_and_accepts_native_sign_in() {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         const BODY: &str = r#"{"profileId":"im-receipts-google-voice-fixture"}"#;
         for (status, payload, expected) in [
             (
                 "200 OK",
                 r#"{"success":true,"data":{"path":"/view/fixture","capability":"observe"}}"#,
+                Ok("https://viewer.example.test/view/fixture".to_string()),
+            ),
+            (
+                "200 OK",
+                r#"{"success":true,"data":{"path":"/view/fixture","capability":"control","presentation":"native_sign_in"}}"#,
                 Ok("https://viewer.example.test/view/fixture".to_string()),
             ),
             (
