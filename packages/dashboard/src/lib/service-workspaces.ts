@@ -60,6 +60,7 @@ export type WorkspaceNodeActionId =
   | "screenshot"
   | "view"
   | "control"
+  | "take-im-receipts-control"
   | "launch"
   | "seed"
   | "resume"
@@ -2632,10 +2633,14 @@ function profileActions(
 ): WorkspaceNodeAction[] {
   const needsSeeding = Boolean(profileAttentionReason(allocation));
   const blocked = Boolean(profileBlockedReason(allocation));
-  return [
+  const actions: WorkspaceNodeAction[] = [
     { id: "launch", label: "Open browser", enabled: !needsSeeding && !blocked, reason: needsSeeding || blocked ? reason : null },
     { id: "seed", label: "Seed", enabled: needsSeeding, reason: needsSeeding ? null : "Profile readiness does not require manual seeding." },
   ];
+  if (allocation.profileId.startsWith("im-receipts-google-")) {
+    actions.push({ id: "take-im-receipts-control", label: "Take control", enabled: true });
+  }
+  return actions;
 }
 
 function jobMatches({

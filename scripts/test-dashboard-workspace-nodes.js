@@ -1355,6 +1355,19 @@ assert.equal(retainedProfileLauncher.inventoryPlacement?.lane, 'launcher');
 assert.equal(action(retainedProfileLauncher, 'launch').enabled, true);
 assert.equal(action(retainedProfileLauncher, 'launch').label, 'Open browser');
 
+const enrolledProfileNodes = deriveWorkspaceNodes({
+  profileAllocations: [
+    { profileId: 'im-receipts-google-voice-fixture', profileName: 'Google Voice fixture' },
+    { profileId: 'other-service-fixture', profileName: 'Other service fixture' },
+  ],
+});
+const imReceiptsProfile = byId(enrolledProfileNodes, 'profile:im-receipts-google-voice-fixture');
+assert.equal(action(imReceiptsProfile, 'launch').label, 'Open browser');
+assert.equal(action(imReceiptsProfile, 'take-im-receipts-control').label, 'Take control');
+assert.equal(action(imReceiptsProfile, 'take-im-receipts-control').automatic, undefined);
+const unrelatedProfile = byId(enrolledProfileNodes, 'profile:other-service-fixture');
+assert.equal(unrelatedProfile.actions.some(item => item.id === 'take-im-receipts-control'), false);
+
 const disconnected = byId(nodes, 'browser:browser-disconnected');
 assert.equal(disconnected.group, 'needs-attention');
 assert.equal(disconnected.state, 'needs-attention');

@@ -20,7 +20,7 @@ For public refusal occurrence IDs and no-launch task error-log readback, see [th
 
 Authelia supplies access; dashboard login, enrollment and roles are disabled.
 
-Open browser on an enrolled Im Receipts Google profile opens its verified live window directly in Remote View with view-only access.
+For enrolled Im Receipts profiles, use Open browser for viewing and Take control for explicit ownership handoff.
 
 [Control and credentials](references/cli-and-service.md).
 

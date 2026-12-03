@@ -257,6 +257,17 @@ function serviceBase(_activePort: number): string {
 
 function imReceiptsBrowserViewError(code: string | undefined): string {
   switch (code) {
+    case "google_remote_view_control_owner_unverified":
+      return "Take control requires a verified running automation browser.";
+    case "google_remote_view_control_profile_busy":
+      return "The selected profile is busy with another owner.";
+    case "google_remote_view_control_unconfirmed":
+      return "Im Receipts could not confirm the handoff. Check the selected browser before retrying.";
+    case "google_remote_view_control_refused":
+    case "google_remote_view_control_unavailable":
+      return "Im Receipts could not transfer control of the selected browser.";
+    case "google_browser_profile_not_enrolled":
+      return "This profile is outside Im Receipts enrollment.";
     case "google_remote_view_assignment_required":
       return "This profile has no assigned Remote View desktop.";
     case "google_remote_view_assignment_stale":
@@ -675,7 +686,7 @@ function processIndicatorItems(node: WorkspaceNode): Array<{ label: string; valu
 }
 
 function actionIcon(actionId: WorkspaceNodeActionId) {
-  if (actionId === "control") return <MousePointer2 className="size-3.5" />;
+  if (actionId === "control" || actionId === "take-im-receipts-control") return <MousePointer2 className="size-3.5" />;
   if (actionId === "view" || actionId === "stream") return <Eye className="size-3.5" />;
   if (actionId === "inspect") return <Search className="size-3.5" />;
   if (actionId === "screenshot") return <MonitorDot className="size-3.5" />;
@@ -1292,6 +1303,7 @@ function WorkspaceNodeDetail({
     "inspect",
     "stream",
     "screenshot",
+    "take-im-receipts-control",
     "control",
     "view",
     "focus",
@@ -1822,6 +1834,31 @@ export function WorkspaceNavigator() {
   const performNodeAction = useCallback(async (node: WorkspaceNode, actionId: WorkspaceNodeActionId) => {
     const action = node.actions.find((candidate) => candidate.id === actionId);
     if (!action?.enabled) return;
+    if (action.id === "take-im-receipts-control" && node.profileId) {
+      setWorkspaceActionLoadingId(`${node.id}:take-im-receipts-control`);
+      setServiceError("");
+      try {
+        const response = await fetchWithTimeout(`${serviceBase(activePort)}/im-receipts/take-control`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ profileId: node.profileId, operationId: crypto.randomUUID() }),
+        }, 150000);
+        const result = await response.json() as { success: boolean; data?: { url: string }; error?: string };
+        if (!response.ok || !result.success || !result.data?.url) {
+          throw new Error(imReceiptsBrowserViewError(result.error));
+        }
+        const viewer = new URL(result.data.url);
+        if (viewer.protocol !== "https:" || !/^\/view\/[a-z0-9-]+$/i.test(viewer.pathname)) {
+          throw new Error("The Remote View address is invalid.");
+        }
+        window.location.assign(viewer.href);
+      } catch (error) {
+        setServiceError(error instanceof Error ? error.message : "The browser control handoff failed.");
+      } finally {
+        setWorkspaceActionLoadingId(null);
+      }
+      return;
+    }
     if (action.id === "launch" && node.profileId?.startsWith("im-receipts-google-")) {
       setWorkspaceActionLoadingId(`${node.id}:launch`);
       setServiceError("");

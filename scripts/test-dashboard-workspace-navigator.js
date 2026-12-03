@@ -661,3 +661,13 @@ assert.match(
   /const fetchLauncherAccessPlan = useCallback\(async \(row: LauncherEligibilityRow\)[\s\S]*?params\.set\("runtimeProfile", row\.profileId\)[\s\S]*?\/access-plan\?/,
   'The launcher must explicitly select the enrolled runtime profile so a readiness hint cannot substitute the browser-build default',
 );
+
+const appOwnedTakeControl = navigator.match(
+  /if \(action.id === "take-im-receipts-control" && node.profileId\) \{([\s\S]*?)^    \}/m,
+)?.[1];
+assert.ok(appOwnedTakeControl, 'Google enrollment must require an explicit Take control action');
+assert.match(serviceWorkspaces, /id: "take-im-receipts-control", label: "Take control"/);
+assert.match(appOwnedTakeControl, /\/im-receipts\/take-control/);
+assert.match(appOwnedTakeControl, /profileId: node.profileId, operationId: crypto\.randomUUID\(\)/);
+assert.match(appOwnedTakeControl, /window\.location\.assign\(viewer.href\)/);
+assert.doesNotMatch(appOwnedOpen, /take-control|operationId/);
