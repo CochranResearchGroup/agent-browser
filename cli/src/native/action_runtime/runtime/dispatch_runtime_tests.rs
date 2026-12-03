@@ -1021,3 +1021,46 @@ fn orphan_adoption_maps_chromium_process_families_to_the_chrome_engine() {
     ));
     assert!(!runtime_engine_accepts_browser_family("chrome", "unknown"));
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn protected_acquire_reaches_capability_validation_with_observation_only_history() {
+    use crate::runtime_owner_transfer::{OwnerAuthorityClaim, RuntimeOwnerBinding};
+
+    assert!(
+        crate::runtime_owner_transfer::action_requires_runtime_admission("service_profile_acquire")
+    );
+    let mut state = DaemonState::new();
+    state.runtime_owner_binding =
+        Some(RuntimeOwnerBinding::observation_only(OwnerAuthorityClaim {
+            owner_id: "historical-owner".to_string(),
+            profile_identity_digest: "historical-profile".to_string(),
+            owner_generation: 1,
+            logical_browser_id: "historical-browser".to_string(),
+            daemon_session_route: state.session_id.clone(),
+            process_instance_digest: "prior-boot-process".to_string(),
+        }));
+    let response = crate::native::actions::execute_command(
+        &json!({"id": "protected-acquire", "action": "service_profile_acquire", "profileId": "fixture-profile"}),
+        &mut state,
+    ).await;
+    assert_eq!(response["success"], false);
+    let error = response["error"].as_str().unwrap();
+    assert_eq!(
+        error, "profile_recovery_profile_capability_file_required",
+        "acquisition must reach its own capability validation"
+    );
+    assert!(state.browser.is_none());
+
+    let response = crate::native::actions::execute_command(
+        &json!({"id": "ordinary-effect", "action": "navigate", "url": "about:blank"}),
+        &mut state,
+    )
+    .await;
+    assert_eq!(response["success"], false);
+    assert!(response["error"]
+        .as_str()
+        .unwrap()
+        .starts_with("runtime_owner_observation_only:"));
+    assert!(state.browser.is_none());
+}

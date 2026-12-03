@@ -115,6 +115,8 @@ before coordinating peers, foreground input or lifecycle effects.
 
 ## CLI fallback
 
+For Linux capability-bound profile acquisition with retained owner warnings, follow the [profile lease guidance](references/cli-and-service.md); acquisition uses protected authority while ordinary actions retain current-owner checks.
+
 If browser_open is absent, report missing MCP integration and use installed CLI help while configuring the client. Preserve task IDs, profiles, peers and uncertain originals. Read [CLI fallback](references/cli-and-service.md#cli-fallback) before maintenance, closed-task recovery or fallback commands.
 
 ## SiteGuide routines
