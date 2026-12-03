@@ -12,7 +12,8 @@ const profiles = [
   { id: 'im-receipts-google-voice-team-fixture', name: 'Team Voice' },
 ];
 const viewer = 'https://viewer.example.test/view/fixture-control';
-const mounted = process.argv.includes('--mounted');
+const library = process.argv.includes('--library');
+const mounted = library || process.argv.includes('--mounted');
 
 async function main() {
   const root = path.resolve(__dirname, '..');
@@ -61,6 +62,17 @@ async function main() {
         })),
       } } });
     });
+    await page.route('**/api/dashboard/profile-library', route => route.fulfill({ json: {
+      success: true, data: {
+        profiles: profiles.map(profile => ({
+          profile: { ...profile, siteAssociations: [] },
+          currentUse: [],
+          observedIdentity: { state: 'unknown', account: null },
+          relevantSitePolicyIds: [],
+        })),
+        sitePolicies: [],
+      },
+    } }));
     await page.route('**/api/service/im-receipts/take-control', async route => {
       const request = route.request();
       requests.push({ method: request.method(), url: request.url(), body: request.postDataJSON() });
@@ -77,17 +89,23 @@ async function main() {
     });
 
     await page.goto(origin + (mounted ? '/?mounted' : '/'));
+    let profileChoice;
     let selectProfile;
     let workspace;
-    if (mounted) {
+    if (library) {
+      await page.getByRole('main').getByRole('button', { name: 'Profiles and SiteGuides', exact: true }).click();
+      workspace = page.getByRole('dialog', { name: 'Profiles and SiteGuides' });
+      profileChoice = profile => workspace.getByRole('button', { name: profile.name, exact: true });
+    } else if (mounted) {
       await page.getByRole('main').getByRole('button', { name: 'Open browser', exact: true }).click();
       workspace = page.getByRole('dialog', { name: 'Open browser' });
       await workspace.getByLabel('Profile kind').selectOption('existing');
-      selectProfile = profile => workspace.getByRole('button', { name: 'Select ' + profile.name, exact: true }).click();
+      profileChoice = profile => workspace.getByRole('button', { name: 'Select ' + profile.name, exact: true });
     } else {
       workspace = page.getByRole('main');
       selectProfile = profile => workspace.getByLabel('Profile', { exact: true }).selectOption(profile.id);
     }
+    if (profileChoice) selectProfile = profile => profileChoice(profile).click();
     await selectProfile(profiles[0]);
     assert.equal(await workspace.getByRole('button', { name: 'Take control', exact: true }).count(), 0);
     await selectProfile(profiles[1]);
@@ -107,6 +125,7 @@ async function main() {
     await pending.waitFor();
     assert.equal(await pending.isDisabled(), true);
     assert.equal(await workspace.getByRole('button', { name: 'Open browser', exact: true }).isDisabled(), true);
+    if (profileChoice) assert.equal(await profileChoice(profiles[2]).isDisabled(), true);
     await pending.evaluate(button => button.click());
     release();
     await workspace.getByRole('alert').filter({ hasText: 'The selected profile is busy with another owner.' }).waitFor();
@@ -136,7 +155,7 @@ async function main() {
     assert.equal(new Set(requests.map(row => row.body.operationId)).size, requests.length);
     assert.deepEqual(launchRequests, [], 'Take control never dispatches the generic launch');
     assert.deepEqual(mistakes, []);
-    console.log(`Verified exact Take control in ${mounted ? 'mounted CompactNativeWorkspace' : 'isolated component'}`);
+    console.log(`Verified exact Take control in ${library ? 'mounted profile library' : mounted ? 'mounted toolbar dialog' : 'isolated component'}`);
   } finally {
     release();
     await browser?.close();
