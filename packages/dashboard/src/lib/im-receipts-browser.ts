@@ -45,6 +45,18 @@ export function imReceiptsBrowserViewError(code: string | undefined): string {
   }
 }
 
+export function imReceiptsViewerHref(value: string): string | null {
+  let viewer: URL;
+  try {
+    viewer = new URL(value);
+  } catch {
+    return null;
+  }
+  if (viewer.protocol !== 'https:' || viewer.username || viewer.password || viewer.search || viewer.hash ||
+      !/^\/view\/[a-z0-9-]{1,128}$/i.test(viewer.pathname)) return null;
+  return viewer.href;
+}
+
 /** A null result allows the ordinary launcher only for a definitively unenrolled profile. */
 export async function requestImReceiptsBrowserView(
   profileId: string,
@@ -65,10 +77,7 @@ export async function requestImReceiptsBrowserView(
   if (!response.ok || result.success !== true || typeof result.data?.url !== 'string') {
     throw new Error(imReceiptsBrowserViewError(result.error));
   }
-  const viewer = new URL(result.data.url);
-  if (viewer.protocol !== 'https:' || viewer.username || viewer.password || viewer.search || viewer.hash ||
-      !/^\/view\/[a-z0-9-]+$/i.test(viewer.pathname)) {
-    throw new Error('The Remote View address is invalid.');
-  }
-  return viewer.href;
+  const viewer = imReceiptsViewerHref(result.data.url);
+  if (!viewer) throw new Error('The Remote View address is invalid.');
+  return viewer;
 }
