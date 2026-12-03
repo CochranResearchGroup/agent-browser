@@ -1,0 +1,151 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { chromium } = require('playwright');
+const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-browser-fixture.cjs');
+
+const profiles = [
+  { id: 'unrelated-profile', name: 'Unrelated' },
+  { id: 'im-receipts-google-voice-personal-fixture', name: 'Personal Voice' },
+  { id: 'im-receipts-google-voice-team-fixture', name: 'Team Voice' },
+];
+const viewer = 'https://viewer.example.test/view/fixture-control';
+const mounted = process.argv.includes('--mounted');
+
+async function main() {
+  const root = path.resolve(__dirname, '..');
+  const artifacts = fs.mkdtempSync(path.join(os.tmpdir(), 'im-receipts-control-fixture-'));
+  const server = http.createServer((request, response) => {
+    if (request.url === '/bundle.js') {
+      response.setHeader('Content-Type', 'application/javascript');
+      response.end(fs.readFileSync(path.join(artifacts, 'bundle.js')));
+      return;
+    }
+    response.setHeader('Content-Type', 'text/html; charset=utf-8');
+    response.end('<div id="root"></div><script src="/bundle.js"></script>');
+  });
+
+  let browser;
+  let release = () => {};
+  try {
+    await buildWorkspaceViewportFixture(root, path.join(__dirname, 'fixtures/im-receipts-take-control.tsx'), artifacts);
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    browser = await chromium.launch({
+      executablePath: process.env.AGENT_BROWSER_TEST_CHROME || '/usr/bin/google-chrome',
+      headless: true,
+    });
+    const page = await browser.newPage();
+    page.setDefaultTimeout(6000);
+    const requests = [];
+    const launchRequests = [];
+    const mistakes = [];
+    let respond;
+    await page.route('**/api/dashboard/browser-launch', route => {
+      if (route.request().method() !== 'GET') {
+        launchRequests.push(route.request().method());
+        return route.fulfill({ status: 400, json: { success: false } });
+      }
+      return route.fulfill({ json: { success: true, data: {
+        schemaVersion: 'agent-browser.workspace-browser-catalog.v1',
+        builds: [{
+          id: 'chrome-fixture', name: 'Fixture Chrome', family: 'chrome', version: '1',
+          available: true, nativeBinary: true,
+          selection: { expectedSha256: 'a'.repeat(64) },
+        }],
+        profiles: profiles.map(profile => ({
+          ...profile, mode: 'cdp_free', family: 'chrome', version: '1',
+          buildId: 'chrome-fixture', activeTaskCount: 0, canShareTabs: false,
+        })),
+      } } });
+    });
+    await page.route('**/api/service/im-receipts/take-control', async route => {
+      const request = route.request();
+      requests.push({ method: request.method(), url: request.url(), body: request.postDataJSON() });
+      if (!respond) {
+        mistakes.push('unexpected control request');
+        return route.abort();
+      }
+      return respond(route);
+    });
+    await page.route(viewer, route => route.fulfill({ body: '<main>Native fixture viewer</main>', contentType: 'text/html' }));
+    await page.route('http://viewer.example.test/**', route => {
+      mistakes.push('insecure viewer navigation');
+      return route.abort();
+    });
+
+    await page.goto(origin + (mounted ? '/?mounted' : '/'));
+    let selectProfile;
+    let workspace;
+    if (mounted) {
+      await page.getByRole('main').getByRole('button', { name: 'Open browser', exact: true }).click();
+      workspace = page.getByRole('dialog', { name: 'Open browser' });
+      await workspace.getByLabel('Profile kind').selectOption('existing');
+      selectProfile = profile => workspace.getByRole('button', { name: 'Select ' + profile.name, exact: true }).click();
+    } else {
+      workspace = page.getByRole('main');
+      selectProfile = profile => workspace.getByLabel('Profile', { exact: true }).selectOption(profile.id);
+    }
+    await selectProfile(profiles[0]);
+    assert.equal(await workspace.getByRole('button', { name: 'Take control', exact: true }).count(), 0);
+    await selectProfile(profiles[1]);
+    const control = workspace.getByRole('button', { name: 'Take control', exact: true });
+    await control.waitFor();
+    assert.equal(requests.length, 0, 'selecting an enrolled profile does not transfer control');
+
+    const barrier = new Promise(resolve => { release = resolve; });
+    respond = async route => {
+      await barrier;
+      return route.fulfill({ status: 409, json: {
+        success: false, error: 'google_remote_view_control_profile_busy',
+      } });
+    };
+    await control.click();
+    const pending = workspace.getByRole('button', { name: 'Taking control…', exact: true });
+    await pending.waitFor();
+    assert.equal(await pending.isDisabled(), true);
+    assert.equal(await workspace.getByRole('button', { name: 'Open browser', exact: true }).isDisabled(), true);
+    await pending.evaluate(button => button.click());
+    release();
+    await workspace.getByRole('alert').filter({ hasText: 'The selected profile is busy with another owner.' }).waitFor();
+    assert.equal(requests.length, 1, 'a pending request cannot dispatch a duplicate');
+    assert.deepEqual(requests[0].body.profileId, profiles[1].id);
+
+    await selectProfile(profiles[2]);
+    respond = route => route.fulfill({ json: { success: true, data: {
+      url: 'http://viewer.example.test/view/fixture-control',
+    } } });
+    await control.click();
+    await workspace.getByRole('alert').filter({ hasText: 'The Remote View address is invalid.' }).waitFor();
+    assert.equal(new URL(page.url()).origin, origin);
+    assert.deepEqual(requests[1].body.profileId, profiles[2].id);
+
+    respond = route => route.fulfill({ json: { success: true, data: { url: viewer } } });
+    await control.click();
+    await page.waitForURL(viewer);
+    await page.getByText('Native fixture viewer').waitFor();
+    assert.equal(requests.length, 3);
+    assert.deepEqual(requests[2].body.profileId, profiles[2].id);
+    for (const request of requests) {
+      assert.equal(request.method, 'POST');
+      assert.equal(request.url, origin + '/api/service/im-receipts/take-control');
+      assert.match(request.body.operationId, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+    }
+    assert.equal(new Set(requests.map(row => row.body.operationId)).size, requests.length);
+    assert.deepEqual(launchRequests, [], 'Take control never dispatches the generic launch');
+    assert.deepEqual(mistakes, []);
+    console.log(`Verified exact Take control in ${mounted ? 'mounted CompactNativeWorkspace' : 'isolated component'}`);
+  } finally {
+    release();
+    await browser?.close();
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(artifacts, { recursive: true, force: true });
+  }
+}
+
+main().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
