@@ -153,6 +153,10 @@ async fn native_mode_callback_relays_only_the_retained_task_and_never_acquires_a
     state.remote_view_tab_handoffs.insert("retained-task".into(), serde_json::from_value(json!({"id":"retained-task","sessionId":"retained-session","tabId":"retained-tab","createdAtMs":1})).unwrap());
     store.save_session_state(&state).unwrap();
     async fn exchange(body: Value) -> (u16, Value) {
+        let (status, body, _) = exchange_with_diagnostics(body, "").await;
+        (status, body)
+    }
+    async fn exchange_with_diagnostics(body: Value, headers: &str) -> (u16, Value, String) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let task = tokio::spawn(async move {
@@ -161,7 +165,7 @@ async fn native_mode_callback_relays_only_the_retained_task_and_never_acquires_a
         });
         let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
         let body = body.to_string();
-        client.write_all(format!("POST /api/native-remote-view/retained-task/mode HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer synthetic-native-mode-capability-123456789\r\nX-Remote-View-Operator: operator\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        client.write_all(format!("POST /api/native-remote-view/retained-task/mode HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer synthetic-native-mode-capability-123456789\r\nX-Remote-View-Operator: operator\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
         let mut reply = Vec::new();
         timeout(Duration::from_secs(5), client.read_to_end(&mut reply))
             .await
@@ -171,6 +175,11 @@ async fn native_mode_callback_relays_only_the_retained_task_and_never_acquires_a
         (
             http_response_status(&reply).unwrap(),
             serde_json::from_slice(http_response_body(&reply).unwrap()).unwrap(),
+            String::from_utf8_lossy(&reply)
+                .split("\r\n\r\n")
+                .next()
+                .unwrap()
+                .to_ascii_lowercase(),
         )
     }
     let (status, inspection) = exchange(json!({"slot":1,"generation":1,"choice":"inspect"})).await;
@@ -187,6 +196,23 @@ async fn native_mode_callback_relays_only_the_retained_task_and_never_acquires_a
         inspection["data"]["nativeControlTarget"].is_null(),
         "missing original process evidence cannot authorize Native human input"
     );
+    let correlation = format!("{}.{}", "a".repeat(32), "b".repeat(32));
+    let header = format!("X-Remote-View-Takeover-Diagnostics: {correlation}\r\n");
+    let takeover =
+        json!({"slot":1,"generation":1,"choice":"take_handoff","operationId":"test-takeover"});
+    let (status, _, headers) = exchange_with_diagnostics(takeover.clone(), &header).await;
+    assert_eq!(status, 503);
+    let expected = format!("x-remote-view-takeover-diagnostics: {correlation}.rejected");
+    assert!(headers.lines().any(|line| line == expected));
+    let (_, _, headers) = exchange_with_diagnostics(takeover, &format!("{header}{header}")).await;
+    assert!(!headers.contains("x-remote-view-takeover-diagnostics"));
+    let (_, _, headers) = exchange_with_diagnostics(
+        json!({"slot":1,"generation":1,"choice":"inspect_control"}),
+        &header,
+    )
+    .await;
+    assert!(!headers.contains("x-remote-view-takeover-diagnostics"));
+
     #[cfg(target_os = "linux")]
     {
         // Synthetic root executable with a real kernel process identity. This
@@ -271,6 +297,26 @@ async fn native_mode_callback_relays_only_the_retained_task_and_never_acquires_a
             exchange(json!({"slot":1,"generation":5,"choice":"inspect_control"})).await;
         assert_eq!(status, 200);
         assert!(changed_generation["data"]["nativeControlTarget"].is_null());
+        use crate::native::browser_host_control as control;
+        control::begin_handoff("retained-browser", "retained-task", &digest).unwrap();
+        let command = json!({"slot":1,"generation":4,"choice":"take_handoff",
+            "operationId":"test-takeover"});
+        let (status, claimed, headers) = exchange_with_diagnostics(command.clone(), &header).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            claimed["data"]["nativeControlTarget"]["handoffIntent"],
+            "interactive"
+        );
+        let expected = format!("x-remote-view-takeover-diagnostics: {correlation}.accepted");
+        assert!(headers.lines().any(|line| line == expected));
+        let active = control::metadata("retained-browser").unwrap();
+        assert_eq!(active["owner"], "human");
+        let (status, _) = exchange(command).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            control::metadata("retained-browser").unwrap()["epoch"],
+            active["epoch"]
+        );
     }
     let (status, prepared) = exchange(json!({"slot":1,"generation":1,"choice":"prepare","mode":"cdp_free","operationId":"original:operation/v1","ownerConfirmed":false})).await;
     assert_eq!(status, 200);

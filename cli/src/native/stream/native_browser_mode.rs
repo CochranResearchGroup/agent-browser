@@ -5,6 +5,10 @@ use serde_json::{json, Value};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
+#[path = "native_takeover_diagnostics.rs"]
+mod takeover_diagnostics;
+use takeover_diagnostics::Trace;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ModeRequest {
@@ -119,10 +123,22 @@ pub(super) async fn handle(
         .await;
         return;
     }
-    match mode_reply(id.unwrap(), request.unwrap()).await {
-        Ok(reply) => super::dashboard::write_json_value(stream, "200 OK", reply).await,
+    let request = request.unwrap();
+    let trace = (request.choice == "take_handoff")
+        .then(|| Trace::from_headers(headers))
+        .flatten();
+    let result = mode_reply(id.unwrap(), request, trace.clone()).await;
+    let header = trace
+        .as_ref()
+        .map_or_else(String::new, Trace::response_header);
+    match result {
+        Ok(reply) => {
+            super::dashboard::write_json_value_with_headers(stream, "200 OK", reply, &header).await
+        }
         Err(reason) => {
-            let response = super::remote_view_presentation::failure_response(&reason, false);
+            let response = super::remote_view_presentation::failure_response_with_headers(
+                &reason, false, &header,
+            );
             let _ = stream.write_all(response.as_bytes()).await;
         }
     }
@@ -130,7 +146,7 @@ pub(super) async fn handle(
 
 /// Join the retained logical target and its current owned route before relaying.
 /// There is no daemon acquisition, browser launch, target replay or fallback lane.
-async fn mode_reply(id: &str, request: ModeRequest) -> Result<Value, String> {
+async fn mode_reply(id: &str, request: ModeRequest, trace: Option<Trace>) -> Result<Value, String> {
     let handoff = id.to_owned();
     let slot = request.slot;
     let inspect = matches!(
@@ -168,9 +184,11 @@ async fn mode_reply(id: &str, request: ModeRequest) -> Result<Value, String> {
             .remote_view_tab_handoffs
             .get(&handoff)
             .ok_or("remote_view_tab_handoff_missing")?;
-        if !release_only {
-            crate::native::browser_session_remote_view::check_handoff_time(link)?;
-        }
+        let first_time = if release_only {
+            None
+        } else {
+            crate::native::browser_session_remote_view::handoff_time_with_stamp(link)?
+        };
         let target =
             agent_browser_service_model::resolve_remote_view_tab_handoff(&state, &handoff)?;
         let digest =
@@ -215,7 +233,12 @@ async fn mode_reply(id: &str, request: ModeRequest) -> Result<Value, String> {
             .get(&handoff)
             .ok_or("remote_view_tab_handoff_missing")?;
         if !release_only {
-            crate::native::browser_session_remote_view::check_handoff_time(after_link)?;
+            let last_time =
+                crate::native::browser_session_remote_view::handoff_time_with_stamp(after_link)?;
+            if let (Some(trace), Some((_, start)), Some((_, end))) = (&trace, first_time, last_time)
+            {
+                trace.validated_interval(&start, &end);
+            }
         }
         if agent_browser_service_model::remote_view_native_target_digest(&handoff, &after_target)?
             != digest
@@ -252,7 +275,14 @@ async fn mode_reply(id: &str, request: ModeRequest) -> Result<Value, String> {
                 control::activity_handoff(&target.browser.id, &handoff, &digest, request)?;
             }
             if let Some(request) = &taking {
-                control::take_handoff(&target.browser.id, &handoff, &digest, request)?;
+                if let Some(trace) = &trace {
+                    trace.claim_started();
+                }
+                let result = control::take_handoff(&target.browser.id, &handoff, &digest, request);
+                if let Some(trace) = &trace {
+                    trace.claim_result(&result);
+                }
+                result?;
             }
             if let Some(request) = &returning {
                 control::return_handoff(&target.browser.id, &handoff, &digest, request)?;
