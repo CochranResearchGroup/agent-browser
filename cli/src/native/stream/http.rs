@@ -689,11 +689,17 @@ pub(super) async fn handle_http_request(
             return;
         }
 
-        if path == "/api/service/im-receipts/live-view" {
-            if let Err(response) = dashboard_auth::require_authenticated(&headers, secure_cookie) {
-                let _ = stream.write_all(&response.into_http_bytes()).await;
-                return;
-            }
+        if matches!(
+            path,
+            "/api/service/im-receipts/live-view" | "/api/service/im-receipts/take-control"
+        ) {
+            let identity = match dashboard_auth::require_authenticated(&headers, secure_cookie) {
+                Ok(identity) => identity,
+                Err(response) => {
+                    let _ = stream.write_all(&response.into_http_bytes()).await;
+                    return;
+                }
+            };
             if !headers.iter().any(|(name, value)| {
                 name.eq_ignore_ascii_case("sec-fetch-site") && value == "same-origin"
             }) {
@@ -705,8 +711,12 @@ pub(super) async fn handle_http_request(
                 .await;
                 return;
             }
-            let result =
-                super::remote_view_presentation::open_im_receipts_live_view(body_str).await;
+            let result = if path.ends_with("/take-control") {
+                let actor = format!("{:x}", Sha256::digest(identity.username.as_bytes()));
+                super::remote_view_presentation::take_im_receipts_control(body_str, &actor).await
+            } else {
+                super::remote_view_presentation::open_im_receipts_live_view(body_str).await
+            };
             let (status, payload) = match result {
                 Ok(location) => ("200 OK", json!({"success":true,"data":{"url":location}})),
                 Err(reason) => ("409 Conflict", json!({"success":false,"error":reason})),

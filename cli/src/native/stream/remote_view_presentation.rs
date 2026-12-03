@@ -11,10 +11,27 @@ pub(super) async fn open_im_receipts_live_view(body: &str) -> Result<String, Str
     request_im_receipts_live_view(body, &base, &origin).await
 }
 
+pub(super) async fn take_im_receipts_control(body: &str, actor: &str) -> Result<String, String> {
+    let origin = std::env::var("AGENT_BROWSER_REMOTE_VIEW_PUBLIC_ORIGIN")
+        .map_err(|_| "remote_view_public_origin_missing")?;
+    let base = std::env::var("IM_RECEIPTS_LOCAL_API_BASE_URL")
+        .map_err(|_| "im_receipts_local_api_missing")?;
+    request_im_receipts_viewer(body, &base, &origin, Some(actor)).await
+}
+
 async fn request_im_receipts_live_view(
     body: &str,
     base: &str,
     origin: &str,
+) -> Result<String, String> {
+    request_im_receipts_viewer(body, base, origin, None).await
+}
+
+async fn request_im_receipts_viewer(
+    body: &str,
+    base: &str,
+    origin: &str,
+    control_actor: Option<&str>,
 ) -> Result<String, String> {
     let input: serde_json::Value =
         serde_json::from_str(body).map_err(|_| "im_receipts_browser_profile_required")?;
@@ -40,14 +57,32 @@ async fn request_im_receipts_live_view(
     {
         return Err("im_receipts_local_api_invalid".into());
     }
-    endpoint.set_path("/v1/internal/google-browser/live-view");
+    endpoint.set_path(if control_actor.is_some() {
+        "/v1/internal/google-browser/take-control"
+    } else {
+        "/v1/internal/google-browser/live-view"
+    });
     endpoint.set_query(None);
     endpoint.set_fragment(None);
     endpoint.query_pairs_mut().append_pair("profile", profile);
+    if let Some(actor) = control_actor {
+        let operation_id = input["operationId"]
+            .as_str()
+            .and_then(|value| uuid::Uuid::parse_str(value).ok())
+            .ok_or("google_remote_view_control_request_invalid")?;
+        endpoint
+            .query_pairs_mut()
+            .append_pair("operationId", &operation_id.to_string())
+            .append_pair("actor", actor);
+    }
     let response = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(std::time::Duration::from_secs(if control_actor.is_some() {
+            140
+        } else {
+            30
+        }))
         .build()
         .map_err(|_| "im_receipts_browser_view_unavailable")?
         .post(endpoint)
@@ -75,8 +110,12 @@ async fn request_im_receipts_live_view(
             .into());
     }
     let data = &payload["data"];
-    let allowed_capability = data["capability"] == "observe"
-        || (data["capability"] == "control" && data["presentation"] == "native_sign_in");
+    let allowed_capability = if control_actor.is_some() {
+        data["capability"] == "control" && data["presentation"] == "operator_handoff"
+    } else {
+        data["capability"] == "observe"
+            || (data["capability"] == "control" && data["presentation"] == "native_sign_in")
+    };
     let path = data["path"]
         .as_str()
         .filter(|path| {
@@ -584,39 +623,69 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn im_receipts_live_view_preserves_profile_and_accepts_native_sign_in() {
+    async fn im_receipts_viewer_preserves_profile_and_distinguishes_open_from_explicit_control() {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-        const BODY: &str = r#"{"profileId":"im-receipts-google-voice-fixture"}"#;
-        for (status, payload, expected) in [
+        const BODY: &str = r#"{"profileId":"im-receipts-google-voice-fixture","operationId":"7b7c79cb-d21b-49b1-a27b-f54c124d6035"}"#;
+        for (actor, status, payload, expected) in [
             (
+                None,
                 "200 OK",
                 r#"{"success":true,"data":{"path":"/view/fixture","capability":"observe"}}"#,
                 Ok("https://viewer.example.test/view/fixture".to_string()),
             ),
             (
+                None,
                 "200 OK",
                 r#"{"success":true,"data":{"path":"/view/fixture","capability":"control","presentation":"native_sign_in"}}"#,
                 Ok("https://viewer.example.test/view/fixture".to_string()),
             ),
             (
+                None,
                 "200 OK",
                 r#"{"success":true,"data":{"path":"/view/fixture","capability":"control"}}"#,
                 Err("im_receipts_browser_view_invalid".to_string()),
             ),
             (
+                None,
                 "200 OK",
                 r#"{"success":true,"data":{"path":"//other.example.test/view/fixture","capability":"observe"}}"#,
                 Err("im_receipts_browser_view_invalid".to_string()),
             ),
             (
+                None,
                 "404 Not Found",
                 r#"{"success":false,"error":{"code":"google_browser_profile_not_enrolled"}}"#,
                 Err("google_browser_profile_not_enrolled".to_string()),
             ),
             (
+                None,
                 "409 Conflict",
                 r#"{"success":false,"error":{"code":"google_remote_view_owner_unverified"}}"#,
                 Err("google_remote_view_owner_unverified".to_string()),
+            ),
+            (
+                None,
+                "200 OK",
+                r#"{"success":true,"data":{"path":"/view/fixture","capability":"control","presentation":"operator_handoff"}}"#,
+                Err("im_receipts_browser_view_invalid".to_string()),
+            ),
+            (
+                Some("fixture-actor"),
+                "200 OK",
+                r#"{"success":true,"data":{"path":"/view/fixture","capability":"control","presentation":"operator_handoff"}}"#,
+                Ok("https://viewer.example.test/view/fixture".to_string()),
+            ),
+            (
+                Some("fixture-actor"),
+                "200 OK",
+                r#"{"success":true,"data":{"path":"/view/fixture","capability":"observe"}}"#,
+                Err("im_receipts_browser_view_invalid".to_string()),
+            ),
+            (
+                Some("fixture-actor"),
+                "200 OK",
+                r#"{"success":true,"data":{"path":"/view/fixture","capability":"control","presentation":"native_sign_in"}}"#,
+                Err("im_receipts_browser_view_invalid".to_string()),
             ),
         ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -626,10 +695,17 @@ mod tests {
                 let mut stream = BufReader::new(stream);
                 let mut line = String::new();
                 stream.read_line(&mut line).await.unwrap();
-                assert_eq!(
-                    line,
-                    "POST /v1/internal/google-browser/live-view?profile=im-receipts-google-voice-fixture HTTP/1.1\r\n"
-                );
+                if let Some(actor) = actor {
+                    assert_eq!(
+                        line,
+                        format!("POST /v1/internal/google-browser/take-control?profile=im-receipts-google-voice-fixture&operationId=7b7c79cb-d21b-49b1-a27b-f54c124d6035&actor={actor} HTTP/1.1\r\n")
+                    );
+                } else {
+                    assert_eq!(
+                        line,
+                        "POST /v1/internal/google-browser/live-view?profile=im-receipts-google-voice-fixture HTTP/1.1\r\n"
+                    );
+                }
                 loop {
                     line.clear();
                     if stream.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
@@ -647,7 +723,7 @@ mod tests {
                     .unwrap();
             });
             assert_eq!(
-                request_im_receipts_live_view(BODY, &base, "https://viewer.example.test").await,
+                request_im_receipts_viewer(BODY, &base, "https://viewer.example.test", actor).await,
                 expected
             );
             server.await.unwrap();
