@@ -94,6 +94,10 @@ function isServiceClient(file) {
   if (['scripts/test-native-image-challenge.js', 'scripts/test-task-briefing-client.js', 'scripts/test-teaching-draft.js', 'scripts/test-teaching-evidence.js', 'scripts/test-teaching-review.js', 'scripts/test-workspace-siteguides.mjs'].includes(file)) return true;
   if ([
     'scripts/lib/p47-viewer-client.js',
+    'scripts/run-p46-stress-scenario.js',
+    'scripts/smoke-service-contracts-no-launch.js',
+    'scripts/smoke-service-request.js',
+    'scripts/test-rdp-guac-readiness-failures-live.js',
     'scripts/smoke-remote-headed-utils.js',
     'scripts/test-p47-viewer-client-separation.js',
     'scripts/test-cross-seam-interlocks.js',
