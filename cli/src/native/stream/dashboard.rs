@@ -749,6 +749,21 @@ pub(super) async fn handle_dashboard_connection(mut stream: tokio::net::TcpStrea
         return;
     }
 
+    if super::remote_view_presentation::is_im_receipts_browser_post(method, path) {
+        let Some(username) = authenticated_dashboard_user.as_deref() else {
+            let response = dashboard_auth::unauthorized_api_response(secure_cookie);
+            let _ = stream.write_all(&response.into_http_bytes()).await;
+            return;
+        };
+        let body = read_post_body(&mut stream, &buf, n).await;
+        let response = super::remote_view_presentation::authenticated_im_receipts_browser_response(
+            path, &body, &headers, username,
+        )
+        .await;
+        let _ = stream.write_all(&response.into_http_bytes()).await;
+        return;
+    }
+
     if path == "/api/service"
         || path.starts_with("/api/service/")
         || path == "/api/dashboard/profile-properties"
@@ -4308,6 +4323,115 @@ pub(super) async fn spawn_session(body: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn mounted_im_receipts_actions_use_the_authenticated_dashboard_actor() {
+        use sha2::{Digest, Sha256};
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        async fn exchange(path: &str, headers: &str, body: &str) -> Vec<u8> {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                handle_dashboard_connection(stream).await;
+            });
+            client
+                .write_all(
+                    format!("POST {path} HTTP/1.1\r\nHost: localhost\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes(),
+                )
+                .await
+                .unwrap();
+            let mut response = Vec::new();
+            timeout(Duration::from_secs(5), client.read_to_end(&mut response))
+                .await
+                .unwrap()
+                .unwrap();
+            server.await.unwrap();
+            response
+        }
+
+        let ingress = dashboard_auth::test_ingress::TestIngress::start();
+        let authenticated = format!("Cookie: {}\r\n", ingress.cookie("admin"));
+        let app = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let env = EnvGuard::new(&[
+            "IM_RECEIPTS_LOCAL_API_BASE_URL",
+            "AGENT_BROWSER_REMOTE_VIEW_PUBLIC_ORIGIN",
+        ]);
+        env.set(
+            "IM_RECEIPTS_LOCAL_API_BASE_URL",
+            &format!("http://{}", app.local_addr().unwrap()),
+        );
+        env.set(
+            "AGENT_BROWSER_REMOTE_VIEW_PUBLIC_ORIGIN",
+            "https://view.example.test",
+        );
+
+        let profile = "im-receipts-google-voice-fixture";
+        let operation = "b4121254-7285-4bf0-b7d1-803ea5ea6b74";
+        let body =
+            json!({"profileId": profile, "operationId": operation, "actor": "forged"}).to_string();
+        let open = "/api/service/im-receipts/live-view";
+        let control = "/api/service/im-receipts/take-control";
+        assert_eq!(
+            http_response_status(&exchange(open, "Sec-Fetch-Site: same-origin\r\n", &body).await),
+            Some(401)
+        );
+        for site in ["cross-site", "same-site"] {
+            let headers = format!("{authenticated}Sec-Fetch-Site: {site}\r\n");
+            assert_eq!(
+                http_response_status(&exchange(control, &headers, &body).await),
+                Some(403)
+            );
+        }
+        assert!(timeout(Duration::from_millis(50), app.accept())
+            .await
+            .is_err());
+
+        let actor = format!("{:x}", Sha256::digest(b"admin"));
+        let app_server = tokio::spawn(async move {
+            for (action, capability, presentation) in [
+                ("live-view", "observe", "automation"),
+                ("take-control", "control", "operator_handoff"),
+            ] {
+                let (stream, _) = app.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                let expected = if action == "take-control" {
+                    format!("POST /v1/internal/google-browser/{action}?profile={profile}&operationId={operation}&actor={actor} HTTP/1.1\r\n")
+                } else {
+                    format!(
+                        "POST /v1/internal/google-browser/{action}?profile={profile} HTTP/1.1\r\n"
+                    )
+                };
+                assert_eq!(line, expected);
+                loop {
+                    line.clear();
+                    if stream.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    assert!(!line.to_ascii_lowercase().starts_with("cookie:"));
+                }
+                let payload = json!({"success":true,"data":{"path":"/view/fixture","capability":capability,"presentation":presentation}}).to_string();
+                stream.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}", payload.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let headers = format!("{authenticated}Sec-Fetch-Site: same-origin\r\n");
+        for path in [open, control] {
+            let response = exchange(path, &headers, &body).await;
+            assert_eq!(http_response_status(&response), Some(200));
+            let body: Value =
+                serde_json::from_slice(http_response_body(&response).unwrap()).unwrap();
+            assert_eq!(
+                body["data"]["url"],
+                "https://view.example.test/view/fixture"
+            );
+        }
+        app_server.await.unwrap();
+    }
+
     #[tokio::test]
     async fn authenticated_browser_commands_cross_the_real_dashboard_listener() {
         struct Scratch(std::path::PathBuf);
