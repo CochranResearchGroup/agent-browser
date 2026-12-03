@@ -10555,6 +10555,66 @@ fn workspace_manual_disposable_uses_native_owner_and_retains_original_allocation
     assert_eq!(host.state().disposable_profiles.len(), 1);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn disposable_native_handoff_focus_reaches_operator_admission() {
+    use crate::native::browser_session_runtime::{BrowserManagerRuntime, BrowserRuntimeDriver};
+
+    let sandbox = Fixture::new();
+    let service = sandbox.root.join(".agent-browser/service");
+    std::fs::create_dir_all(&service).unwrap();
+    let fixture = Fixture::with_root(service, true);
+    let env = crate::test_utils::EnvGuard::new(&[
+        "HOME",
+        "AGENT_BROWSER_TEST_ALLOW_LIVE_HOME",
+        "AGENT_BROWSER_REMOTE_VIEW_ORIGIN",
+    ]);
+    env.remove("AGENT_BROWSER_REMOTE_VIEW_ORIGIN");
+    env.set("HOME", sandbox.root.to_str().unwrap());
+    env.set("AGENT_BROWSER_TEST_ALLOW_LIVE_HOME", "1");
+    let _processes = CopyProcessFixture::new(&fixture.root);
+    let provider = Rc::new(RefCell::new(Provider::default()));
+    let launches = Rc::new(Cell::new(0));
+    let mut owner = host(&fixture, provider, launches.clone());
+    let opened = owner.handle_command(&serde_json::json!({
+        "action":"browser_session_open", "sessionName":"disposable-focus",
+        "url":"https://example.test/", "manualLogin":true, "leaveOpen":true,
+        "activityAtMs":100, "serviceName":"fixture", "agentName":"operator",
+        "originKind":"human", "taskName":"Disposable handoff focus"
+    }));
+    assert_eq!(opened["success"], true, "{opened}");
+    let session_id = opened["data"]["sessionId"].as_str().unwrap();
+    let acquired = owner.tab_for_navigation(session_id, 101).unwrap();
+    let mut state = owner.state().clone();
+    let tab = state.tabs.get_mut(&acquired.tab_id).unwrap();
+    let browser = &state.browsers[&tab.browser_id];
+    // The synthetic launch driver uses a generic target label. Publish the
+    // same single-window target the production CDP-free runtime creates.
+    tab.target_id = format!("manual-window:{}", browser.id);
+    let tab = tab.clone();
+    fixture.store(false).save_session_state(&state).unwrap();
+    assert!(owner
+        .state()
+        .disposable_profiles
+        .contains_key(&browser.profile_id));
+    assert!(browser.cdp_endpoint.is_empty());
+    let mut runtime = BrowserManagerRuntime::start(Default::default()).unwrap();
+    let error = runtime
+        .execute_command(
+            browser,
+            &tab,
+            session_id,
+            "disposable-focus",
+            &serde_json::json!({
+                "id":"unsigned-focus", "action":"view_focus", "operatorFocus":true,
+                "browserId":browser.id, "targetId":tab.target_id, "sessionName":"disposable-focus",
+            }),
+        )
+        .unwrap_err();
+    assert_eq!(error, "operator_focus_native_provider_unconfigured");
+    assert_eq!(launches.get(), 1);
+}
+
 #[test]
 fn workspace_manual_launch_retains_original_request_and_inspection_never_replays() {
     let fixture = Fixture::new();

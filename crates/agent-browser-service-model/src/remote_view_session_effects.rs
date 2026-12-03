@@ -2013,7 +2013,7 @@ impl<
 }
 
 impl<
-        E: ManagedBrowserCommandEffects,
+        E: ManagedBrowserCommandEffects + BrowserSessionEffects + RemoteViewBrowserProcessEffects,
         T: RemoteViewApplicationTransport,
         S: BrowserLaunchCustodyStore + BrowserIdleRetirementCustodyStore,
     > ManagedBrowserCommandEffects for RemoteViewSessionEffects<E, T, S>
@@ -2054,6 +2054,11 @@ impl<
         }
         self.require_operation()?;
         self.require_clear_profile_custody(&browser.profile_id)?;
+        // Re-adopt the private Native context before the runtime handles the
+        // authenticated focus command, including after a host restart.
+        if command["action"] == "view_focus" && command["operatorFocus"] == true {
+            self.refresh_manual_native_context(browser)?;
+        }
         self.with_browser_activity(browser, |effects| {
             effects.execute_command(browser, tab, session_id, session_name, command)
         })

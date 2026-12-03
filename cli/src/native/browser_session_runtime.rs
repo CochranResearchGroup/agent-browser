@@ -1745,6 +1745,38 @@ fn run_browser_worker(
             }
             BrowserRuntimeCommand::Execute {
                 browser,
+                tab,
+                session_id,
+                session_name,
+                mut command,
+                reply,
+            } if manual::is_manual(&browser)
+                && command["action"] == "view_focus"
+                && command["operatorFocus"] == true =>
+            {
+                let result = super::browser_host_policy::bind_command_task(
+                    &mut command, &session_id, &session_name,
+                )
+                .and_then(|()| {
+                    if tab.browser_id != browser.id
+                        || tab.session_id != session_id
+                        || command["browserId"] != browser.id
+                        || command["targetId"] != tab.target_id
+                        || tab.target_id != format!("manual-window:{}", browser.id)
+                    {
+                        return Err("operator_focus_binding_changed".into());
+                    }
+                    super::browser_host_control::guarded(&browser.id, &command, || {
+                        let _fence =
+                            super::browser_lifecycle::begin_verified_operator_focus(&command)?;
+                        manual.focus(&browser)?;
+                        Ok(serde_json::json!({"id":command["id"],"success":true,"data":{"focused":true}}))
+                    })
+                });
+                let _ = reply.send(result);
+            }
+            BrowserRuntimeCommand::Execute {
+                browser,
                 command,
                 reply,
                 ..

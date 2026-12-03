@@ -1468,28 +1468,30 @@ pub(crate) mod action_commands {
             Ok(())
         })
     }
+    pub(crate) fn begin_verified_operator_focus(
+        cmd: &Value,
+    ) -> Result<crate::native::desktop_control_coordinator::OperatorFocusGuard, String> {
+        let repository = LockedServiceStateRepository::default_json()?;
+        let authority =
+            crate::native::stream::verify_operator_focus_scope(&repository.load_snapshot()?, cmd)?;
+        let request_id = cmd
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or("operator_focus_binding_required: missing id")?;
+        let guard = crate::native::desktop_control_coordinator::begin_service_operator_focus(
+            &authority, request_id,
+        )?;
+        crate::native::stream::verify_operator_focus(&repository.load_snapshot()?, cmd)?;
+        Ok(guard)
+    }
+
     pub(crate) async fn handle_view_focus(
         cmd: &Value,
         state: &mut DaemonState,
     ) -> Result<Value, String> {
-        let operator_repository = (cmd.get("operatorFocus").and_then(Value::as_bool) == Some(true))
-            .then(LockedServiceStateRepository::default_json)
+        let _operator_fence = (cmd["operatorFocus"] == true)
+            .then(|| begin_verified_operator_focus(cmd))
             .transpose()?;
-        let _operator_fence = if let Some(repository) = operator_repository.as_ref() {
-            let snapshot = repository.load_snapshot()?;
-            let authority = crate::native::stream::verify_operator_focus_scope(&snapshot, cmd)?;
-            let request_id = cmd
-                .get("id")
-                .and_then(Value::as_str)
-                .ok_or("operator_focus_binding_required: missing id")?;
-            let guard = crate::native::desktop_control_coordinator::begin_service_operator_focus(
-                &authority, request_id,
-            )?;
-            crate::native::stream::verify_operator_focus(&repository.load_snapshot()?, cmd)?;
-            Some(guard)
-        } else {
-            None
-        };
         let mgr = state.browser.as_mut().ok_or("Browser not launched")?;
         state.ref_map.clear();
         state.iframe_sessions.clear();
