@@ -2,6 +2,47 @@
 
 use crate::native::browser_session_remote_view::{public_origin, resolve_handoff_desktop_route};
 
+pub(super) fn is_im_receipts_browser_post(method: &str, path: &str) -> bool {
+    method == "POST"
+        && matches!(
+            path,
+            "/api/service/im-receipts/live-view" | "/api/service/im-receipts/take-control"
+        )
+}
+
+/// The browser session is verified by the dashboard listener. Only the original
+/// same-origin browser gesture and the verified principal can reach the app owner.
+pub(super) async fn authenticated_im_receipts_browser_response(
+    path: &str,
+    body: &str,
+    headers: &[(String, String)],
+    username: &str,
+) -> super::dashboard_auth::DashboardAuthResponse {
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    let mut sites = headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("sec-fetch-site"));
+    if sites.next().is_none_or(|(_, value)| value != "same-origin") || sites.next().is_some() {
+        return super::dashboard_auth::json_response(
+            "403 Forbidden",
+            json!({"success":false,"error":"same_origin_dashboard_required"}),
+        );
+    }
+    let result = if path == "/api/service/im-receipts/take-control" {
+        let actor = format!("{:x}", Sha256::digest(username.as_bytes()));
+        take_im_receipts_control(body, &actor).await
+    } else {
+        open_im_receipts_live_view(body).await
+    };
+    let (status, payload) = match result {
+        Ok(location) => ("200 OK", json!({"success":true,"data":{"url":location}})),
+        Err(reason) => ("409 Conflict", json!({"success":false,"error":reason})),
+    };
+    super::dashboard_auth::json_response(status, payload)
+}
+
 /// The app owns profile resolution, live browser verification and the observe grant.
 pub(super) async fn open_im_receipts_live_view(body: &str) -> Result<String, String> {
     let origin = std::env::var("AGENT_BROWSER_REMOTE_VIEW_PUBLIC_ORIGIN")
