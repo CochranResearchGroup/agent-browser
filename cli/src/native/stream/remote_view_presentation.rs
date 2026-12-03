@@ -24,11 +24,7 @@ pub(super) async fn authenticated_im_receipts_browser_response(
     let mut sites = headers
         .iter()
         .filter(|(name, _)| name.eq_ignore_ascii_case("sec-fetch-site"));
-    if !sites
-        .next()
-        .is_some_and(|(_, value)| value == "same-origin")
-        || sites.next().is_some()
-    {
+    if sites.next().is_none_or(|(_, value)| value != "same-origin") || sites.next().is_some() {
         return super::dashboard_auth::json_response(
             "403 Forbidden",
             json!({"success":false,"error":"same_origin_dashboard_required"}),
