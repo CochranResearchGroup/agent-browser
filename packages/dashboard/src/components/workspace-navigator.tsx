@@ -1,4 +1,5 @@
 "use client";
+import { imReceiptsBrowserViewError, requestImReceiptsBrowserView } from "@/lib/im-receipts-browser";
 import {dashboardResponseFailureError,responseFailureMetadata} from "@/lib/response-failure";
 import {reportDashboardComponentFailure} from "@/lib/failure-observation";
 
@@ -253,49 +254,6 @@ const EMPTY_LAUNCHER_PREVIEW: LauncherEligibilityPreview = {
 
 function serviceBase(_activePort: number): string {
   return SERVICE_API_BASE;
-}
-
-function imReceiptsBrowserViewError(code: string | undefined): string {
-  switch (code) {
-    case "google_remote_view_control_owner_unverified":
-      return "Take control requires a verified running automation browser.";
-    case "google_remote_view_control_profile_busy":
-      return "The selected profile is busy with another owner.";
-    case "google_remote_view_control_unconfirmed":
-      return "Im Receipts could not confirm the handoff. Check the selected browser before retrying.";
-    case "google_remote_view_control_refused":
-    case "google_remote_view_control_unavailable":
-      return "Im Receipts could not transfer control of the selected browser.";
-    case "google_browser_profile_not_enrolled":
-      return "This profile is outside Im Receipts enrollment.";
-    case "google_remote_view_assignment_required":
-      return "This profile has no assigned Remote View desktop.";
-    case "google_remote_view_assignment_stale":
-    case "google_remote_view_target_stale":
-      return "The assigned Remote View desktop is inactive or has changed. Try Open browser again.";
-    case "google_remote_view_profile_idle":
-      return "This profile has no running browser.";
-    case "google_remote_view_profile_busy":
-      return "This profile is in use. Try Open browser again when the operation finishes.";
-    case "google_remote_view_desktop_busy":
-      return "Another window is open on this profile's assigned desktop.";
-    case "google_remote_view_idle_start_binding_required":
-    case "google_remote_view_idle_start_binding_invalid":
-    case "google_remote_view_idle_start_profile_mismatch":
-      return "Im Receipts could not resolve this profile's startup configuration.";
-    case "google_remote_view_idle_start_cleanup_unverified":
-      return "Im Receipts could not verify that the failed startup browser closed.";
-    case "google_remote_view_sign_in_grant_unverified":
-      return "Im Receipts could not confirm the previous Remote View sign-in grant ended.";
-    case "google_remote_view_idle_start_owner_unverified":
-      return "Im Receipts could not verify the browser it started.";
-    case "google_remote_view_owner_unverified":
-    case "google_remote_view_exact_window_unverified":
-    case "google_remote_view_exact_window_changed":
-      return "Im Receipts could not verify the browser window on its assigned desktop.";
-    default:
-      return "The assigned Google browser view is unavailable.";
-  }
 }
 
 async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 10000): Promise<Response> {
@@ -1863,21 +1821,9 @@ export function WorkspaceNavigator() {
       setWorkspaceActionLoadingId(`${node.id}:launch`);
       setServiceError("");
       try {
-        const response = await fetchWithTimeout(`${serviceBase(activePort)}/im-receipts/live-view`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ profileId: node.profileId }),
-        }, 40000);
-        const result = await response.json() as { success: boolean; data?: { url: string }; error?: string };
-        if (result.error !== "google_browser_profile_not_enrolled") {
-          if (!response.ok || !result.success || !result.data?.url) {
-            throw new Error(imReceiptsBrowserViewError(result.error));
-          }
-          const viewer = new URL(result.data.url);
-          if (viewer.protocol !== "https:" || !/^\/view\/[a-z0-9-]+$/i.test(viewer.pathname)) {
-            throw new Error("The Remote View address is invalid.");
-          }
-          window.location.assign(viewer.href);
+        const viewer = await requestImReceiptsBrowserView(node.profileId);
+        if (viewer) {
+          window.location.assign(viewer);
           return;
         }
       } catch (error) {

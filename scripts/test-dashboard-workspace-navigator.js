@@ -641,17 +641,10 @@ const appOwnedOpen = navigator.match(
   /if \(action.id === "launch" && node.profileId\?\.startsWith\("im-receipts-google-"\)\) \{([\s\S]*?)^    \}/m,
 )?.[1];
 assert.ok(appOwnedOpen, 'Google enrollments must have their own Open action');
-assert.match(appOwnedOpen, /\/im-receipts\/live-view/);
-assert.match(appOwnedOpen, /JSON\.stringify\(\{ profileId: node.profileId \}\)/);
-assert.match(appOwnedOpen, /window\.location\.assign\(viewer.href\)/);
+assert.match(appOwnedOpen, /requestImReceiptsBrowserView\(node.profileId\)/);
+assert.match(appOwnedOpen, /window\.location\.assign\(viewer\)/);
 assert.doesNotMatch(appOwnedOpen, /setNewSessionOpen|execCommand/);
-assert.match(appOwnedOpen, /result.error !== "google_browser_profile_not_enrolled"/);
 assert.match(appOwnedOpen, /catch \(error\) \{[\s\S]*setServiceError[\s\S]*return;/);
-
-assert.match(appOwnedOpen, /imReceiptsBrowserViewError\(result.error\)/);
-for (const error of ["assignment_required", "assignment_stale", "owner_unverified", "profile_idle"]) {
-  assert.ok(navigator.includes(`case "google_remote_view_${error}":`), `Missing viewer feedback for ${error}`);
-}
 
 const compact = readFileSync('packages/dashboard/src/components/compact-native-workspace.tsx', 'utf8');
 const library = readFileSync('packages/dashboard/src/components/workspace-library-dialog.tsx', 'utf8');
