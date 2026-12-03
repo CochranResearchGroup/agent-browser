@@ -20,7 +20,7 @@ mod development_doctor;
 
 const STEALTHCDP_CHROMIUM_RELEASE_TAG: &str = "v150.0.7835.0-stealthcdp.6b6558b55a1d";
 const STEALTHCDP_CHROMIUM_RELEASE_ASSET: &str =
-    "chromium-stealthcdp_150.0.7835.0+stealthcdp.6b6558b55a1d_win64.zip";
+    "chromiumQ_150.0.7835.0+stealthcdp.6b6558b55a1d_win64.zip";
 const STEALTHCDP_CHROMIUM_RELEASE_ASSET_SHA256: &str =
     "1e3878f270b383acdc99d0e6b82c687f1ffc4f8d27b86cc4bba1dd334946fae3";
 const STEALTHCDP_CHROMIUM_EXECUTABLE_SHA256: &str =
