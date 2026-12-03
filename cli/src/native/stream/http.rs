@@ -689,6 +689,33 @@ pub(super) async fn handle_http_request(
             return;
         }
 
+        if path == "/api/service/im-receipts/live-view" {
+            if let Err(response) = dashboard_auth::require_authenticated(&headers, secure_cookie) {
+                let _ = stream.write_all(&response.into_http_bytes()).await;
+                return;
+            }
+            if !headers.iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case("sec-fetch-site") && value == "same-origin"
+            }) {
+                write_json_value(
+                    &mut stream,
+                    "403 Forbidden",
+                    json!({"success":false,"error":"same_origin_dashboard_required"}),
+                )
+                .await;
+                return;
+            }
+            let result =
+                super::remote_view_presentation::open_im_receipts_live_view(body_str).await;
+            let (status, payload) = match result {
+                Ok(location) => ("200 OK", json!({"success":true,"data":{"url":location}})),
+                Err(reason) => ("409 Conflict", json!({"success":false,"error":reason})),
+            };
+            let response = dashboard_auth::json_response(status, payload);
+            let _ = stream.write_all(&response.into_http_bytes()).await;
+            return;
+        }
+
         if path == APP_INTELLIGENCE_OPERATOR_TURN_HTTP_ROUTE {
             let identity = match dashboard_auth::require_superuser(&headers, secure_cookie) {
                 Ok(identity) => identity,
