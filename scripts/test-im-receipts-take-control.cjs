@@ -13,12 +13,28 @@ const profiles = [
 ];
 const viewer = 'https://viewer.example.test/view/fixture-control';
 const library = process.argv.includes('--library');
-const mounted = library || process.argv.includes('--mounted');
+const exported = process.argv.includes('--exported');
+const mounted = exported || library || process.argv.includes('--mounted');
+const assetTypes = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png' };
 
 async function main() {
   const root = path.resolve(__dirname, '..');
   const artifacts = fs.mkdtempSync(path.join(os.tmpdir(), 'im-receipts-control-fixture-'));
-  const server = http.createServer((request, response) => {
+  const server = http.createServer(async (request, response) => {
+    if (exported) {
+      const output = path.join(root, 'packages/dashboard/out');
+      const pathname = new URL(request.url, 'http://127.0.0.1').pathname;
+      const file = path.resolve(output, '.' + (pathname === '/browsers' ? '/browsers.html' : pathname));
+      try {
+        assert.ok(file.startsWith(output + path.sep));
+        const contents = await fs.promises.readFile(file);
+        response.setHeader('Content-Type', assetTypes[path.extname(file)] || 'application/octet-stream');
+        response.end(contents);
+      } catch {
+        response.writeHead(404).end();
+      }
+      return;
+    }
     if (request.url === '/bundle.js') {
       response.setHeader('Content-Type', 'application/javascript');
       response.end(fs.readFileSync(path.join(artifacts, 'bundle.js')));
@@ -31,7 +47,7 @@ async function main() {
   let browser;
   let release = () => {};
   try {
-    await buildWorkspaceViewportFixture(root, path.join(__dirname, 'fixtures/im-receipts-take-control.tsx'), artifacts);
+    if (!exported) await buildWorkspaceViewportFixture(root, path.join(__dirname, 'fixtures/im-receipts-take-control.tsx'), artifacts);
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const origin = `http://127.0.0.1:${server.address().port}`;
     browser = await chromium.launch({
@@ -42,8 +58,20 @@ async function main() {
     page.setDefaultTimeout(6000);
     const requests = [];
     const launchRequests = [];
+    const openRequests = [];
     const mistakes = [];
     let respond;
+    await page.route('**/api/**', route => route.fulfill({ json: { success: true, data: {} } }));
+    await page.route('**/api/dashboard-auth/status', route => route.fulfill({ json: {
+      authenticated: true,
+      user: { authenticationSource: 'ingress', username: 'fixture-user', role: 'user' },
+    } }));
+    await page.route('**/api/service/im-receipts/live-view', route => {
+      openRequests.push(route.request().postDataJSON());
+      return route.fulfill({ status: 409, json: {
+        success: false, error: 'google_remote_view_owner_unverified',
+      } });
+    });
     await page.route('**/api/dashboard/browser-launch', route => {
       if (route.request().method() !== 'GET') {
         launchRequests.push(route.request().method());
@@ -88,7 +116,7 @@ async function main() {
       return route.abort();
     });
 
-    await page.goto(origin + (mounted ? '/?mounted' : '/'));
+    await page.goto(origin + (exported ? '/browsers' : mounted ? '/?mounted' : '/'));
     let profileChoice;
     let selectProfile;
     let workspace;
@@ -112,6 +140,12 @@ async function main() {
     const control = workspace.getByRole('button', { name: 'Take control', exact: true });
     await control.waitFor();
     assert.equal(requests.length, 0, 'selecting an enrolled profile does not transfer control');
+    if (mounted) {
+      await workspace.getByRole('button', { name: 'Open browser', exact: true }).click();
+      await workspace.getByRole('alert').filter({ hasText: 'Im Receipts could not verify the browser window' }).waitFor();
+      assert.deepEqual(openRequests, [{ profileId: profiles[1].id }]);
+      assert.equal(requests.length, 0, 'ordinary Open does not transfer control');
+    }
 
     const barrier = new Promise(resolve => { release = resolve; });
     respond = async route => {
@@ -154,8 +188,10 @@ async function main() {
     }
     assert.equal(new Set(requests.map(row => row.body.operationId)).size, requests.length);
     assert.deepEqual(launchRequests, [], 'Take control never dispatches the generic launch');
+    assert.deepEqual(openRequests, mounted ? [{ profileId: profiles[1].id }] : [],
+      'Take control never requests an ordinary view');
     assert.deepEqual(mistakes, []);
-    console.log(`Verified exact Take control in ${library ? 'mounted profile library' : mounted ? 'mounted toolbar dialog' : 'isolated component'}`);
+    console.log(`Verified exact Take control in ${library ? 'mounted profile library' : mounted ? 'mounted toolbar dialog' : 'isolated component'}${exported ? ' in the exported /browsers route' : ''}`);
   } finally {
     release();
     await browser?.close();
