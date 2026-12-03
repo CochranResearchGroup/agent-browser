@@ -105,8 +105,11 @@ pub(crate) fn owner_binding_for_session(
 /// Return whether an action must hydrate and validate runtime owner authority.
 /// Read-only actions stay independent of the user-scoped owner registry so
 /// observation remains available during transfer and in isolated test runs.
+/// Linux profile acquisition authenticates and fences through the protected
+/// authority itself; retained daemon-owner observations cannot preempt it.
 pub(crate) fn action_requires_owner_effect_authority(action: &str) -> bool {
     action_requires_runtime_admission(action)
+        && !(cfg!(target_os = "linux") && action == "service_profile_acquire")
         && !matches!(
             action,
             "service_profile_recovery_apply"

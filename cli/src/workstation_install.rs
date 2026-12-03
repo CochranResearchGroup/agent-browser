@@ -3154,7 +3154,7 @@ fn run_workstation_install_with_observer(
     }
     if !host_plan.supported {
         let mut error = if native_workstation() {
-            "native workstation installation requires Ubuntu 24.04 x86_64 with bash and systemctl"
+            "native workstation installation requires Ubuntu 24.04 or 26.04 x86_64 with bash and systemctl"
         } else {
             "workstation installation requires Ubuntu 24.04 x86_64 with apt-get, apt-cache, bash, sudo, and systemctl"
         }.to_string();
@@ -4576,6 +4576,26 @@ fn prepare_workstation_host(quiet: bool) -> Result<(), String> {
     }
 }
 
+// Native adoption verifies the already enrolled Remote View and lease authority.
+// Legacy host provisioning retains its separately qualified Ubuntu 24.04 gate.
+fn workstation_ubuntu_release(os_release: &str, native: bool) -> Option<&'static str> {
+    let value = |key: &str| {
+        os_release.lines().find_map(|line| {
+            line.trim()
+                .strip_prefix(key)
+                .map(|value| value.trim_matches('"'))
+        })
+    };
+    if value("ID=") != Some("ubuntu") {
+        return None;
+    }
+    match value("VERSION_ID=") {
+        Some("24.04") => Some("ubuntu-24.04"),
+        Some("26.04") if native => Some("ubuntu-26.04"),
+        _ => None,
+    }
+}
+
 fn build_host_plan(fixture_root: bool, root: &Path) -> HostPlan {
     let effective_groups = current_process_groups();
     if fixture_root {
@@ -4594,15 +4614,7 @@ fn build_host_plan(fixture_root: bool, root: &Path) -> HostPlan {
     }
 
     let operating_system = fs::read_to_string("/etc/os-release").unwrap_or_default();
-    let ubuntu_2404 = operating_system
-        .lines()
-        .any(|line| line.trim() == "ID=ubuntu")
-        && operating_system.lines().any(|line| {
-            line.trim()
-                .strip_prefix("VERSION_ID=")
-                .map(|value| value.trim_matches('"') == "24.04")
-                .unwrap_or(false)
-        });
+    let ubuntu_release = workstation_ubuntu_release(&operating_system, native_workstation());
     let required_commands: &[&str] = if native_workstation() {
         &["bash", "systemctl"]
     } else {
@@ -4617,16 +4629,12 @@ fn build_host_plan(fixture_root: bool, root: &Path) -> HostPlan {
     let disk_space_ready = workstation_disk_space_ready(available_disk_bytes);
     HostPlan {
         supported: env::consts::ARCH == "x86_64"
-            && ubuntu_2404
+            && ubuntu_release.is_some()
             && missing_commands.is_empty()
             && disk_space_ready,
         fixture_root: false,
         architecture: env::consts::ARCH.to_string(),
-        operating_system: if ubuntu_2404 {
-            "ubuntu-24.04".to_string()
-        } else {
-            "unsupported".to_string()
-        },
+        operating_system: ubuntu_release.unwrap_or("unsupported").to_string(),
         missing_commands,
         available_disk_bytes,
         minimum_disk_bytes: MIN_WORKSTATION_FREE_DISK_BYTES,
@@ -13814,6 +13822,33 @@ fn seed_legacy_upgrade_marker(
 mod tests {
     use super::*;
     use crate::test_utils::EnvGuard;
+
+    #[test]
+    fn workstation_ubuntu_release_scopes_2604_to_verified_native_adoption() {
+        for native in [false, true] {
+            assert_eq!(
+                workstation_ubuntu_release("ID=ubuntu\nVERSION_ID=\"24.04\"\n", native),
+                Some("ubuntu-24.04")
+            );
+            for release in [
+                "ID=debian\nVERSION_ID=26.04\n",
+                "ID_LIKE=ubuntu\nVERSION_ID=26.04\n",
+                "ID=ubuntu\nVERSION_ID=26.10\n",
+                "ID=ubuntu\n",
+                "",
+            ] {
+                assert_eq!(workstation_ubuntu_release(release, native), None);
+            }
+        }
+        assert_eq!(
+            workstation_ubuntu_release("ID=ubuntu\nVERSION_ID=\"26.04\"\n", true),
+            Some("ubuntu-26.04")
+        );
+        assert_eq!(
+            workstation_ubuntu_release("ID=ubuntu\nVERSION_ID=26.04\n", false),
+            None
+        );
+    }
 
     #[test]
     fn candidate_handoff_commands_wait_through_maintenance_state_contention() {
