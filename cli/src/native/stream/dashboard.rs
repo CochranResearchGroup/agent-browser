@@ -4135,11 +4135,20 @@ pub(super) async fn write_json_value(
     status: &str,
     value: Value,
 ) {
+    write_json_value_with_headers(stream, status, value, "").await;
+}
+
+pub(super) async fn write_json_value_with_headers(
+    stream: &mut tokio::net::TcpStream,
+    status: &str,
+    value: Value,
+    additional_headers: &str,
+) {
     let body = serde_json::to_string(&value).unwrap_or_else(|_| {
         r#"{"success":false,"error":"Failed to serialize JSON response"}"#.to_string()
     });
     let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n{CORS_HEADERS}\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n{additional_headers}{CORS_HEADERS}\r\n",
         body.len()
     );
     let _ = stream.write_all(response.as_bytes()).await;

@@ -1715,15 +1715,30 @@ pub(crate) fn public_origin(value: &str) -> Result<url::Url, String> {
 pub(crate) fn handoff_time(
     link: &agent_browser_service_model::RemoteViewTabHandoff,
 ) -> Result<Option<agent_browser_service_model::ServiceTimeOrigin>, String> {
+    handoff_time_with_stamp(link).map(|sample| sample.map(|(origin, _)| origin))
+}
+
+/// Mode-callback diagnostics can reuse retention observations without adding a
+/// timing dependency to perpetual links or issuing extra StableTime requests.
+pub(crate) fn handoff_time_with_stamp(
+    link: &agent_browser_service_model::RemoteViewTabHandoff,
+) -> Result<
+    Option<(
+        agent_browser_service_model::ServiceTimeOrigin,
+        crate::connection::stable_time::Stamp,
+    )>,
+    String,
+> {
     if link.expires_at_ms.is_none() {
         return Ok(None);
     }
     if link.retention_time.is_none() {
         return Err("remote_view_handoff_legacy_time_unqualified: inspect the same handoff; its current owner can explicitly set_link_lifetime to renew this same link without changing authentication or target".into());
     }
-    let current = crate::connection::stable_time::authority_now()?.service_origin()?;
+    let stamp = crate::connection::stable_time::authority_now()?;
+    let current = stamp.service_origin()?;
     link.check_link_with_time(Some(&current))?;
-    Ok(Some(current))
+    Ok(Some((current, stamp)))
 }
 pub(crate) fn check_handoff_time(
     link: &agent_browser_service_model::RemoteViewTabHandoff,

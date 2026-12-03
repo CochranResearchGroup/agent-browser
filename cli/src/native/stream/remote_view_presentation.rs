@@ -193,6 +193,14 @@ async fn request_im_receipts_viewer(
 /// Return actionable terminal link failures without exposing internal identities
 /// or presenting a closed task as a transient provider outage.
 pub(super) fn failure_response(reason: &str, html: bool) -> String {
+    failure_response_with_headers(reason, html, "")
+}
+
+pub(super) fn failure_response_with_headers(
+    reason: &str,
+    html: bool,
+    additional_headers: &str,
+) -> String {
     let (status, error, message) = match reason {
         "remote_view_handoff_expired" => (
             "410 Gone",
@@ -232,7 +240,7 @@ pub(super) fn failure_response(reason: &str, html: bool) -> String {
         }
         ("application/json", body.to_string())
     };
-    format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'\r\nX-Content-Type-Options: nosniff\r\n{additional_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
 }
 
 pub(super) fn handoff_id(path: &str) -> Option<&str> {
