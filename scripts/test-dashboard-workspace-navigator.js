@@ -641,17 +641,42 @@ const appOwnedOpen = navigator.match(
   /if \(action.id === "launch" && node.profileId\?\.startsWith\("im-receipts-google-"\)\) \{([\s\S]*?)^    \}/m,
 )?.[1];
 assert.ok(appOwnedOpen, 'Google enrollments must have their own Open action');
-assert.match(appOwnedOpen, /\/im-receipts\/live-view/);
-assert.match(appOwnedOpen, /JSON\.stringify\(\{ profileId: node.profileId \}\)/);
-assert.match(appOwnedOpen, /window\.location\.assign\(viewer.href\)/);
+assert.match(appOwnedOpen, /requestImReceiptsBrowserView\(node.profileId\)/);
+assert.match(appOwnedOpen, /window\.location\.assign\(viewer\)/);
 assert.doesNotMatch(appOwnedOpen, /setNewSessionOpen|execCommand/);
-assert.match(appOwnedOpen, /result.error !== "google_browser_profile_not_enrolled"/);
 assert.match(appOwnedOpen, /catch \(error\) \{[\s\S]*setServiceError[\s\S]*return;/);
 
-assert.match(appOwnedOpen, /imReceiptsBrowserViewError\(result.error\)/);
-for (const error of ["assignment_required", "assignment_stale", "owner_unverified", "profile_idle"]) {
-  assert.ok(navigator.includes(`case "google_remote_view_${error}":`), `Missing viewer feedback for ${error}`);
-}
+const compact = readFileSync('packages/dashboard/src/components/compact-native-workspace.tsx', 'utf8');
+const library = readFileSync('packages/dashboard/src/components/workspace-library-dialog.tsx', 'utf8');
+const profileLibrary = readFileSync('packages/dashboard/src/components/profile-library.tsx', 'utf8');
+const manual = readFileSync('packages/dashboard/src/components/manual-browser-launch-dialog.tsx', 'utf8');
+assert.match(page, /<NativeBrowserWorkspace[\s\S]*<CompactNativeWorkspace/);
+assert.match(compact, /<ManualBrowserLaunchDialog/);
+assert.match(compact, /<WorkspaceLibraryDialog/);
+assert.match(library, /<ProfileLibrary onOpenProfile=/);
+assert.match(profileLibrary, /openProfile\(row.profile.id\)/);
+assert.match(profileLibrary, /await requestImReceiptsBrowserView\(profileId\)/);
+assert.match(manual, /await requestImReceiptsBrowserView\(appProfile\)/);
+
+const {requestImReceiptsBrowserView} = await import('../packages/dashboard/src/lib/im-receipts-browser.ts');
+const profileId = 'im-receipts-google-messages-main';
+const viewerUrl = 'https://remote-view.example.test/view/exact-window';
+const requestViewer = (payload, status = 200) => async (url, init) => {
+  assert.equal(url, '/api/service/im-receipts/live-view');
+  assert.equal(init.method, 'POST');
+  assert.deepEqual(JSON.parse(init.body), {profileId});
+  assert.equal(init.redirect, 'error');
+  return Response.json(payload, {status});
+};
+assert.equal(await requestImReceiptsBrowserView(profileId,
+  requestViewer({success:true,data:{url:viewerUrl}})), viewerUrl);
+assert.equal(await requestImReceiptsBrowserView(profileId,
+  requestViewer({success:false,error:'google_browser_profile_not_enrolled'},409)), null);
+assert.equal(await requestImReceiptsBrowserView('ordinary-profile', () => assert.fail('Unexpected owner request')), null);
+await assert.rejects(requestImReceiptsBrowserView(profileId,
+  requestViewer({success:false,error:'google_remote_view_owner_unverified'},409)), /could not verify/);
+await assert.rejects(requestImReceiptsBrowserView(profileId,
+  requestViewer({success:true,data:{url:'https://remote-view.example.test/view/exact-window?unexpected=1'}})), /invalid/);
 
 console.log('Dashboard workspace routing and retained compatibility checks passed');
 

@@ -1,10 +1,12 @@
 "use client";
-import { useCallback, useEffect, useState } from 'react';
+import { requestImReceiptsBrowserView } from '@/lib/im-receipts-browser';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { loadProfileLibrary, saveProfileAssociations, profileAuthenticationState, type LibraryProfile, type ProfileLibraryData, type ProfileLibraryRow, type ProfileSiteAssociation } from '../lib/workspace-profile-library';
 /** Public manager consumer. All writes preserve the owner's authentication evidence. */
-export function ProfileLibrary({ onOpenGuides, onProfilesChange }: {
+export function ProfileLibrary({ onOpenGuides, onProfilesChange, onOpenProfile }: {
     onOpenGuides?: (sitePolicyId: string, profileId?: string) => void;
     onProfilesChange?: (profiles: LibraryProfile[]) => void;
+    onOpenProfile?: (profileId: string) => void;
 }) {
     const [data, setData] = useState<ProfileLibraryData>({ profiles: [], sitePolicies: [] });
     const [search, setSearch] = useState(''), [selected, setSelected] = useState<string | null>(null);
@@ -36,15 +38,34 @@ export function ProfileLibrary({ onOpenGuides, onProfilesChange }: {
     finally {
         setBusy(false);
     } };
+    const openPending = useRef(false);
+    const [opening, setOpening] = useState(false);
+    const openProfile = async (profileId: string) => {
+        if (openPending.current) return;
+        openPending.current = true;
+        setOpening(true);
+        setError('');
+        try {
+            const viewer = await requestImReceiptsBrowserView(profileId);
+            if (viewer) window.location.assign(viewer);
+            else onOpenProfile?.(profileId);
+        } catch (error) {
+            setError(error instanceof Error ? error.message : 'Could not open the selected browser.');
+        } finally {
+            openPending.current = false;
+            setOpening(false);
+        }
+    };
     const query = search.trim().toLowerCase();
     return <section aria-label="Profiles" style={{ minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere' }}>
   <label>Search profiles<input aria-label="Search profiles" value={search} onChange={e => setSearch(e.target.value)} style={{ maxWidth: '100%' }}/></label>
   <button type="button" disabled={busy} onClick={() => void load()}>Refresh profiles</button>
   {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
-  <ul>{data.profiles.filter(({ profile }) => JSON.stringify([profile.name, profile.id, profile.accountLabels, profile.loginIds, profile.accountIds, profile.aliases, profile.origins, profile.siteAssociations]).toLowerCase().includes(query)).map(item => <li key={item.profile.id}><button type="button" onClick={() => choose(item)} aria-pressed={selected === item.profile.id}>{item.profile.name || item.profile.id}</button><small> {item.profile.browserBuild || 'Browser build unknown'} · {item.currentUse.length ? `${item.currentUse.length} browser(s) in use` : 'No current browser use recorded'}</small></li>)}</ul>
+  <ul>{data.profiles.filter(({ profile }) => JSON.stringify([profile.name, profile.id, profile.accountLabels, profile.loginIds, profile.accountIds, profile.aliases, profile.origins, profile.siteAssociations]).toLowerCase().includes(query)).map(item => <li key={item.profile.id} data-profile-id={item.profile.id}><button type="button" onClick={() => choose(item)} aria-pressed={selected === item.profile.id}>{item.profile.name || item.profile.id}</button><small> {item.profile.browserBuild || 'Browser build unknown'} · {item.currentUse.length ? `${item.currentUse.length} browser(s) in use` : 'No current browser use recorded'}</small></li>)}</ul>
   {!data.profiles.length && !busy && <p>No registered profiles.</p>}
-  {row && <div aria-label={`Profile details for ${row.profile.name}`}>
+  {row && <div aria-label={`Profile details for ${row.profile.name}`} data-profile-id={row.profile.id}>
    <h3>{row.profile.name}</h3><p>Stable profile ID: {row.profile.id}</p>
+   {onOpenProfile && <button type="button" disabled={busy || opening} onClick={() => void openProfile(row.profile.id)}>{opening ? 'Opening…' : 'Open browser'}</button>}
    <p>Browser/build: {row.profile.browserBuild || 'unknown'}</p>
    {row.profile.browserCompatibilityEvidence?.map((e, i) => <p key={i}>{e.browserFamily || 'Unknown browser'} {e.browserVersion || 'unknown version'}: {e.evidence}</p>)}
    <p>Current use: {row.currentUse.length ? row.currentUse.map(use => `${use.browserId} (${use.mode}), sessions ${use.sessionIds.join(', ') || 'unknown'}`).join('; ') : 'none recorded; mode unknown'}</p>
