@@ -701,10 +701,12 @@ pub(super) async fn handle_http_request(
                     &mut stream,
                     "403 Forbidden",
                     json!({"success":false,"error":"same_origin_dashboard_required"}),
-                ).await;
+                )
+                .await;
                 return;
             }
-            let result = super::remote_view_presentation::open_im_receipts_live_view(body_str).await;
+            let result =
+                super::remote_view_presentation::open_im_receipts_live_view(body_str).await;
             let (status, payload) = match result {
                 Ok(location) => ("200 OK", json!({"success":true,"data":{"url":location}})),
                 Err(reason) => ("409 Conflict", json!({"success":false,"error":reason})),

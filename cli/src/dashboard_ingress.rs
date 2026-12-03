@@ -1481,10 +1481,9 @@ fn dashboard_ingress_request_identity(request: &[u8]) -> (String, String, String
             "service_browser_capability_registry".to_string(),
         ),
         "/api/service/request" => (raw_path.to_string(), "service_request".to_string()),
-        "/api/service/im-receipts/live-view" => (
-            raw_path.to_string(),
-            "im_receipts_live_view".to_string(),
-        ),
+        "/api/service/im-receipts/live-view" => {
+            (raw_path.to_string(), "im_receipts_live_view".to_string())
+        }
         "/api/session-tabs" => (raw_path.to_string(), "session_tabs".to_string()),
         "/api/sessions" => (raw_path.to_string(), "sessions_read".to_string()),
         "/api/models" => (raw_path.to_string(), "models_read".to_string()),
