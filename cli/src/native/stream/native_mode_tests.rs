@@ -278,12 +278,14 @@ async fn native_mode_callback_relays_only_the_retained_task_and_never_acquires_a
         .unwrap()
         .expires_at_ms = Some(1);
     store.save_session_state(&state).unwrap();
+    // The fixture has a legacy expiry value with no StableTime retention
+    // origin, so the existing callback cannot establish that it expired.
     let (status, _) = exchange(json!({"slot":1,"generation":1,"choice":"inspect"})).await;
-    assert_eq!(status, 410);
+    assert_eq!(status, 503);
     assert_eq!(
         commands.lock().unwrap().len(),
         before,
-        "stale desktop or expired handoff must not reach another owner"
+        "stale desktop or unqualified handoff must not reach another owner"
     );
     drop(tasks);
     drop(_restore);
