@@ -244,8 +244,14 @@ async fn native_mode_callback_relays_only_the_retained_task_and_never_acquires_a
                 "observation":{"correlationId":"a".repeat(64),"requestDigest":"b".repeat(64),"application":"agent-browser",
                     "target":target,"targetDigest":digest,"clock":{"bootId":"fixture-boot","elapsedMs":1},"lifetimeMs":300000,"used":null}})).unwrap());
         store.save_session_state(&state).unwrap();
-        let (status, inspection) =
+        let (status, mode_inspection) =
             exchange(json!({"slot":1,"generation":4,"choice":"inspect"})).await;
+        assert_eq!(status, 200);
+        assert_eq!(mode_inspection["data"]["mode"], "cdp_free");
+        assert_eq!(mode_inspection["data"]["operations"], json!([]));
+        // The gateway gets input authority from the dedicated control callback.
+        let (status, inspection) =
+            exchange(json!({"slot":1,"generation":4,"choice":"inspect_control"})).await;
         assert_eq!(status, 200);
         assert_eq!(
             inspection["data"]["nativeControlTarget"]["schemaVersion"],
@@ -262,7 +268,7 @@ async fn native_mode_callback_relays_only_the_retained_task_and_never_acquires_a
             "view"
         );
         let (status, changed_generation) =
-            exchange(json!({"slot":1,"generation":5,"choice":"inspect"})).await;
+            exchange(json!({"slot":1,"generation":5,"choice":"inspect_control"})).await;
         assert_eq!(status, 200);
         assert!(changed_generation["data"]["nativeControlTarget"].is_null());
     }
