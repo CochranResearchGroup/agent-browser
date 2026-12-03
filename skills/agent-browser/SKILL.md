@@ -20,7 +20,7 @@ For public refusal occurrence IDs and no-launch task error-log readback, see [th
 
 Authelia supplies access; dashboard login, enrollment and roles are disabled.
 
-For enrolled Im Receipts profiles, use Open browser for viewing and Take control for explicit ownership handoff.
+For enrolled Im Receipts profiles, use Open browser for viewing. Take control is available in the Browsers profile details and when you choose an existing profile in the Open browser dialog.
 
 [Control and credentials](references/cli-and-service.md).
 

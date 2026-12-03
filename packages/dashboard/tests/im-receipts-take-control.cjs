@@ -1,10 +1,8 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
-const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright');
-const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-browser-fixture.cjs');
 
 const profiles = [
   { id: 'unrelated-profile', name: 'Unrelated' },
@@ -13,41 +11,26 @@ const profiles = [
 ];
 const viewer = 'https://viewer.example.test/view/fixture-control';
 const library = process.argv.includes('--library');
-const exported = process.argv.includes('--exported');
-const mounted = exported || library || process.argv.includes('--mounted');
 const assetTypes = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png' };
 
 async function main() {
-  const root = path.resolve(__dirname, '..');
-  const artifacts = fs.mkdtempSync(path.join(os.tmpdir(), 'im-receipts-control-fixture-'));
+  const output = path.resolve(__dirname, '../out');
   const server = http.createServer(async (request, response) => {
-    if (exported) {
-      const output = path.join(root, 'packages/dashboard/out');
-      const pathname = new URL(request.url, 'http://127.0.0.1').pathname;
-      const file = path.resolve(output, '.' + (pathname === '/browsers' ? '/browsers.html' : pathname));
-      try {
-        assert.ok(file.startsWith(output + path.sep));
-        const contents = await fs.promises.readFile(file);
-        response.setHeader('Content-Type', assetTypes[path.extname(file)] || 'application/octet-stream');
-        response.end(contents);
-      } catch {
-        response.writeHead(404).end();
-      }
-      return;
+    const pathname = new URL(request.url, 'http://127.0.0.1').pathname;
+    const file = path.resolve(output, '.' + (pathname === '/browsers' ? '/browsers.html' : pathname));
+    try {
+      assert.ok(file.startsWith(output + path.sep));
+      const contents = await fs.promises.readFile(file);
+      response.setHeader('Content-Type', assetTypes[path.extname(file)] || 'application/octet-stream');
+      response.end(contents);
+    } catch {
+      response.writeHead(404).end();
     }
-    if (request.url === '/bundle.js') {
-      response.setHeader('Content-Type', 'application/javascript');
-      response.end(fs.readFileSync(path.join(artifacts, 'bundle.js')));
-      return;
-    }
-    response.setHeader('Content-Type', 'text/html; charset=utf-8');
-    response.end('<div id="root"></div><script src="/bundle.js"></script>');
   });
 
   let browser;
   let release = () => {};
   try {
-    if (!exported) await buildWorkspaceViewportFixture(root, path.join(__dirname, 'fixtures/im-receipts-take-control.tsx'), artifacts);
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const origin = `http://127.0.0.1:${server.address().port}`;
     browser = await chromium.launch({
@@ -116,36 +99,30 @@ async function main() {
       return route.abort();
     });
 
-    await page.goto(origin + (exported ? '/browsers' : mounted ? '/?mounted' : '/'));
+    await page.goto(origin + '/browsers');
     let profileChoice;
-    let selectProfile;
     let workspace;
     if (library) {
       await page.getByRole('main').getByRole('button', { name: 'Profiles and SiteGuides', exact: true }).click();
       workspace = page.getByRole('dialog', { name: 'Profiles and SiteGuides' });
       profileChoice = profile => workspace.getByRole('button', { name: profile.name, exact: true });
-    } else if (mounted) {
+    } else {
       await page.getByRole('main').getByRole('button', { name: 'Open browser', exact: true }).click();
       workspace = page.getByRole('dialog', { name: 'Open browser' });
       await workspace.getByLabel('Profile kind').selectOption('existing');
       profileChoice = profile => workspace.getByRole('button', { name: 'Select ' + profile.name, exact: true });
-    } else {
-      workspace = page.getByRole('main');
-      selectProfile = profile => workspace.getByLabel('Profile', { exact: true }).selectOption(profile.id);
     }
-    if (profileChoice) selectProfile = profile => profileChoice(profile).click();
+    const selectProfile = profile => profileChoice(profile).click();
     await selectProfile(profiles[0]);
     assert.equal(await workspace.getByRole('button', { name: 'Take control', exact: true }).count(), 0);
     await selectProfile(profiles[1]);
     const control = workspace.getByRole('button', { name: 'Take control', exact: true });
     await control.waitFor();
     assert.equal(requests.length, 0, 'selecting an enrolled profile does not transfer control');
-    if (mounted) {
-      await workspace.getByRole('button', { name: 'Open browser', exact: true }).click();
-      await workspace.getByRole('alert').filter({ hasText: 'Im Receipts could not verify the browser window' }).waitFor();
-      assert.deepEqual(openRequests, [{ profileId: profiles[1].id }]);
-      assert.equal(requests.length, 0, 'ordinary Open does not transfer control');
-    }
+    await workspace.getByRole('button', { name: 'Open browser', exact: true }).click();
+    await workspace.getByRole('alert').filter({ hasText: 'Im Receipts could not verify the browser window' }).waitFor();
+    assert.deepEqual(openRequests, [{ profileId: profiles[1].id }]);
+    assert.equal(requests.length, 0, 'ordinary Open does not transfer control');
 
     const barrier = new Promise(resolve => { release = resolve; });
     respond = async route => {
@@ -159,7 +136,7 @@ async function main() {
     await pending.waitFor();
     assert.equal(await pending.isDisabled(), true);
     assert.equal(await workspace.getByRole('button', { name: 'Open browser', exact: true }).isDisabled(), true);
-    if (profileChoice) assert.equal(await profileChoice(profiles[2]).isDisabled(), true);
+    assert.equal(await profileChoice(profiles[2]).isDisabled(), true);
     await pending.evaluate(button => button.click());
     release();
     await workspace.getByRole('alert').filter({ hasText: 'The selected profile is busy with another owner.' }).waitFor();
@@ -188,15 +165,14 @@ async function main() {
     }
     assert.equal(new Set(requests.map(row => row.body.operationId)).size, requests.length);
     assert.deepEqual(launchRequests, [], 'Take control never dispatches the generic launch');
-    assert.deepEqual(openRequests, mounted ? [{ profileId: profiles[1].id }] : [],
+    assert.deepEqual(openRequests, [{ profileId: profiles[1].id }],
       'Take control never requests an ordinary view');
     assert.deepEqual(mistakes, []);
-    console.log(`Verified exact Take control in ${library ? 'mounted profile library' : mounted ? 'mounted toolbar dialog' : 'isolated component'}${exported ? ' in the exported /browsers route' : ''}`);
+    console.log(`Verified exact Take control in ${library ? 'mounted profile library' : 'mounted toolbar dialog'} in the exported /browsers route`);
   } finally {
     release();
     await browser?.close();
     await new Promise(resolve => server.close(resolve));
-    fs.rmSync(artifacts, { recursive: true, force: true });
   }
 }
 
