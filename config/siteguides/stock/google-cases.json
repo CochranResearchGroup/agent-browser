@@ -1,0 +1,18 @@
+{
+  "origins": {
+    "google": ["https://accounts.google.com"],
+    "callback": ["https://app.example"],
+    "application": ["https://app.example"]
+  },
+  "cases": [
+    ["identifier", "https://accounts.google.com", "google_identifier"],
+    ["password", "https://accounts.google.com", "google_password"],
+    ["password_alternate", "https://accounts.google.com", "google_try_another_way"],
+    ["phone", "https://accounts.google.com", "google_phone"],
+    ["passkey", "https://accounts.google.com", "google_passkey"],
+    ["callback", "https://app.example", "callback"],
+    ["callback", "https://accounts.google.com", "operator_handoff"],
+    ["password", "https://app.example", "operator_handoff"],
+    ["unknown", "https://accounts.google.com", "operator_handoff"]
+  ]
+}
