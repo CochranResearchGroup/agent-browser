@@ -262,6 +262,10 @@ function selectRecommendations(files, base) {
     add(`pnpm test:documentation-links -- --base ${base}`, 'changed documentation link targets');
   }
 
+  if (files.some(isStockGuideSurface)) {
+    add('node scripts/test-stock-siteguide.mjs', 'shared SiteGuide conformance');
+    add('pnpm test:login-workflow', 'stock sign-in workflow changed');
+  }
   const broadLoginInputs = classifyValidationSelection(files).tier === 'broad';
   if (broadLoginInputs || files.some(file => /^(?:packages\/client\/src\/login-(?:progress|discovery|recovery|verification|continuation|workflow)\.(?:js|d\.ts)|scripts\/test-login-(?:progress|discovery|recovery|verification|continuation|workflow)\.mjs)$/.test(file) || file === 'packages/client/src/hosted-auth-helper.js' || file === 'packages/client/src/hosted-auth-helper.d.ts')) {
     add('pnpm test:login-workflow', 'public login workflow contract changed');
@@ -530,9 +534,13 @@ function isServiceContractSurface(file) {
   );
 }
 
+function isStockGuideSurface(file) {
+  return file.startsWith('config/siteguides/stock/') || file === 'packages/client/src/stock-siteguide.mjs' || /^scripts\/test-(?:[a-z]+-)?stock-siteguide\.mjs$/.test(file);
+}
+
 function isServiceClientSurface(file) {
   return (
-    file.startsWith('packages/client/') ||
+    isStockGuideSurface(file) || file.startsWith('packages/client/') ||
     file.startsWith('examples/service-client/') ||
     file.startsWith('scripts/test-service-') ||
     file === 'scripts/generate-service-request-client.js' ||
