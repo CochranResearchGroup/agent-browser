@@ -535,7 +535,7 @@ function isServiceContractSurface(file) {
 }
 
 function isStockGuideSurface(file) {
-  return file.startsWith('config/siteguides/stock/') || file === 'packages/client/src/stock-siteguide.mjs' || file === 'scripts/test-stock-siteguide.mjs';
+  return file.startsWith('config/siteguides/stock/') || file === 'packages/client/src/stock-siteguide.mjs' || /^scripts\/test-(?:[a-z]+-)?stock-siteguide\.mjs$/.test(file);
 }
 
 function isServiceClientSurface(file) {
