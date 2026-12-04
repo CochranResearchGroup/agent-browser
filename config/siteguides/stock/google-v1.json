@@ -1,0 +1,51 @@
+{
+  "format": 1,
+  "name": "google",
+  "revision": "v1",
+  "states": {
+    "chooser": {
+      "origin_role": "google",
+      "action": "google_chooser"
+    },
+    "identifier": {
+      "origin_role": "google",
+      "action": "google_identifier"
+    },
+    "password": {
+      "origin_role": "google",
+      "action": "google_password"
+    },
+    "password_alternate": {
+      "origin_role": "google",
+      "action": "google_try_another_way"
+    },
+    "methods": {
+      "origin_role": "google",
+      "action": "google_methods"
+    },
+    "phone": {
+      "origin_role": "google",
+      "action": "google_phone"
+    },
+    "passkey": {
+      "origin_role": "google",
+      "action": "google_passkey"
+    },
+    "consent": {
+      "origin_role": "google",
+      "action": "human_consent"
+    },
+    "challenge": {
+      "origin_role": "google",
+      "action": "human_challenge"
+    },
+    "callback": {
+      "origin_role": "callback",
+      "action": "callback"
+    },
+    "provider_waiting": {
+      "origin_role": "application",
+      "action": "provider_waiting"
+    }
+  }
+}
