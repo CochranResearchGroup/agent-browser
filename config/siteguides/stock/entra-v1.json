@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "name": "entra",
+  "revision": "v1",
+  "states": {
+    "federation": {"origin_role": "federation", "action": "select_tenant"},
+    "account_picker": {"origin_role": "provider", "action": "select_account"},
+    "identifier": {"origin_role": "provider", "action": "enter_identifier"},
+    "password_method": {"origin_role": "provider", "action": "select_password"},
+    "password": {"origin_role": "provider", "action": "enter_password"},
+    "phone": {"origin_role": "provider", "action": "await_phone"},
+    "callback": {"origin_role": "application", "action": "verify_callback"}
+  }
+}
