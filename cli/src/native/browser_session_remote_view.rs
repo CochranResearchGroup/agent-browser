@@ -1200,6 +1200,13 @@ pub(crate) fn resolve_handoff_desktop_route(id: &str) -> Result<String, String> 
     read_handoff_desktop_presentation(id, false, true).map(|presentation| presentation.route)
 }
 
+/// Resolve the same inventory snapshot's public slot and viewing generation for
+/// an authenticated Remote View administrator. No browser input or focus is needed.
+pub(crate) fn handoff_viewing_destination(id: &str) -> Result<(String, u64), String> {
+    let presentation = read_handoff_desktop_presentation(id, false, true)?;
+    Ok((presentation.route, presentation.viewing_generation))
+}
+
 /// Release-only route lookup for the already authenticated exact-viewer
 /// callback. It grants no viewing/content access or new input capability.
 pub(crate) fn release_handoff_desktop_route(id: &str) -> Result<String, String> {
@@ -1223,6 +1230,7 @@ pub(crate) struct NativeHandoffJourney {
 }
 
 struct HandoffDesktopPresentation {
+    viewing_generation: u64,
     route: String,
     correlation: Option<String>,
     journey: Option<NativeHandoffJourney>,
@@ -1272,7 +1280,8 @@ fn read_handoff_desktop_presentation(
         .adapter
         .inventory()
         .map_err(|_| "remote_view_runtime_inventory_unavailable")?;
-    let route = owned_desktop_route(&inventory, &desktop.desktop_id, desktop.generation)?;
+    let (route, viewing_generation) =
+        owned_desktop_route(&inventory, &desktop.desktop_id, desktop.generation)?;
     let binding = include_native_context
         .then(|| {
             state.remote_view_tab_handoffs[id]
@@ -1343,6 +1352,7 @@ fn read_handoff_desktop_presentation(
         }
     };
     Ok(HandoffDesktopPresentation {
+        viewing_generation,
         route,
         correlation,
         journey,
@@ -1353,7 +1363,7 @@ fn owned_desktop_route(
     inventory: &RemoteViewApplicationInventory,
     desktop_id: &str,
     generation: u64,
-) -> Result<String, String> {
+) -> Result<(String, u64), String> {
     if !inventory.assignments.iter().any(|assignment| {
         assignment.desktop_id == desktop_id
             && assignment.generation == generation
@@ -1383,7 +1393,7 @@ fn owned_desktop_route(
     {
         return Err("remote_view_handoff_desktop_unavailable".into());
     }
-    Ok(viewing.public_route.clone())
+    Ok((viewing.public_route.clone(), viewing.generation))
 }
 
 #[cfg(test)]
@@ -1662,7 +1672,7 @@ mod desktop_handoff_tests {
             generation: 4,
             public_route: "/1".into(),
         });
-        assert_eq!(owned_desktop_route(&inventory, &id, 7).unwrap(), "/1");
+        assert_eq!(owned_desktop_route(&inventory, &id, 7).unwrap().0, "/1");
         assert!(owned_desktop_route(&inventory, &id, 8).is_err());
         inventory.desktops[0]
             .viewing

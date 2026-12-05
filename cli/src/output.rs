@@ -6489,6 +6489,7 @@ Usage: agent-browser remote-view open [url] [options]
        agent-browser remote-view inspect <handoff-id>
        agent-browser remote-view extend <handoff-id> --ttl-ms <milliseconds>
 
+Compatible Remote View gateways open administrator handoffs on the verified desktop generation without waiting for browser focus.
 Resolve addresses an existing logical handoff and refuses explicitly closed tasks.
 A valid link recreates an automatically expired task tab from retained intent.
 The same URL and link expiry are preserved; unrelated current tabs are not substituted.

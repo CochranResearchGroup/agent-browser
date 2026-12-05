@@ -495,6 +495,24 @@ pub(super) fn human_use_registration(
     )
 }
 
+/// Destination for gateways that enforce the viewing generation on page admission.
+pub(super) async fn administrator_destination(id: &str) -> Result<String, String> {
+    let _lookup = crate::native::browser_session_host::HandoffTiming::start(
+        "administrator_desktop_route_lookup",
+    );
+    let configured = std::env::var("AGENT_BROWSER_REMOTE_VIEW_PUBLIC_ORIGIN")
+        .map_err(|_| "remote_view_public_origin_missing")?;
+    let origin = public_origin(&configured)?;
+    let id = id.to_owned();
+    let (route, generation) = tokio::task::spawn_blocking(move || {
+        crate::native::browser_session_remote_view::handoff_viewing_destination(&id)
+    })
+    .await
+    .map_err(|_| "remote_view_presentation_join_failed")??;
+    let location = presentation_url(&origin, &route)?;
+    Ok(format!("{location}?viewing-generation={generation}"))
+}
+
 /// Restore the retained browser through its owner before redirecting to the native desktop.
 /// Native authenticated callbacks and the existing dashboard compatibility API
 /// share this owner path; no temporary viewer grant is issued.

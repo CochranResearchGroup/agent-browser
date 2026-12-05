@@ -82,6 +82,9 @@ rather than substituting another profile or reopening it to simulate relocation.
 
 ## App-directed browser placement and handoff
 
+A compatible Remote View gateway can open an administrator handoff directly on its verified desktop generation. Browser focus and usage registration are unnecessary for this redirect. Opening the desktop alone does not record first human use.
+
+
 An app can pass `hostBinding` to `browser_open` while retaining Agent Browser's
 normal task and profile controls. Configure `AGENT_BROWSER_HOSTS_FILE` on both
 its MCP transport and runtime host. It names a versioned JSON registry:
