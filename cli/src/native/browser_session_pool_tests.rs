@@ -572,6 +572,7 @@ struct Provider {
     acquisitions: Vec<String>,
     operations: Vec<&'static str>,
     lose_reply: bool,
+    failed_reservation: bool,
     view_requests: Vec<String>,
     lose_view_reply: bool,
     competing_view_publication: bool,
@@ -985,6 +986,12 @@ impl RemoteViewApplicationTransport for PoolTransport {
                 assert_eq!(pending.len(), 1);
                 assert_eq!(pending[0].envelope, *envelope);
                 provider.operations.push("acquire");
+                if provider.failed_reservation {
+                    return Err(RemoteViewApplicationTransportError::OwnerFailure {
+                        status: 400,
+                        cause: "desktop_provisioning_failed",
+                    });
+                }
                 if let Some(index) = provider
                     .acquisitions
                     .iter()
@@ -1615,15 +1622,56 @@ fn pool_demand_below_limit_waits_for_new_desktop_readback_before_placement() {
 }
 
 #[test]
+fn pool_provisioning_failure_survives_restart_and_next_open_recovers() {
+    let fixture = Fixture::new();
+    let provider = Rc::new(RefCell::new(Provider {
+        failed_reservation: true,
+        ..Provider::default()
+    }));
+    let calls = Rc::new(Cell::new(0));
+    let mut consumer = host(&fixture, provider.clone(), calls.clone());
+    let failure = consumer
+        .open(OpenBrowserSession::exact_profile("Alice", "profile-a", 100))
+        .unwrap_err();
+    assert!(failure.contains("desktop_provisioning_failed"), "{failure}");
+    assert_eq!(calls.get(), 0);
+    drop(consumer);
+    let mut store = fixture.store(false);
+    assert!(store
+        .pending_pool_acquisitions("agent-browser", "main")
+        .unwrap()
+        .is_empty());
+    let retained_key = store
+        .pool_acquisition_request_key("agent-browser", "main", &[], false)
+        .unwrap();
+    let retained = RemoteViewApplicationEnvelope {
+        application: "agent-browser".into(),
+        request: RemoteViewApplicationRequest::Acquire {
+            pool_name: "main".into(),
+            idempotency_key: retained_key.clone(),
+        },
+    };
+    assert!(store.read(&retained).unwrap().unwrap().outcome.is_some());
+    drop(store);
+    provider.borrow_mut().failed_reservation = false;
+    let mut consumer = host(&fixture, provider.clone(), calls.clone());
+    consumer
+        .open(OpenBrowserSession::exact_profile("Alice", "profile-a", 101))
+        .unwrap();
+    assert_eq!(calls.get(), 1);
+    assert_ne!(provider.borrow().acquisitions[0], retained_key);
+}
+
+#[test]
 fn pool_request_heads_share_unsubmitted_and_pending_identity_across_connections() {
     let fixture = Fixture::new();
     let mut first = fixture.store(false);
     let mut peer = fixture.store(false);
     let key = first
-        .pool_acquisition_request_key("agent-browser", "main", &[])
+        .pool_acquisition_request_key("agent-browser", "main", &[], true)
         .unwrap();
     assert_eq!(
-        peer.pool_acquisition_request_key("agent-browser", "main", &[])
+        peer.pool_acquisition_request_key("agent-browser", "main", &[], true)
             .unwrap(),
         key
     );
@@ -1639,7 +1687,7 @@ fn pool_request_heads_share_unsubmitted_and_pending_identity_across_connections(
         RemoteViewApplicationMutationClaim::New
     );
     assert_eq!(
-        peer.pool_acquisition_request_key("agent-browser", "main", &[])
+        peer.pool_acquisition_request_key("agent-browser", "main", &[], true)
             .unwrap(),
         key
     );
@@ -1661,7 +1709,7 @@ fn pool_request_advances_after_exact_completed_retirement_and_preserves_history(
     let fixture = Fixture::new();
     let mut store = fixture.store(false);
     let key = store
-        .pool_acquisition_request_key("agent-browser", "main", &[])
+        .pool_acquisition_request_key("agent-browser", "main", &[], true)
         .unwrap();
     let envelope = RemoteViewApplicationEnvelope {
         application: "agent-browser".into(),
@@ -1680,7 +1728,7 @@ fn pool_request_advances_after_exact_completed_retirement_and_preserves_history(
         )
         .unwrap();
     assert!(store
-        .pool_acquisition_request_key("agent-browser", "main", &[])
+        .pool_acquisition_request_key("agent-browser", "main", &[], true)
         .is_err());
     let target = RemoteViewApplicationReleaseTarget {
         assignment: assignment.clone(),
@@ -1701,7 +1749,7 @@ fn pool_request_advances_after_exact_completed_retirement_and_preserves_history(
         .admit_assignment_release(&target, &snapshot, &release_id)
         .unwrap();
     assert!(store
-        .pool_acquisition_request_key("agent-browser", "main", &[])
+        .pool_acquisition_request_key("agent-browser", "main", &[], true)
         .is_err());
     let mut released = assignment.clone();
     released.state = RemoteViewAssignmentState::Released;
@@ -1721,7 +1769,7 @@ fn pool_request_advances_after_exact_completed_retirement_and_preserves_history(
     drop(store);
     let mut restarted = fixture.store(false);
     let next = restarted
-        .pool_acquisition_request_key("agent-browser", "main", &[])
+        .pool_acquisition_request_key("agent-browser", "main", &[], true)
         .unwrap();
     assert_ne!(next, key);
     assert!(

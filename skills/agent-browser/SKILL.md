@@ -32,6 +32,8 @@ Use `chromiumQ` when an explicit browser-build selection is needed.
 The legacy `stealthcdp_chromium` input continues to select the same browser
 during migration. New service output uses `chromiumQ`.
 
+For `remote_view_pool_provisioning_failed`, Remote View exhausted both desktop reservations. Submit a fresh open for the same task once provisioning is available. If supplying a request ID, use a new one. An ambiguous acquisition keeps its original request for reconciliation.
+
 ## Handoff creator context
 
 A compatible Remote View gateway can open an administrator handoff directly on its verified desktop generation. Browser focus and usage registration are unnecessary for this redirect. Opening the desktop alone does not record first human use.

@@ -23,6 +23,8 @@ use crate::{
 )]
 pub enum RemoteViewApplicationMutationOutcome {
     Acquire(RemoteViewAssignmentRecord),
+    /// The provider exhausted both reservations for this exact request.
+    AcquireProvisioningFailed,
     Activate(RemoteViewApplicationActivation),
     IssueView(RemoteViewApplicationViewIssuance),
     /// Provider proved the exact retained grant terminal; no usable view remains.
@@ -335,6 +337,34 @@ impl<T: RemoteViewApplicationTransport> RemoteViewApplicationAdapter<T> {
             _ => unreachable!(),
         }
     }
+    fn request_retained_mutation(
+        &mut self,
+        envelope: &RemoteViewApplicationEnvelope,
+        store: &mut impl RemoteViewApplicationMutationStore,
+    ) -> Result<Value, RemoteViewApplicationAdapterError> {
+        let result = self.request(envelope.request.clone());
+        if matches!(
+            envelope.request,
+            RemoteViewApplicationRequest::Acquire { .. }
+        ) && matches!(
+            result,
+            Err(RemoteViewApplicationAdapterError::Transport(
+                crate::RemoteViewApplicationTransportError::OwnerFailure {
+                    status: 400,
+                    cause: "desktop_provisioning_failed"
+                }
+            ))
+        ) {
+            store
+                .complete(
+                    envelope,
+                    &RemoteViewApplicationMutationOutcome::AcquireProvisioningFailed,
+                )
+                .map_err(RemoteViewApplicationAdapterError::MutationStore)?;
+        }
+        result
+    }
+
     /// Resolve an interrupted acquisition using its original provider idempotency
     /// key. Only acquisitions support this replay; all other uncertain effects
     /// retain their existing readback requirement.
@@ -360,7 +390,7 @@ impl<T: RemoteViewApplicationTransport> RemoteViewApplicationAdapter<T> {
         }
         let outcome = parse_outcome(
             &record.envelope.request,
-            self.request(record.envelope.request.clone())?,
+            self.request_retained_mutation(&record.envelope, store)?,
         )?;
         let RemoteViewApplicationMutationOutcome::Acquire(assignment) = &outcome else {
             return Err(RemoteViewApplicationResponseError::InvalidShape.into());
@@ -418,7 +448,7 @@ impl<T: RemoteViewApplicationTransport> RemoteViewApplicationAdapter<T> {
             RemoteViewApplicationMutationClaim::New => {
                 // Custody is durable before transport. Any subsequent error
                 // retains it; repeated calls cannot automatically resubmit.
-                let response = self.request(envelope.request.clone())?;
+                let response = self.request_retained_mutation(&envelope, store)?;
                 let outcome = parse_outcome(&envelope.request, response)?;
                 validate(&outcome, false)?;
                 store
@@ -450,10 +480,19 @@ impl<T: RemoteViewApplicationTransport> RemoteViewApplicationAdapter<T> {
                 }
                 inventory.validate_acquisition(&pool_name, assignment)
             }
+            RemoteViewApplicationMutationOutcome::AcquireProvisioningFailed => Ok(()),
             _ => Err(RemoteViewApplicationResponseError::InvalidShape),
         })?;
         match outcome {
             RemoteViewApplicationMutationOutcome::Acquire(assignment) => Ok(assignment),
+            RemoteViewApplicationMutationOutcome::AcquireProvisioningFailed => {
+                Err(RemoteViewApplicationAdapterError::Transport(
+                    crate::RemoteViewApplicationTransportError::OwnerFailure {
+                        status: 400,
+                        cause: "desktop_provisioning_failed",
+                    },
+                ))
+            }
             _ => unreachable!(),
         }
     }
