@@ -517,13 +517,33 @@ pub(super) async fn handle_dashboard_connection(mut stream: tokio::net::TcpStrea
             ("Sec-Fetch-Mode".into(), "navigate".into()),
             ("Sec-Fetch-Dest".into(), "document".into()),
         ];
-        let response = match super::remote_view_presentation::resolve_location(
-            id,
-            Some(&operator),
-            &navigation,
-        )
-        .await
-        {
+        let destination = if headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("x-remote-view-destination")
+                && value == "desktop-generation-v1"
+        }) {
+            match super::remote_view_presentation::administrator_destination(id).await {
+                Err(reason)
+                    if matches!(
+                        reason.as_str(),
+                        "remote_view_tab_handoff_session_unavailable"
+                            | "remote_view_tab_handoff_tab_unavailable"
+                            | "remote_view_tab_handoff_browser_unavailable"
+                    ) =>
+                {
+                    super::remote_view_presentation::resolve_location(
+                        id,
+                        Some(&operator),
+                        &navigation,
+                    )
+                    .await
+                }
+                other => other,
+            }
+        } else {
+            super::remote_view_presentation::resolve_location(id, Some(&operator), &navigation)
+                .await
+        };
+        let response = match destination {
             Ok(location) => {
                 let body = json!({"schemaVersion":1,"location":location}).to_string();
                 format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
@@ -4785,6 +4805,7 @@ mod tests {
             Scratch(std::env::temp_dir().join(format!("p237-{}", uuid::Uuid::new_v4().simple())));
         std::fs::create_dir_all(&scratch.0).unwrap();
         let env = EnvGuard::new(&[
+            "AGENT_BROWSER_NATIVE_HANDOFF_TOKEN_FILE",
             "AGENT_BROWSER_DASHBOARD_AUTH_DIR",
             "AGENT_BROWSER_DASHBOARD_AUTH_FILE",
             "AGENT_BROWSER_REMOTE_VIEW_PUBLIC_ORIGIN",
@@ -4957,7 +4978,7 @@ mod tests {
         env.remove("AGENT_BROWSER_REMOTE_VIEW_DESKTOP_COUNT");
         let provider_thread = std::thread::spawn(move || {
             use std::io::{Read, Write};
-            for _ in 0..6 {
+            for _ in 0..7 {
                 let (mut stream, _) = provider.accept().unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
@@ -4987,6 +5008,40 @@ mod tests {
                 stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
             }
         });
+        let gateway_secret = uuid::Uuid::new_v4().to_string();
+        let secret_path = scratch.0.join("gateway-token");
+        std::fs::write(&secret_path, &gateway_secret).unwrap();
+        std::fs::set_permissions(
+            &secret_path,
+            std::os::unix::fs::PermissionsExt::from_mode(0o600),
+        )
+        .unwrap();
+        env.set(
+            "AGENT_BROWSER_NATIVE_HANDOFF_TOKEN_FILE",
+            secret_path.to_str().unwrap(),
+        );
+        let saved = recovery_reply.lock().unwrap().clone();
+        *recovery_reply.lock().unwrap() =
+            json!({"success":false,"error":"operator_focus_unavailable"});
+        let callback = format!("POST /api/native-remote-view/{id}/resume HTTP/1.1\r\nHost: synthetic.example\r\nAuthorization: Bearer {gateway_secret}\r\nX-Remote-View-Operator: operator-example\r\nX-Remote-View-Destination: desktop-generation-v1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let legacy =
+            exchange(callback.replace("X-Remote-View-Destination: desktop-generation-v1\r\n", ""))
+                .await;
+        assert_eq!(http_response_status(&legacy), Some(503));
+        let before = commands.lock().unwrap().len();
+        let direct = exchange(callback).await;
+        assert_eq!(
+            http_response_status(&direct),
+            Some(200),
+            "owned desktop must open without focus"
+        );
+        assert!(String::from_utf8_lossy(&direct).contains("/1?viewing-generation=4"));
+        assert_eq!(
+            commands.lock().unwrap().len(),
+            before,
+            "desktop navigation waited on the browser daemon"
+        );
+        *recovery_reply.lock().unwrap() = saved;
         let navigation = |extra: &str| {
             format!("GET {path} HTTP/1.1\r\nHost: synthetic.example\r\nCookie: {cookie}\r\n{extra}Connection: close\r\n\r\n")
         };
@@ -5163,12 +5218,17 @@ mod tests {
         let request = || {
             format!("GET {path} HTTP/1.1\r\nHost: synthetic.example\r\nCookie: {cookie}\r\nSec-Fetch-User: ?1\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nConnection: close\r\n\r\n")
         };
-        let expired_response = exchange(request()).await;
-        assert_eq!(http_response_status(&expired_response), Some(410));
+        // This legacy fixture has a deadline but no qualified retention time.
+        // The service cannot establish expiry from the deadline alone.
+        assert!(expired.remote_view_tab_handoffs[&id]
+            .retention_time
+            .is_none());
+        let unqualified_response = exchange(request()).await;
+        assert_eq!(http_response_status(&unqualified_response), Some(503));
         assert_eq!(
             commands.lock().unwrap().len(),
             relay_count,
-            "expired link reached recovery"
+            "unqualified deadline reached recovery"
         );
         let current = store.load_session_state().unwrap();
         let mut deleted = current.clone();

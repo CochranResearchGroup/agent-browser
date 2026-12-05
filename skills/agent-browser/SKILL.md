@@ -34,6 +34,9 @@ during migration. New service output uses `chromiumQ`.
 
 ## Handoff creator context
 
+A compatible Remote View gateway can open an administrator handoff directly on its verified desktop generation. Browser focus and usage registration are unnecessary for this redirect. Opening the desktop alone does not record first human use.
+
+
 Immutable `serviceName`, `agentName` and concrete `taskName` attribute creation; they are not authenticated identity. [Creator context](references/cli-and-service.md#handoff-creator-context).
 
 ## MCP task workflow
