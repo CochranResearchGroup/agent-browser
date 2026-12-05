@@ -296,6 +296,17 @@ mod tests {
         );
     }
     #[test]
+    fn pool_provisioning_failure_has_actionable_recovery_before_a_task_exists() {
+        let mut failure = json!({"code":"remote_view_pool_provisioning_failed"});
+        enrich(&mut failure, &json!({"action":"browser_session_open"}));
+        assert_eq!(
+            failure["executableNextAction"]["tool"],
+            "remote_view_discovery"
+        );
+        assert_eq!(failure["executableNextAction"]["executable"], true);
+        assert_eq!(failure["recoveryPlan"]["maximumAutomaticAttempts"], 0);
+    }
+    #[test]
     fn original_owner_readback_arguments_bind_without_erasing_preconditions() {
         let mut pool =
             json!({"code":"remote_view_pool_capacity_exhausted","effectState":"effect_uncertain"});

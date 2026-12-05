@@ -350,12 +350,22 @@ pub(crate) fn attach_public_failure(response: &mut Value, command: &Value, sourc
         .and_then(code_token)
         .unwrap_or(&code)
         .to_owned();
+    let provisioning_failure =
+        error.ends_with(agent_browser_service_model::POOL_PROVISIONING_FAILURE);
+    let summary = if provisioning_failure {
+        agent_browser_service_model::POOL_PROVISIONING_FAILURE
+    } else {
+        &journal_code
+    };
+    if provisioning_failure {
+        failure["recommendedAction"] = json!("inspect_failed_remote_view_reservations");
+    }
     let record = ServiceFailureRecord::new(
         ServiceFailureCategory::ServiceAction,
         source,
         "public_refusal",
         &journal_code,
-        &journal_code,
+        summary,
     )
     .with_action(command["action"].as_str().unwrap_or("unknown"))
     .with_references(ServiceFailureReferences {
@@ -387,6 +397,34 @@ pub(crate) fn attach_public_failure(response: &mut Value, command: &Value, sourc
 #[cfg(test)]
 mod registry_projection_tests {
     use super::*;
+    #[test]
+    fn pool_provisioning_failure_log_retains_provider_cause_and_remedy() {
+        let mut response =
+            json!({"success":false,"error":agent_browser_service_model::POOL_PROVISIONING_FAILURE});
+        attach_public_failure(
+            &mut response,
+            &json!({"action":"browser_session_open"}),
+            "fixture",
+        );
+        let failure = &response["failure"];
+        assert_eq!(failure["code"], "remote_view_pool_provisioning_failed");
+        assert_eq!(
+            failure["executableNextAction"]["tool"],
+            "remote_view_discovery"
+        );
+        let occurrence = failure["occurrenceId"].as_str().unwrap();
+        let journal =
+            crate::native::service_failure_journal::read_failure_occurrence(occurrence).unwrap();
+        assert_eq!(journal.records.len(), 1);
+        assert!(journal.records[0]
+            .summary
+            .contains("desktop_provisioning_failed"));
+        assert_eq!(
+            journal.records[0].details.as_ref().unwrap()["recommendedAction"],
+            "inspect_failed_remote_view_reservations"
+        );
+    }
+
     #[test]
     fn successful_evaluate_website_failure_lookalikes_remain_page_data() {
         let mut response = json!({"success":true,"data":{"result":{"ok":false,

@@ -515,13 +515,23 @@ impl RemoteViewApplicationTransport for RemoteViewApplicationHttp {
                     if status == reqwest::StatusCode::BAD_REQUEST
                         && envelope_operation == "acquire"
                         && value.get("schema_version").and_then(Value::as_u64) == Some(1)
-                        && value.get("code").and_then(Value::as_str) == Some("desktop_unavailable")
                         && value.get("retryable").and_then(Value::as_bool) == Some(false)
                     {
-                        return Err(Error::OwnerFailure {
-                            status: 400,
-                            cause: "desktop_unavailable",
-                        });
+                        match value.get("code").and_then(Value::as_str) {
+                            Some("desktop_unavailable") => {
+                                return Err(Error::OwnerFailure {
+                                    status: 400,
+                                    cause: "desktop_unavailable",
+                                })
+                            }
+                            Some("desktop_provisioning_failed") => {
+                                return Err(Error::OwnerFailure {
+                                    status: 400,
+                                    cause: "desktop_provisioning_failed",
+                                })
+                            }
+                            _ => {}
+                        }
                     }
                     if status != reqwest::StatusCode::OK {
                         // Preserve the existing uncertain-mutation classification.
@@ -817,6 +827,13 @@ mod tests {
                 Error::OwnerFailure {
                     status: 400,
                     cause: "desktop_unavailable",
+                },
+            ),
+            (
+                r#"{"schema_version":1,"code":"desktop_provisioning_failed","retryable":false,"message":"DO_NOT_REFLECT"}"#,
+                Error::OwnerFailure {
+                    status: 400,
+                    cause: "desktop_provisioning_failed",
                 },
             ),
             (r#"{"code":"unreviewed"}"#, Error::OutcomeUnknown),

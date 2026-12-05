@@ -106,6 +106,7 @@ impl RemoteViewPoolRequestStore for BrowserSessionSqliteStore {
         application: &str,
         pool: &str,
         observed_assignments: &[RemoteViewAssignmentRecord],
+        allow_new_after_provisioning_failure: bool,
     ) -> Result<String, RemoteViewApplicationMutationStoreError> {
         use RemoteViewApplicationMutationStoreError as Error;
         if pool.is_empty() {
@@ -166,6 +167,12 @@ impl RemoteViewPoolRequestStore for BrowserSessionSqliteStore {
                                     .map_err(|_| Error::InvalidRecord)?
                             {
                                 return Err(Error::Conflict);
+                            }
+                        }
+                        Some(RemoteViewApplicationMutationOutcome::AcquireProvisioningFailed) => {
+                            if !allow_new_after_provisioning_failure {
+                                transaction.commit().map_err(|_| Error::Unavailable)?;
+                                return Ok(head.idempotency_key);
                             }
                         }
                         _ => return Err(Error::InvalidRecord),
