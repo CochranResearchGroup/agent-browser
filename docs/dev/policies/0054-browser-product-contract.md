@@ -11,6 +11,8 @@ status: active
 
 Make real browser work easier to complete, easier to hand to a person, and easier to continue afterward. Agent Browser must earn adoption through less client code, less agent context, fewer failures, and more completed workflows.
 
+Responsiveness and following the human operator’s instructions are primary design goals. A person should see the effect of input promptly and be able to direct the agent while using the same desktop. The viewer’s eye governs that viewer’s input. The operator controls automation input separately and may instruct the agent to change it on their behalf.
+
 ## Product contract
 
 Agent Browser launches and automates browsers with the profile appropriate to the task: an existing client profile, a managed persistent profile, or a disposable profile. Existing client profiles are supported, not mandatory. Preserve existing authentication and profile data when the task uses them.
@@ -51,6 +53,8 @@ Use Agent Browser when these reusable capabilities reduce the total effort of co
 ## Change acceptance
 
 Every substantive product change must answer: does this help an agent complete browser work, or help a person take over and return it, with less effort and fewer failures?
+
+For changes to human interaction, trace the path from the user’s action to its visible effect. Keep diagnostic polling, journal scans, and repeated ownership checks off the per-input path. Reuse the authenticated connection bound to the desktop instance. When a check must block an action, identify the concrete failure it prevents and use the narrowest check that addresses it. A status refresh must preserve the operator’s choices.
 
 Name the concrete workflow and the expected improvement. Match validation to that outcome: useful browser actions, responsive human controls where requested, continued automation, appropriate profile continuity and predictable cleanup. Internal architecture, ceremony, test count and policy compliance do not substitute for the user outcome.
 

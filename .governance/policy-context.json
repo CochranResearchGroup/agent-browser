@@ -246,7 +246,7 @@
     },
     {
       "path": "docs/dev/policies/0054-browser-product-contract.md",
-      "sha256": "f398d4bc0c5bfd6be9d064a4e19b460ac9e3371bed8ceeb1a3d35cbb83c0a6a5"
+      "sha256": "ba6920efaa6141c75bcdacea6a1065f1223e091258653d5c913a0ce39862c23c"
     }
   ],
   "profiles": [
@@ -393,7 +393,7 @@
         },
         {
           "path": "docs/dev/policies/0054-browser-product-contract.md",
-          "sha256": "f398d4bc0c5bfd6be9d064a4e19b460ac9e3371bed8ceeb1a3d35cbb83c0a6a5",
+          "sha256": "ba6920efaa6141c75bcdacea6a1065f1223e091258653d5c913a0ce39862c23c",
           "sections": [
             {
               "heading_path": [
@@ -742,7 +742,7 @@
         },
         {
           "path": "docs/dev/policies/0054-browser-product-contract.md",
-          "sha256": "f398d4bc0c5bfd6be9d064a4e19b460ac9e3371bed8ceeb1a3d35cbb83c0a6a5",
+          "sha256": "ba6920efaa6141c75bcdacea6a1065f1223e091258653d5c913a0ce39862c23c",
           "sections": [
             {
               "heading_path": [
@@ -1099,7 +1099,7 @@
         },
         {
           "path": "docs/dev/policies/0054-browser-product-contract.md",
-          "sha256": "f398d4bc0c5bfd6be9d064a4e19b460ac9e3371bed8ceeb1a3d35cbb83c0a6a5",
+          "sha256": "ba6920efaa6141c75bcdacea6a1065f1223e091258653d5c913a0ce39862c23c",
           "sections": [
             {
               "heading_path": [
@@ -1447,7 +1447,7 @@
         },
         {
           "path": "docs/dev/policies/0054-browser-product-contract.md",
-          "sha256": "f398d4bc0c5bfd6be9d064a4e19b460ac9e3371bed8ceeb1a3d35cbb83c0a6a5",
+          "sha256": "ba6920efaa6141c75bcdacea6a1065f1223e091258653d5c913a0ce39862c23c",
           "sections": [
             {
               "heading_path": [
