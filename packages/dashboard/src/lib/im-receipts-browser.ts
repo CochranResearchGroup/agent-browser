@@ -1,3 +1,5 @@
+import { dashboardConfirmationFailure, dashboardResponseFailureError } from "./response-failure.ts";
+
 export function isImReceiptsGoogleProfile(profileId?: string | null): boolean {
   return !!profileId && /^im-receipts-google-[a-z0-9-]+$/.test(profileId);
 }
@@ -73,14 +75,22 @@ export async function requestImReceiptsBrowserView(
     signal: AbortSignal.timeout(85000),
     redirect: 'error',
   });
-  const result = await response.json() as { success?: boolean; data?: { url?: string }; error?: string };
+  const result = await response.json() as { success?: boolean; data?: { url?: string }; error?: string; code?: string };
   if (response.status === 409 && result.success === false && result.error === 'google_browser_profile_not_enrolled') {
     return null;
   }
   if (!response.ok || result.success !== true || typeof result.data?.url !== 'string') {
-    throw new Error(imReceiptsBrowserViewError(result.error));
+    throw dashboardResponseFailureError(
+      { ...result, code: result.code ?? result.error, error: imReceiptsBrowserViewError(result.error) },
+      "dashboard_workspace_owner_failure",
+    );
   }
   const viewer = imReceiptsViewerHref(result.data.url);
-  if (!viewer) throw new Error('The Remote View address is invalid.');
+  if (!viewer) {
+    throw dashboardConfirmationFailure(
+      { ...result, error: "The Remote View address is invalid." },
+      "native_handoff_url_invalid",
+    );
+  }
   return viewer;
 }

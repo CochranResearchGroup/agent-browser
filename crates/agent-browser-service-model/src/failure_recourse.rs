@@ -1070,7 +1070,9 @@ fn classify_browser_compatibility_failure(error: &str) -> Option<ServiceFailureR
         "browser_action_retention_context_invalid"
     } else if error.starts_with("Auto-launch failed: ") {
         "browser_action_launch_failed"
-    } else if error.starts_with("Chrome not found. Checked:\n") {
+    } else if error.starts_with("Chrome not found. Checked:\n")
+        || error == "Stock Google Chrome not found. Install it through your operating system or configure a Chromium StealthCDP build."
+    {
         "browser_action_executable_unavailable"
     } else if matches!(error, "Cannot use storage_state with profile" | "Cannot use storage_state with extensions" | "Extensions are not supported with Lightpanda" | "Profiles are not supported with Lightpanda" | "Storage state is not supported with Lightpanda" | "File access is not supported with Lightpanda" | "Headed mode is not supported with Lightpanda (headless only)") {
         "browser_action_launch_options_invalid"
@@ -1212,6 +1214,7 @@ mod tests {
             ("Can only leave open a launched managed runtime profile", "browser_action_retention_context_invalid"),
             ("Auto-launch failed: original owner refused", "browser_action_launch_failed"),
             ("Chrome not found. Checked:\n  configured original cache", "browser_action_executable_unavailable"),
+            ("Stock Google Chrome not found. Install it through your operating system or configure a Chromium StealthCDP build.", "browser_action_executable_unavailable"),
             ("Profiles are not supported with Lightpanda", "browser_action_launch_options_invalid"),
             ("No managed X11 window found for browser close", "browser_action_native_window_unavailable"),
             ("Failed to connect: connection refused", "browser_action_transport_connect_failed"),
@@ -1262,6 +1265,7 @@ mod tests {
     fn browser_compatibility_recognition_rejects_website_and_unknown_patterns() {
         for error in [
             "page says Element not found: #button",
+            "page says Stock Google Chrome not found. Install it through your operating system or configure a Chromium StealthCDP build.",
             "unknown_wrapper: Element not found: #button",
             "arbitrary page output {\"error\":\"Browser not launched\"}",
             "arbitrary provider timeout text",

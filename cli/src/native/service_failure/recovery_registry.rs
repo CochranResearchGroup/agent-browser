@@ -59,6 +59,9 @@ fn bind(value: &Value, command: &Value) -> (Value, bool) {
             let replacement = match token.as_str() {
                 "$taskId" => command.get("taskId").or_else(|| command.get("sessionId")),
                 "$requestId" => command.get("requestId").or_else(|| command.get("id")),
+                "$launchId" => command
+                    .get("launchId")
+                    .or_else(|| command.pointer("/params/launchId")),
                 "$occurrenceId" => command.get("occurrenceId"),
                 "$attemptId" => command.pointer("/params/attemptId"),
                 "$profileId" => command.get("profileId").or_else(|| {

@@ -11187,6 +11187,7 @@
       "packages/dashboard/src/lib/foundation-stress-receipt.test.ts",
       "packages/dashboard/src/lib/foundation-stress-receipt.ts",
       "packages/dashboard/src/lib/guacamole-connection-sharing.ts",
+      "packages/dashboard/src/lib/im-receipts-browser.ts",
       "packages/dashboard/src/lib/inspection-review.ts",
       "packages/dashboard/src/lib/launcher-eligibility.ts",
       "packages/dashboard/src/lib/managed-workspace.ts",
@@ -11222,7 +11223,7 @@
       "packages/dashboard/src/lib/workspace-viewport-controller.ts",
       "packages/dashboard/src/lib/workspace-viewport-state.ts"
     ],
-    "candidateCount": 84,
+    "candidateCount": 86,
     "entries": [
       {
         "path": "packages/dashboard/src/lib/browser-operation-readback.ts",
@@ -11895,6 +11896,22 @@
         "expression": "dashboardResponseFailureError(result,'teaching_confirmation_unconfirmed')",
         "classification": "registered_local_or_owner_normalization_boundary",
         "recourse": "dashboardResponseFailureError"
+      },
+      {
+        "path": "packages/dashboard/src/lib/im-receipts-browser.ts",
+        "owningFunction": "requestImReceiptsBrowserView",
+        "kind": "throw",
+        "expression": "dashboardResponseFailureError(\n      { ...result, code: result.code ?? result.error, error: imReceiptsBrowserViewError(result.error) },\n      \"dashboard_workspace_owner_failure\",\n    )",
+        "classification": "registered_local_or_owner_normalization_boundary",
+        "recourse": "dashboardResponseFailureError"
+      },
+      {
+        "path": "packages/dashboard/src/lib/im-receipts-browser.ts",
+        "owningFunction": "requestImReceiptsBrowserView",
+        "kind": "throw",
+        "expression": "dashboardConfirmationFailure(\n      { ...result, error: \"The Remote View address is invalid.\" },\n      \"native_handoff_url_invalid\",\n    )",
+        "classification": "registered_local_or_owner_normalization_boundary",
+        "recourse": "dashboardConfirmationFailure"
       }
     ]
   },
@@ -12576,6 +12593,7 @@
       "packages/dashboard/src/components/compact-native-workspace.tsx",
       "packages/dashboard/src/components/console-panel.tsx",
       "packages/dashboard/src/components/extensions-panel.tsx",
+      "packages/dashboard/src/components/im-receipts-take-control.tsx",
       "packages/dashboard/src/components/inspection-review-controls.tsx",
       "packages/dashboard/src/components/json-syntax.tsx",
       "packages/dashboard/src/components/manual-browser-launch-dialog.tsx",
@@ -12632,6 +12650,7 @@
       "packages/dashboard/src/lib/foundation-stress-receipt.test.ts",
       "packages/dashboard/src/lib/foundation-stress-receipt.ts",
       "packages/dashboard/src/lib/guacamole-connection-sharing.ts",
+      "packages/dashboard/src/lib/im-receipts-browser.ts",
       "packages/dashboard/src/lib/inspection-review.ts",
       "packages/dashboard/src/lib/launcher-eligibility.ts",
       "packages/dashboard/src/lib/managed-workspace.ts",
@@ -12674,7 +12693,7 @@
       "packages/dashboard/src/store/tabs.ts",
       "packages/dashboard/src/types.ts"
     ],
-    "candidateCount": 163,
+    "candidateCount": 167,
     "entries": [
       {
         "path": "packages/dashboard/src/app/page.tsx",
@@ -13979,6 +13998,38 @@
         "expression": "dashboardResponseFailureError(result,'teaching_confirmation_unconfirmed')",
         "classification": "registered_local_or_owner_normalization_boundary",
         "recourse": "dashboardResponseFailureError"
+      },
+      {
+        "path": "packages/dashboard/src/components/workspace-navigator.tsx",
+        "owningFunction": "performNodeAction",
+        "kind": "throw",
+        "expression": "dashboardResponseFailureError(\n            { ...result, code: result.code ?? result.error, error: imReceiptsBrowserViewError(result.error) },\n            \"dashboard_workspace_owner_failure\",\n          )",
+        "classification": "registered_local_or_owner_normalization_boundary",
+        "recourse": "dashboardResponseFailureError"
+      },
+      {
+        "path": "packages/dashboard/src/components/workspace-navigator.tsx",
+        "owningFunction": "performNodeAction",
+        "kind": "throw",
+        "expression": "dashboardConfirmationFailure(\n            { ...result, error: \"The Remote View address is invalid.\" },\n            \"native_handoff_url_invalid\",\n          )",
+        "classification": "registered_local_or_owner_normalization_boundary",
+        "recourse": "dashboardConfirmationFailure"
+      },
+      {
+        "path": "packages/dashboard/src/lib/im-receipts-browser.ts",
+        "owningFunction": "requestImReceiptsBrowserView",
+        "kind": "throw",
+        "expression": "dashboardResponseFailureError(\n      { ...result, code: result.code ?? result.error, error: imReceiptsBrowserViewError(result.error) },\n      \"dashboard_workspace_owner_failure\",\n    )",
+        "classification": "registered_local_or_owner_normalization_boundary",
+        "recourse": "dashboardResponseFailureError"
+      },
+      {
+        "path": "packages/dashboard/src/lib/im-receipts-browser.ts",
+        "owningFunction": "requestImReceiptsBrowserView",
+        "kind": "throw",
+        "expression": "dashboardConfirmationFailure(\n      { ...result, error: \"The Remote View address is invalid.\" },\n      \"native_handoff_url_invalid\",\n    )",
+        "classification": "registered_local_or_owner_normalization_boundary",
+        "recourse": "dashboardConfirmationFailure"
       }
     ]
   }
