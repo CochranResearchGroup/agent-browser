@@ -1,0 +1,102 @@
+#!/usr/bin/python3
+"""Run the browser handoff outage matrix with Remote View's disposable native fixture."""
+import argparse
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('remote-view-repo', 'binary', 'agent-browser', 'chrome', 'vnc-binary', 'vnc-lib', 'results'):
+        parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--display', type=int, required=True)
+    parser.add_argument('--vnc-port', type=int, required=True)
+    parser.add_argument('--subnet', required=True)
+    parser.add_argument('--owner-port', type=int, default=55445)
+    args = parser.parse_args()
+    args.results = args.results.resolve()
+    args.results.mkdir(mode=0o700, exist_ok=False)
+    tests = args.remote_view_repo.resolve() / 'tests'
+    sys.path.insert(0, str(tests))
+    from service_handoff_recovery import Fixture, run
+
+    class PairedFixture(Fixture):
+        application = 'fixture'
+        consumer_capabilities = ('inventory', 'acquire', 'release', 'observe', 'control', 'windows', 'activate')
+
+        def configure(self, config):
+            config = config.replace('[tools]', '''[tools]
+window_inventory = { adapter = "native_x11" }
+desktop_control = { adapter = "native_x11", fallback_to_xdotool = false }''')
+            config = config.replace('rv283-operator', 'p238-operator').replace(
+                f'127.0.0.1:{self.auth.server_port}/api/authz/forward-auth',
+                '127.0.0.1:55446/api/authz/forward-auth')
+            consumer = config[config.index('[consumers.fixture]'):]
+            return config + '\n' + consumer.replace('[consumers.fixture]',
+                '[consumers.agent-browser]\nselective_input = true').replace(
+                '[consumers.fixture.pools.main]', '[consumers.agent-browser.pools.p238]')
+
+        def gateway_environment(self):
+            token = self.home / 'fixture-owner.token'
+            with open(token, 'x', opener=lambda name, flags: os.open(name, flags, 0o600)) as stream:
+                stream.write(secrets.token_hex(32))
+            return {
+                'REMOTE_VIEW_AGENT_BROWSER_HANDOFF_ENDPOINT': f'http://127.0.0.1:{args.owner_port}',
+                'REMOTE_VIEW_AGENT_BROWSER_HANDOFF_TOKEN_FILE': str(token),
+            }
+
+        def control(self, request):
+            if request['operation'] == 'acquire' and request['idempotency_key'] == 'native-2':
+                # Leave one real desktop free for the browser's own acquisition.
+                return {}
+            return super().control(request)
+
+        def run_consumer_workflow(self):
+            run('openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                '-keyout', args.results / 'tls.key', '-out', args.results / 'tls.crt',
+                '-subj', '/CN=native.p238.test', '-addext',
+                'subjectAltName=DNS:native.p238.test,DNS:browser.p238.test')
+            (args.results / 'tls.key').chmod(0o600)
+            env = {
+                **os.environ,
+                'AGENT_BROWSER_SMOKE_NATIVE_FIXTURE_HOME': str(args.results),
+                'AGENT_BROWSER_SMOKE_AGENT_BROWSER_CMD': str(args.agent_browser.resolve()),
+                'AGENT_BROWSER_SMOKE_BROWSER_EXECUTABLE': str(args.chrome.resolve()),
+                'AGENT_BROWSER_SMOKE_BOUND_VIEWER_OUTAGE': '1',
+                'AGENT_BROWSER_SMOKE_OWNER_PORT': str(args.owner_port),
+                'AGENT_BROWSER_SMOKE_TIME_OBSERVER': str(tests / 'administrator_time_observation.py'),
+            }
+            for mode in ('cdp', 'cdp_free'):
+                for transport in ('websocket', 'http'):
+                    label = f'{mode}-{transport}'
+                    env['AGENT_BROWSER_SMOKE_CDP_FREE'] = '1' if mode == 'cdp_free' else '0'
+                    env['AGENT_BROWSER_SMOKE_FORCE_HTTP'] = '1' if transport == 'http' else '0'
+                    with (args.results / (label + '.log')).open('w') as output:
+                        child = subprocess.Popen(['node', 'scripts/smoke-mcp-workflow-handoff.js'],
+                            cwd=REPO, env=env, stdout=output, stderr=subprocess.STDOUT)
+                        status = child.wait()
+                    if status:
+                        raise RuntimeError(f'{label} failed, see private log in {args.results}')
+                    receipt = args.results / f'bound-outage-{mode}-{child.pid}.json'
+                    assert json.loads(receipt.read_text())['boundViewerOutage']['rootViewer']
+                    print(f'{label} passed', flush=True)
+
+    args.adoption_roles = False
+    fixture = PairedFixture(args)
+    fixture.public = 'https://native.p238.test:55440'
+    fixture.control_port = 55444
+    fixture.gateway_port = 55441
+    try:
+        fixture.setup()
+    finally:
+        fixture.cleanup()
+
+
+if __name__ == '__main__':
+    main()

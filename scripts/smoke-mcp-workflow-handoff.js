@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** Synthetic MCP-to-native-viewer acceptance against an explicitly prepared private provider. */
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdirSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createServer as httpServer, request as httpRequest } from 'node:http';
 import { createServer as httpsServer } from 'node:https';
@@ -9,6 +9,45 @@ import { connect } from 'node:net';
 import { randomUUID, createHash } from 'node:crypto';
 import { chromium } from 'playwright';
 import { createSmokeContext, createMcpStdioClient } from './smoke-utils.js';
+import {
+  createBoundViewerOutageProbe,
+  exerciseBoundViewerOutage,
+} from './smoke-bound-viewer-outage.js';
+const outage = process.env.AGENT_BROWSER_SMOKE_BOUND_VIEWER_OUTAGE === '1';
+const cdpFree = outage && process.env.AGENT_BROWSER_SMOKE_CDP_FREE === '1';
+const forceHttp = process.env.AGENT_BROWSER_SMOKE_FORCE_HTTP === '1';
+const transport = { webSocketUpgrades: 0, refusedUpgrades: 0, httpTunnelWrites: 0 };
+const ownerPort = Number(process.env.AGENT_BROWSER_SMOKE_OWNER_PORT || 55445);
+const probe = outage ? createBoundViewerOutageProbe() : null;
+let ownerAvailable = true;
+const ownerRequests = [];
+let forwardedOwnerRequests = 0;
+const ownerProxy = outage
+  ? httpServer((req, res) => {
+    if (!ownerAvailable) {
+      ownerRequests.push({
+        method: req.method,
+        operation: new URL(req.url, 'http://localhost').pathname.split('/').at(-1),
+      });
+      res.writeHead(503).end();
+      return;
+    }
+    forwardedOwnerRequests++;
+    const upstream = httpRequest({
+      hostname: '127.0.0.1',
+      port: 55447,
+      method: req.method,
+      path: req.url,
+      headers: req.headers,
+    }, (reply) => {
+      res.writeHead(reply.statusCode, reply.headers);
+      reply.pipe(res);
+    });
+    upstream.on('error', () => res.writeHead(503).end());
+    res.once('close', () => upstream.destroy());
+    req.pipe(upstream);
+  })
+  : null;
 const root = process.env.AGENT_BROWSER_SMOKE_NATIVE_FIXTURE_HOME;
 assert(root, 'Pin the private synthetic native provider fixture home');
 assert(
@@ -89,10 +128,11 @@ const edge = httpsServer(
       res.end('Native fixture authentication required');
       return;
     }
+    if (native && req.url.startsWith('/guacamole/tunnel?write')) transport.httpTunnelWrites++;
     const upstream = httpRequest(
       {
         hostname: '127.0.0.1',
-        port: native ? 55441 : 55445,
+        port: native ? 55441 : ownerPort,
         path: req.url,
         method: req.method,
         headers: headers(req, native),
@@ -103,9 +143,12 @@ const edge = httpsServer(
       }
     );
     upstream.on('error', () => {
-      res.writeHead(502);
-      res.end('Fixture upstream unavailable');
+      if (!res.headersSent && !res.destroyed) {
+        res.writeHead(502);
+        res.end('Fixture upstream unavailable');
+      }
     });
+    res.once('close', () => upstream.destroy());
     req.pipe(upstream);
   }
 );
@@ -113,6 +156,14 @@ edge.on('upgrade', (req, socket, head) => {
   if (req.headers.host !== 'native.p238.test:55440' || !authenticated(req.headers)) {
     socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
     return;
+  }
+  if (req.url.includes('guacamole')) {
+    if (forceHttp) {
+      transport.refusedUpgrades++;
+      socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+      return;
+    }
+    transport.webSocketUpgrades++;
   }
   const upstream = connect(55441, '127.0.0.1', () => {
     const lines = Object.entries(headers(req, true))
@@ -165,6 +216,10 @@ const call = async (name, args) => {
   return v.data;
 };
 try {
+  if (outage) {
+    await listen(ownerProxy,ownerPort);
+    await listen(probe.receiver,55448);
+  }
   await listen(auth, 55446);
   await listen(edge, 55440);
   backend = spawn(binary, [], {
@@ -172,7 +227,7 @@ try {
       ...env,
       AGENT_BROWSER_DASHBOARD: '1',
       AGENT_BROWSER_DASHBOARD_BACKEND_ONLY: '1',
-      AGENT_BROWSER_DASHBOARD_PORT: '55445',
+      AGENT_BROWSER_DASHBOARD_PORT: outage ? '55447' : String(ownerPort),
     },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
@@ -185,31 +240,57 @@ try {
   });
   client.notify('notifications/initialized');
   task = await call('browser_open', {
+    ...(cdpFree ? {mode:'manual_login'} : {}),
     profile: 'native-fixture',
     profileMode: 'persistent',
     taskKey: 'alice',serviceName:'HumanHandoffFixture',agentName:'SourceRegression',taskName:'Alice assistance',
-    url: 'data:text/html,<title>P238 native input</title><button id="continue" onclick="document.title=String(Number(this.dataset.clicks||0)+1);this.dataset.clicks=document.title">Continue</button><textarea aria-label="Draft" id="draft" style="width:100vw;height:100vh;font-size:32px;box-sizing:border-box"></textarea>',
+    url: outage ? 'http://127.0.0.1:55448/' : 'data:text/html,<title>P238 native input</title><button id="continue" onclick="document.title=String(Number(this.dataset.clicks||0)+1);this.dataset.clicks=document.title">Continue</button><textarea aria-label="Draft" id="draft" style="width:100vw;height:100vh;font-size:32px;box-sizing:border-box"></textarea>',
   });
   evidence.task = task;
   console.log('Native browser task opened');
-  peer = await call('browser_open', {
-    profile: 'native-fixture',
-    profileMode: 'persistent',
-    taskKey: 'bob',serviceName:'HumanHandoffFixture',agentName:'SourceRegression',taskName:'Bob preservation',
-    url: 'data:text/html,<title>P238 peer</title><input id="draft" aria-label="Draft">',
-  });
-  assert.equal(peer.browserId, task.browserId);
-  assert.notEqual(peer.tabId, task.tabId);
-  await call('browser_fill', {
-    taskId: peer.taskId,
-    selector: '#draft',
-    value: 'Bob untouched draft',
-  });
-  evidence.peer = peer;
+  if (!outage) {
+    peer = await call('browser_open', {
+      profile: 'native-fixture',
+      profileMode: 'persistent',
+      taskKey: 'bob',serviceName:'HumanHandoffFixture',agentName:'SourceRegression',taskName:'Bob preservation',
+      url: 'data:text/html,<title>P238 peer</title><input id="draft" aria-label="Draft">',
+    });
+    assert.equal(peer.browserId, task.browserId);
+    assert.notEqual(peer.tabId, task.tabId);
+    await call('browser_fill', {
+      taskId: peer.taskId,
+      selector: '#draft',
+      value: 'Bob untouched draft',
+    });
+    evidence.peer = peer;
+  }
+  if (cdpFree) {
+    assert.equal(task.mode, 'manual_login');
+    assert.equal(task.operatorVisible.state, 'ready');
+    const browserArgs = processes().map((pid) => {
+      try {
+        return readFileSync('/proc/' + pid + '/cmdline', 'utf8').split('\0');
+      } catch {
+        return [];
+      }
+    });
+    const browsers = browserArgs.filter((argv) =>
+      argv.some((arg) => arg.startsWith('--user-data-dir=' + context.agentHome + '/')) &&
+      !argv.some((arg) => arg.startsWith('--type='))
+    );
+    assert(browsers.length > 0);
+    assert(browsers.every((argv) => argv.every((arg) => !arg.startsWith('--remote-debugging'))));
+    evidence.targetMode = 'cdp_free';
+  }
+  if (outage && !evidence.targetMode) {
+    const mode = await call('browser_command', { taskId: task.taskId, action: 'mode' });
+    assert.equal(mode.mode, 'cdp');
+    evidence.targetMode = mode.mode;
+  }
   const arrow = async (operation) =>
     (await call('browser_control', { taskId: task.taskId, operation })).automationInputEnabled;
   const cases = [];
-  for (const enabled of [false, true]) {
+  for (const enabled of outage ? [] : [false, true]) {
     assert.equal(await arrow(enabled ? 'enable_automation' : 'block_automation'), enabled);
     for (const eye of ['view', 'interactive']) {
       const result = await call('browser_handoff', { taskId: task.taskId, interaction: eye });
@@ -272,64 +353,114 @@ try {
     await page.screenshot({ path: `${root}/synthetic-viewer-failure.png` });
     throw e;
   }
-  let clicks = 0;
-  for (const {eye, enabled, url} of cases) {
-    assert.equal(await arrow(enabled ? 'enable_automation' : 'block_automation'), enabled);
-    for (const stage of ['navigation', 'reconnect']) {
-      if (stage === 'navigation') await page.goto(url);
-      else await page.reload();
-      await page.locator('#connection-status[data-state="connected"]').waitFor();
-      const eyeButton = page.locator('#view-only');
-      const passive = eye === 'view';
-      if (stage === 'navigation' && (await eyeButton.getAttribute('aria-pressed') === 'true') !== passive) {
-        await eyeButton.click();
-        const confirm = page.getByRole('button', {name:'Take control', exact:true});
-        if (await confirm.isVisible()) await confirm.click();
+  if (outage) {
+    evidence.boundViewerOutage = await exerciseBoundViewerOutage({
+      page,
+      viewing,
+      events: probe.events,
+      cut: async () => {
+        assert(forwardedOwnerRequests > 0, 'The owner must participate in initial binding');
+        evidence.ownerRequestsBeforeOutage = forwardedOwnerRequests;
+        ownerAvailable = false;
+        const executable = realpathSync(binary);
+        const agentPids = processes().filter(pid => {
+          try { return realpathSync('/proc/' + pid + '/exe') === executable; }
+          catch { return false; }
+        });
+        assert(agentPids.includes(backend.pid), 'The public handoff backend must be in the outage');
+        assert(agentPids.some(pid =>
+          readFileSync('/proc/' + pid + '/cmdline').toString().split('\0').includes('mcp')
+        ), 'The task MCP process must be in the outage');
+        const suspended = [];
+        const restore = () => {
+          for (const pid of suspended) process.kill(pid, 'SIGCONT');
+          ownerAvailable = true;
+        };
+        try {
+          for (const pid of agentPids) {
+            process.kill(pid, 'SIGSTOP');
+            suspended.push(pid);
+          }
+          for (let i = 0; i < 50; i++) {
+            if (agentPids.every(pid => /^State:\s+T/m.test(readFileSync('/proc/' + pid + '/status', 'utf8')))) {
+              evidence.backendSuspended = true;
+              evidence.suspendedAgentProcesses = agentPids.length;
+              return { attempts: ownerRequests, restore };
+            }
+            await new Promise(resolve => setTimeout(resolve, 10));
+          }
+          throw Error('One or more private Agent Browser processes did not stop');
+        } catch (error) {
+          restore();
+          throw error;
+        }
+      },
+    });
+    evidence.transport = transport;
+    const expectedTransport = forceHttp
+      ? transport.refusedUpgrades > 0 && transport.httpTunnelWrites > 0 && transport.webSocketUpgrades === 0
+      : transport.webSocketUpgrades > 0 && transport.httpTunnelWrites === 0;
+    assert(expectedTransport, JSON.stringify(transport));
+  } else {
+    let clicks = 0;
+    for (const {eye, enabled, url} of cases) {
+      assert.equal(await arrow(enabled ? 'enable_automation' : 'block_automation'), enabled);
+      for (const stage of ['navigation', 'reconnect']) {
+        if (stage === 'navigation') await page.goto(url);
+        else await page.reload();
+        await page.locator('#connection-status[data-state="connected"]').waitFor();
+        const eyeButton = page.locator('#view-only');
+        const passive = eye === 'view';
+        if (stage === 'navigation' && (await eyeButton.getAttribute('aria-pressed') === 'true') !== passive) {
+          await eyeButton.click();
+          const confirm = page.getByRole('button', {name:'Take control', exact:true});
+          if (await confirm.isVisible()) await confirm.click();
+        }
+        await page.waitForFunction((v) => document.querySelector('#view-only')?.getAttribute('aria-pressed') === String(v), passive);
+        assert.equal(await arrow('automation_status'), enabled);
+        if (enabled) {
+          await call('browser_click', {taskId:task.taskId, selector:'#continue'});
+          clicks++;
+        } else {
+          const rejected = await client.send('tools/call', {name:'browser_click', arguments:{taskId:task.taskId, selector:'#continue'}});
+          assert.match(JSON.stringify(rejected), /automation_input_blocked/);
+        }
+        const title = await call('browser_command', {taskId:task.taskId, action:'title', params:{}});
+        assert.equal(title.title, clicks === 0 ? 'P238 native input' : String(clicks));
+        assert.equal(await arrow('automation_status'), enabled);
       }
-      await page.waitForFunction((v) => document.querySelector('#view-only')?.getAttribute('aria-pressed') === String(v), passive);
-      assert.equal(await arrow('automation_status'), enabled);
-      if (enabled) {
-        await call('browser_click', {taskId:task.taskId, selector:'#continue'});
-        clicks++;
-      } else {
-        const rejected = await client.send('tools/call', {name:'browser_click', arguments:{taskId:task.taskId, selector:'#continue'}});
-        assert.match(JSON.stringify(rejected), /automation_input_blocked/);
-      }
-      const title = await call('browser_command', {taskId:task.taskId, action:'title', params:{}});
-      assert.equal(title.title, clicks === 0 ? 'P238 native input' : String(clicks));
-      assert.equal(await arrow('automation_status'), enabled);
     }
+    evidence.eyeArrowCases = cases.map(({eye,enabled}) => ({eye,enabled}));
+    const surface = page.locator('#desktop-surface');
+    const box = await surface.boundingBox();
+    assert(box);
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await page.keyboard.type('P238 human viewer input');
+    await page.waitForTimeout(800);
+    await page.locator('#view-only').click();
+    await page.waitForFunction(() => document.getElementById('view-only').getAttribute('aria-pressed') === 'true');
+    const continued = await call('browser_continue', { taskId: task.taskId });
+    assert.equal(continued.taskId, task.taskId);
+    assert.equal(continued.browserId, task.browserId);
+    assert.equal(continued.tabId, task.tabId);
+    assert.equal(continued.url, task.url);
+    const snapshot = await call('browser_snapshot', { taskId: task.taskId });
+    assert(
+      JSON.stringify(snapshot).includes('P238 human viewer input'),
+      'native viewer input must survive continuation'
+    );
+    evidence.continued = continued;
+    evidence.inputConfirmed = true;
+    console.log('Native viewer input survived same-task continuation');
+    const peerPage = await call('browser_snapshot', { taskId: peer.taskId });
+    assert(JSON.stringify(peerPage).includes('Bob untouched draft'));
+    await call('browser_close', { taskId: task.taskId });
+    task = null;
+    const survivingPeer = await call('browser_snapshot', { taskId: peer.taskId });
+    assert(JSON.stringify(survivingPeer).includes('Bob untouched draft'));
+    evidence.peerPreserved = true;
+    console.log('Native handoff and Alice close preserve Bob');
   }
-  evidence.eyeArrowCases = cases.map(({eye,enabled}) => ({eye,enabled}));
-  const surface = page.locator('#desktop-surface');
-  const box = await surface.boundingBox();
-  assert(box);
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-  await page.keyboard.type('P238 human viewer input');
-  await page.waitForTimeout(800);
-  await page.locator('#view-only').click();
-  await page.waitForFunction(() => document.getElementById('view-only').getAttribute('aria-pressed') === 'true');
-  const continued = await call('browser_continue', { taskId: task.taskId });
-  assert.equal(continued.taskId, task.taskId);
-  assert.equal(continued.browserId, task.browserId);
-  assert.equal(continued.tabId, task.tabId);
-  assert.equal(continued.url, task.url);
-  const snapshot = await call('browser_snapshot', { taskId: task.taskId });
-  assert(
-    JSON.stringify(snapshot).includes('P238 human viewer input'),
-    'native viewer input must survive continuation'
-  );
-  evidence.continued = continued;
-  evidence.inputConfirmed = true;
-  console.log('Native viewer input survived same-task continuation');
-  const peerPage = await call('browser_snapshot', { taskId: peer.taskId });
-  assert(JSON.stringify(peerPage).includes('Bob untouched draft'));
-  await call('browser_close', { taskId: task.taskId });
-  task = null;
-  const survivingPeer = await call('browser_snapshot', { taskId: peer.taskId });
-  assert(JSON.stringify(survivingPeer).includes('Bob untouched draft'));
-  evidence.peerPreserved = true;
-  console.log('Native handoff and Alice close preserve Bob');
 } finally {
   for (const ownedTask of [task, peer])
     if (ownedTask && client) {
@@ -340,6 +471,14 @@ try {
       }
     }
   await viewer?.close();
+  if (outage) {
+    evidence.receiverPageLoads=probe.pageLoads.length;
+    evidence.receiverEvents = probe.events.map(event=>event.type);
+    for (const server of [ownerProxy,probe.receiver]) {
+      server.closeAllConnections();
+      await new Promise(resolve=>server.close(resolve));
+    }
+  }
   client?.close();
   backend?.kill('SIGTERM');
   edge.closeAllConnections();
@@ -353,7 +492,7 @@ try {
   const deadline = Date.now() + 5000;
   while (processes().length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
   evidence.ownedProcessResidue = processes();
-  writeFileSync(`${root}/acceptance-evidence.json`, JSON.stringify(evidence, null, 2), {
+  writeFileSync(outage ? `${root}/bound-outage-${evidence.targetMode || "startup"}-${process.pid}.json` : `${root}/acceptance-evidence.json`, JSON.stringify(evidence, null, 2), {
     mode: 0o600,
   });
   assert.equal(evidence.ownedProcessResidue.length, 0);
