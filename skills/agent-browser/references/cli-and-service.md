@@ -4984,7 +4984,7 @@ secrets in model context, command arguments, logs, screenshots or Git. An
 already-authorized credential file or saved login does not need migration into
 Auth before use.
 
-For route selection and special cases, read [authentication paths](references/authentication.md#choose-an-authentication-path). The following Auth helper rules apply when Auth is the selected path. Discover connected channels before asking the operator; proposals grant no authority.
+For route selection and special cases, read [authentication paths](authentication.md#choose-an-authentication-path). The following Auth helper rules apply when Auth is the selected path. Discover connected channels before asking the operator; proposals grant no authority.
 
 Use `connectHostedAuthHelper` only for a genuine current Codex caller.
 An explicitly enrolled unattended application uses `connectEnrolledAuthHelper`
@@ -4993,7 +4993,7 @@ copy CODEX_THREAD_ID or fall back to Codex discovery. Auth owns enrollment and
 current authority; the adapter does not expose bearer or credential contents.
 Use current `discover_credentials`, not empty legacy scopes, to distinguish
 missing authority, unavailable/partial sources, no match and account choice.
-Before saved-password Native input, read [input and control ownership](references/authentication.md#native-input-and-control-ownership). Keep original unknown attempts; never replay private use.
+Before saved-password Native input, read [input and control ownership](authentication.md#native-input-and-control-ownership). Keep original unknown attempts; never replay private use.
 
 
 ## CLI fallback
@@ -5004,7 +5004,7 @@ Use the CLI while correcting integration; server tools/list does not prove clien
 
 Help is launch-free. MCP returns `success/data/error`; CLI errors add `type`. Read private journal `details.phase` for unknown outcomes.
 
-Read [Runtime health and cleanup diagnostics](references/cli-and-service.md#runtime-health-and-cleanup-diagnostics) before maintenance, expiry diagnosis or unknown-effect interpretation. Preserve peers and scrub exported URLs.
+Read [Runtime health and cleanup diagnostics](cli-and-service.md#runtime-health-and-cleanup-diagnostics) before maintenance, expiry diagnosis or unknown-effect interpretation. Preserve peers and scrub exported URLs.
 Uncorrelated displays stay protected: missing Service State proves no ownership or cleanup authority.
 
 CDP-free idle close uses verified original OS identity and exit confirmation.
@@ -5014,7 +5014,7 @@ requires a schema-5-capable runtime.
 Deleted handoff links cannot be restored by concurrent lifetime edits.
 Closed-task links offer **Reopen task** on the same URL. GET is read-only;
 missing disposable storage needs a separate disclosed fresh-profile choice.
-Never substitute a named profile. Read [closed-task reopening](references/cli-and-service.md#closed-task-reopening)
+Never substitute a named profile. Read [closed-task reopening](cli-and-service.md#closed-task-reopening)
 for software operations, retry and human-control semantics.
 
 Idle-closed CDP-free handoffs reopen through the owner, preserving task/tab/link
@@ -5023,7 +5023,7 @@ never reset the profile as a workaround.
 
 CLI fallback: use installed help, exact profile and named session; preserve peers.
 
-Read [CLI commands](references/commands.md) for examples.
+Read [CLI commands](commands.md) for examples.
 
 ## Optional command latency diagnostics
 
