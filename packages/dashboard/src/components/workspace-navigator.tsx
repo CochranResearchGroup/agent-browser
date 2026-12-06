@@ -1,6 +1,6 @@
 "use client";
 import { imReceiptsBrowserViewError, requestImReceiptsBrowserView } from "@/lib/im-receipts-browser";
-import {dashboardResponseFailureError,responseFailureMetadata} from "@/lib/response-failure";
+import {dashboardConfirmationFailure,dashboardResponseFailureError,responseFailureMetadata} from "@/lib/response-failure";
 import {reportDashboardComponentFailure} from "@/lib/failure-observation";
 
 
@@ -1801,13 +1801,19 @@ export function WorkspaceNavigator() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ profileId: node.profileId, operationId: crypto.randomUUID() }),
         }, 150000);
-        const result = await response.json() as { success: boolean; data?: { url: string }; error?: string };
+        const result = await response.json() as { success: boolean; data?: { url: string }; error?: string; code?: string };
         if (!response.ok || !result.success || !result.data?.url) {
-          throw new Error(imReceiptsBrowserViewError(result.error));
+          throw dashboardResponseFailureError(
+            { ...result, code: result.code ?? result.error, error: imReceiptsBrowserViewError(result.error) },
+            "dashboard_workspace_owner_failure",
+          );
         }
         const viewer = new URL(result.data.url);
         if (viewer.protocol !== "https:" || !/^\/view\/[a-z0-9-]+$/i.test(viewer.pathname)) {
-          throw new Error("The Remote View address is invalid.");
+          throw dashboardConfirmationFailure(
+            { ...result, error: "The Remote View address is invalid." },
+            "native_handoff_url_invalid",
+          );
         }
         window.location.assign(viewer.href);
       } catch (error) {
