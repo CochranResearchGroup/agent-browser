@@ -229,6 +229,18 @@ function selectRecommendations(files, base) {
     add('pnpm test:p47-viewer-client-separation', 'viewer-client ownership or manifest discovery fixture changed');
   }
 
+  if (files.some(file => [
+    'scripts/run-paired-native-viewer.py',
+    'scripts/smoke-bound-viewer-outage.js',
+    'scripts/smoke-mcp-workflow-handoff.js',
+    'scripts/viewer-fixture-signals.py',
+    'scripts/viewer-fixture-worker.py',
+    'scripts/test-viewer-fixture-signals.py',
+    'scripts/test-viewer-fixture-worker.py',
+  ].includes(file))) {
+    add('pnpm test:viewer-fixture-cleanup', 'paired viewer process ownership and cleanup changed');
+  }
+
   if (files.includes('scripts/test-cross-seam-interlocks.js')) {
     add('pnpm test:cross-seam-interlocks', 'cross-seam service and dashboard routing fixture changed');
   }

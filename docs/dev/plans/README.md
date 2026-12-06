@@ -1,6 +1,6 @@
 # Active plan index
 
-[P310 responsive handoffs and recoverable browser opens](0310-2026-12-05-responsive-handoffs-832.md), spec832. PL-BUGFIX.
+[P310 responsive handoffs and recoverable browser opens](0310-2026-12-05-responsive-handoffs-832.md), spec #832 closed. Seven planned tickets and the retained conversion repair merged. Issue #848 tracks intermittent visible paint. PL-BUGFIX.
 
 [P309 CDP-free private password paste](0309-2026-11-22-cdp-free-private-paste-786.md), spec786. PL-AUTH.
 
