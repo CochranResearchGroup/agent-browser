@@ -2,6 +2,21 @@
 schema_version: 1
 work_item_tracking: required
 lanes:
+  - id: RESPONSIVE-HANDOFF-832
+    product_lane: PL-BUGFIX
+    objective: Preserve human input authority, measure visible response and recover desktop provisioning
+    plan: docs/dev/plans/0310-2026-12-05-responsive-handoffs-832.md
+    branch: fix/spec832-integration
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#832, CochranResearchGroup/agent-browser#833, CochranResearchGroup/agent-browser#834, CochranResearchGroup/agent-browser#835, CochranResearchGroup/agent-browser#836, CochranResearchGroup/agent-browser#837, CochranResearchGroup/agent-browser#838, CochranResearchGroup/remote-view#1062]
+    plan_state: IN_PROGRESS
+    custody_state: ACTIVE_WORKTREE
+    dependencies: []
+    overlaps: []
+    reconciled_overlaps: ["Coordinator owns integration and the plan. Pool recovery owns the new recovery recipe; journal work owns the existing legacy source anchor."]
+    validation_status: Product contract and policy wiring validated locally
+    updated_at: 2026-12-05
   - id: PRIVATE-NATIVE-PASTE-786
     product_lane: PL-AUTH
     objective: Complete managed CDP-free sign-in with private Remote View password delivery

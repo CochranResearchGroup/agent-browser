@@ -45,6 +45,10 @@ mapping and grants no Native input ownership.
 
 **Live handoff continuity**: A durable Native handoff presents the exact live original browser independently of a pending mode conversion. Presentation does not advance or cancel conversion, erase its journal, or permit a replacement launch.
 
+**View Only** is a setting for one Remote View viewer. The eye lets the human switch that viewer between observing and sending input. Other viewers and the desktop’s automation input setting are independent.
+
+**Automation input** is input an agent sends to a desktop instance. The green arrow shows whether that desktop accepts it. The human can change the setting directly or instruct an agent to change it on their behalf. An interactive human viewer and enabled automation input can coexist.
+
 **Shared workspace authentication**: Authelia authenticates Agent Browser and Remote View. Native dashboard passwords and cookies remain disabled until compatible interoperation exists; Authelia admission grants workspace operator access without local dashboard enrollment or roles. An Agent Browser identity never proves a separate dependency session.
 
 **Dashboard build readiness**: Installation requires embedded frontend assets, not only a responding HTTP listener and matching executable digest. The one-file Rust fallback is useful for source compilation but cannot qualify a workstation candidate. Dashboard presence is separate from authenticated viewer and browser workflow acceptance.
