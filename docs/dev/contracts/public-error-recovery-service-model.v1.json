@@ -284,8 +284,8 @@
       "evidenceRequirement": "Typed terminal response from Remote View for this acquisition.",
       "inspect": {
         "tool": "remote_view_discovery",
-        "arguments": {},
-        "precondition": "Read current desktop readiness in the affected Remote View installation."
+        "arguments": {"include_hidden": true},
+        "precondition": "Use existing operator access to reveal the Agent Browser group and inspect current desktop readiness in the affected Remote View installation."
       },
       "remediation": [
         {
@@ -296,8 +296,8 @@
       ],
       "verification": {
         "tool": "remote_view_discovery",
-        "arguments": {},
-        "precondition": "Verify serving desktops in the affected installation. The original browser open confirms placement."
+        "arguments": {"include_hidden": true},
+        "precondition": "Through the same operator access, check current health for the affected hidden application group. A fresh browser open confirms placement."
       },
       "resumeCondition": "Desktop provisioning is available for a fresh acquisition.",
       "maximumAutomaticAttempts": 0

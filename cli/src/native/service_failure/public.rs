@@ -373,7 +373,7 @@ pub(crate) fn attach_public_failure(response: &mut Value, command: &Value, sourc
         "operationIdSha256":command.get("operationId").or_else(||command.get("params").and_then(|params|params.get("operationId"))).and_then(Value::as_str).filter(|id|id.len()<=128).map(|id|format!("{:x}",Sha256::digest(id.as_bytes())))
     });
     if provisioning_failure {
-        // This registered observation takes no identifiers or private input.
+        // This registered operator read uses only a fixed visibility flag.
         // Preserve it for occurrence-only readers before an open has a task.
         details["providerCause"] = failure["providerCause"].clone();
         details["executableNextAction"] = failure["recoveryRegistry"]["inspect"].clone();
