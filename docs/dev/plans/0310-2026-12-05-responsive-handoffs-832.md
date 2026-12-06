@@ -46,3 +46,7 @@ The matched trial used a free reference desktop. This documented evidence limit 
 Both clicks exceeded the one-second visible-paint objective. A separate WebSocket run passed. These results establish intermittency, and the exact cause of the post-receipt delay remains open.
 
 A direct native-admin HTTP control painted the click at 221.75 ms and key at 276.22 ms. This sequential run used an X11 receiver and exited 1 on its separate ownership-lock assertion. The first native key arrived 22.82 ms after lock release. These timings supply a comparison only. The final private-resource census was empty.
+
+### Findings-driven validation
+
+Four real-process regression cases now cover missing or reused signal recipients, a stopped worker with detached descendants, parent death and interruption before provider teardown. Run `pnpm test:viewer-fixture-cleanup` with the same Linux interpreter as the native fixture. One CDP/WebSocket run delivered six trusted events and resumed all three Agent Browser processes. Five cleanup censuses found zero fixture-owned processes, containers, networks or volumes. Both displays and their listeners were released.
