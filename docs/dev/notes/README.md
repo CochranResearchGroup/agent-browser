@@ -120,6 +120,8 @@ integration by itself.
 
 ## PL-BUGFIX | Current Defect Evidence
 
+- [Managed desktop input, viewer controls and transport](0310-2026-12-06-viewer-input.md) records matched native input, the authenticated handoff, isolated status and transport failures, and the historical toolbar replay for #835.
+
 - [Desktop 28 input delay after a human handoff](0301-2026-12-05-desktop-28-handoff-input.md) records the gateway reproduction, Agent Browser boundary, and cross-repository acceptance criteria.
 
 - [Ordinary task recovery after a peer session update](0249-2026-10-19-stale-session-host.md)

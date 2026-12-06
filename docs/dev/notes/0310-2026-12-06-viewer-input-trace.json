@@ -1,0 +1,279 @@
+{
+  "study": "Agent Browser issue 835",
+  "dateUtc": "2026-12-06",
+  "scope": "Disposable synthetic target windows. The task-scoped manual login used a fresh named profile removed after close. All public routes and credential material are omitted.",
+  "measurements": {
+    "timelineMs": "Client event receipt offsets on one local clock within each scenario. Diagnostic ordering only.",
+    "observationUpperMs": "Qualified StableTime host counter bound from before viewer click through native click and key receiver readback. For blocked input it is the observation window, not a latency.",
+    "receiverMoves": "Browser pointermove events, which can coalesce. Click counts are final DOM click events."
+  },
+  "installed": {
+    "agentBrowserVersion": "0.28.0",
+    "agentBrowserSha256": "5e10343b10171d0ada18a3b0bfae5cc9cd318a9916df311cb4426fd9db3b7447",
+    "remoteViewGatewayAndControlSha256": "1261758839331d405c01555298e38ec215e44dd209ff7d28519d0ee015561a5c",
+    "remoteViewAssetReference": "89714036",
+    "remoteViewAssetsSha256": {
+      "native-control.js": "3e280123cc1095fa1fb0e10e83802945f5bf192a094e6b58d86cbc43426c1335",
+      "viewer.js": "b3dd73920fd5171df7b088a87e492dd86eedae2e4077714e1b0d3a957c968fdf",
+      "viewer.css": "a168ae42844898012671ab8fae78ee7d1ec827ddc37267399b5785dd2b62b899"
+    },
+    "targetBrowser": "ChromiumQ 158.0.8127.36",
+    "targetBrowserSha256": "98a3e17b4e19e61eb259157e0a2ce719919ad85f253f23f1be285a6c62678389",
+    "viewerTestDriver": "Google Chrome 157.0.8103.78"
+  },
+  "baseline": {
+    "direct-root": {
+      "runs": [
+        {"movesSent": 0, "clicks": 1, "keysReleased": 1, "receiverMoves": 0, "observationUpperMs": 214},
+        {"movesSent": 100, "clicks": 1, "keysReleased": 1, "receiverMoves": 0, "observationUpperMs": 154},
+        {"movesSent": 0, "clicks": 1, "keysReleased": 1, "receiverMoves": 0, "observationUpperMs": 140},
+        {"movesSent": 100, "clicks": 1, "keysReleased": 1, "receiverMoves": 16, "observationUpperMs": 124}
+      ],
+      "network": [
+        [2123, "native control", 200],
+        [2180, "automation flag", 200],
+        [2445, "tunnel auth", 200],
+        [2467, "socket", "open"],
+        [7161, "automation flag", 200],
+        [12192, "automation flag", 200]
+      ],
+      "warningCount": 0
+    },
+    "direct-single": {
+      "runs": [
+        {"movesSent": 0, "clicks": 1, "keysReleased": 1, "receiverMoves": 2, "observationUpperMs": 268},
+        {"movesSent": 100, "clicks": 1, "keysReleased": 1, "receiverMoves": 79, "observationUpperMs": 166},
+        {"movesSent": 0, "clicks": 1, "keysReleased": 1, "receiverMoves": 0, "observationUpperMs": 206},
+        {"movesSent": 100, "clicks": 1, "keysReleased": 1, "receiverMoves": 89, "observationUpperMs": 135}
+      ],
+      "network": [
+        [240, "native control", 200],
+        [535, "automation flag", 200],
+        [842, "tunnel auth", 200],
+        [874, "socket", "open"],
+        [5571, "automation flag", 200],
+        [10491, "automation flag", 200],
+        [15491, "automation flag", 200]
+      ],
+      "warningCount": 0
+    },
+    "managed-root": {
+      "runs": [
+        {"movesSent": 0, "clicks": 1, "keysReleased": 1, "receiverMoves": 1, "observationUpperMs": 194},
+        {"movesSent": 100, "clicks": 1, "keysReleased": 1, "receiverMoves": 81, "observationUpperMs": 151},
+        {"movesSent": 0, "clicks": 1, "keysReleased": 1, "receiverMoves": 0, "observationUpperMs": 210},
+        {"movesSent": 100, "clicks": 1, "keysReleased": 1, "receiverMoves": 86, "observationUpperMs": 171}
+      ],
+      "network": [
+        [3797, "native control", 200],
+        [3880, "automation flag", 200],
+        [4156, "tunnel auth", 200],
+        [4178, "socket", "open"],
+        [8843, "automation flag", 200],
+        [13846, "automation flag", 200]
+      ],
+      "warningCount": 0
+    },
+    "managed-single": {
+      "runs": [
+        {"movesSent": 0, "clicks": 1, "keysReleased": 1, "receiverMoves": 2, "observationUpperMs": 206},
+        {"movesSent": 100, "clicks": 1, "keysReleased": 1, "receiverMoves": 88, "observationUpperMs": 177},
+        {"movesSent": 0, "clicks": 1, "keysReleased": 1, "receiverMoves": 0, "observationUpperMs": 195},
+        {"movesSent": 100, "clicks": 1, "keysReleased": 1, "receiverMoves": 87, "observationUpperMs": 167}
+      ],
+      "network": [
+        [240, "handoff redirect", 303],
+        [3739, "handoff redirect", 303],
+        [4129, "native control", 200],
+        [4214, "automation flag", 200],
+        [4575, "tunnel auth", 200],
+        [4604, "socket", "open"],
+        [6428, "handoff callback", 200],
+        [9228, "automation flag", 200],
+        [14203, "automation flag", 200]
+      ],
+      "warningCount": 0
+    }
+  },
+  "faults": {
+    "managed-root": {
+      "inputs": [
+        {"condition": "before fault", "clicks": 1, "keysReleased": 1, "receiverMoves": 1, "observationUpperMs": 660},
+        {"condition": "interactive eye blocked arrow", "clicks": 1, "keysReleased": 1, "receiverMoves": 2, "observationUpperMs": 272},
+        {"condition": "view-only eye blocked arrow", "clicks": 0, "keysReleased": 0, "receiverMoves": 0, "observationUpperMs": 2347},
+        {"condition": "view-only eye enabled arrow", "clicks": 0, "keysReleased": 0, "receiverMoves": 0, "observationUpperMs": 2277},
+        {"condition": "interactive eye enabled arrow", "clicks": 1, "keysReleased": 1, "receiverMoves": 2, "observationUpperMs": 228},
+        {"condition": "during status loss", "clicks": 1, "keysReleased": 1, "receiverMoves": 2, "observationUpperMs": 151},
+        {"condition": "after successful next poll", "clicks": 1, "keysReleased": 1, "receiverMoves": 2, "observationUpperMs": 179},
+        {"condition": "view-only suppressed", "clicks": 0, "keysReleased": 0, "receiverMoves": 0, "observationUpperMs": 2259},
+        {"condition": "reconnected view only", "clicks": 0, "keysReleased": 0, "receiverMoves": 0, "observationUpperMs": 2240},
+        {"condition": "resumed interactive", "clicks": 1, "keysReleased": 1, "receiverMoves": 2, "observationUpperMs": 207}
+      ],
+      "timelineColumns": ["ms", "phase", "event", "value"],
+      "timeline": [
+        [4382, "setup", "root status", {"state": null, "transport": null, "label": "other", "eye": null, "arrow": null}],
+        [4881, "setup", "native control", 200],
+        [5204, "setup", "root status", {"state": null, "transport": null, "label": "connection in progress", "eye": null, "arrow": null}],
+        [5219, "setup", "automation flag", 200],
+        [5491, "setup", "tunnel auth", 200],
+        [5515, "setup", "routed socket", "connected"],
+        [5545, "setup", "socket", "open"],
+        [6363, "setup", "root status", {"state": null, "transport": null, "label": "websocket connected", "eye": null, "arrow": null}],
+        [7729, "setup", "receiver", "before fault"],
+        [7961, "human blocks automation", "automation flag", 200],
+        [8454, "human blocks automation", "receiver", "interactive eye blocked arrow"],
+        [10113, "human turns eye view only", "automation flag", 200],
+        [11658, "human turns eye view only", "receiver", "view-only eye blocked arrow"],
+        [11849, "human enables arrow", "automation flag", 200],
+        [14530, "human enables arrow", "receiver", "view-only eye enabled arrow"],
+        [15466, "human unlocks eye", "receiver", "interactive eye enabled arrow"],
+        [15568, "missing status", "automation flag", 200],
+        [20089, "missing status", "injected poll", "503"],
+        [20094, "missing status", "automation flag", 503],
+        [21742, "missing status", "receiver", "during status loss"],
+        [25114, "after status recovery", "automation flag", 200],
+        [30135, "after status recovery", "automation flag", 200],
+        [30287, "after status recovery", "receiver", "after successful next poll"],
+        [33476, "explicit view only", "receiver", "view-only suppressed"],
+        [35091, "transport interrupted", "eye after disconnect", "true"],
+        [35120, "explicit reconnect", "root status", {"state": null, "transport": null, "label": "connection in progress", "eye": null, "arrow": null}],
+        [35452, "explicit reconnect", "automation flag", 200],
+        [35687, "explicit reconnect", "tunnel auth", 200],
+        [35689, "explicit reconnect", "routed socket", "connected"],
+        [35712, "explicit reconnect", "socket", "open"],
+        [36237, "explicit reconnect", "root status", {"state": null, "transport": null, "label": "websocket connected", "eye": null, "arrow": null}],
+        [37118, "explicit reconnect", "eye after reconnect", "true"],
+        [39706, "explicit reconnect", "receiver", "reconnected view only"],
+        [40119, "explicit interactive", "automation flag", 200],
+        [40601, "explicit interactive", "receiver", "resumed interactive"],
+        [45129, "explicit interactive", "automation flag", 200]
+      ]
+    },
+    "managed-single": {
+      "inputs": [
+        {"condition": "before fault", "clicks": 1, "keysReleased": 1, "receiverMoves": 2, "observationUpperMs": 186},
+        {"condition": "interactive eye blocked arrow", "clicks": 1, "keysReleased": 1, "receiverMoves": 2, "observationUpperMs": 179},
+        {"condition": "view-only eye blocked arrow", "clicks": 0, "keysReleased": 0, "receiverMoves": 0, "observationUpperMs": 2212},
+        {"condition": "view-only eye enabled arrow", "clicks": 0, "keysReleased": 0, "receiverMoves": 0, "observationUpperMs": 2218},
+        {"condition": "interactive eye enabled arrow", "clicks": 1, "keysReleased": 1, "receiverMoves": 2, "observationUpperMs": 165},
+        {"condition": "during status loss", "clicks": 1, "keysReleased": 1, "receiverMoves": 2, "observationUpperMs": 163},
+        {"condition": "after successful next poll", "clicks": 1, "keysReleased": 1, "receiverMoves": 2, "observationUpperMs": 283},
+        {"condition": "view-only suppressed", "clicks": 0, "keysReleased": 0, "receiverMoves": 0, "observationUpperMs": 2251},
+        {"condition": "reconnected view only", "clicks": 0, "keysReleased": 0, "receiverMoves": 0, "observationUpperMs": 2424},
+        {"condition": "resumed interactive", "clicks": 1, "keysReleased": 1, "receiverMoves": 2, "observationUpperMs": 333}
+      ],
+      "timelineColumns": ["ms", "phase", "event", "value"],
+      "timeline": [
+        [400, "setup", "handoff redirect", 303],
+        [11279, "setup", "handoff redirect", 303],
+        [11394, "setup", "single status", {"state": null, "transport": null, "label": "connection in progress", "eye": null, "arrow": null}],
+        [11595, "setup", "native control", 200],
+        [11615, "setup", "single status", {"state": null, "transport": null, "label": "connection in progress", "eye": null, "arrow": {"pressed": null, "disabled": true}}],
+        [11626, "setup", "single status", {"state": "connecting", "transport": null, "label": "connection in progress", "eye": {"pressed": false, "disabled": false}, "arrow": {"pressed": null, "disabled": true}}],
+        [11650, "setup", "automation flag", 200],
+        [11652, "setup", "single status", {"state": "connecting", "transport": null, "label": "connection in progress", "eye": {"pressed": false, "disabled": false}, "arrow": {"pressed": true, "disabled": false}}],
+        [13214, "setup", "tunnel auth", 200],
+        [13218, "setup", "routed socket", "connected"],
+        [13283, "setup", "socket", "open"],
+        [13997, "setup", "single status", {"state": "connected", "transport": "websocket", "label": "websocket connected", "eye": {"pressed": false, "disabled": false}, "arrow": {"pressed": true, "disabled": false}}],
+        [14008, "setup", "injected callback", "held"],
+        [14806, "setup", "receiver", "before fault"],
+        [14829, "human blocks automation", "single status", {"state": "connected", "transport": "websocket", "label": "websocket connected", "eye": {"pressed": false, "disabled": false}, "arrow": {"pressed": true, "disabled": true}}],
+        [14883, "human blocks automation", "automation flag", 200],
+        [14884, "human blocks automation", "single status", {"state": "connected", "transport": "websocket", "label": "websocket connected", "eye": {"pressed": false, "disabled": false}, "arrow": {"pressed": false, "disabled": false}}],
+        [15210, "human blocks automation", "receiver", "interactive eye blocked arrow"],
+        [15231, "human turns eye view only", "single status", {"state": "connected", "transport": "websocket", "label": "websocket connected", "eye": {"pressed": true, "disabled": false}, "arrow": {"pressed": false, "disabled": false}}],
+        [16641, "human turns eye view only", "automation flag", 200],
+        [18248, "human turns eye view only", "receiver", "view-only eye blocked arrow"],
+        [18278, "human enables arrow", "single status", {"state": "connected", "transport": "websocket", "label": "websocket connected", "eye": {"pressed": true, "disabled": false}, "arrow": {"pressed": false, "disabled": true}}],
+        [18332, "human enables arrow", "automation flag", 200],
+        [18333, "human enables arrow", "single status", {"state": "connected", "transport": "websocket", "label": "websocket connected", "eye": {"pressed": true, "disabled": false}, "arrow": {"pressed": true, "disabled": false}}],
+        [20900, "human enables arrow", "receiver", "view-only eye enabled arrow"],
+        [20933, "human unlocks eye", "single status", {"state": "connected", "transport": "websocket", "label": "websocket connected", "eye": {"pressed": false, "disabled": false}, "arrow": {"pressed": true, "disabled": false}}],
+        [21697, "human unlocks eye", "receiver", "interactive eye enabled arrow"],
+        [21699, "missing status", "injected poll", "503"],
+        [21702, "missing status", "automation flag", 503],
+        [21702, "missing status", "single status", {"state": "connected", "transport": "websocket", "label": "websocket connected", "eye": {"pressed": false, "disabled": false}, "arrow": {"pressed": null, "disabled": true}}],
+        [24010, "missing status", "injected callback", "503 returned"],
+        [24011, "missing status", "handoff callback", 503],
+        [26615, "missing status", "injected poll", "503"],
+        [26617, "missing status", "automation flag", 503],
+        [27988, "missing status", "receiver", "during status loss"],
+        [31681, "after status recovery", "automation flag", 200],
+        [31685, "after status recovery", "single status", {"state": "connected", "transport": "websocket", "label": "websocket connected", "eye": {"pressed": false, "disabled": false}, "arrow": {"pressed": true, "disabled": false}}],
+        [36668, "after status recovery", "receiver", "after successful next poll"],
+        [36718, "explicit view only", "automation flag", 200],
+        [36738, "explicit view only", "single status", {"state": "connected", "transport": "websocket", "label": "websocket connected", "eye": {"pressed": true, "disabled": false}, "arrow": {"pressed": true, "disabled": false}}],
+        [39943, "explicit view only", "receiver", "view-only suppressed"],
+        [41562, "transport interrupted", "eye after disconnect", "true"],
+        [41618, "explicit reconnect", "single status", {"state": "connecting", "transport": null, "label": "connection in progress", "eye": {"pressed": true, "disabled": false}, "arrow": {"pressed": true, "disabled": false}}],
+        [41666, "explicit reconnect", "automation flag", 200],
+        [42116, "explicit reconnect", "tunnel auth", 200],
+        [42118, "explicit reconnect", "routed socket", "connected"],
+        [42140, "explicit reconnect", "socket", "open"],
+        [43149, "explicit reconnect", "single status", {"state": "connected", "transport": "websocket", "label": "websocket connected", "eye": {"pressed": true, "disabled": false}, "arrow": {"pressed": true, "disabled": false}}],
+        [43179, "explicit reconnect", "injected callback", "held"],
+        [44182, "explicit reconnect", "eye after reconnect", "true"],
+        [46688, "explicit reconnect", "automation flag", 200],
+        [47006, "explicit reconnect", "receiver", "reconnected view only"],
+        [47067, "explicit interactive", "single status", {"state": "connected", "transport": "websocket", "label": "websocket connected", "eye": {"pressed": false, "disabled": false}, "arrow": {"pressed": true, "disabled": false}}],
+        [48264, "explicit interactive", "receiver", "resumed interactive"],
+        [51667, "explicit interactive", "automation flag", 200],
+        [53190, "explicit interactive", "injected callback", "503 returned"],
+        [53190, "explicit interactive", "handoff callback", 503]
+      ]
+    }
+  },
+  "fallback": {
+    "managed-root": {
+      "runs": [
+        {"movesSent": 0, "clicks": 1, "keysReleased": 1, "receiverMoves": 0, "observationUpperMs": 240},
+        {"movesSent": 100, "clicks": 1, "keysReleased": 1, "receiverMoves": 41, "observationUpperMs": 249}
+      ],
+      "viewer": [],
+      "rail": [
+        {"t": 1601, "surface": "rail", "state": null, "transport": null, "label": "other"},
+        {"t": 2174, "surface": "rail", "state": null, "transport": null, "label": "connecting"},
+        {"t": 3046, "surface": "rail", "state": null, "transport": null, "label": "http fallback"}
+      ],
+      "forcedRefusals": 1
+    },
+    "managed-single": {
+      "runs": [
+        {"movesSent": 0, "clicks": 1, "keysReleased": 1, "receiverMoves": 1, "observationUpperMs": 449},
+        {"movesSent": 100, "clicks": 1, "keysReleased": 1, "receiverMoves": 30, "observationUpperMs": 657}
+      ],
+      "viewer": [
+        {"t": 6900, "surface": "single", "state": null, "transport": null, "label": "connecting"},
+        {"t": 7046, "surface": "single", "state": "connecting", "transport": null, "label": "connecting"},
+        {"t": 8452, "surface": "single", "state": "connected", "transport": "http", "label": "http fallback"}
+      ],
+      "rail": [],
+      "forcedRefusals": 1
+    }
+  },
+  "historicalReplay": {
+    "historical": "b1c1e32ea7441f586ae8453bb164d4b1d304174e",
+    "events": [
+      {"ms": 358, "phase": "wrong intent", "type": "eye", "value": {"pressed": "true", "disabled": false, "opacity": "1"}},
+      {"ms": 433, "phase": "wrong intent", "type": "request", "value": "status"},
+      {"ms": 434, "phase": "wrong intent", "type": "eye", "value": {"pressed": "true", "disabled": true, "opacity": "0.5"}},
+      {"ms": 442, "phase": "wrong intent", "type": "eye", "value": {"pressed": "true", "disabled": true, "opacity": "0.5"}},
+      {"ms": 443, "phase": "wrong intent", "type": "warning", "value": true},
+      {"ms": 453, "phase": "wrong intent", "type": "eye", "value": {"pressed": "true", "disabled": false, "opacity": "1"}},
+      {"ms": 610, "phase": "slow status", "type": "eye", "value": {"pressed": "true", "disabled": true, "opacity": "0.5"}},
+      {"ms": 611, "phase": "slow status", "type": "request", "value": "status"},
+      {"ms": 3911, "phase": "slow status", "type": "reply", "value": 503},
+      {"ms": 3915, "phase": "slow status", "type": "eye", "value": {"pressed": "true", "disabled": false, "opacity": "1"}},
+      {"ms": 4218, "phase": "working then poll fails", "type": "request", "value": "status"},
+      {"ms": 4223, "phase": "working then poll fails", "type": "request", "value": "bind"},
+      {"ms": 4228, "phase": "working then poll fails", "type": "eye", "value": {"pressed": "false", "disabled": false, "opacity": "1"}},
+      {"ms": 4854, "phase": "working then poll fails", "type": "request", "value": "status"},
+      {"ms": 4854, "phase": "working then poll fails", "type": "reply", "value": 503},
+      {"ms": 4859, "phase": "working then poll fails", "type": "eye", "value": {"pressed": "true", "disabled": false, "opacity": "1"}},
+      {"ms": 6353, "phase": "working then poll fails", "type": "request", "value": "status"},
+      {"ms": 6353, "phase": "working then poll fails", "type": "reply", "value": 503},
+      {"ms": 6355, "phase": "working then poll fails", "type": "eye", "value": {"pressed": "true", "disabled": false, "opacity": "1"}}
+    ]
+  }
+}
