@@ -2,7 +2,7 @@
 
 Product lane: PL-BUGFIX
 
-Spec [#832](https://github.com/CochranResearchGroup/agent-browser/issues/832). Integration branch `fix/spec832-integration`, base `57fdcac05`. Coordinator integrates serially. Checkpoint before 04:44 UTC December 6. Final broad review and findings-driven TDD pass are each reserved once after ticket closure.
+Spec [#832](https://github.com/CochranResearchGroup/agent-browser/issues/832). Integration branch `fix/spec832-integration`, base `57fdcac05`. Coordinator integrates serially. Checkpoint before 04:44 UTC December 6. The single broad review and its findings-driven TDD pass followed ticket closure.
 
 | Ticket | Owner | Dependency | Progress and evidence |
 | --- | --- | --- | --- |
@@ -50,3 +50,5 @@ A direct native-admin HTTP control painted the click at 221.75 ms and key at 276
 ### Findings-driven validation
 
 Four real-process regression cases now cover missing or reused signal recipients, a stopped worker with detached descendants, parent death and interruption before provider teardown. Run `pnpm test:viewer-fixture-cleanup` with the same Linux interpreter as the native fixture. One CDP/WebSocket run delivered six trusted events and resumed all three Agent Browser processes. Five cleanup censuses found zero fixture-owned processes, containers, networks or volumes. Both displays and their listeners were released.
+
+With the green arrow off, the authenticated public command fixture refused compound input before any receiver click. Three observation steps executed, and an explicitly enabled mixed batch delivered one fresh click. Application keyboard and pointer input stayed independent of agent admission. The recovery guidance lists structured observation alternatives for executable predicates.
