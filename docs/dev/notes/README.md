@@ -120,6 +120,7 @@ integration by itself.
 
 ## PL-BUGFIX | Current Defect Evidence
 
+- [Browser handoff input and reconnect acceptance](0310-2026-12-06-paired-handoff-acceptance.md) records native and visible delivery over WebSocket and HTTP for #838.
 - [Managed desktop input, viewer controls and transport](0310-2026-12-06-viewer-input.md) records matched native input, the authenticated handoff, isolated status and transport failures, and the historical toolbar replay for #835.
 
 - [Desktop 28 input delay after a human handoff](0301-2026-12-05-desktop-28-handoff-input.md) records the gateway reproduction, Agent Browser boundary, and cross-repository acceptance criteria.

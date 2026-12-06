@@ -10,8 +10,8 @@ Spec [#832](https://github.com/CochranResearchGroup/agent-browser/issues/832). I
 | #834 | ticket834 | None | Closed via PR #842. Native viewer and MCP candidate verified independent switches, six enabled clicks, zero blocked clicks and continued human keyboard input. |
 | #835 | ticket835 | None | Closed via PR #840 on main 27c13856f. The correlated viewer trace records 16 matched native input cases and four forced HTTP cases. Historical replay distinguished the control poll from a transport interruption. |
 | #836 | ticket836 | None | Closed via PR #841. Public upgrade test at 4dedf96d2 replayed the original key twice, observed zero background replacements and launched one fresh Chromium. The recovery action includes hidden desktops. |
-| Remote View #1062 | ticket835 (after #835) | None | Diagnose the original and replacement reservations in the provider repository. |
-| #837 | ticket836 (after #836) | None | Repair baseline legacy source anchor and run full journal contract suite. |
+| Remote View #1062 | ticket835 (after #835) | None | Closed via Remote View PR #1063. The native diagnostic fixture distinguishes two host causes, retains them through restart, and observes zero new launches. Historical per-launch details were unavailable. |
+| #837 | ticket836 (after #836) | None | Closed via PR #843 at f06deaf9e. Integrated journal suite checked 2,937 exact contracts, 2,266 reviewed candidates and 1,526 historical candidates. Dashboard observation, workspace formatting and clippy passed. |
 | #838 | ticket834 (after #834) | #834, #835 | Validate paired builds, native input and paint with outage, reconnect, generation replacement and both transports. |
 
 Production deployment is outside the spec. Record validated source and installed observations separately. Keep private handoff URLs, identities, launch evidence and provider logs outside Git.

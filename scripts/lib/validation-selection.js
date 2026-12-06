@@ -97,6 +97,8 @@ function isServiceClient(file) {
     'scripts/lib/p237_native_provider_fixture.py',
     'scripts/lib/p571_human_handoff_fixture.py',
     'scripts/smoke-mcp-workflow-handoff.js',
+    'scripts/run-paired-native-viewer.py',
+    'scripts/smoke-bound-viewer-outage.js',
     'scripts/run-p46-stress-scenario.js',
     'scripts/smoke-service-contracts-no-launch.js',
     'scripts/smoke-service-request.js',
