@@ -2,7 +2,8 @@
 /** Synthetic MCP-to-native-viewer acceptance against an explicitly prepared private provider. */
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, mkdirSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { createServer as httpServer, request as httpRequest } from 'node:http';
 import { createServer as httpsServer } from 'node:https';
 import { connect } from 'node:net';
@@ -182,12 +183,14 @@ const listen = (server, port) =>
     server.once('error', reject);
     server.listen(port, '127.0.0.1', resolve);
   });
-const processes = () =>
+const ownedProcesses = () =>
   readdirSync('/proc')
     .filter((p) => /^\d+$/.test(p) && Number(p) !== process.pid)
-    .filter((p) => {
+    .flatMap((p) => {
       try {
-        return (
+        const stat = readFileSync(`/proc/${p}/stat`, 'utf8');
+        const start = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+        const owned = (
           readFileSync(`/proc/${p}/environ`)
             .toString()
             .split('\0')
@@ -197,11 +200,16 @@ const processes = () =>
             .replaceAll('\0', ' ')
             .includes(`--user-data-dir=${context.agentHome}/`)
         );
+        return owned ? [{pid: Number(p), identity: p + ':' + start}] : [];
       } catch {
-        return false;
+        return [];
       }
-    })
-    .map(Number);
+    });
+const processes = () => ownedProcesses().map(({pid}) => pid);
+const signalOwned = (operation, tasks) => execFileSync('/usr/bin/python3', [
+  fileURLToPath(new URL('./viewer-fixture-signals.py', import.meta.url)),
+  operation, ...tasks.map(({identity}) => identity),
+]);
 let client, backend, viewer, task, peer;
 const evidence = {
   candidateExecutable: binary,
@@ -361,26 +369,26 @@ try {
       cut: async () => {
         assert(forwardedOwnerRequests > 0, 'The owner must participate in initial binding');
         evidence.ownerRequestsBeforeOutage = forwardedOwnerRequests;
-        ownerAvailable = false;
         const executable = realpathSync(binary);
-        const agentPids = processes().filter(pid => {
+        const agentTasks = ownedProcesses().filter(({pid}) => {
           try { return realpathSync('/proc/' + pid + '/exe') === executable; }
           catch { return false; }
         });
+        const agentPids = agentTasks.map(({pid}) => pid);
         assert(agentPids.includes(backend.pid), 'The public handoff backend must be in the outage');
         assert(agentPids.some(pid =>
           readFileSync('/proc/' + pid + '/cmdline').toString().split('\0').includes('mcp')
         ), 'The task MCP process must be in the outage');
-        const suspended = [];
+        ownerAvailable = false;
         const restore = () => {
-          for (const pid of suspended) process.kill(pid, 'SIGCONT');
-          ownerAvailable = true;
+          try {
+            signalOwned('CONT', agentTasks);
+          } finally {
+            ownerAvailable = true;
+          }
         };
         try {
-          for (const pid of agentPids) {
-            process.kill(pid, 'SIGSTOP');
-            suspended.push(pid);
-          }
+          signalOwned('STOP', agentTasks);
           for (let i = 0; i < 50; i++) {
             if (agentPids.every(pid => /^State:\s+T/m.test(readFileSync('/proc/' + pid + '/status', 'utf8')))) {
               evidence.backendSuspended = true;
@@ -470,25 +478,28 @@ try {
         console.error('Scoped task close:', e.message);
       }
     }
-  await viewer?.close();
+  const cleanupErrors = [];
+  const attempt = async (action) => {
+    try {
+      await action();
+    } catch (error) {
+      cleanupErrors.push(error);
+    }
+  };
+  const closeServer = (server) => attempt(async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+  await attempt(() => viewer?.close());
   if (outage) {
     evidence.receiverPageLoads=probe.pageLoads.length;
     evidence.receiverEvents = probe.events.map(event=>event.type);
-    for (const server of [ownerProxy,probe.receiver]) {
-      server.closeAllConnections();
-      await new Promise(resolve=>server.close(resolve));
-    }
+    await Promise.all([ownerProxy, probe.receiver].map(closeServer));
   }
-  client?.close();
-  backend?.kill('SIGTERM');
-  edge.closeAllConnections();
-  auth.closeAllConnections();
-  await Promise.all([new Promise((r) => edge.close(r)), new Promise((r) => auth.close(r))]);
-  for (const pid of processes()) {
-    try {
-      process.kill(pid, 'SIGTERM');
-    } catch {}
-  }
+  await attempt(() => client?.close());
+  await attempt(() => backend?.kill('SIGTERM'));
+  await Promise.all([edge, auth].map(closeServer));
+  await attempt(() => signalOwned('TERM', ownedProcesses()));
   const deadline = Date.now() + 5000;
   while (processes().length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
   evidence.ownedProcessResidue = processes();
@@ -497,5 +508,6 @@ try {
   });
   assert.equal(evidence.ownedProcessResidue.length, 0);
   context.cleanupTempHome();
+  if (cleanupErrors.length) throw new AggregateError(cleanupErrors, 'Fixture cleanup failed');
   console.log('Task fixture residue: zero');
 }

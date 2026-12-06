@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import signal
 import subprocess
 import sys
 
@@ -78,12 +79,21 @@ desktop_control = { adapter = "native_x11", fallback_to_xdotool = false }''')
                     env['AGENT_BROWSER_SMOKE_CDP_FREE'] = '1' if mode == 'cdp_free' else '0'
                     env['AGENT_BROWSER_SMOKE_FORCE_HTTP'] = '1' if transport == 'http' else '0'
                     with (args.results / (label + '.log')).open('w') as output:
-                        child = subprocess.Popen(['node', 'scripts/smoke-mcp-workflow-handoff.js'],
-                            cwd=REPO, env=env, stdout=output, stderr=subprocess.STDOUT)
-                        status = child.wait()
+                        supervisor = subprocess.Popen([
+                            sys.executable, REPO / 'scripts/viewer-fixture-worker.py',
+                            str(os.getpid()), '300', 'node', 'scripts/smoke-mcp-workflow-handoff.js',
+                        ], cwd=REPO, env=env, stdout=subprocess.PIPE, stderr=output, text=True)
+                        try:
+                            worker_pid, _ = supervisor.communicate()
+                            status = supervisor.returncode
+                        finally:
+                            if supervisor.poll() is None:
+                                supervisor.terminate()
+                                supervisor.wait(timeout=15)
+                            supervisor.stdout.close()
                     if status:
                         raise RuntimeError(f'{label} failed, see private log in {args.results}')
-                    receipt = args.results / f'bound-outage-{mode}-{child.pid}.json'
+                    receipt = args.results / f'bound-outage-{mode}-{int(worker_pid)}.json'
                     assert json.loads(receipt.read_text())['boundViewerOutage']['rootViewer']
                     print(f'{label} passed', flush=True)
 
@@ -92,10 +102,17 @@ desktop_control = { adapter = "native_x11", fallback_to_xdotool = false }''')
     fixture.public = 'https://native.p238.test:55440'
     fixture.control_port = 55444
     fixture.gateway_port = 55441
+    def interrupt(*_):
+        raise KeyboardInterrupt
+
+    previous = signal.signal(signal.SIGTERM, interrupt)
     try:
         fixture.setup()
     finally:
-        fixture.cleanup()
+        try:
+            fixture.cleanup()
+        finally:
+            signal.signal(signal.SIGTERM, previous)
 
 
 if __name__ == '__main__':
