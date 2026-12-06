@@ -150,6 +150,9 @@ class UpgradedPool:
         journal = call('browser_command', {'action': 'failure_log',
                                            'params': {'occurrenceId': failure['occurrenceId']}})
         record, = journal['records']
+        host_identity = json.loads(manifest.read_text())
+        build = record['buildIdentity']
+        assert build['binarySha256'] == host_identity['executableGeneration']
         assert record['occurrenceId'] == failure['occurrenceId']
         assert 'desktop_provisioning_failed' in record['summary'], record
         assert record['details']['recommendedAction'] == 'inspect_failed_remote_view_reservations', record
@@ -192,6 +195,8 @@ class UpgradedPool:
             'freshAcquisitions': len(self.keys) - self.keys.count(ORIGINAL_KEY),
             'launchedBrowserProcesses': len(browsers()),
             'readback': record['code'],
+            'sourceRevision': build['sourceRevision'],
+            'binarySha256': build['binarySha256'],
         }
 
 
