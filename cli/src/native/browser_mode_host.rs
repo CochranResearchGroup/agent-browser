@@ -814,12 +814,29 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
             .filter(|tab| tab.browser_id == self.binding.browser.id)
             .cloned()
             .collect::<Vec<_>>();
-        let recovery = self.host.effects.recover_browser(
-            &self.binding.browser,
-            &profile,
-            &tabs,
-            &self.host.state.navigation_history,
-        )?;
+        let browser = &self.binding.browser;
+        let navigation = &self.host.state.navigation_history;
+        // Preserve the physical desktop of the task's native handoff. A mode
+        // change replaces its browser process and does not need a free desktop.
+        let retained_desktop = browser.desktop.as_ref().filter(|_| {
+            self.binding.handoff_targets.keys().any(|id| {
+                self.host
+                    .state
+                    .remote_view_tab_handoffs
+                    .get(id)
+                    .is_some_and(|handoff| handoff.native_observation.is_some())
+            })
+        });
+        let recovery = match retained_desktop {
+            Some(desktop) => self
+                .host
+                .effects
+                .recover_browser_at(browser, &profile, &tabs, navigation, desktop),
+            None => self
+                .host
+                .effects
+                .recover_browser(browser, &profile, &tabs, navigation),
+        }?;
         let proof = self.qualify(request, &recovery).map_err(|error| {
             if error.starts_with("mode_operation_replacement_") {
                 error

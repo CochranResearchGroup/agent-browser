@@ -818,6 +818,10 @@
     },
     "remote_view_pool_acquisition_readback_required": {
       "recipe": "service_model_pool_original_readback",
+      "recipesByAction": {
+        "browser_session_mode_convert": "retained_mode_desktop_recovery",
+        "mode_convert": "retained_mode_desktop_recovery"
+      },
       "owningChecks": [
         {
           "path": "crates/agent-browser-service-model/src/remote_view_session_pool.rs",

@@ -1305,6 +1305,42 @@
       "resumeCondition": "The original owner operation is inspected and safely settled or advanced through its advertised continuation; current physical identity is verified before the same intended work continues.",
       "maximumAutomaticAttempts": 1
     },
+    "retained_mode_desktop_recovery": {
+      "rationale": "The replacement belongs to the original mode conversion on the retained Remote View desktop.",
+      "requiredActor": "profile_owner",
+      "evidenceRequirement": "The same mode operation, its published phase, and the availability of its original desktop generation.",
+      "inspect": {
+        "tool": "browser_command",
+        "arguments": {
+          "taskId": "$taskId",
+          "action": "mode_convert",
+          "params": {
+            "choice": "inspect",
+            "operationId": "$operationId"
+          }
+        }
+      },
+      "remediation": [
+        {
+          "instruction": "Inspect the original mode operation. If the phase is launch_dispatched or replacement_pending, reconcile that same operation to observe the pending process. If it reports launch_absent, restore availability of the original desktop generation, then use its offered relaunch choice with confirmation.",
+          "precondition": "Use the same task and mode operation ID. The owner checks process absence before another launch.",
+          "interface": "original_public_request"
+        }
+      ],
+      "verification": {
+        "tool": "browser_command",
+        "arguments": {
+          "taskId": "$taskId",
+          "action": "mode_convert",
+          "params": {
+            "choice": "inspect",
+            "operationId": "$operationId"
+          }
+        }
+      },
+      "resumeCondition": "The original operation reports completed and its task shows the requested physical mode. Continue with the same task.",
+      "maximumAutomaticAttempts": 0
+    },
     "owner_operation_mode": {
       "rationale": "A retained profile operation or missing/bound identity prevents starting a conflicting transition. The existing owner phase and original operation remain authoritative.",
       "requiredActor": "profile_owner",
@@ -12692,6 +12728,10 @@
     },
     "browser_reconnect_recovery_target_unavailable": {
       "recipe": "reconnect_provider",
+      "recipesByAction": {
+        "browser_session_mode_convert": "retained_mode_desktop_recovery",
+        "mode_convert": "retained_mode_desktop_recovery"
+      },
       "owningChecks": [
         {
           "path": "cli/src/native/browser_host_reconnect.rs"
