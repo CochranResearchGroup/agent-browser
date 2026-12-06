@@ -350,8 +350,8 @@ pub(crate) fn attach_public_failure(response: &mut Value, command: &Value, sourc
         .and_then(code_token)
         .unwrap_or(&code)
         .to_owned();
-    let provisioning_failure =
-        error.ends_with(agent_browser_service_model::POOL_PROVISIONING_FAILURE);
+    let provisioning_failure = journal_code == "remote_view_pool_provisioning_failed"
+        && error.ends_with(agent_browser_service_model::POOL_PROVISIONING_FAILURE);
     let summary = if provisioning_failure {
         agent_browser_service_model::POOL_PROVISIONING_FAILURE
     } else {
