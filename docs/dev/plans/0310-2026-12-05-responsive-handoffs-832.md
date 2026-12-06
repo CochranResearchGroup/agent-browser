@@ -44,3 +44,5 @@ The matched trial used a free reference desktop. This documented evidence limit 
 | Forced HTTP key | 106.53 | 945.13 | 1,134.33 |
 
 Both clicks exceeded the one-second visible-paint objective. A separate WebSocket run passed. These results establish intermittency, and the exact cause of the post-receipt delay remains open.
+
+A direct native-admin HTTP control painted the click at 221.75 ms and key at 276.22 ms. This sequential run used an X11 receiver and exited 1 on its separate ownership-lock assertion. The first native key arrived 22.82 ms after lock release. These timings supply a comparison only. The final private-resource census was empty.
