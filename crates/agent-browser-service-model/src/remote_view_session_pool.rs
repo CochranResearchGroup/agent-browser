@@ -109,7 +109,7 @@ fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore
     adapter: &mut RemoteViewApplicationAdapter<T>,
     store: &mut S,
     pool: &RemoteViewSessionPool,
-    allow_new_after_provisioning_failure: bool,
+    browser_open: bool,
 ) -> Result<RemoteViewPreparedSessionPool, String> {
     if pool.name.is_empty() || pool.desired_desktops == 0 {
         return Err("remote_view_session_pool_invalid".into());
@@ -174,6 +174,7 @@ fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore
         .iter()
         .map(|assignment| assignment.assignment_id.clone())
         .collect::<std::collections::BTreeSet<_>>();
+    let mut tried_replacement = false;
     loop {
         let mut desktop_ids = std::collections::BTreeSet::new();
         let mut candidates = Vec::new();
@@ -237,30 +238,38 @@ fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore
         }
         // A failed new observation does not justify another acquisition.
         if readback_pending {
-            return Err(pending_failure
-                .unwrap_or("remote_view_runtime_assignment_unavailable")
-                .into());
+            return Err(pending_failure.unwrap_or(if tried_replacement {
+                "remote_view_runtime_assignment_unavailable: Remote View assigned a replacement but its viewing target could not be verified. Restore the viewing target before opening the browser again."
+            } else {
+                "remote_view_runtime_assignment_unavailable"
+            }).into());
         }
         if growth_limit_reached {
             return Err(if capacity_in_use {
                 "remote_view_pool_capacity_exhausted"
             } else {
-                "remote_view_runtime_assignment_unavailable"
+                "remote_view_runtime_assignment_unavailable: No assigned desktop has a usable viewing target and the pool limit leaves no room for a replacement. Restore a viewing target or make capacity available, then open the browser again."
             }
             .into());
         }
-        // Once the minimum is met, unknown observations cannot justify growth.
-        // A known occupied or reserved peer can justify ordinary bounded
-        // growth independently; an unavailable observation cannot veto it.
+        if tried_replacement {
+            return Err("remote_view_runtime_assignment_unavailable: The replacement desktop is not available for placement. Inspect its viewing target and windows before opening the browser again.".into());
+        }
+        // A fresh open can request one replacement for unobservable assignments.
+        // Maintenance still respects the warm minimum. All assignments count
+        // against the provider limit, including those we could not observe.
         if warm_minimum_met && !capacity_in_use {
-            return Err("remote_view_runtime_assignment_unavailable".into());
+            if !browser_open {
+                return Err("remote_view_runtime_assignment_unavailable".into());
+            }
+            tried_replacement = true;
         }
         let key = store
             .pool_acquisition_request_key(
                 &adapter.application,
                 &pool.name,
                 &inventory.assignments,
-                allow_new_after_provisioning_failure,
+                browser_open,
             )
             .map_err(|_| "remote_view_pool_acquisition_readback_required".to_string())?;
         let acquired = adapter

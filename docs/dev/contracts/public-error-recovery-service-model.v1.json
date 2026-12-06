@@ -359,7 +359,7 @@
       "maximumAutomaticAttempts": 1
     },
     "service_model_pool_observation": {
-      "rationale": "A missing or unverified provider assignment is an observation gap, not free capacity and not evidence that another acquisition is safe.",
+      "rationale": "An unverified assignment stays reserved and cannot receive a browser. A fresh open can request one replacement when the pool has room and acquisition readback is settled.",
       "requiredActor": "original_authenticated_remote_view_pool_reader",
       "evidenceRequirement": "Exact original identifiers, current authenticated owner evidence, unchanged permission scope and complete retained original result. Missing records or diagnostic clocks do not prove absence, no-effect or replay authority.",
       "inspect": {
@@ -371,7 +371,7 @@
       },
       "remediation": [
         {
-          "instruction": "Read the exact original pool and obtain a fresh positive observation of the same assignment/desktop/generation through the existing owner adapter. Keep unknown candidates ineligible; restore the actual failed observation dependency without declaring an unrelated provider down. Reconcile any real pending acquisition separately using its retained original identity. Do not create a new acquisition, choose an unobserved desktop or infer release from absence. Existing admitted tasks remain independently usable.",
+          "instruction": "Read the exact original pool and obtain a fresh positive observation of the same assignment/desktop/generation through the existing owner adapter. Keep unknown candidates ineligible; restore the actual failed observation dependency without declaring an unrelated provider down. Reconcile any real pending acquisition separately using its retained original identity. At the pool limit, restore the viewing target or make capacity available before a fresh open. Leave uncertain acquisitions with their original request keys. Existing admitted tasks remain independently usable.",
           "precondition": "The existing actor owns this exact scope and preserves peer workloads, original fingerprints, unknown/pending effects and actual owner policy. No automatic mutation or arbitrary shell is authorized.",
           "interface": "original_public_request"
         }
