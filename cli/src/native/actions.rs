@@ -613,7 +613,7 @@ async fn execute_command_with_target_custody_inner(
     } else {
         None
     };
-    let admission = match super::browser_host_control::admit_command(
+    let admission = match super::browser_host_control::admit_command_at(
         state
             .session_name
             .as_deref()
@@ -629,6 +629,7 @@ async fn execute_command_with_target_custody_inner(
                     .as_str()
                     .unwrap_or_default()
                     .starts_with("desktop_"),
+        !state.browser_session_manager_owned,
     ) {
         Ok(admission) => admission,
         Err(error) => return error_response(cmd["id"].as_str().unwrap_or_default(), &error),
