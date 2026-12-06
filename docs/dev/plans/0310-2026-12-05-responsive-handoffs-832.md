@@ -31,3 +31,16 @@ Two blocking fixture defects were accepted. During outage restoration, a disappe
 One blocking product finding was accepted. The physical CDP input classifier covered simple clicks and keys but omitted commands that send input internally, including saved login, clipboard key gestures, download activation and compound UI actions. A custom wait expression could also mutate the page. The regression seam is the public action while an existing human block is in effect, with independent receiver evidence and an observational control.
 
 The matched trial used a free reference desktop. This documented evidence limit prevents attributing the original Desktop 23 incident or its first regression date from this experiment. The historical 503 also lacks request-level attribution.
+
+### Latency during the remediation run
+
+[Issue #848](https://github.com/CochranResearchGroup/agent-browser/issues/848) retains two first-input failures during later CDP-backed runs on a loaded host. The receiver recorded a trusted event well before the first screenshot with changed pixels. These measurements include display delivery and screenshot observation after the native event.
+
+| Transport and input | Native receipt (ms) | Visible paint (ms) | StableTime upper bound (ms) |
+| --- | ---: | ---: | ---: |
+| WebSocket click | 206.72 | 1,094.01 | 1,202.16 |
+| WebSocket key | 74.14 | 372.71 | 548.55 |
+| Forced HTTP click | 336.40 | 1,392.83 | 2,043.77 |
+| Forced HTTP key | 106.53 | 945.13 | 1,134.33 |
+
+Both clicks exceeded the one-second visible-paint objective. A separate WebSocket run passed. These results establish intermittency, and the exact cause of the post-receipt delay remains open.
