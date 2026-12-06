@@ -213,7 +213,10 @@ export async function exerciseBoundViewerOutage({ page, viewing, cut, events }) 
     };
   } finally {
     viewing.off('request', watchControl);
-    restore();
-    await peer.close();
+    try {
+      restore();
+    } finally {
+      await peer.close();
+    }
   }
 }
