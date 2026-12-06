@@ -21,8 +21,10 @@ pub(super) fn matching_kind(
     use RemoteViewApplicationMutationOutcome as Outcome;
     matches!(
         (&envelope.request, outcome),
-        (Request::Acquire { .. }, Outcome::Acquire(_))
-            | (Request::Activate { .. }, Outcome::Activate(_))
+        (
+            Request::Acquire { .. },
+            Outcome::Acquire(_) | Outcome::AcquireProvisioningFailed
+        ) | (Request::Activate { .. }, Outcome::Activate(_))
             | (
                 Request::IssueView { .. },
                 Outcome::IssueView(_) | Outcome::IssueViewTerminal

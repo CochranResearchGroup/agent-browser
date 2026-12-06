@@ -111,7 +111,7 @@ for (const path of recoveryRegistry.fragments ?? []) {
   if (fragment.externalToolContract) {
     const externalContracts = {
       'docs/dev/contracts/client-external-owner-tools.v1.json':['remote_view_recordings','remote_view_recording_pin'],
-      'docs/dev/contracts/service-model-external-owner-tools.v1.json':['remote_view_pool_inspect','remote_view_operation_status'],
+      'docs/dev/contracts/service-model-external-owner-tools.v1.json':['remote_view_pool_inspect','remote_view_operation_status','remote_view_discovery'],
     };
     assert(Object.hasOwn(externalContracts,fragment.externalToolContract),'Unreviewed external recovery tool contract');
     const contract = JSON.parse(readFileSync(fragment.externalToolContract, 'utf8'));
@@ -425,6 +425,11 @@ function validateRecoveryCall(call) {
       assert(Object.hasOwn(schema.properties, name), `Unavailable external owner argument ${name}`);
       assert.equal(typeof value, schema.properties[name].type, `Invalid external owner argument ${name}`);
       assert(name !== 'accessToken', 'Recovery recipes must not retain private owner tokens');
+    }
+    if (call.tool === 'remote_view_discovery') {
+      assert.deepEqual(call.arguments, {include_hidden: true}, 'Provisioning inspection must include hidden application pools');
+      assert.match(call.precondition, /operator access/i);
+      return;
     }
     const identity = {remote_view_recordings:'recordingId',remote_view_recording_pin:'recordingId',remote_view_pool_inspect:'poolId',remote_view_operation_status:'operationId'}[call.tool];
     assert.equal(call.arguments[identity],`$${identity}`,'External owner recipe must retain its exact original identity');

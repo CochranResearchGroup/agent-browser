@@ -350,12 +350,40 @@ pub(crate) fn attach_public_failure(response: &mut Value, command: &Value, sourc
         .and_then(code_token)
         .unwrap_or(&code)
         .to_owned();
+    let provisioning_failure = journal_code == "remote_view_pool_provisioning_failed"
+        && error.ends_with(agent_browser_service_model::POOL_PROVISIONING_FAILURE);
+    let summary = if provisioning_failure {
+        agent_browser_service_model::POOL_PROVISIONING_FAILURE
+    } else {
+        &journal_code
+    };
+    if provisioning_failure {
+        failure["providerCause"] = json!("desktop_provisioning_failed");
+        failure["recommendedAction"] = json!("inspect_failed_remote_view_reservations");
+    }
+    let mut details = json!({
+        "effectState":failure["effectState"],
+        "retryDisposition":failure["retryDisposition"],
+        "recommendedAction":failure["recommendedAction"],
+        "blockingCheck":journal_code,
+        "taskIdSha256":task.map(|id| format!("{:x}", Sha256::digest(id.as_bytes()))),
+        "evidenceFreshness":failure["recoveryPlan"]["evidence"],
+        "policySource":failure["recoveryPlan"]["policySource"],
+        "recoveryCoverage":failure["recoveryRegistry"]["coverage"],
+        "operationIdSha256":command.get("operationId").or_else(||command.get("params").and_then(|params|params.get("operationId"))).and_then(Value::as_str).filter(|id|id.len()<=128).map(|id|format!("{:x}",Sha256::digest(id.as_bytes())))
+    });
+    if provisioning_failure {
+        // This registered operator read uses only a fixed visibility flag.
+        // Preserve it for occurrence-only readers before an open has a task.
+        details["providerCause"] = failure["providerCause"].clone();
+        details["executableNextAction"] = failure["recoveryRegistry"]["inspect"].clone();
+    }
     let record = ServiceFailureRecord::new(
         ServiceFailureCategory::ServiceAction,
         source,
         "public_refusal",
         &journal_code,
-        &journal_code,
+        summary,
     )
     .with_action(command["action"].as_str().unwrap_or("unknown"))
     .with_references(ServiceFailureReferences {
@@ -363,17 +391,7 @@ pub(crate) fn attach_public_failure(response: &mut Value, command: &Value, sourc
         session_id: task.map(str::to_owned),
         ..Default::default()
     })
-    .with_details(json!({
-        "effectState":failure["effectState"],
-        "retryDisposition":failure["retryDisposition"],
-            "recommendedAction":failure["recommendedAction"],
-            "blockingCheck":journal_code,
-            "taskIdSha256":task.map(|id| format!("{:x}", Sha256::digest(id.as_bytes()))),
-        "evidenceFreshness":failure["recoveryPlan"]["evidence"],
-        "policySource":failure["recoveryPlan"]["policySource"],
-        "recoveryCoverage":failure["recoveryRegistry"]["coverage"],
-        "operationIdSha256":command.get("operationId").or_else(||command.get("params").and_then(|params|params.get("operationId"))).and_then(Value::as_str).filter(|id|id.len()<=128).map(|id|format!("{:x}",Sha256::digest(id.as_bytes())))
-    }));
+    .with_details(details);
     failure["occurrenceId"] = json!(record.occurrence_id);
     failure["logging"] = match append_service_failure(&record) {
         Ok(_) => json!({"state":"durable_pending","projection":"asynchronous"}),
@@ -387,6 +405,41 @@ pub(crate) fn attach_public_failure(response: &mut Value, command: &Value, sourc
 #[cfg(test)]
 mod registry_projection_tests {
     use super::*;
+    #[test]
+    fn pool_provisioning_failure_log_retains_provider_cause_and_remedy() {
+        let mut response =
+            json!({"success":false,"error":agent_browser_service_model::POOL_PROVISIONING_FAILURE});
+        attach_public_failure(
+            &mut response,
+            &json!({"action":"browser_session_open"}),
+            "fixture",
+        );
+        let failure = &response["failure"];
+        assert_eq!(failure["code"], "remote_view_pool_provisioning_failed");
+        assert_eq!(failure["providerCause"], "desktop_provisioning_failed");
+        assert_eq!(
+            failure["executableNextAction"]["tool"],
+            "remote_view_discovery"
+        );
+        let occurrence = failure["occurrenceId"].as_str().unwrap();
+        let journal =
+            crate::native::service_failure_journal::read_failure_occurrence(occurrence).unwrap();
+        assert_eq!(journal.records.len(), 1);
+        assert!(journal.records[0]
+            .summary
+            .contains("desktop_provisioning_failed"));
+        let details = journal.records[0].details.as_ref().unwrap();
+        assert_eq!(details["providerCause"], failure["providerCause"]);
+        assert_eq!(
+            details["executableNextAction"],
+            failure["executableNextAction"]
+        );
+        assert_eq!(
+            details["recommendedAction"],
+            "inspect_failed_remote_view_reservations"
+        );
+    }
+
     #[test]
     fn successful_evaluate_website_failure_lookalikes_remain_page_data() {
         let mut response = json!({"success":true,"data":{"result":{"ok":false,

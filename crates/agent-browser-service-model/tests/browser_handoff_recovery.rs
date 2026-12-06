@@ -231,6 +231,7 @@ impl RemoteViewPoolRequestStore for Store {
         _: &str,
         _: &str,
         _: &[RemoteViewAssignmentRecord],
+        _: bool,
     ) -> Result<String, RemoteViewApplicationMutationStoreError> {
         panic!("retained desktop needs no acquisition")
     }

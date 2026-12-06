@@ -1,6 +1,15 @@
 {
   "schemaVersion": "agent-browser.service-model-external-owner-tools.v1",
   "tools": {
+    "remote_view_discovery": {
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {"include_hidden": {"type": "boolean"}}
+      },
+      "provenance": "Active connected MCP declaration mcp__remote_view__remote_view_discovery. Operator discovery defaults to visible consumer groups. The optional include_hidden flag also reveals hidden groups under the same operator access (Remote View docs/design/0003-consumer-policy-and-presentation.md, Root discovery projection).",
+      "owner": "Remote View"
+    },
     "remote_view_pool_inspect": {
       "arguments": {
         "type": "object",

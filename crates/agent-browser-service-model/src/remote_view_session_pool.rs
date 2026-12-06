@@ -15,6 +15,8 @@ pub struct RemoteViewPreparedSessionPool {
 
 const ACQUISITION_READBACK_REQUIRED: &str = "remote_view_pool_acquisition_readback_required";
 
+pub const POOL_PROVISIONING_FAILURE: &str = "remote_view_pool_provisioning_failed: Remote View failed to provision the initial desktop and its replacement (desktop_provisioning_failed). Inspect the failed reservations in Remote View. After provisioning is available, submit a fresh browser open for the same task (use a new requestId if supplied).";
+
 fn acquisition_failure(error: RemoteViewApplicationAdapterError) -> &'static str {
     match error {
         RemoteViewApplicationAdapterError::Transport(
@@ -23,6 +25,7 @@ fn acquisition_failure(error: RemoteViewApplicationAdapterError) -> &'static str
                 cause: "desktop_unavailable",
             },
         ) => "remote_view_pool_acquisition_readback_required: Remote View reported desktop_unavailable",
+        RemoteViewApplicationAdapterError::Transport(RemoteViewApplicationTransportError::OwnerFailure { status: 400, cause: "desktop_provisioning_failed" }) => POOL_PROVISIONING_FAILURE,
         _ => ACQUISITION_READBACK_REQUIRED,
     }
 }
@@ -53,7 +56,7 @@ pub fn replenish_remote_view_session_pool<
     if !used {
         return Ok(None);
     }
-    prepare_remote_view_session_pool(adapter, store, pool).map(Some)
+    prepare_pool(adapter, store, pool, false).map(Some)
 }
 
 /// Owns a durable acquisition request head and its unresolved public requests.
@@ -84,6 +87,7 @@ pub trait RemoteViewPoolRequestStore: RemoteViewApplicationMutationStore {
         application: &str,
         pool: &str,
         observed_assignments: &[RemoteViewAssignmentRecord],
+        allow_new_after_provisioning_failure: bool,
     ) -> Result<String, RemoteViewApplicationMutationStoreError>;
 }
 
@@ -97,6 +101,15 @@ pub fn prepare_remote_view_session_pool<
     adapter: &mut RemoteViewApplicationAdapter<T>,
     store: &mut S,
     pool: &RemoteViewSessionPool,
+) -> Result<RemoteViewPreparedSessionPool, String> {
+    prepare_pool(adapter, store, pool, true)
+}
+
+fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore>(
+    adapter: &mut RemoteViewApplicationAdapter<T>,
+    store: &mut S,
+    pool: &RemoteViewSessionPool,
+    allow_new_after_provisioning_failure: bool,
 ) -> Result<RemoteViewPreparedSessionPool, String> {
     if pool.name.is_empty() || pool.desired_desktops == 0 {
         return Err("remote_view_session_pool_invalid".into());
@@ -243,7 +256,12 @@ pub fn prepare_remote_view_session_pool<
             return Err("remote_view_runtime_assignment_unavailable".into());
         }
         let key = store
-            .pool_acquisition_request_key(&adapter.application, &pool.name, &inventory.assignments)
+            .pool_acquisition_request_key(
+                &adapter.application,
+                &pool.name,
+                &inventory.assignments,
+                allow_new_after_provisioning_failure,
+            )
             .map_err(|_| "remote_view_pool_acquisition_readback_required".to_string())?;
         let acquired = adapter
             .acquire(pool.name.clone(), key, store)

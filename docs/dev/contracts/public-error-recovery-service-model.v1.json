@@ -278,6 +278,30 @@
       "resumeCondition": "The same original retention record and provider assignment are verified; no guessed replacement, release or second acquisition is authorized.",
       "maximumAutomaticAttempts": 1
     },
+    "service_model_pool_provisioning_failed": {
+      "rationale": "Remote View reported failure of the initial desktop and its replacement. This acquisition is terminal.",
+      "requiredActor": "Remote View operator for persistent provisioning failures",
+      "evidenceRequirement": "Typed terminal response from Remote View for this acquisition.",
+      "inspect": {
+        "tool": "remote_view_discovery",
+        "arguments": {"include_hidden": true},
+        "precondition": "Use existing operator access to reveal the Agent Browser group and inspect current desktop readiness in the affected Remote View installation."
+      },
+      "remediation": [
+        {
+          "instruction": "Inspect failed reservations in Remote View if provisioning remains unavailable. Once capacity is ready, submit a fresh browser open for the same task. If using an explicit requestId, supply a new one. Agent Browser retains the failed acquisition.",
+          "precondition": "The provider returned a terminal provisioning failure for this request.",
+          "interface": "original_public_request"
+        }
+      ],
+      "verification": {
+        "tool": "remote_view_discovery",
+        "arguments": {"include_hidden": true},
+        "precondition": "Through the same operator access, check current health for the affected hidden application group. A fresh browser open confirms placement."
+      },
+      "resumeCondition": "Desktop provisioning is available for a fresh acquisition.",
+      "maximumAutomaticAttempts": 0
+    },
     "service_model_pool_original_readback": {
       "rationale": "Read the exact original provider operation and current original pool. Reconcile the retained acquisition through the same original adapter/request store and original submission identity. If only an idempotency/acquisition key is retained, obtain its real owner operation receipt; never substitute that key as an operation ID or submit another acquisition while outcome is unknown. An unavailable observation cannot qualify a placement target; already admitted independent browser work remains available.",
       "requiredActor": "original_authenticated_remote_view_acquisition_owner",
@@ -779,6 +803,18 @@
       "policySource": "docs/dev/policies/0054-browser-product-contract.md",
       "evidenceFreshness": "not_observed_by_projection",
       "evidenceClass": "unknown"
+    },
+    "remote_view_pool_provisioning_failed": {
+      "recipe": "service_model_pool_provisioning_failed",
+      "owningChecks": [
+        {
+          "path": "crates/agent-browser-service-model/src/remote_view_session_pool.rs",
+          "owningFunction": "acquisition_failure"
+        }
+      ],
+      "policySource": "docs/dev/policies/0054-browser-product-contract.md",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "unavailable"
     },
     "remote_view_pool_acquisition_readback_required": {
       "recipe": "service_model_pool_original_readback",
