@@ -629,7 +629,7 @@ async fn execute_command_with_target_custody_inner(
                     .as_str()
                     .unwrap_or_default()
                     .starts_with("desktop_"),
-        !state.browser_session_manager_owned,
+        !state.browser_session_manager_owned && super::browser_host_control::cdp_input(cmd),
     ) {
         Ok(admission) => admission,
         Err(error) => return error_response(cmd["id"].as_str().unwrap_or_default(), &error),

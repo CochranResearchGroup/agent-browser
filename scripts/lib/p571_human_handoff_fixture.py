@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 
-def run_human_handoff_fixture(env, artifacts, sockets, spawn, cli, log):
+def run_human_handoff_fixture(env, artifacts, sockets, spawn, cli, log, token):
     # The host is already running. The dashboard and MCP are its clients.
     env = {k: v for k, v in env.items() if k != 'AGENT_BROWSER_RUNTIME_HOST_PROCESS'}
     env['AGENT_BROWSER_PUBLIC_ORIGIN'] = 'https://p571.synthetic.invalid'
@@ -117,6 +117,60 @@ def run_human_handoff_fixture(env, artifacts, sockets, spawn, cli, log):
     def click():
         return {'taskId':task['taskId'], 'selector':'#continue'}
 
+    lane = env['AGENT_BROWSER_SESSION']
+
+    def daemon(action, **params):
+        nonlocal sequence
+        sequence += 1
+        command = {'id':f'compound-admission-{sequence}', 'action':action, 'sessionName':lane,
+                   'sessionId':task['taskId'], 'timeoutMs':5000,
+                   '_agentBrowserRuntimeLane':lane, '_agentBrowserAuthToken':token, **params}
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as connection:
+            connection.settimeout(35)
+            connection.connect(str(sockets/'runtime-host.sock'))
+            connection.sendall((json.dumps(command)+'\n').encode())
+            return json.loads(connection.makefile('rb').readline())
+
+    status = daemon('browser_session_status')
+    assert status['success'], status
+    lane = status['data']['sessions'][task['taskId']]['name']
+    assert arrow('block_automation') is False
+    auth_state = daemon('service_authentication_run_resume', authenticationRunId='fixture-no-such-run',
+                        operationId='fixture-inspect-id')
+    assert 'authentication_run_not_found' in json.dumps(auth_state), auth_state
+    assert daemon('title')['success']
+    handle = {'browserId':'session:'+task['taskId'], 'targetId':task['tabId'],
+              'tabId':'target:'+task['tabId'], 'valid':True}
+    for action, params in [
+        ('dependent_batch', {'commands':[{'action':'gettext','selector':'#continue'}, {'action':'click','selector':'#continue'}]}),
+        ('auth_login', {'name':'synthetic-absent'}),
+        ('clipboard', {'operation':'paste'}),
+        ('clipboard', {'subAction':'copy'}),
+        ('download', {'selector':'#continue', 'path':str(artifacts/'unused-download')}),
+        ('file_transfer', {'serviceTabHandle':handle,'fileTransfer':{'download':{'selector':'#continue'}}}),
+        ('diff_url', {'url1':'data:text/html,First','url2':'data:text/html,Second'}),
+        ('ui_action', {'serviceTabHandle':handle,'uiAction':{'steps':[{'type':'find','selector':'#draft'}, {'type':'click','selector':'#continue'}]}}),
+        ('wait', {'function':'document.title = "Unexpected mutation"'}),
+        ('ui_action', {'serviceTabHandle':handle,'uiAction':{'steps':[{'type':'wait','function':'document.title = "Unexpected mutation"'}]}}),
+        ('waitforfunction', {'expression':'document.title = "Unexpected mutation"'}),
+    ]:
+        rejected = daemon(action, **params)
+        assert not rejected['success'] and 'automation_input_blocked' in json.dumps(rejected), (action, rejected)
+    assert received_clicks() == 0
+    assert daemon('inputvalue', selector='#draft')['data']['value'] == 'Original draft'
+    assert daemon('title')['data']['title'] == 'Human handoff fixture'
+    call('browser_command', {'taskId':task['taskId'], 'action':'wait', 'params':{'selector':'#draft'}})
+    refused = call('browser_command', {'taskId':task['taskId'], 'action':'clipboard',
+                                      'params':{'operation':'paste'}}, success=False)
+    assert 'automation_input_blocked' in json.dumps(refused), refused
+    assert arrow('automation_status') is False
+    assert daemon('wait', selector='#draft')['success']
+    dialog = daemon('dialog', response='status')
+    assert dialog['success'], dialog
+    passive_steps = [{'type':'find','selector':'#draft'}, {'type':'wait','selector':'#draft'}, {'type':'dialog'}]
+    observed = daemon('ui_action', serviceTabHandle=handle, uiAction={'steps':passive_steps})
+    assert observed['success'] and observed['data']['ok'], observed
+
     cases = []
     clicks = 0
     for enabled in [False, True]:
@@ -143,6 +197,10 @@ def run_human_handoff_fixture(env, artifacts, sockets, spawn, cli, log):
                 assert received_clicks() == clicks, (eye, enabled, stage, clicks)
                 cases.append({'eye':eye, 'enabled':enabled, 'stage':stage})
     assert clicks == received_clicks() == 6
+    allowed = daemon('ui_action', serviceTabHandle=handle,
+                     uiAction={'steps':[{'type':'find','selector':'#continue'}, {'type':'click','selector':'#continue'}]})
+    assert allowed['success'] and allowed['data']['ok'], allowed
+    assert received_clicks() == clicks + 1
     continued = call('browser_continue', {'taskId':task['taskId']})
     for key in ['taskId','browserId','profileId','tabId']:
         assert continued[key] == task[key], key
@@ -155,7 +213,8 @@ def run_human_handoff_fixture(env, artifacts, sockets, spawn, cli, log):
     client.wait(timeout=10)
     (artifacts/'human-handoff-evidence.json').write_text(json.dumps({
         'task':task,'handoff':handoff,'passive':passive,'continued':continued,
-        'sameTarget':True,'eyeArrowCases':cases,'unauthenticatedDenied':True,
+        'sameTarget':True,'eyeArrowCases':cases,
+        'compoundInput':{'blockedReceiverClicks':0,'freshUiActionClicks':1,'passiveUiSteps':len(passive_steps)},'unauthenticatedDenied':True,
         'scope':'Real MCP and owned browser; synthetic Native provider; Native input epoch covered by companion gateway/browser tests'
     }, indent=2)+'\n')
     log.write('runtime-host-workflow: passed human-handoff\n')
