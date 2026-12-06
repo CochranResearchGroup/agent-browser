@@ -271,8 +271,14 @@ mod tests {
         enrich(&mut failure, &json!({"sessionId":"retained-task"}));
         let plan = &failure["recoveryRegistry"];
         assert_eq!(plan["coverage"], "registered");
-        assert_eq!(plan["inspect"]["arguments"], json!({"taskId":"retained-task","operation":"automation_status"}));
-        assert_eq!(plan["verification"]["arguments"], plan["inspect"]["arguments"]);
+        assert_eq!(
+            plan["inspect"]["arguments"],
+            json!({"taskId":"retained-task","operation":"automation_status"})
+        );
+        assert_eq!(
+            plan["verification"]["arguments"],
+            plan["inspect"]["arguments"]
+        );
         assert_eq!(plan["maximumAutomaticAttempts"], 0);
     }
 
