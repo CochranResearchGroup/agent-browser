@@ -12,6 +12,10 @@ class StaleAssignment:
     def __init__(self, original, replacement):
         self.original = original
         self.replacement = replacement
+        self.middle = json.loads(json.dumps(original)
+                                 .replace('assignment-external-1', 'assignment-external-middle')
+                                 .replace('22222222-2222-4222-8222-222222222222',
+                                          '66666666-6666-4666-8666-666666666666'))
         self.full = False
         self.observed = threading.Event()
         self.acquisitions = 0
@@ -28,11 +32,20 @@ class StaleAssignment:
         elif operation == 'launch_environment':
             self.launch_targets.append(selected['assignment']['desktopId'])
 
-        if operation == 'inventory' and self.full:
+        if operation == 'inventory':
             status = 200
             value = copy.deepcopy(self.original['inventory'])
-            value['policy']['pools']['main']['maximum_reserved'] = 1
-            value['pools'][0]['capacity'] = 1
+            capacity = 1 if self.full else 3
+            value['policy']['pools']['main']['maximum_reserved'] = capacity
+            value['pools'][0]['capacity'] = capacity
+            for acquired in [self.middle, self.replacement][:self.acquisitions]:
+                extra = acquired['inventory']
+                value['assignments'].extend(extra['assignments'])
+                value['desktops'].extend(extra['desktops'])
+                value['pools'][0]['desktopMembers'].extend(extra['pools'][0]['desktopMembers'])
+        elif operation == 'acquire':
+            status = 200
+            value = [self.middle, self.replacement][self.acquisitions - 1]['assignment']
         elif operation == 'observe_assignment' and selected is self.original:
             self.observed.set()
             status = 400
@@ -64,7 +77,7 @@ class StaleAssignment:
         self.full = False
         opened = call('browser_open', request)
         assert opened['taskId'] and len(browsers()) == 1
-        assert self.acquisitions == 1 and self.releases == 0
+        assert self.acquisitions == 2 and self.releases == 0
         assert set(self.launch_targets) == {self.replacement['assignment']['desktopId']}
         self.receipt = {'backgroundAcquisitions': 0, 'fullPoolAcquisitions': 0,
                         'replacementAcquisitions': self.acquisitions, 'launchedBrowsers': len(browsers())}

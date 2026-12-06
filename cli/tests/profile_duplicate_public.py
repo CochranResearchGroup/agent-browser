@@ -420,7 +420,7 @@ def main(scenario_factory=None, worker_script=__file__):
                                  pass_fds=(write_fd,), stdout=subprocess.DEVNULL, stderr=diagnostics)
                 os.close(write_fd)
                 assert select.select([read_fd], [], [], 10)[0], 'Xvfb readiness deadline'
-                display_number = os.read(read_fd, 64).decode().strip()
+                display_number = os.fdopen(read_fd, closefd=False).readline().strip()
                 assert display_number.isdecimal() and xvfb.poll() is None, 'Xvfb exited before publishing a display'
                 env['DISPLAY'] = ':' + display_number
             finally:
@@ -441,7 +441,7 @@ def main(scenario_factory=None, worker_script=__file__):
                 with (root/'xvfb-second.log').open('w') as diagnostics:
                     second=spawn(['Xvfb','-displayfd',str(write2),'-screen','0','1280x800x24','-nolisten','tcp','-noreset'],pass_fds=(write2,),stdout=subprocess.DEVNULL,stderr=diagnostics)
                 os.close(write2);assert select.select([read2],[],[],10)[0],'second display readiness deadline'
-                number=os.read(read2,64).decode().strip();assert number.isdecimal() and second.poll() is None
+                number=os.fdopen(read2, closefd=False).readline().strip();assert number.isdecimal() and second.poll() is None
                 displays.append(':'+number)
             finally:os.close(read2)
             deadline = time.monotonic() + 10

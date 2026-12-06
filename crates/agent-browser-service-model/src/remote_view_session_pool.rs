@@ -174,7 +174,7 @@ fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore
         .iter()
         .map(|assignment| assignment.assignment_id.clone())
         .collect::<std::collections::BTreeSet<_>>();
-    let mut tried_replacement = false;
+    let mut unavailable = std::collections::BTreeSet::new();
     loop {
         let mut desktop_ids = std::collections::BTreeSet::new();
         let mut candidates = Vec::new();
@@ -200,7 +200,12 @@ fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore
                 continue;
             }
             // A failed observation never qualifies a desktop as free.
+            let identity = (assignment.assignment_id.clone(), assignment.generation);
+            if unavailable.contains(&identity) {
+                continue;
+            }
             let Ok(windows) = adapter.windows(assignment) else {
+                unavailable.insert(identity);
                 new_observation_failed |= !initial_assignments.contains(&assignment.assignment_id);
                 continue;
             };
@@ -221,8 +226,8 @@ fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore
         }
         let warm_minimum_met = assignments.len() >= pool.desired_desktops as usize;
         let growth_limit_reached = assignments.len() >= maximum as usize;
-        let readback_pending = unresolved || new_observation_failed;
-        if !candidates.is_empty() && (warm_minimum_met || readback_pending) {
+        let stop_growth = unresolved || (!browser_open && new_observation_failed);
+        if !candidates.is_empty() && (warm_minimum_met || stop_growth) {
             return Ok(RemoteViewPreparedSessionPool {
                 assignments,
                 desktops: candidates,
@@ -236,13 +241,10 @@ fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore
                 desktops: observed,
             });
         }
-        // A failed new observation does not justify another acquisition.
-        if readback_pending {
-            return Err(pending_failure.unwrap_or(if tried_replacement {
-                "remote_view_runtime_assignment_unavailable: Remote View assigned a replacement but its viewing target could not be verified. Restore the viewing target before opening the browser again."
-            } else {
-                "remote_view_runtime_assignment_unavailable"
-            }).into());
+        if stop_growth {
+            return Err(pending_failure
+                .unwrap_or("remote_view_runtime_assignment_unavailable")
+                .into());
         }
         if growth_limit_reached {
             return Err(if capacity_in_use {
@@ -252,17 +254,9 @@ fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore
             }
             .into());
         }
-        if tried_replacement {
-            return Err("remote_view_runtime_assignment_unavailable: The replacement desktop is not available for placement. Inspect its viewing target and windows before opening the browser again.".into());
-        }
-        // A fresh open can request one replacement for unobservable assignments.
-        // Maintenance still respects the warm minimum. All assignments count
-        // against the provider limit, including those we could not observe.
-        if warm_minimum_met && !capacity_in_use {
-            if !browser_open {
-                return Err("remote_view_runtime_assignment_unavailable".into());
-            }
-            tried_replacement = true;
+        // Only explicit demand grows past the warm minimum for unavailable desktops.
+        if !browser_open && warm_minimum_met && !capacity_in_use {
+            return Err("remote_view_runtime_assignment_unavailable".into());
         }
         let key = store
             .pool_acquisition_request_key(

@@ -359,7 +359,7 @@
       "maximumAutomaticAttempts": 1
     },
     "service_model_pool_observation": {
-      "rationale": "An unverified assignment stays reserved and cannot receive a browser. A fresh open can request one replacement when the pool has room and acquisition readback is settled.",
+      "rationale": "An unverified assignment stays reserved and cannot receive a browser. A fresh open can keep requesting replacements while the pool has room and each prior acquisition is confirmed.",
       "requiredActor": "original_authenticated_remote_view_pool_reader",
       "evidenceRequirement": "Exact original identifiers, current authenticated owner evidence, unchanged permission scope and complete retained original result. Missing records or diagnostic clocks do not prove absence, no-effect or replay authority.",
       "inspect": {
@@ -371,7 +371,7 @@
       },
       "remediation": [
         {
-          "instruction": "Read the exact original pool and obtain a fresh positive observation of the same assignment/desktop/generation through the existing owner adapter. Keep unknown candidates ineligible; restore the actual failed observation dependency without declaring an unrelated provider down. Reconcile any real pending acquisition separately using its retained original identity. At the pool limit, restore the viewing target or make capacity available before a fresh open. Leave uncertain acquisitions with their original request keys. Existing admitted tasks remain independently usable.",
+          "instruction": "Inspect the original pool for a usable desktop or available capacity. A browser open can proceed on a different eligible desktop in that pool. Keep unknown candidates ineligible; restore the actual failed observation dependency without declaring an unrelated provider down. Reconcile any real pending acquisition separately using its retained original identity. At the pool limit, restore the viewing target or make capacity available before a fresh open. Leave uncertain acquisitions with their original request keys. Existing admitted tasks remain independently usable.",
           "precondition": "The existing actor owns this exact scope and preserves peer workloads, original fingerprints, unknown/pending effects and actual owner policy. No automatic mutation or arbitrary shell is authorized.",
           "interface": "original_public_request"
         }
@@ -383,7 +383,7 @@
         },
         "precondition": "Use the actual retained original poolId and existing authenticated Remote View registration/pool read authority. A pool name is not a pool ID. Missing identity stays unbound; this read grants no acquire/release/retire authority."
       },
-      "resumeCondition": "Current owner inventory and positive native observation qualify the exact original assignment under existing pool policy, while any pending acquisition remains protected.",
+      "resumeCondition": "The pool has an eligible desktop or room to acquire one, and any uncertain acquisition is reconciled using its original request key.",
       "maximumAutomaticAttempts": 1
     }
   },
