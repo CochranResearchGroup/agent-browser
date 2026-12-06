@@ -31,7 +31,7 @@
   ],
   "recipes": {
     "automation_input_switch": {
-      "rationale": "The green arrow independently controls fresh agent input on this desktop generation.",
+      "rationale": "The green arrow independently controls fresh agent input on this desktop generation. For observation, use browser_wait with selector, text, url, or loadState instead of an executable JavaScript predicate.",
       "requiredActor": "operator_or_agent_directed_by_operator",
       "evidenceRequirement": "Current automation input setting for the retained task desktop.",
       "inspect": {

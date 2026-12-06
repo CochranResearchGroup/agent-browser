@@ -919,7 +919,7 @@ pub(crate) fn guarded(
 ) -> Result<Value, String> {
     let mut addressed = command.clone();
     addressed["browserId"] = json!(browser_id);
-    let admission = admit_command_at(None, None, &addressed, false, true)?;
+    let admission = admit_command_at(None, None, &addressed, false, cdp_input(&addressed))?;
     let result = run();
     if let Some(admission) = admission {
         if result
@@ -942,22 +942,61 @@ pub(crate) fn guarded(
 
 /// CDP implements these gestures without consulting the native input owner.
 /// Locator commands default to click and can also request pure observations.
-fn cdp_input(command: &Value) -> bool {
+pub(crate) fn cdp_input(command: &Value) -> bool {
     match command["action"].as_str().unwrap_or_default() {
         "getbyrole" | "getbytext" | "getbylabel" | "getbyplaceholder" | "getbyalttext"
         | "getbytitle" | "getbytestid" | "nth" => matches!(
             command["subaction"].as_str().unwrap_or("click"),
             "click" | "fill" | "check" | "uncheck" | "hover"
         ),
+        "wait" => executable_wait(command),
+        "waitforfunction" | "auth_login" | "download" | "diff_url" | "file_transfer" => true,
+        "dialog" => command["response"] != "status",
+        "clipboard" => matches!(
+            command
+                .get("subAction")
+                .or_else(|| command.get("operation"))
+                .and_then(Value::as_str),
+            Some("copy" | "paste" | "write")
+        ),
+        "dependent_batch" => command["commands"].as_array().is_some_and(|commands| {
+            commands.iter().any(|step| {
+                let action = step["action"].as_str().unwrap_or_default();
+                super::dependent_batch::nested_batch_allowed(action) && cdp_input(step)
+            })
+        }),
+        "ui_action" => command["uiAction"]["steps"]
+            .as_array()
+            .is_some_and(|steps| {
+                steps.iter().any(|step| match step["type"].as_str() {
+                    Some(
+                        "click" | "semantic_click" | "fill" | "type" | "select" | "focus" | "clear"
+                        | "menu_select",
+                    ) => true,
+                    Some("dialog") => {
+                        matches!(step["response"].as_str(), Some("accept" | "dismiss"))
+                    }
+                    Some("wait") => executable_wait(step),
+                    _ => false,
+                })
+            }),
         "navigate" | "back" | "forward" | "reload" | "setcontent" | "addscript"
         | "addinitscript" | "click" | "dblclick" | "fill" | "type" | "press" | "hover"
         | "scroll" | "select" | "check" | "uncheck" | "mouse" | "keyboard" | "drag"
         | "multiselect" | "focus" | "clear" | "selectall" | "scrollintoview" | "dispatch"
-        | "tap" | "setvalue" | "dialog" | "upload" | "wheel" | "swipe" | "input_mouse"
-        | "input_keyboard" | "input_touch" | "keydown" | "keyup" | "inserttext" | "mousemove"
-        | "mousedown" | "mouseup" | "evaluate" | "evalhandle" => true,
+        | "tap" | "setvalue" | "upload" | "wheel" | "swipe" | "input_mouse" | "input_keyboard"
+        | "input_touch" | "keydown" | "keyup" | "inserttext" | "mousemove" | "mousedown"
+        | "mouseup" | "evaluate" | "evalhandle" => true,
         _ => false,
     }
+}
+
+// Match the wait handler's precedence: a selector, text or URL does not evaluate JavaScript.
+fn executable_wait(command: &Value) -> bool {
+    command["function"].is_string()
+        && ["text", "selector", "url"]
+            .iter()
+            .all(|key| !command[*key].is_string())
 }
 
 /// Join a daemon lane/PID to the same durable hosted-browser identity.
@@ -976,7 +1015,7 @@ pub(crate) fn admit_command_at(
     pid: Option<u32>,
     command: &Value,
     check_only: bool,
-    physical: bool,
+    check_automation_input: bool,
 ) -> Result<Option<Admission>, String> {
     let name = command["sessionName"].as_str().or(name);
     let Some(state) = BrowserSessionSqliteStore::default_session_state_read_only()? else {
@@ -1011,7 +1050,7 @@ pub(crate) fn admit_command_at(
     let Some(task) = browser else {
         return Ok(None);
     };
-    if physical && cdp_input(command) {
+    if check_automation_input {
         let input = super::browser_session_remote_view::desktop_automation_input(
             &state,
             &task.browser_id,

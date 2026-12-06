@@ -188,6 +188,8 @@ After a blocked click, a fresh click requires both an enabled arrow and the
 human's instruction. Opening a link, reading status and reconnecting preserve
 the flag.
 
+With automation blocked, use a structured selector, text, URL or load-state wait to observe progress. JavaScript wait predicates can change the page and require enabled automation. For example, call `browser_command` with the current `taskId`, `action: "wait"` and `params: { "selector": "#continue", "state": "visible" }` to wait for a button without changing the green arrow.
+
 ### Human takeover and return
 
 Viewing alone does not pause automation. Use `browser_control` with `taskId` and

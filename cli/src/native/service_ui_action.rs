@@ -545,7 +545,9 @@ pub(crate) async fn run_service_ui_dialog_step(
         .and_then(Value::as_str)
         .unwrap_or("status");
     if response == "status" {
-        return handle_dialog(cmd, state).await;
+        let mut status = cmd.clone();
+        status["response"] = json!("status");
+        return handle_dialog(&status, state).await;
     }
     let allowed = cmd
         .get("allowedDialogLabels")

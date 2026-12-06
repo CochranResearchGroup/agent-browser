@@ -866,6 +866,25 @@ fn effect_id(run_id: &str, operation_id: &str, action: AuthenticationActionKind)
         .unwrap_or_else(|_| "auth-effect-hash-failed".to_string())
 }
 
+// A resume may only inspect a completed run or verify a page. Check the switch
+// when the selected transition is about to send browser input.
+fn require_browser_input(command: &Value, daemon: &DaemonState) -> Result<(), String> {
+    super::browser_host_control::admit_command_at(
+        daemon
+            .session_name
+            .as_deref()
+            .or(Some(daemon.session_id.as_str())),
+        daemon
+            .browser
+            .as_ref()
+            .and_then(|manager| manager.browser_pid()),
+        command,
+        true,
+        true,
+    )
+    .map(|_| ())
+}
+
 fn reserve_effect(
     repository: &LockedServiceStateRepository<JsonServiceStateStore>,
     command: &Value,
@@ -949,6 +968,7 @@ async fn resume_authentication_run(
             }
             let mut evidence = observe_page(daemon, &recipe).await?;
             if let Some(login_url) = login_entry_fallback_url(&recipe, &evidence) {
+                require_browser_input(command, daemon)?;
                 let manager = daemon
                     .browser
                     .as_mut()
@@ -1015,6 +1035,7 @@ async fn resume_authentication_run(
             let selector = evidence
                 .identifier_selector
                 .ok_or_else(|| "authentication_run_identifier_field_missing".to_string())?;
+            require_browser_input(command, daemon)?;
             let credentials = auth::credentials_get_full(&record.run.binding.target_account_ref)?;
             reserve_effect(
                 &repository,
@@ -1121,6 +1142,7 @@ async fn resume_authentication_run(
             let selector = evidence
                 .password_selector
                 .ok_or_else(|| "authentication_run_password_field_missing".to_string())?;
+            require_browser_input(command, daemon)?;
             let credentials = auth::credentials_get_full(&record.run.binding.target_account_ref)?;
             reserve_effect(
                 &repository,
@@ -1216,6 +1238,7 @@ async fn resume_authentication_run(
             let selector = evidence
                 .sms_otp_selector
                 .ok_or_else(|| "authentication_run_sms_field_missing".to_string())?;
+            require_browser_input(command, daemon)?;
             reserve_effect(
                 &repository,
                 command,

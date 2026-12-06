@@ -151,7 +151,7 @@ def run_runtime_host_fixture(spawn, env, root, artifacts, cli, chrome, workflow_
         try:
             if human_handoff:
                 from lib.p571_human_handoff_fixture import run_human_handoff_fixture
-                run_human_handoff_fixture(env, artifacts, sockets, spawn, cli, workflow_log)
+                run_human_handoff_fixture(env, artifacts, sockets, spawn, cli, workflow_log, token)
             else:
                 run_managed_session_fixture(env, root, artifacts, sockets, manifest, token, workflow_log, managed_replay, managed_operator, restart_owned_host if managed_restart else None, spawn, cli)
         finally:
