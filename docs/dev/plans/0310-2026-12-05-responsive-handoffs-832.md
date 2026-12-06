@@ -15,3 +15,19 @@ Spec [#832](https://github.com/CochranResearchGroup/agent-browser/issues/832). I
 | #838 | ticket834 (after #834) | #834, #835 | Closed via PR #845. Across both browser modes and transports, the receiving browser saw 12 clicks and 12 keys exactly once during the outage. Worst observed click paint was 435 ms and key paint was 538 ms. See the [paired acceptance report](../notes/0310-2026-12-06-paired-handoff-acceptance.md). |
 
 Production deployment is outside the spec. Record validated source and installed observations separately. Keep private handoff URLs, identities, launch evidence and provider logs outside Git.
+
+The paired exercise also exposed [#844](https://github.com/CochranResearchGroup/agent-browser/issues/844), closed via PR #846. Mode conversion asked for spare capacity despite retaining its desktop. The public regression at 7a2078df9 verified one confirmed replacement on the original assignment, zero acquisitions by conversion, zero launches on read-only reconciliation, and native keyboard input at the receiving page. The original incident's missing request key prevents attributing a particular capacity response to that conversion.
+
+## Post-closure review
+
+The single review covered Agent Browser `57fdcac05...cb4502549` and Remote View `c92b55e8...080300ea`.
+
+### Standards
+
+Two blocking fixture defects were accepted. During outage restoration, a disappearing PID could interrupt restoration of other processes, and a reused PID could receive an unrelated signal. The paired runner's unbounded child wait could prevent provider cleanup or leave descendants running on interruption. The regression seams are restoration of several identified processes and termination of a real disposable worker group.
+
+### Spec
+
+One blocking product finding was accepted. The physical CDP input classifier covered simple clicks and keys but omitted commands that send input internally, including saved login, clipboard key gestures, download activation and compound UI actions. A custom wait expression could also mutate the page. The regression seam is the public action while an existing human block is in effect, with independent receiver evidence and an observational control.
+
+The matched trial used a free reference desktop. This documented evidence limit prevents attributing the original Desktop 23 incident or its first regression date from this experiment. The historical 503 also lacks request-level attribution.
