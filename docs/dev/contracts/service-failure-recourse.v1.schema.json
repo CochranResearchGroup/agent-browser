@@ -24,6 +24,10 @@
     "code": {
       "type": "string"
     },
+    "providerCause": {
+      "type": "string",
+      "description": "An explicitly recognized cause from the provider response, such as desktop_provisioning_failed."
+    },
     "axis": {
       "type": "string",
       "enum": [
