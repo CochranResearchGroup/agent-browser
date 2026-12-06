@@ -78,6 +78,8 @@ Saved login: use [native login controls](references/cli-and-service.md#native-lo
 
 For an operator-requested stuck-browser restart, inspect `mode`, then use `mode_convert` with that same mode and one stable `operationId`: `prepare`, then `relaunch` with `ownerConfirmed: true`. Keep the profile and logical tasks; reconcile lost replies on that operation and verify the retained page with `browser_continue`. Browser-scope `browser_close` is not the shared-browser restart path.
 
+A mode change keeps the desktop and generation of an existing Native handoff. If that desktop is unavailable, inspect the original mode operation. Once the same assignment is available and the operation reports `launch_absent`, confirm `relaunch` on that operation.
+
 ## Standalone authentication
 
 For Iowa State Outlook, follow the [Iowa State sign-in steps](references/authentication.md#iowa-state-outlook-sign-in)

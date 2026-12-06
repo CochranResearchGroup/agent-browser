@@ -406,6 +406,32 @@ pub(crate) fn attach_public_failure(response: &mut Value, command: &Value, sourc
 mod registry_projection_tests {
     use super::*;
     #[test]
+    fn conversion_acquisition_refusal_points_to_original_mode_operation() {
+        for code in [
+            "remote_view_pool_acquisition_readback_required",
+            "browser_reconnect_recovery_target_unavailable",
+        ] {
+            let mut response = json!({"success":true,"data":{
+                "schemaVersion":"agent-browser.mode-operation.v1","taskId":"existing-task",
+                "operationId":"mode-operation","phase":"launch_absent","failure":code
+            }});
+            project_owner_operation_recovery(
+                &mut response,
+                &json!({"action":"browser_session_mode_convert"}),
+                "fixture",
+            );
+            let next = &response["data"]["failureRecourse"]["executableNextAction"];
+            assert_eq!(next["tool"], "browser_command");
+            assert_eq!(
+                next["arguments"],
+                json!({"taskId":"existing-task","action":"mode_convert",
+                "params":{"choice":"inspect","operationId":"mode-operation"}})
+            );
+            assert_eq!(next["executable"], true);
+        }
+    }
+
+    #[test]
     fn pool_provisioning_failure_log_retains_provider_cause_and_remedy() {
         let mut response =
             json!({"success":false,"error":agent_browser_service_model::POOL_PROVISIONING_FAILURE});

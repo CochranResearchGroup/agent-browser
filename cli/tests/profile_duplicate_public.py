@@ -23,8 +23,8 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
-def main(pool_upgrade=None, worker_script=__file__):
-    parser = argparse.ArgumentParser(description=pool_upgrade.__doc__ if pool_upgrade else __doc__)
+def main(scenario_factory=None, worker_script=__file__):
+    parser = argparse.ArgumentParser(description=scenario_factory.__doc__ if scenario_factory else __doc__)
     parser.add_argument('--binary', required=True)
     parser.add_argument('--chrome', required=True)
     parser.add_argument('--public-build-adapters',action='store_true')
@@ -115,10 +115,14 @@ def main(pool_upgrade=None, worker_script=__file__):
             Path(env[key]).mkdir(mode=0o700)
         Path(env['AGENT_BROWSER_SOCKET_DIR']).mkdir(mode=0o700)
         (root / 'Xauthority').touch(mode=0o600)
+        control_token = root / 'provider.token'
+        control_token.touch(mode=0o600)
+        control_token.write_text(secrets.token_hex(32))
+        env['AGENT_BROWSER_REMOTE_VIEW_CONTROL_TOKEN_FILE'] = str(control_token)
         env['AGENT_BROWSER_HOSTS_FILE'] = str(root / 'hosts.json')
         (root / 'hosts.json').write_text(json.dumps(dict(version=1, hosts={'fixture':{'origin':'https://browser.fixture.invalid','providerApplication':'agent-browser'}} if args.borrowed_source else {})))
-        upgrade = pool_upgrade(wire, wire2) if pool_upgrade else None
-        if upgrade:
+        scenario = scenario_factory(wire, wire2) if scenario_factory else None
+        if getattr(scenario, 'exercise_background_maintenance', False):
             env.pop('AGENT_BROWSER_HOSTS_FILE')
             env['AGENT_BROWSER_SERVICE_RECONCILE_INTERVAL_MS'] = '1500'
         children, registered, operations = [], {}, []
@@ -172,6 +176,16 @@ def main(pool_upgrade=None, worker_script=__file__):
             def log_message(self, *_):
                 pass
             def do_GET(self):
+                if self.path.startswith('/v1/desktops/'):
+                    assert self.headers.get('Authorization') == 'Bearer ' + control_token.read_text()
+                    assignment = next(w['assignment'] for w in (wire, wire2) if self.path == '/v1/desktops/' + w['assignment']['desktopId'])
+                    data = json.dumps({'schemaVersion':1,'desktop':{'desktopId':assignment['desktopId'],
+                        'generation':assignment['generation'],'state':'ready'},'inputCapability':{'policyState':'enabled'}}).encode()
+                    self.send_response(200)
+                    self.send_header('Content-Length',str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 if self.path=='/copy-login':
                     get_requests.append(dict(path=self.path,cookie=''))
                     self.send_response(200);self.send_header('Content-Type','text/html');self.end_headers()
@@ -196,14 +210,21 @@ def main(pool_upgrade=None, worker_script=__file__):
                     assert body['desktopId']==selected['assignmentObservation']['target']['viewingDesktopId'] and body['expectedGeneration']==19
                     display=displays[0 if selected is wire else 1]
                     current=windows(display)
-                    if operation=='observe':
+                    if operation=='control' and body.get('operation') in ('automation_status','status'):
+                        value=dict(desktopId=body['desktopId'],generation=19,automationInputEnabled=True,owner='agent',epoch=0)
+                    elif operation=='observe':
                         native_observed_pids.update(window['pid'] for window in current)
                         value=dict(desktopId=body['desktopId'],generation=19,geometry=dict(current=dict(width=1280,height=800)),windows=dict(windows=current))
                     else:
                         window=next(w for w in current if w['id']==body['windowId'])
                         assert window['processIdentity']==body['expectedProcessIdentity'], 'Native process fence changed'
                         if operation=='window':
-                            assert body['action']=='activate'; result=run(['xdotool','windowactivate','--sync',str(window['id'])],display); assert result.returncode==0,result.stderr
+                            assert body['action'] in ('activate', 'close')
+                            result=run(['xdotool','windowactivate','--sync',str(window['id'])],display)
+                            assert result.returncode==0,result.stderr
+                            if body['action']=='close':
+                                result=run(['xdotool','key','--clearmodifiers','alt+F4'],display)
+                                assert result.returncode==0,result.stderr
                         elif operation=='input':
                             assert window['active'], 'Native input target must be active'
                             assert body['expectedWidth']==1280 and body['expectedHeight']==800
@@ -233,6 +254,8 @@ def main(pool_upgrade=None, worker_script=__file__):
                         else: raise AssertionError('unsupported synthetic Native operation')
                         operations.append('native.'+operation)
                         value=dict(delivery='dispatched',taskCompleted=False)
+                        if operation == 'window' and body['action'] == 'close':
+                            value.update(operation='window.close',generation=19,windowId=window['id'])
                     self.send_response(200);self.send_header('Content-Type','application/json');self.end_headers();self.wfile.write(json.dumps(value).encode());return
                 request = body['request']
                 operation = request['operation']
@@ -240,7 +263,7 @@ def main(pool_upgrade=None, worker_script=__file__):
                 display=displays[0 if selected is wire else 1]
                 operations.append(operation)
                 value = None
-                if upgrade and upgrade.respond(self, body, selected):
+                if scenario and scenario.respond(self, body, selected):
                     return
                 if operation == 'inventory':
                     value = copy.deepcopy(selected['inventory'])
@@ -264,16 +287,16 @@ def main(pool_upgrade=None, worker_script=__file__):
                     value = copy.deepcopy(selected['windows'])
                     value['windows'] = [{key:value for key,value in window.items() if key!='processIdentity'} for window in windows(display)]
                 elif operation == 'register_native_handoff_observation':
-                    key = request['idempotencyKey']
+                    key = request['idempotency_key']
                     application = body['application'].encode()
                     digest = hashlib.sha256(len(application).to_bytes(8, 'big') + application + key.encode()).hexdigest()
                     registered[key] = dict(correlationId=hashlib.sha256(key.encode()).hexdigest(),
                                            requestDigest=digest, application=body['application'],
-                                           target=selected['assignmentObservation']['target'], targetDigest=request['targetDigest'],
-                                           clock=dict(bootId='synthetic-boot', elapsedMs=100), lifetimeMs=request['lifetimeMs'], used=None)
+                                           target=selected['assignmentObservation']['target'], targetDigest=request['target_digest'],
+                                           clock=dict(bootId='synthetic-boot', elapsedMs=100), lifetimeMs=request['lifetime_ms'], used=None)
                     value = dict(schemaVersion=1, observation=registered[key])
                 elif operation == 'observe_native_handoff_use':
-                    record = next(v for v in registered.values() if v['correlationId'] == request['correlationId'])
+                    record = next(v for v in registered.values() if v['correlationId'] == request['correlation_id'])
                     value = dict(schemaVersion=1, state='pending', observation=record)
                 elif operation == 'read_idle_retirement':
                     value = dict(schemaVersion=1, target=selected['assignmentObservation']['target'],
@@ -297,7 +320,7 @@ def main(pool_upgrade=None, worker_script=__file__):
             seq += 1
             mcp.stdin.write(json.dumps(dict(jsonrpc='2.0', id=seq, method=method, params=params)) + '\n')
             mcp.stdin.flush()
-            deadline = time.monotonic() + (120 if upgrade else 30)
+            deadline = time.monotonic() + (120 if scenario else 30)
             while time.monotonic() < deadline:
                 assert select.select([mcp.stdout], [], [], deadline - time.monotonic())[0], 'MCP response deadline'
                 line = mcp.stdout.readline()
@@ -447,9 +470,8 @@ def main(pool_upgrade=None, worker_script=__file__):
             mcp.stdin.flush()
             request = dict(profile='manual-fixture', profileMode='persistent', mode='automation' if args.dashboard_commands else 'manual_login', taskKey='source-work',
                            url=env['AGENT_BROWSER_REMOTE_VIEW_ORIGIN']+'/seed', serviceName='fixture', agentName='fixture', taskName='Source work')
-            if upgrade:
-                # An idle private host initializes SQLite without submitting a
-                # service job. Stop it before installing the legacy pending rows.
+            if scenario:
+                # Start the private runtime host before the scenario uses its public MCP or SQLite.
                 token = secrets.token_hex(32)
                 token_file = Path(env['AGENT_BROWSER_SOCKET_DIR']) / 'runtime-host.token'
                 token_file.touch(mode=0o600)
@@ -458,7 +480,7 @@ def main(pool_upgrade=None, worker_script=__file__):
                                 AGENT_BROWSER_DAEMON_AUTH_TOKEN=token, AGENT_BROWSER_SESSION='default')
                 with (root / 'bootstrap-host.log').open('w') as diagnostics:
                     spawn([str(Path(args.binary).resolve())], env=host_env, stdout=diagnostics, stderr=diagnostics)
-                upgrade.exercise(root, dict(request, mode='automation'), rpc, call, restart_owner, browsers)
+                scenario.exercise(root, dict(request, mode='automation'), rpc, call, restart_owner, browsers, get_requests)
                 return
             if args.borrowed_source:
                 with (root/'borrowed-chrome.log').open('w') as diagnostics:
@@ -754,8 +776,8 @@ def main(pool_upgrade=None, worker_script=__file__):
                     break
                 assert time.monotonic() < deadline, 'fixture process residue: ' + str(residue)
                 time.sleep(.02)
-            if upgrade and upgrade.receipt:
-                print(json.dumps(dict(upgrade.receipt, cleanupVerified=True)), flush=True)
+            if scenario and scenario.receipt:
+                print(json.dumps(dict(scenario.receipt, cleanupVerified=True)), flush=True)
         print(json.dumps(dict(passed=True,dashboardCommands=dashboard_commands,dashboardModeCloseCount=dashboard_mode_close_count,dashboardUiVerified=bool(args.dashboard_ui_probe),scope='public MCP profile_duplicate, real Chrome/X11, synthetic Native owner',
             nativeGracefulClose=True,independentProfiles=True,concurrentBrowsers=not args.launch_failure and not args.lost_launch_reply,sourcePreserved=True,
             syntheticCookieContinuity=copy_cookie_preserved,buildPair=build_pair,targetMode=args.target_mode if args.build_target else None,copyLoginRemediated=copy_auth_remediated,credentialEncryptionModified=False,divergentWrites=not args.launch_failure and not args.lost_launch_reply,replayPreserved=True,cleanupVerified=True,

@@ -64,6 +64,8 @@ def outcomes(db):
 class UpgradedPool:
     """Qualify legacy pool acquisition recovery with public MCP, SQLite and real Chrome."""
 
+    exercise_background_maintenance = True
+
     def __init__(self, peer, fresh):
         self.peer = peer
         self.fresh = fresh
@@ -111,7 +113,7 @@ class UpgradedPool:
         handler.wfile.write(body)
         return True
 
-    def exercise(self, root, request, rpc, call, restart_owner, browsers):
+    def exercise(self, root, request, rpc, call, restart_owner, browsers, get_requests):
         db = root / '.agent-browser/service/runtime.sqlite3'
         deadline = time.monotonic() + 20
         manifest = root / 's/runtime-host.json'
@@ -202,4 +204,4 @@ class UpgradedPool:
 
 if __name__ == '__main__':
     from profile_duplicate_public import main
-    main(pool_upgrade=UpgradedPool, worker_script=__file__)
+    main(scenario_factory=UpgradedPool, worker_script=__file__)
