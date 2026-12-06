@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** Synthetic MCP-to-native-viewer acceptance against an explicitly prepared private provider. */
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, mkdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createServer as httpServer, request as httpRequest } from 'node:http';
 import { createServer as httpsServer } from 'node:https';
@@ -12,7 +12,7 @@ import { createSmokeContext, createMcpStdioClient } from './smoke-utils.js';
 const root = process.env.AGENT_BROWSER_SMOKE_NATIVE_FIXTURE_HOME;
 assert(root, 'Pin the private synthetic native provider fixture home');
 assert(
-  readFileSync(`${root}/config.toml`, 'utf8').includes('instance = "p238fixture"'),
+  /^instance = "(?:p238fixture|rv283fixture)"$/m.test(readFileSync(`${root}/config.toml`, 'utf8')),
   'Use the dedicated synthetic provider'
 );
 const binary = process.env.AGENT_BROWSER_SMOKE_AGENT_BROWSER_CMD;
@@ -42,6 +42,10 @@ Object.assign(env, {
   XDG_CONFIG_HOME: `${context.tempHome}/config`,
   XDG_DATA_HOME: `${context.tempHome}/data`,
 });
+if (existsSync(`${root}/runtime/fixture-control.token`)) {
+  env.AGENT_BROWSER_REMOTE_VIEW_CONTROL_TOKEN_FILE = `${root}/runtime/fixture-control.token`;
+  env.AGENT_BROWSER_NATIVE_HANDOFF_TOKEN_FILE = `${root}/runtime/fixture-owner.token`;
+}
 mkdirSync(env.XDG_RUNTIME_DIR, { mode: 0o700 });
 context.env = env;
 const cookie = `p238_session=${randomUUID()}`;
@@ -184,7 +188,7 @@ try {
     profile: 'native-fixture',
     profileMode: 'persistent',
     taskKey: 'alice',serviceName:'HumanHandoffFixture',agentName:'SourceRegression',taskName:'Alice assistance',
-    url: 'data:text/html,<title>P238 native input</title><textarea aria-label="Draft" id="draft" style="width:100vw;height:100vh;font-size:32px;box-sizing:border-box"></textarea>',
+    url: 'data:text/html,<title>P238 native input</title><button id="continue" onclick="document.title=String(Number(this.dataset.clicks||0)+1);this.dataset.clicks=document.title">Continue</button><textarea aria-label="Draft" id="draft" style="width:100vw;height:100vh;font-size:32px;box-sizing:border-box"></textarea>',
   });
   evidence.task = task;
   console.log('Native browser task opened');
@@ -202,14 +206,19 @@ try {
     value: 'Bob untouched draft',
   });
   evidence.peer = peer;
-  const passive = await call('browser_handoff', { taskId: task.taskId, interaction: 'view' });
-  assert.equal(passive.interaction.automationPaused, false);
-  const handoff = await call('browser_handoff', { taskId: task.taskId });
-  assert.equal(handoff.interaction.intent, 'interactive');
-  assert.equal(handoff.interaction.automationPaused, true);
-  assert.notEqual(handoff.handoffId, passive.handoffId);
-  const paused = await client.send('tools/call', { name: 'browser_fill', arguments: {taskId:task.taskId, selector:'#draft', value:'must never arrive'} });
-  assert(paused.isError || paused.error || JSON.parse(paused.content.find(c=>c.type==='text').text).success === false, 'automation must pause during human assistance');
+  const arrow = async (operation) =>
+    (await call('browser_control', { taskId: task.taskId, operation })).automationInputEnabled;
+  const cases = [];
+  for (const enabled of [false, true]) {
+    assert.equal(await arrow(enabled ? 'enable_automation' : 'block_automation'), enabled);
+    for (const eye of ['view', 'interactive']) {
+      const result = await call('browser_handoff', { taskId: task.taskId, interaction: eye });
+      assert.equal(result.interaction.automationInputEnabled, enabled);
+      assert.equal(result.interaction.automationPaused, !enabled);
+      cases.push({eye, enabled, url:result.handoffUrl});
+    }
+  }
+  const handoff = await call('browser_handoff', {taskId:task.taskId});
   assert.equal(handoff.operatorVisible.state, 'ready');
   assert(handoff.handoffUrl.startsWith('https://browser.p238.test:55440/remote-view/'));
   evidence.handoff = handoff;
@@ -263,20 +272,42 @@ try {
     await page.screenshot({ path: `${root}/synthetic-viewer-failure.png` });
     throw e;
   }
-  await page.waitForFunction(() => document.getElementById('view-only').getAttribute('aria-pressed') === 'false');
-  const passivePage = await viewing.newPage();
-  await passivePage.goto(passive.handoffUrl);
-  await passivePage.locator('#connection-status[data-state="connected"]').waitFor();
-  assert.equal(await passivePage.locator('#view-only').getAttribute('aria-pressed'), 'true');
-  await passivePage.close();
-  console.log('Native viewer connected interactive; passive link stays view-only');
+  let clicks = 0;
+  for (const {eye, enabled, url} of cases) {
+    assert.equal(await arrow(enabled ? 'enable_automation' : 'block_automation'), enabled);
+    for (const stage of ['navigation', 'reconnect']) {
+      if (stage === 'navigation') await page.goto(url);
+      else await page.reload();
+      await page.locator('#connection-status[data-state="connected"]').waitFor();
+      const eyeButton = page.locator('#view-only');
+      const passive = eye === 'view';
+      if (stage === 'navigation' && (await eyeButton.getAttribute('aria-pressed') === 'true') !== passive) {
+        await eyeButton.click();
+        const confirm = page.getByRole('button', {name:'Take control', exact:true});
+        if (await confirm.isVisible()) await confirm.click();
+      }
+      await page.waitForFunction((v) => document.querySelector('#view-only')?.getAttribute('aria-pressed') === String(v), passive);
+      assert.equal(await arrow('automation_status'), enabled);
+      if (enabled) {
+        await call('browser_click', {taskId:task.taskId, selector:'#continue'});
+        clicks++;
+      } else {
+        const rejected = await client.send('tools/call', {name:'browser_click', arguments:{taskId:task.taskId, selector:'#continue'}});
+        assert.match(JSON.stringify(rejected), /automation_input_blocked/);
+      }
+      const title = await call('browser_command', {taskId:task.taskId, action:'title', params:{}});
+      assert.equal(title.title, clicks === 0 ? 'P238 native input' : String(clicks));
+      assert.equal(await arrow('automation_status'), enabled);
+    }
+  }
+  evidence.eyeArrowCases = cases.map(({eye,enabled}) => ({eye,enabled}));
   const surface = page.locator('#desktop-surface');
   const box = await surface.boundingBox();
   assert(box);
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await page.keyboard.type('P238 human viewer input');
   await page.waitForTimeout(800);
-  await page.getByRole('button', {name:'Give control back', exact:true}).click();
+  await page.locator('#view-only').click();
   await page.waitForFunction(() => document.getElementById('view-only').getAttribute('aria-pressed') === 'true');
   const continued = await call('browser_continue', { taskId: task.taskId });
   assert.equal(continued.taskId, task.taskId);

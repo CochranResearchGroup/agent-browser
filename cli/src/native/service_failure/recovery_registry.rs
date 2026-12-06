@@ -266,6 +266,23 @@ fn publish_plan(failure: &mut Value, plan: Value, command: &Value) {
 mod tests {
     use super::*;
     #[test]
+    fn automation_input_blocked_recovery_reads_the_flag_and_preserves_human_choice() {
+        let mut failure = json!({"code":"automation_input_blocked"});
+        enrich(&mut failure, &json!({"sessionId":"retained-task"}));
+        let plan = &failure["recoveryRegistry"];
+        assert_eq!(plan["coverage"], "registered");
+        assert_eq!(
+            plan["inspect"]["arguments"],
+            json!({"taskId":"retained-task","operation":"automation_status"})
+        );
+        assert_eq!(
+            plan["verification"]["arguments"],
+            plan["inspect"]["arguments"]
+        );
+        assert_eq!(plan["maximumAutomaticAttempts"], 0);
+    }
+
+    #[test]
     fn actual_occurrence_binds_after_publication_and_preserves_original_recovery_scope() {
         let mut failure = json!({"code":"failure_recovery_budget_exhausted"});
         enrich(&mut failure, &json!({"taskId":"original-task"}));

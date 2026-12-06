@@ -65,13 +65,13 @@ pub(super) fn tools() -> Vec<Value> {
         }),
         json!({
             "name":"browser_handoff", "title":"Hand a browser task to a person",
-            "description":"Hand the current task to a person for interactive assistance, pausing automation. Use interaction=view for passive viewing. Preserve task/profile/page.",
+            "description":"Hand the current task to a person for interactive assistance. The viewer eye controls human input and the green arrow controls agent input. Use interaction=view for passive viewing. Preserve task/profile/page.",
             "inputSchema":{"type":"object","additionalProperties":false,
                 "properties":{"taskId":{"type":"string"},"interaction":{"enum":["interactive","view"],"default":"interactive"}},"required":["taskId"]}
         }),
         json!({
             "name":"browser_continue", "title":"Continue a browser task",
-            "description":"Read task identity/URL without navigation. Human control must be returned in the viewer or browser_control before automation; continuation cannot return control.",
+            "description":"Read task identity/URL without navigation. Observation preserves both viewer controls.",
             "inputSchema":{"type":"object","additionalProperties":false,
                 "properties":{"taskId":{"type":"string"}},"required":["taskId"]}
         }),
@@ -1113,13 +1113,12 @@ pub(super) fn handoff(arguments: &Value, transport_session: &str) -> Result<Valu
         .map_err(|_| issue("remote_view_clock_invalid"))?
         .as_millis() as u64;
     let retained = control::prepare_handoff(&state, task_id, interaction, now_ms).map_err(issue)?;
+    let current = BrowserSessionSqliteStore::open_read_only(&path)
+        .and_then(|store| store.load_session_state());
     if interaction == "interactive" {
-        let current = BrowserSessionSqliteStore::open_read_only(&path)
-            .map_err(issue)?
-            .load_session_state()
-            .map_err(issue)?;
+        let current = current.as_ref().map_err(issue)?;
         let target =
-            agent_browser_service_model::resolve_remote_view_tab_handoff(&current, &retained.id)
+            agent_browser_service_model::resolve_remote_view_tab_handoff(current, &retained.id)
                 .map_err(issue)?;
         execute(
             json!({"id":uuid::Uuid::new_v4().to_string(),
@@ -1158,7 +1157,7 @@ pub(super) fn handoff(arguments: &Value, transport_session: &str) -> Result<Valu
                     binding.target_digest == digest && binding.observation.is_some()
                 })
         {
-            return Err(issue("browser_handoff_target_changed_before_pause"));
+            return Err(issue("browser_handoff_target_changed_before_invitation"));
         }
         control::begin_handoff(&target.browser.id, &retained.id, &digest).map_err(issue)?;
     }
@@ -1175,20 +1174,36 @@ pub(super) fn handoff(arguments: &Value, transport_session: &str) -> Result<Valu
             .map_err(|_| issue("remote_view_handoff_url_invalid"))?
             .to_string()
     };
-    let controller = control::metadata(
-        &state
-            .sessions
-            .get(task_id)
-            .ok_or_else(|| issue("browser_task_not_found_after_handoff"))?
-            .browser_id,
-    )
-    .map_err(issue)?;
+    let browser_id = &state
+        .sessions
+        .get(task_id)
+        .ok_or_else(|| issue("browser_task_not_found_after_handoff"))?
+        .browser_id;
+    let controller = control::metadata(browser_id).map_err(issue)?;
+    // The handoff stays usable when agent admission cannot be observed.
+    let admission = current.and_then(|current| {
+        crate::native::browser_session_remote_view::desktop_automation_input(
+            &current,
+            browser_id,
+            "automation_status",
+        )
+    });
+    let enabled = admission
+        .as_ref()
+        .ok()
+        .and_then(Option::as_ref)
+        .map(|input| input.enabled());
+    let paused = if controller["owner"] != "agent" {
+        Some(true)
+    } else {
+        enabled.map(|value| !value)
+    };
     Ok(super::tool_response_from_payload(
         "browser_handoff",
         transport_session,
         json!({}),
         json!({"taskId":task_id,"handoffId":retained.id,"handoffUrl":handoff_url.as_str(),
-            "operatorVisible":presentation["operatorVisible"],"interaction":{"intent":interaction,"automationPaused":controller["owner"]=="human","cooperativeOnly":true,"state":if interaction=="interactive" {"awaiting_recipient"} else {"view"}}}),
+            "operatorVisible":presentation["operatorVisible"],"interaction":{"intent":interaction,"automationInputEnabled":enabled,"automationPaused":paused,"automationStatusError":admission.err(),"cooperativeOnly":true,"state":if interaction=="interactive" {"awaiting_recipient"} else {"view"}}}),
         false,
     ))
 }

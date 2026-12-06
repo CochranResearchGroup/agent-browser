@@ -391,31 +391,36 @@ fn terminal_request619_public_completed_ordinary_request_with_live_supervisor_re
     }).unwrap();
         let mut observed_request = request();
         if human_return {
-            // Exercise actual independent viewer claims and returns; historical
-            // original proof must survive their current generation changes.
-            let digest = "a".repeat(64);
-            control::begin_handoff("browser", "assistance", &digest).unwrap();
-            control::take_handoff("browser", "assistance", &digest, "viewer-a:take-a").unwrap();
-            control::take_handoff("browser", "assistance", &digest, "viewer-b:take-b").unwrap();
-            control::return_handoff("browser", "assistance", &digest, "viewer-a:return-a").unwrap();
-            assert!(control::read("browser").unwrap().human);
-            observed_request["params"]["arguments"]["expectedEpoch"] =
-                json!(control::read("browser").unwrap().epoch);
-            let held = call(observed_request.clone());
-            assert!(held.to_string().contains("browser_control_human"), "{held}");
+            // An explicit hosted takeover and return advance the epoch.
+            // A native viewer's independent eye never pauses the task.
+            let origin = control::read("browser").unwrap().epoch;
+            let held = control::change(
+                "browser",
+                "takeover",
+                origin,
+                "operator",
+                "hosted pause",
+                false,
+            )
+            .unwrap();
+            observed_request["params"]["arguments"]["expectedEpoch"] = json!(held);
+            let rejection = call(observed_request.clone());
             assert!(
-                f.commands.lock().unwrap().is_empty(),
-                "Another viewer's claim prevents observation/input"
+                rejection.to_string().contains("browser_control_human"),
+                "{rejection}"
             );
-            control::return_handoff("browser", "assistance", &digest, "viewer-b:return-b").unwrap();
+            assert!(f.commands.lock().unwrap().is_empty());
+            control::change(
+                "browser",
+                "return",
+                held,
+                "operator",
+                "return hosted task",
+                false,
+            )
+            .unwrap();
             let returned = control::read("browser").unwrap();
-            assert!(returned.epoch > 2);
-            assert!(!returned.human);
             assert!(returned.awaiting_observation);
-            assert!(
-                control::check("browser", "fill").is_err(),
-                "Returning claims alone is not a fresh observation"
-            );
             observed_request["params"]["arguments"]["expectedEpoch"] = json!(returned.epoch);
         }
         let result = call(observed_request);

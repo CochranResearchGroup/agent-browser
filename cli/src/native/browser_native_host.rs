@@ -506,8 +506,7 @@ fn run_native_owner<'a, P: BrowserSessionPersistence>(
             }
             // Everything above is local/read-only qualification. Any loss after
             // this exact point may have emitted physical input and stays uncertain.
-            attempt.mark_attempted();
-            self.http.native_operation("input", body)
+            attempt.submit(|| self.http.native_operation("input", body))
         }
     }
     let mut owner = Owner {

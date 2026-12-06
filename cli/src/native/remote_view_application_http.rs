@@ -198,7 +198,11 @@ impl RemoteViewApplicationHttp {
                 | "input"
                 | "window"
                 | "input_cancel"
-        ) || (operation == "control" && body["operation"] != "status")
+        ) || (operation == "control"
+            && !matches!(
+                body["operation"].as_str(),
+                Some("status" | "automation_status" | "enable_automation" | "block_automation")
+            ))
         {
             return Err(Error::Rejected);
         }
@@ -237,6 +241,15 @@ impl RemoteViewApplicationHttp {
             })
             .map_err(|error| {
                 let mutating = matches!(operation, "input" | "window" | "input_cancel");
+                if matches!(
+                    error,
+                    Error::OwnerFailure {
+                        cause: "automation_input_blocked",
+                        ..
+                    }
+                ) {
+                    return super::browser_session_remote_view::AUTOMATION_INPUT_BLOCKED.into();
+                }
                 let rejected = matches!(
                     error,
                     Error::Rejected
@@ -393,6 +406,7 @@ async fn owner_failure(mut response: reqwest::Response) -> Error {
         Some("consumer_not_found") => "consumer_not_found",
         Some("launch_environment_unavailable") => "launch_environment_unavailable",
         Some("provider_unavailable") => "provider_unavailable",
+        Some("automation_input_blocked") => "automation_input_blocked",
         _ => return fallback,
     };
     Error::OwnerFailure { status, cause }
@@ -547,6 +561,7 @@ impl RemoteViewApplicationTransport for RemoteViewApplicationHttp {
                             Some("desktop_not_found") => "desktop_not_found",
                             Some("desktop_generation_conflict") => "desktop_generation_conflict",
                             Some("provider_unavailable") => "provider_unavailable",
+                            Some("automation_input_blocked") => "automation_input_blocked",
                             _ => "unrecognized_owner_failure",
                         };
                         return Err(Error::OwnerFailure {
@@ -908,6 +923,13 @@ mod tests {
                 "403 Forbidden",
                 r#"{"code":"input_disabled","message":"DO_NOT_REFLECT"}"#,
                 "OwnerInputDisabled",
+                false,
+            ),
+            (
+                "input",
+                "409 Conflict",
+                r#"{"error":{"code":"automation_input_blocked","message":"DO_NOT_REFLECT"}}"#,
+                "automation_input_blocked",
                 false,
             ),
             (
