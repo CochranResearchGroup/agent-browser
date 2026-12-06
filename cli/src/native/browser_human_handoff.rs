@@ -91,11 +91,8 @@ fn begin(control: &mut Control, id: &str, digest: &str) -> Result<(), String> {
     if intent(control, id, digest) == "interactive" {
         return Ok(());
     }
-    if control.human {
-        return Err("browser_handoff_control_already_held".into());
-    }
     // Interactive capability is an invitation, not evidence of human activity.
-    // A Native viewer's explicit takeover claims control through the private callback.
+    // Remote View owns human interaction independently of any hosted pause.
     let handoff = HumanHandoff {
         id: id.into(),
         target_digest: digest.into(),
@@ -138,8 +135,8 @@ pub(crate) fn handoff_intent(
     Ok(intent(&read(browser)?, id, digest))
 }
 
-/// The authenticated Native owner calls this only after explicit Take control.
-/// Opening or reconnecting an interactive-capable viewer never calls it.
+/// Construct a historical journal in recovery fixtures.
+#[cfg(test)]
 pub(crate) fn take_handoff(
     browser: &str,
     id: &str,
@@ -151,53 +148,45 @@ pub(crate) fn take_handoff(
     })
 }
 
-/// A real Native viewer event pauses automation without asserting an explicit
-/// indefinite takeover. The provider owns the qualified quiet continuation.
-pub(crate) fn activity_handoff(
-    browser: &str,
-    id: &str,
-    digest: &str,
-    request: &str,
-) -> Result<(), String> {
-    transaction(&path(browser)?, |control| {
-        claim(control, id, digest, request, false)
-    })
-}
-
-pub(crate) fn return_activity(
-    browser: &str,
-    id: &str,
-    digest: &str,
-    request: &str,
-) -> Result<(), String> {
-    transaction(&path(browser)?, |control| {
-        let (viewer, _) = viewer_request(request).ok_or("browser_activity_viewer_required")?;
-        let latest = control
+/// Only a legacy viewer-owned epoch can be retired here. An explicit host
+/// takeover at a later epoch retains its own authority, including pauseReads.
+pub(super) fn retire_legacy_viewers(control: &mut Control) {
+    if !(control.human || control.awaiting_observation) {
+        return;
+    }
+    let latest_owner = control
+        .audit
+        .iter()
+        .rev()
+        .filter_map(|event| event["operation"].as_str())
+        .find(|operation| {
+            matches!(
+                *operation,
+                "takeover"
+                    | "return"
+                    | "override"
+                    | "human_handoff_takeover"
+                    | "human_handoff_return"
+                    | "retired_native_viewer_pause"
+            )
+        });
+    if !matches!(
+        latest_owner,
+        Some("human_handoff_takeover" | "human_handoff_return")
+    ) {
+        return;
+    }
+    for viewer in viewer_claims(control).keys() {
+        control
             .audit
-            .iter()
-            .rev()
-            .find(|event| event["humanViewerId"] == viewer)
-            .ok_or("browser_activity_claim_missing")?;
-        if latest["humanViewerReturnRequestId"] == request {
-            return Ok(());
-        }
-        if latest["humanViewerOperation"] != "activity"
-            || latest["humanHandoffClaimRequestId"] != request
-        {
-            return Err("browser_activity_claim_promoted_or_changed".into());
-        }
-        relinquish(control, id, digest, request)?;
-        // Quiet activity returns automation, but does not revoke this viewer's
-        // interactive capability. A later real event starts a new soft pause.
-        if let Some(mut handoff) = invitation(control, id) {
-            handoff.returned_by = None;
-            control.audit.push(
-                json!({"epoch":control.epoch,"operation":"human_activity_quiet",
-                "humanHandoff":handoff}),
-            );
-        }
-        Ok(())
-    })
+            .push(json!({"humanViewerId":viewer,"humanViewerOperation":"return"}));
+    }
+    control.human = false;
+    control.pause_reads = false;
+    control.awaiting_observation = false;
+    control
+        .audit
+        .push(json!({"epoch":control.epoch,"operation":"retired_native_viewer_pause"}));
 }
 
 pub(super) fn coordination_metadata(control: &Control) -> Value {
@@ -215,6 +204,7 @@ pub(super) fn coordination_metadata(control: &Control) -> Value {
         "scope":"instrumented_native_viewer_input"})
 }
 
+#[cfg(test)]
 fn viewer_request(request: &str) -> Option<(&str, &str)> {
     let (viewer, operation) = request.split_once(':')?;
     (!viewer.is_empty()
@@ -258,6 +248,7 @@ fn viewer_claims(control: &Control) -> BTreeMap<String, (String, String)> {
     claims
 }
 
+#[cfg(test)]
 fn claim(
     control: &mut Control,
     id: &str,
@@ -337,6 +328,7 @@ fn claim(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn return_handoff(
     browser: &str,
     id: &str,
@@ -348,6 +340,7 @@ pub(crate) fn return_handoff(
     })
 }
 
+#[cfg(test)]
 fn relinquish(control: &mut Control, id: &str, digest: &str, request: &str) -> Result<(), String> {
     let Some(mut handoff) = invitation(control, id) else {
         return Ok(());

@@ -268,27 +268,20 @@ async fn mode_reply(id: &str, request: ModeRequest, trace: Option<Trace>) -> Res
         };
         if let Some(proof) = control_target.as_mut() {
             use crate::native::browser_host_control as control;
-            if let Some(request) = &returning_activity {
-                control::return_activity(&target.browser.id, &handoff, &digest, request)?;
-            }
-            if let Some(request) = &activity {
-                control::activity_handoff(&target.browser.id, &handoff, &digest, request)?;
-            }
-            if let Some(request) = &taking {
+            // A viewer opening, clicking or reconnecting never takes agent control.
+            // Acknowledge older callback clients on their exact validated target.
+            if taking.is_some() {
                 if let Some(trace) = &trace {
                     trace.claim_started();
                 }
-                let result = control::take_handoff(&target.browser.id, &handoff, &digest, request);
+            }
+            let metadata = control::metadata(&target.browser.id);
+            if taking.is_some() {
                 if let Some(trace) = &trace {
-                    trace.claim_result(&result);
+                    trace.claim_result(&metadata.as_ref().map(|_| ()).map_err(Clone::clone));
                 }
-                result?;
             }
-            if let Some(request) = &returning {
-                control::return_handoff(&target.browser.id, &handoff, &digest, request)?;
-            }
-            proof["agentInteractionActive"] =
-                control::metadata(&target.browser.id)?["agentInteractionActive"].clone();
+            proof["agentInteractionActive"] = metadata?["agentInteractionActive"].clone();
             // This proof acknowledges only the authenticated exact claim's
             // release. It never renews finite viewing or interactive capability.
             proof["handoffIntent"] = if release_only {

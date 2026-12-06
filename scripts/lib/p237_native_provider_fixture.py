@@ -20,6 +20,7 @@ def start_native_provider_fixture(env, artifacts):
     wire = json.loads(wire_path.read_text())
     operations = []
     observations = {}
+    automation = {}
     authority = artifacts / 'synthetic-xauthority'
     authority.touch(mode=0o600)
     callback_token = Path(env['HOME']) / 'p237-native-callback.token'
@@ -37,6 +38,27 @@ def start_native_provider_fixture(env, artifacts):
 
         def do_POST(self):
             envelope = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            if self.path == '/v1/agent-desktop/control':
+                generation = current_viewing_generation()
+                desktop = wire['assignmentObservation']['target']['viewingDesktopId']
+                if envelope.get('desktopId') != desktop or envelope.get('expectedGeneration') != generation:
+                    self.send_error(409, 'Desktop generation changed')
+                    return
+                operation = envelope.get('operation')
+                if operation in ('block_automation', 'enable_automation'):
+                    automation[generation] = operation == 'enable_automation'
+                elif operation != 'automation_status':
+                    self.send_error(400)
+                    return
+                body = json.dumps({'schemaVersion': 1, 'desktopId': desktop,
+                                   'generation': generation, 'slot': 1,
+                                   'automationInputEnabled': automation.get(generation, True)}).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             request = envelope['request']
             operation = request['operation']
             operations.append(operation)

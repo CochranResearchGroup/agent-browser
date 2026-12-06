@@ -402,6 +402,40 @@ pub(crate) fn record_native_no_effect(
     command: &Value,
     refusal: &super::browser_native_control::PreInputRefusal,
 ) -> Result<(), String> {
+    store_refusal(
+        command,
+        Some(refusal.process()),
+        refusal.target(),
+        refusal.code(),
+        &refusal.response_error(),
+    )
+}
+
+/// Remote View denied a gesture before Agent Browser activated the CDP target.
+/// Preserve that exact outcome using the ordinary operation's existing dispatch seal.
+pub(crate) fn record_blocked_automation(
+    command: &Value,
+    input: &super::browser_session_remote_view::AutomationInput,
+) -> Result<(), String> {
+    let target = input
+        .blocked_target()
+        .ok_or("browser_automation_refusal_missing")?;
+    store_refusal(
+        command,
+        None,
+        target,
+        "automation_input_blocked",
+        super::browser_session_remote_view::AUTOMATION_INPUT_BLOCKED,
+    )
+}
+
+fn store_refusal(
+    command: &Value,
+    process: Option<&agent_browser_service_model::RecordedProcessIdentity>,
+    target: &agent_browser_service_model::RemoteViewApplicationTarget,
+    code: &str,
+    error: &str,
+) -> Result<(), String> {
     let secret = key(true)?;
     let task = command["sessionId"]
         .as_str()
@@ -411,17 +445,17 @@ pub(crate) fn record_native_no_effect(
         .ok_or("browser_native_no_effect_scope_invalid")?;
     BrowserSessionSqliteStore::default_sqlite()?.mutate_session_state(|state| {
         let original = state.task_operations.get_mut(task).and_then(|rows| rows.get_mut(request))
-            .filter(|row| row.action == "native_input" && matches!(row.state, BrowserTaskOperationState::Pending | BrowserTaskOperationState::Uncertain))
+            .filter(|row| matches!(row.state, BrowserTaskOperationState::Pending | BrowserTaskOperationState::Uncertain))
             .ok_or("browser_native_no_effect_original_missing")?;
         let scope = RetainedContext::from_operation(original);
         let expected_scope: RetainedContext = serde_json::from_value(command["taskOperationExpected"]["context"].clone()).map_err(|_| "browser_native_no_effect_scope_invalid")?;
         let seal = command["taskOperationExpected"]["dispatchSeal"].as_str().and_then(|seal| hex::decode(seal).ok()).ok_or("browser_native_no_effect_scope_invalid")?;
         mac(&secret, &dispatch_scope(original))?.verify_slice(&seal).map_err(|_| "browser_native_no_effect_scope_invalid")?;
         if scope != expected_scope || command["taskOperationExpected"]["requestId"] != request || command["action"] != original.action
-            || original.process_identity.as_ref() != Some(refusal.process()) { return Err("browser_native_no_effect_scope_invalid".into()); }
+            || process.is_some_and(|process| original.action != "native_input" || original.process_identity.as_ref() != Some(process)) { return Err("browser_native_no_effect_scope_invalid".into()); }
         let proof = json!({"schemaVersion":"agent-browser.native-no-effect.v1","taskId":task,"requestId":request,
-            "fingerprint":original.fingerprint,"callerFingerprint":original.evidence_references.get("callerCommandFingerprint"),"context":scope,"nativeTarget":refusal.target(),"effectStatus":"no_effect",
-            "originalResponse":{"success":false,"code":refusal.code(),"error":refusal.response_error()}});
+            "fingerprint":original.fingerprint,"callerFingerprint":original.evidence_references.get("callerCommandFingerprint"),"context":scope,"nativeTarget":target,"effectStatus":"no_effect",
+            "originalResponse":{"success":false,"code":code,"error":error}});
         let encoded = serde_json::to_string(&proof).map_err(|_| "browser_native_no_effect_proof_invalid")?;
         if let Some(prior) = original.evidence_references.get(NO_EFFECT_PROOF) {
             return if prior == &encoded { Ok(()) } else { Err("browser_native_no_effect_proof_conflict".into()) };
@@ -1619,7 +1653,14 @@ pub(crate) fn finish(
         {
             return Err("browser_task_operation_completion_conflict".into());
         }
-        current.state = if acknowledged {
+        // Only the dispatch owner can publish this signed, exact-request refusal.
+        let arrow_blocked = !acknowledged
+            && current.evidence_references.contains_key(NO_EFFECT_PROOF)
+            && verified_no_effect(current, &key(true)?)?["originalResponse"]["code"]
+                == "automation_input_blocked";
+        current.state = if arrow_blocked {
+            BrowserTaskOperationState::OwnerRefusedNoEffect
+        } else if acknowledged {
             BrowserTaskOperationState::OwnerAcknowledged
         } else {
             BrowserTaskOperationState::Uncertain

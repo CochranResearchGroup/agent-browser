@@ -143,6 +143,23 @@ pub fn operator_focus_failure_code(error: &str) -> Option<&str> {
 
 /// Classify current operation failures. Installer history has no admission role.
 pub fn classify_service_failure(error: &str) -> ServiceFailureRecourse {
+    if error.split(':').next() == Some("automation_input_blocked") {
+        return ServiceFailureRecourse {
+            code: "automation_input_blocked".into(),
+            axis: ServiceFailureAxis::ProfileAccess,
+            phase: ServiceFailurePhase::ChildAdmission,
+            effect_state: ServiceEffectState::NoEffect,
+            retry_disposition: ServiceRetryDisposition::DoNotRetry,
+            recommended_action: "respect_operator_automation_input_setting".into(),
+            safe_next_actions: vec!["observe_automation_status".into()],
+            hard_stops: vec![
+                "enabling_input_without_human_instruction".into(),
+                "replaying_blocked_input".into(),
+            ],
+            ..ServiceFailureRecourse::default()
+        };
+    }
+
     // Preserve actual browser/CDP provenance before legacy job-word heuristics.
     // A page exception containing cancellation/timeout prose is never a job's
     // pre-dispatch proof, and no compatibility message attests no physical input.

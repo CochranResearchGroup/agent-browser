@@ -398,99 +398,52 @@ fn host_control_return_fifo_sidecar_cannot_block_takeover_or_legacy_fallback() {
 }
 
 #[test]
-fn human_handoff_standalone_dispatch_and_reconnect_share_durable_custody() {
+fn standalone_handoff_migrates_legacy_viewer_pause_without_replaying_input() {
     fixture(|| {
         let mut state = return_observation_state();
         state.host_bindings.clear();
-        BrowserSessionSqliteStore::default_sqlite().unwrap().save_session_state(&state).unwrap();
-        let command = json!({"id":"before","action":"click","sessionId":"task"});
-        admit_command(None, None, &command, false).unwrap().unwrap().finish(true).unwrap();
+        BrowserSessionSqliteStore::default_sqlite()
+            .unwrap()
+            .save_session_state(&state)
+            .unwrap();
+        let cmd = json!({"id":"fresh","action":"click","sessionId":"task"});
         begin_handoff("browser", "invitation", "exact-target").unwrap();
+        human_handoff::take_handoff("browser", "invitation", "exact-target", "viewer:take")
+            .unwrap();
         assert_eq!(metadata("browser").unwrap()["owner"], "agent");
-        let passive = json!({"id":"passive","action":"click","sessionId":"task"});
-        admit_command(None, None, &passive, false).unwrap().unwrap().finish(true).unwrap();
-        human_handoff::take_handoff("browser", "invitation", "exact-target", "viewer:take").unwrap();
-        assert_eq!(metadata("browser").unwrap()["owner"], "human");
-        assert_eq!(handoff_intent("browser", "invitation", "exact-target").unwrap(), "interactive");
-        assert_eq!(handoff_intent("browser", "passive", "exact-target").unwrap(), "view");
-        assert!(check_state(&state, "", &command).is_err());
-        assert!(admit_command(None, None, &command, true).is_err());
-        assert!(return_handoff("browser", "invitation", "different-target", "viewer:return").is_err());
-        assert_eq!(metadata("browser").unwrap()["owner"], "human");
-        return_handoff("browser", "invitation", "exact-target", "viewer:return").unwrap();
-        return_handoff("browser", "invitation", "exact-target", "viewer:return").unwrap();
-        assert_eq!(metadata("browser").unwrap()["owner"], "awaiting_observation");
-        let command = json!({"id":"after","action":"click","sessionId":"task"});
-        assert!(admit_command(None, None, &command, false).is_err());
-        observed("browser", read("browser").unwrap().epoch).unwrap();
-        assert_eq!(metadata("browser").unwrap()["owner"], "agent");
-        admit_command(None, None, &command, false).unwrap().unwrap().finish(true).unwrap();
+        assert_eq!(
+            metadata("browser").unwrap()["humanCoordination"]["explicitViewerCount"],
+            0
+        );
+        assert!(check_state(&state, "", &cmd).is_ok());
+        admit_command(None, None, &cmd, false)
+            .unwrap()
+            .unwrap()
+            .finish(true)
+            .unwrap();
+        assert_eq!(read("browser").unwrap().flights.len(), 1);
+        assert!(read("browser").unwrap().flights.contains_key("fresh"));
     });
 }
 
 #[test]
-fn ordinary_return_preserves_each_native_viewer_claim_and_override_is_explicit() {
+fn migration_preserves_explicit_host_takeover_and_new_human_invitation() {
     fixture(|| {
-        use super::human_handoff as human;
-        human::begin_handoff("browser", "same-link", "target").unwrap();
-        human::take_handoff("browser", "same-link", "target", "viewer-a:take-a").unwrap();
-        human::take_handoff("browser", "same-link", "target", "viewer-b:take-b").unwrap();
+        begin_handoff("browser", "old", "target").unwrap();
+        human_handoff::take_handoff("browser", "old", "target", "viewer-a:take-a").unwrap();
         let epoch = read("browser").unwrap().epoch;
-        let before = metadata("browser").unwrap();
-        for result in [
-            prepare_standalone_return("browser", epoch, "agent", "ordinary return"),
-            eligible_return_observation("browser", epoch, "agent", "ordinary return").map(|_| ()),
-            commit_observed_return("browser", epoch, "agent", "ordinary return").map(|_| ()),
-            change(
-                "browser",
-                "return",
-                epoch,
-                "agent",
-                "ordinary return",
-                false,
-            )
-            .map(|_| ()),
-        ] {
-            let error = result.unwrap_err();
-            assert!(error.contains("browser_control_active_native_viewers"));
-            assert!(error.contains("view-only"));
-        }
-        assert_eq!(metadata("browser").unwrap(), before);
-        human::return_handoff("browser", "same-link", "target", "viewer-a:return-a").unwrap();
-        let remaining = read("browser").unwrap();
-        assert!(remaining.human);
-        assert!(change(
-            "browser",
-            "return",
-            remaining.epoch,
-            "agent",
-            "ordinary return",
-            false
-        )
-        .is_err());
-        human::return_handoff("browser", "same-link", "target", "viewer-b:return-b").unwrap();
-        assert!(!read("browser").unwrap().human);
-        assert!(read("browser").unwrap().awaiting_observation);
-
-        human::begin_handoff("override-browser", "override-link", "target").unwrap();
-        human::take_handoff(
-            "override-browser",
-            "override-link",
-            "target",
-            "viewer-a:take-a",
-        )
-        .unwrap();
-        let epoch = read("override-browser").unwrap().epoch;
         change(
-            "override-browser",
-            "override",
+            "browser",
+            "takeover",
             epoch,
-            "authorized operator",
-            "Explicit override",
+            "operator",
+            "pause hosted automation",
             false,
         )
         .unwrap();
-        assert!(!read("override-browser").unwrap().human);
-        assert!(read("override-browser").unwrap().awaiting_observation);
+        begin_handoff("browser", "new", "target").unwrap();
+        assert_eq!(metadata("browser").unwrap()["owner"], "human");
+        assert!(check("browser", "click").is_err());
+        assert!(check("browser", "snapshot").is_ok());
     });
 }

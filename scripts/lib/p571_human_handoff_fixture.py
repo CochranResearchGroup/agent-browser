@@ -13,6 +13,8 @@ from pathlib import Path
 
 
 def run_human_handoff_fixture(env, artifacts, sockets, spawn, cli, log):
+    # The host is already running. The dashboard and MCP are its clients.
+    env = {k: v for k, v in env.items() if k != 'AGENT_BROWSER_RUNTIME_HOST_PROCESS'}
     env['AGENT_BROWSER_PUBLIC_ORIGIN'] = 'https://p571.synthetic.invalid'
     # Private Native callbacks are served by the dashboard backend, independently
     # of the runtime's viewer stream transport.
@@ -23,12 +25,12 @@ def run_human_handoff_fixture(env, artifacts, sockets, spawn, cli, log):
         'AGENT_BROWSER_DASHBOARD_BACKEND_ONLY':'1', 'AGENT_BROWSER_DASHBOARD_PORT':str(owner_port)},
         stdout=log, stderr=log)
     (artifacts/'managed-dashboard-address.json').write_text(json.dumps({'port':owner_port})+'\n')
-    deadline = time.monotonic()+30
+    deadline = time.monotonic()+60
     while True:
         assert backend.poll() is None, 'private callback backend exited'
         probe = http.client.HTTPConnection('127.0.0.1', owner_port, timeout=2)
         try:
-            probe.request('GET', '/api/dashboard-auth/status')
+            probe.request('GET', '/api/runtime/manifest')
             response = probe.getresponse()
             response.read()
             if response.status == 200:
@@ -40,7 +42,7 @@ def run_human_handoff_fixture(env, artifacts, sockets, spawn, cli, log):
         assert time.monotonic() < deadline, 'private callback backend readiness deadline'
         time.sleep(0.025)
 
-    client = spawn([cli, 'mcp', 'serve'], stdin=subprocess.PIPE,
+    client = spawn([cli, 'mcp', 'serve'], task_env=env, stdin=subprocess.PIPE,
                    stdout=subprocess.PIPE, stderr=log, bufsize=0)
     sequence = 0
 
@@ -67,7 +69,7 @@ def run_human_handoff_fixture(env, artifacts, sockets, spawn, cli, log):
         result = reply['result']
         payload = json.loads(next(block['text'] for block in result['content'] if block['type']=='text'))
         assert payload['success'] is success, payload
-        return payload.get('data', payload)
+        return payload.get('data', payload) if success else payload
 
     def owner(handoff, choice='inspect_control', authenticated=True):
         connection = http.client.HTTPConnection('127.0.0.1',owner_port,timeout=20)
@@ -96,34 +98,51 @@ def run_human_handoff_fixture(env, artifacts, sockets, spawn, cli, log):
     client.stdin.flush()
     task = call('browser_open', {'profile':'handoff-fixture','profileMode':'persistent','taskKey':'human-help',
         'serviceName':'HumanHandoffFixture','agentName':'SourceRegression','taskName':'Manual assistance',
-        'url':'data:text/html,<title>Human handoff fixture</title><input id="draft" aria-label="Draft">'})
+        'url':'data:text/html,<title>Human handoff fixture</title><input id="draft" aria-label="Draft"><button id="continue" onclick="this.textContent=String(Number(this.dataset.clicks||0)+1);this.dataset.clicks=this.textContent">Continue</button>'})
+    # Keep a peer in this same private browser and verify scoped close. The
+    # outer OS-session fixture owns and tears down the entire private browser.
+    peer = call('browser_open', {'profile':'handoff-fixture','profileMode':'persistent','taskKey':'peer',
+        'serviceName':'HumanHandoffFixture','agentName':'SourceRegression','taskName':'Peer preservation',
+        'url':'data:text/html,<title>Peer</title>Unchanged peer'})
+    assert peer['browserId'] == task['browserId']
     call('browser_fill', {'taskId':task['taskId'],'selector':'#draft','value':'Original draft'})
-    first = call('browser_handoff', {'taskId':task['taskId']})
-    assert first['operatorVisible']['state'] == 'ready'
-    assert first.get('interaction', {}).get('intent') == 'interactive', 'default handoff reports visibility without requested human interaction'
-    assert owner(first['handoffId'])['handoffIntent'] == 'interactive'
-    assert owner(first['handoffId'], 'return_handoff')['handoffIntent'] == 'view'
-    passive = call('browser_handoff', {'taskId':task['taskId'],'interaction':'view'})
-    assert passive['interaction']['automationPaused'] is False
-    handoff = call('browser_handoff', {'taskId':task['taskId']})
-    assert handoff['operatorVisible']['state'] == 'ready'
-    assert handoff['interaction']['intent'] == 'interactive'
-    assert handoff['interaction']['automationPaused'] is True
-    assert handoff['handoffId'] != passive['handoffId']
-    owner(handoff['handoffId'], authenticated=False)
-    owner(handoff['handoffId'], 'return_handoff', authenticated=False)
-    proof = owner(handoff['handoffId'])
-    assert proof['handoffIntent'] == 'interactive'
-    assert owner(first['handoffId'], 'return_handoff')['handoffIntent'] == 'view'
-    assert owner(handoff['handoffId'])['handoffIntent'] == 'interactive', 'old return cannot resume a later invitation'
-    passive_proof = owner(passive['handoffId'])
-    assert passive_proof is None or passive_proof['handoffIntent'] == 'view'
-    call('browser_fill', {'taskId':task['taskId'],'selector':'#draft','value':'must not arrive'}, success=False)
-    repeated = call('browser_handoff', {'taskId':task['taskId']})
-    assert repeated['handoffId'] == handoff['handoffId'], 'lost replies must retain the same invitation'
-    assert owner(handoff['handoffId'])['targetDigest'] == proof['targetDigest']
-    assert owner(handoff['handoffId'], 'return_handoff')['handoffIntent'] == 'view'
-    assert owner(handoff['handoffId'], 'return_handoff')['handoffIntent'] == 'view'
+    def arrow(operation):
+        return call('browser_control', {'taskId':task['taskId'], 'operation':operation})['automationInputEnabled']
+
+    def received_clicks():
+        label = call('browser_command', {'taskId':task['taskId'], 'action':'gettext',
+                                        'params':{'selector':'#continue'}})['text']
+        return 0 if label == 'Continue' else int(label)
+
+    def click():
+        return {'taskId':task['taskId'], 'selector':'#continue'}
+
+    cases = []
+    clicks = 0
+    for enabled in [False, True]:
+        assert arrow('enable_automation' if enabled else 'block_automation') is enabled
+        for eye in ['view', 'interactive']:
+            handoff = call('browser_handoff', {'taskId':task['taskId'], 'interaction':eye})
+            assert handoff['operatorVisible']['state'] == 'ready'
+            assert handoff['interaction']['automationPaused'] is (not enabled)
+            assert handoff['interaction']['automationInputEnabled'] is enabled
+            if eye == 'view':
+                passive = handoff
+            for stage in ['creation', 'navigation', 'reconnect']:
+                if stage != 'creation':
+                    owner(handoff['handoffId'], authenticated=False)
+                    owner(handoff['handoffId'])
+                assert arrow('automation_status') is enabled
+                if enabled:
+                    call('browser_click', click())
+                    clicks += 1
+                else:
+                    rejected = call('browser_click', click(), success=False)
+                    assert 'automation_input_blocked' in json.dumps(rejected), rejected
+                    assert rejected['data']['taskOperation']['effectStatus'] == 'no_effect', rejected
+                assert received_clicks() == clicks, (eye, enabled, stage, clicks)
+                cases.append({'eye':eye, 'enabled':enabled, 'stage':stage})
+    assert clicks == received_clicks() == 6
     continued = call('browser_continue', {'taskId':task['taskId']})
     for key in ['taskId','browserId','profileId','tabId']:
         assert continued[key] == task[key], key
@@ -131,11 +150,12 @@ def run_human_handoff_fixture(env, artifacts, sockets, spawn, cli, log):
     call('browser_fill', {'taskId':task['taskId'],'selector':'#draft','value':'Automation resumed'})
     assert 'Automation resumed' in json.dumps(call('browser_snapshot', {'taskId':task['taskId']}))
     call('browser_close', {'taskId':task['taskId']})
+    assert 'Unchanged peer' in json.dumps(call('browser_snapshot', {'taskId':peer['taskId']}))
     client.stdin.close()
     client.wait(timeout=10)
     (artifacts/'human-handoff-evidence.json').write_text(json.dumps({
         'task':task,'handoff':handoff,'passive':passive,'continued':continued,
-        'sameTarget':True,'automationPausedAndResumed':True,'unauthenticatedDenied':True,
+        'sameTarget':True,'eyeArrowCases':cases,'unauthenticatedDenied':True,
         'scope':'Real MCP and owned browser; synthetic Native provider; Native input epoch covered by companion gateway/browser tests'
     }, indent=2)+'\n')
     log.write('runtime-host-workflow: passed human-handoff\n')

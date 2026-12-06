@@ -99,10 +99,28 @@ impl NativeChallengeObservation {
 /// Monotonic physical boundary. No caller field can reset or construct it.
 pub struct InputAttempt {
     attempted: bool,
+    owner_blocked_first_input: bool,
 }
 impl InputAttempt {
     pub fn mark_attempted(&mut self) {
         self.attempted = true;
+        self.owner_blocked_first_input = false;
+    }
+
+    /// The native owner can reject an input request before delivering any
+    /// events. A later refusal cannot erase an earlier physical attempt.
+    pub(super) fn submit(
+        &mut self,
+        run: impl FnOnce() -> Result<Value, String>,
+    ) -> Result<Value, String> {
+        let first = !self.attempted;
+        self.mark_attempted();
+        let result = run();
+        self.owner_blocked_first_input = first
+            && result.as_ref().is_err_and(|error| {
+                error == super::browser_session_remote_view::AUTOMATION_INPUT_BLOCKED
+            });
+        result
     }
 }
 /// Minted only by execute after a Native input returns before its physical boundary.
@@ -124,6 +142,9 @@ impl PreInputRefusal {
         &self.code
     }
     pub fn response_error(&self) -> String {
+        if self.code == "automation_input_blocked" {
+            return super::browser_session_remote_view::AUTOMATION_INPUT_BLOCKED.into();
+        }
         self.cause.as_ref().map_or_else(
             || self.code.clone(),
             |cause| format!("{}:cause={cause}", self.code),
@@ -190,9 +211,14 @@ pub fn execute(
     command: &Value,
     owner: &mut impl NativeOwner,
 ) -> Result<Value, String> {
-    let mut attempt = InputAttempt { attempted: false };
+    let mut attempt = InputAttempt {
+        attempted: false,
+        owner_blocked_first_input: false,
+    };
     let result = execute_inner(original, target, command, owner, &mut attempt);
-    if command["action"] == "native_input" && !attempt.attempted {
+    if command["action"] == "native_input"
+        && (!attempt.attempted || attempt.owner_blocked_first_input)
+    {
         if let Err(error) = &result {
             let code = error
                 .split(':')
@@ -981,3 +1007,20 @@ mod login_perception_tests;
 #[cfg(test)]
 #[path = "native_mode_close_tests.rs"]
 mod mode_close_tests;
+
+#[cfg(test)]
+mod automation_input_tests {
+    use super::*;
+
+    #[test]
+    fn automation_input_blocked_only_proves_zero_effect_for_first_submission() {
+        let mut attempt = InputAttempt { attempted: false, owner_blocked_first_input: false };
+        let refused = || Err(super::super::browser_session_remote_view::AUTOMATION_INPUT_BLOCKED.into());
+        assert!(attempt.submit(refused).is_err());
+        assert!(attempt.owner_blocked_first_input);
+        let mut partial = InputAttempt { attempted: false, owner_blocked_first_input: false };
+        assert!(partial.submit(|| Ok(Value::Null)).is_ok());
+        assert!(partial.submit(refused).is_err());
+        assert!(!partial.owner_blocked_first_input);
+    }
+}

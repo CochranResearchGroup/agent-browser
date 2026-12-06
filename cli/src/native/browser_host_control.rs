@@ -21,10 +21,12 @@ use super::browser_session_store::BrowserSessionSqliteStore;
 #[path = "browser_human_handoff.rs"]
 mod human_handoff;
 pub(crate) use human_handoff::{
-    activity_handoff, begin_handoff, begin_reopened_handoff, handoff_intent, prepare_handoff,
-    reconcile_recovered_handoff, recovery_rebind_pending, return_activity, return_handoff,
-    take_handoff,
+    begin_handoff, begin_reopened_handoff, handoff_intent, prepare_handoff,
+    reconcile_recovered_handoff, recovery_rebind_pending,
 };
+
+#[cfg(test)]
+pub(crate) use human_handoff::return_handoff;
 
 #[path = "browser_handoff_reopen_control.rs"]
 mod reopen_control;
@@ -168,6 +170,7 @@ fn transaction<T>(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Control::default(),
         Err(_) => return Err("browser_control_read_failed".into()),
     };
+    human_handoff::retire_legacy_viewers(&mut control);
     let result = update(&mut control)?;
     let bytes = serde_json::to_vec(&control).map_err(|_| "browser_control_encode_failed")?;
     let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
@@ -192,7 +195,10 @@ pub(crate) fn read(browser_id: &str) -> Result<Control, String> {
     let path = path(browser_id)?;
     match std::fs::read(&path) {
         Ok(bytes) => {
-            serde_json::from_slice(&bytes).map_err(|_| "browser_control_state_invalid".into())
+            let mut control = serde_json::from_slice(&bytes)
+                .map_err(|_| "browser_control_state_invalid".to_string())?;
+            human_handoff::retire_legacy_viewers(&mut control);
+            Ok(control)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Control::default()),
         Err(_) => Err("browser_control_read_failed".into()),
@@ -913,7 +919,7 @@ pub(crate) fn guarded(
 ) -> Result<Value, String> {
     let mut addressed = command.clone();
     addressed["browserId"] = json!(browser_id);
-    let admission = admit_command(None, None, &addressed, false)?;
+    let admission = admit_command_at(None, None, &addressed, false, true)?;
     let result = run();
     if let Some(admission) = admission {
         if result
@@ -934,12 +940,43 @@ pub(crate) fn guarded(
     result
 }
 
+/// CDP implements these gestures without consulting the native input owner.
+/// Locator commands default to click and can also request pure observations.
+fn cdp_input(command: &Value) -> bool {
+    match command["action"].as_str().unwrap_or_default() {
+        "getbyrole" | "getbytext" | "getbylabel" | "getbyplaceholder" | "getbyalttext"
+        | "getbytitle" | "getbytestid" | "nth" => matches!(
+            command["subaction"].as_str().unwrap_or("click"),
+            "click" | "fill" | "check" | "uncheck" | "hover"
+        ),
+        "navigate" | "back" | "forward" | "reload" | "setcontent" | "addscript"
+        | "addinitscript" | "click" | "dblclick" | "fill" | "type" | "press" | "hover"
+        | "scroll" | "select" | "check" | "uncheck" | "mouse" | "keyboard" | "drag"
+        | "multiselect" | "focus" | "clear" | "selectall" | "scrollintoview" | "dispatch"
+        | "tap" | "setvalue" | "dialog" | "upload" | "wheel" | "swipe" | "input_mouse"
+        | "input_keyboard" | "input_touch" | "keydown" | "keyup" | "inserttext" | "mousemove"
+        | "mousedown" | "mouseup" | "evaluate" | "evalhandle" => true,
+        _ => false,
+    }
+}
+
 /// Join a daemon lane/PID to the same durable hosted-browser identity.
 pub(crate) fn admit_command(
     name: Option<&str>,
     pid: Option<u32>,
     command: &Value,
     check_only: bool,
+) -> Result<Option<Admission>, String> {
+    admit_command_at(name, pid, command, check_only, false)
+}
+
+/// The physical CDP route observes the switch once immediately before its input.
+pub(crate) fn admit_command_at(
+    name: Option<&str>,
+    pid: Option<u32>,
+    command: &Value,
+    check_only: bool,
+    physical: bool,
 ) -> Result<Option<Admission>, String> {
     let name = command["sessionName"].as_str().or(name);
     let Some(state) = BrowserSessionSqliteStore::default_session_state_read_only()? else {
@@ -974,6 +1011,19 @@ pub(crate) fn admit_command(
     let Some(task) = browser else {
         return Ok(None);
     };
+    if physical && cdp_input(command) {
+        let input = super::browser_session_remote_view::desktop_automation_input(
+            &state,
+            &task.browser_id,
+            "automation_status",
+        )?;
+        if let Some(input) = input.filter(|input| !input.enabled()) {
+            if command.get("taskOperationExpected").is_some() {
+                super::browser_task_operations::record_blocked_automation(command, &input)?;
+            }
+            return Err(super::browser_session_remote_view::AUTOMATION_INPUT_BLOCKED.into());
+        }
+    }
     if check_only {
         check(
             &task.browser_id,

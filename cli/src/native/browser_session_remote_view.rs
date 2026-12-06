@@ -19,6 +19,97 @@ pub(crate) async fn pool_maintenance_requested() {
     POOL_MAINTENANCE.notified().await;
 }
 
+pub(crate) const AUTOMATION_INPUT_BLOCKED: &str = "automation_input_blocked: no input dispatched. The operator can enable agent input using the green arrow, or direct the agent to enable it and issue a fresh action.";
+/// Created only from Remote View's response for an exact desktop generation.
+pub(crate) struct AutomationInput {
+    target: RemoteViewApplicationTarget,
+    enabled: bool,
+}
+impl AutomationInput {
+    pub(crate) fn enabled(&self) -> bool {
+        self.enabled
+    }
+    pub(crate) fn blocked_target(&self) -> Option<&RemoteViewApplicationTarget> {
+        (!self.enabled).then_some(&self.target)
+    }
+}
+/// Read or change Remote View's per-generation agent input switch. Use a
+/// retained viewing identity when available, including when two tasks share
+/// the same desktop. A refresh resolves only the published assignment.
+pub(crate) fn desktop_automation_input(
+    state: &BrowserSessionState,
+    browser_id: &str,
+    operation: &str,
+) -> Result<Option<AutomationInput>, String> {
+    let browser = state
+        .browsers
+        .get(browser_id)
+        .ok_or("browser_control_task_missing")?;
+    let Some(desktop) = &browser.desktop else {
+        return Ok(None);
+    };
+    let mut candidates = state
+        .remote_view_tab_handoffs
+        .values()
+        .filter(|link| {
+            !link.target_expired
+                && state
+                    .sessions
+                    .get(&link.session_id)
+                    .is_some_and(|task| task.browser_id == browser_id)
+        })
+        .filter_map(|link| link.native_observation.as_ref())
+        .map(|binding| &binding.provider_target)
+        .filter(|target| {
+            target.desktop_id == desktop.desktop_id
+                && target.lifecycle_generation == desktop.generation
+        });
+    // A conflicting retained viewing generation requires a fresh owner mapping.
+    let bound = candidates
+        .next()
+        .filter(|first| candidates.all(|other| other == *first));
+    let target = if let Some(target) = bound {
+        target.clone()
+    } else {
+        let Some(mut owner) = configured_remote_view()? else {
+            return Ok(None);
+        };
+        let path = BrowserSessionSqliteStore::default_sqlite_path()?;
+        let mut store = BrowserSessionSqliteStore::open_read_only(&path)?;
+        let assignment = match state
+            .app_browser_attachments
+            .get(browser_id)
+            .and_then(|a| a.assignment.as_ref())
+        {
+            Some(assignment) => assignment.clone(),
+            None => store
+                .published_launch_assignment(browser)
+                .map_err(|_| "browser_automation_assignment_unavailable: refresh the task")?,
+        };
+        owner
+            .adapter
+            .observe_assignment(&assignment)
+            .map_err(|_| "browser_automation_assignment_unavailable: refresh the task")?
+            .target
+    };
+    let origin = std::env::var("AGENT_BROWSER_REMOTE_VIEW_ORIGIN")
+        .map_err(|_| "browser_native_owner_unconfigured")?;
+    let mut http = RemoteViewApplicationHttp::new(&origin, Duration::from_secs(2))
+        .map_err(|_| "browser_native_owner_configuration_invalid")?;
+    let response = http.native_operation("control", &serde_json::json!({
+        "desktopId":target.viewing_desktop_id,"expectedGeneration":target.viewing_generation,"operation":operation
+    }))?;
+    if response["desktopId"].as_str() != Some(&target.viewing_desktop_id)
+        || response["generation"].as_u64() != Some(target.viewing_generation)
+    {
+        return Err("browser_automation_desktop_changed: refresh the task".into());
+    }
+    response["automationInputEnabled"]
+        .as_bool()
+        .map(|enabled| Some(AutomationInput { target, enabled }))
+        .ok_or_else(|| "browser_automation_status_unavailable: refresh the task".into())
+}
+
 type LocalEffects = BrowserSessionEffectAdapter<BrowserManagerRuntime>;
 type RemoteEffects =
     RemoteViewSessionEffects<LocalEffects, RemoteViewApplicationHttp, BrowserSessionSqliteStore>;

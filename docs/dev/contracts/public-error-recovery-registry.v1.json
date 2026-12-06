@@ -30,6 +30,34 @@
     }
   ],
   "recipes": {
+    "automation_input_switch": {
+      "rationale": "The green arrow independently controls fresh agent input on this desktop generation.",
+      "requiredActor": "operator_or_agent_directed_by_operator",
+      "evidenceRequirement": "Current automation input setting for the retained task desktop.",
+      "inspect": {
+        "tool": "browser_control",
+        "arguments": {
+          "taskId": "$taskId",
+          "operation": "automation_status"
+        }
+      },
+      "remediation": [
+        {
+          "instruction": "The operator can enable agent input with the green arrow or explicitly direct the agent to enable it using browser_control. A request to click alone preserves the block.",
+          "interface": "native_remote_view_or_browser_control_enable_automation",
+          "precondition": "Explicit instruction from the human to change the setting."
+        }
+      ],
+      "verification": {
+        "tool": "browser_control",
+        "arguments": {
+          "taskId": "$taskId",
+          "operation": "automation_status"
+        }
+      },
+      "resumeCondition": "The arrow is enabled and the human authorized a fresh action. The blocked original is never replayed.",
+      "maximumAutomaticAttempts": 0
+    },
     "capacity": {
       "rationale": "Active admission must preserve unresolved originals and duplicate protection within the configured ceiling.",
       "requiredActor": "task_policy_owner",
@@ -3072,6 +3100,20 @@
     }
   },
   "codes": {
+    "automation_input_blocked": {
+      "recipe": "automation_input_switch",
+      "owningChecks": [
+        {
+          "path": "cli/src/native/browser_session_remote_view.rs"
+        },
+        {
+          "path": "cli/src/native/remote_view_application_http.rs"
+        }
+      ],
+      "policySource": "cli/src/native/browser_session_remote_view.rs",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "coordination_paused"
+    },
     "browser_activity_claim_missing": {
       "recipe": "control_changed",
       "owningChecks": [

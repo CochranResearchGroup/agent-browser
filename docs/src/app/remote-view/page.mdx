@@ -177,11 +177,16 @@ not transfer termination or relocation authority. Metadata reports
 
 ### Viewer activity and continued automation
 
-Interactive mode enables input; opening or reconnecting a viewer does not prove human activity. Actual admitted Native viewer input temporarily pauses cooperative automation. Agent input never renews that pause. Remote View measures quiet using StableTime observations and `REMOTE_VIEW_HUMAN_INPUT_QUIET_MS` (default 1500 milliseconds). An unavailable or unqualified time observation keeps the affected return pending and reports the actual time failure.
+The eye controls the human viewer. The green arrow controls agent input for
+the current desktop generation. A person can click and type alongside an
+enabled agent. Disabling the arrow blocks fresh agent gestures and preserves
+human input and observation.
 
-**Take control** creates an explicit hold for that authenticated viewer until it selects view-only. Returning one viewer does not release other viewers' holds or activity; status explains activity elsewhere and the remaining quiet interval. The viewer displays agent activity with a Take control option. This evidence covers instrumented Native viewer input, not independent physical OS controllers.
-
-After the last claim ends, Agent Browser requires a successful fresh observation of the retained page before another mutation. Process status alone is insufficient. Effects already dispatched retain their original uncertainty and must be reconciled without replay.
+Read the flag with `browser_control` operation `automation_status`. A human
+may instruct the agent to use `enable_automation` or `block_automation`.
+After a blocked click, a fresh click requires both an enabled arrow and the
+human's instruction. Opening a link, reading status and reconnecting preserve
+the flag.
 
 ### Human takeover and return
 
