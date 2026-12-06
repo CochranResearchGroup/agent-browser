@@ -1014,11 +1014,18 @@ mod automation_input_tests {
 
     #[test]
     fn automation_input_blocked_only_proves_zero_effect_for_first_submission() {
-        let mut attempt = InputAttempt { attempted: false, owner_blocked_first_input: false };
-        let refused = || Err(super::super::browser_session_remote_view::AUTOMATION_INPUT_BLOCKED.into());
+        let mut attempt = InputAttempt {
+            attempted: false,
+            owner_blocked_first_input: false,
+        };
+        let refused =
+            || Err(super::super::browser_session_remote_view::AUTOMATION_INPUT_BLOCKED.into());
         assert!(attempt.submit(refused).is_err());
         assert!(attempt.owner_blocked_first_input);
-        let mut partial = InputAttempt { attempted: false, owner_blocked_first_input: false };
+        let mut partial = InputAttempt {
+            attempted: false,
+            owner_blocked_first_input: false,
+        };
         assert!(partial.submit(|| Ok(Value::Null)).is_ok());
         assert!(partial.submit(refused).is_err());
         assert!(!partial.owner_blocked_first_input);
