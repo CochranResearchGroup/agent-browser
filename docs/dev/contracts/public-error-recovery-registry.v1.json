@@ -58,6 +58,68 @@
       "resumeCondition": "The arrow is enabled and the human authorized a fresh action. The blocked original is never replayed.",
       "maximumAutomaticAttempts": 0
     },
+    "original_launch_record_readback": {
+      "rationale": "The requested launch identifier has no retained record in this runtime.",
+      "requiredActor": "original browser workflow caller or runtime operator",
+      "evidenceRequirement": "Use the exact launch ID returned by the original open and the runtime that issued it.",
+      "inspect": {
+        "tool": "browser_command",
+        "arguments": {
+          "action": "failure_log",
+          "params": {
+            "occurrenceId": "$occurrenceId"
+          }
+        }
+      },
+      "remediation": [
+        {
+          "interface": "original_public_request",
+          "precondition": "Use the same runtime and original open receipt, preserving any pending outcome.",
+          "instruction": "Read the original open receipt. Check its launch ID and runtime. If the original open used a request ID, read it with the same arguments to recover its retained result. An absent launch record cannot establish that another launch is safe."
+        }
+      ],
+      "verification": {
+        "tool": "browser_command",
+        "arguments": {
+          "action": "launch_status",
+          "params": {
+            "launchId": "$launchId"
+          }
+        }
+      },
+      "resumeCondition": "The original runtime reports a verified outcome for that launch, or the operator resolves the missing record.",
+      "maximumAutomaticAttempts": 0
+    },
+    "idle_browser_target_readback": {
+      "rationale": "Automatic browser retirement found live targets or could not verify an empty browser.",
+      "requiredActor": "browser task owner or runtime operator",
+      "evidenceRequirement": "Read the original browser and profile in the affected runtime and check its current physical tabs.",
+      "inspect": {
+        "tool": "browser_command",
+        "arguments": {
+          "action": "failure_log",
+          "params": {
+            "occurrenceId": "$occurrenceId"
+          }
+        }
+      },
+      "remediation": [
+        {
+          "interface": "original_public_request",
+          "precondition": "Inspect only the affected browser through its existing owner access.",
+          "instruction": "Read the affected browser target inventory. Leave active work open. Retry retirement only after the owner confirms the intended work is finished and an empty inventory is readable."
+        }
+      ],
+      "verification": {
+        "tool": "browser_command",
+        "arguments": {
+          "action": "task_briefing",
+          "taskId": "$taskId"
+        }
+      },
+      "resumeCondition": "The original browser has a current, verified empty target inventory. Its owner can re-evaluate retirement.",
+      "maximumAutomaticAttempts": 0
+    },
     "capacity": {
       "rationale": "Active admission must preserve unresolved originals and duplicate protection within the configured ceiling.",
       "requiredActor": "task_policy_owner",
@@ -3113,6 +3175,66 @@
       "policySource": "cli/src/native/browser_session_remote_view.rs",
       "evidenceFreshness": "not_observed_by_projection",
       "evidenceClass": "coordination_paused"
+    },
+    "browser_native_paste_control_identity_changed": {
+      "recipe": "native_fresh_observation",
+      "owningChecks": [
+        {
+          "path": "cli/src/native/browser_native_control.rs",
+          "sourceEvidence": "return Err(\"browser_native_paste_control_identity_changed\".into());"
+        }
+      ],
+      "policySource": "docs/dev/policies/0054-browser-product-contract.md",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "stale"
+    },
+    "browser_native_paste_mode_changed": {
+      "recipe": "native_fresh_observation",
+      "owningChecks": [
+        {
+          "path": "cli/src/native/browser_native_host.rs",
+          "sourceEvidence": "return Err(\"browser_native_paste_mode_changed:refresh task\".into());"
+        }
+      ],
+      "policySource": "docs/dev/policies/0054-browser-product-contract.md",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "stale"
+    },
+    "browser_session_idle_live_targets": {
+      "recipe": "idle_browser_target_readback",
+      "owningChecks": [
+        {
+          "path": "crates/agent-browser-service-model/src/browser_session_manager.rs",
+          "sourceEvidence": "return Err(\"browser_session_idle_live_targets\".into());"
+        }
+      ],
+      "policySource": "docs/dev/policies/0054-browser-product-contract.md",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "uncertain"
+    },
+    "browser_session_idle_inventory_unavailable": {
+      "recipe": "idle_browser_target_readback",
+      "owningChecks": [
+        {
+          "path": "cli/src/native/browser_session_runtime.rs",
+          "sourceEvidence": "return Err(\"browser_session_idle_inventory_unavailable\".into());"
+        }
+      ],
+      "policySource": "docs/dev/policies/0054-browser-product-contract.md",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "unavailable"
+    },
+    "browser_session_launch_record_missing": {
+      "recipe": "original_launch_record_readback",
+      "owningChecks": [
+        {
+          "path": "cli/src/native/browser_launch_custody_store.rs",
+          "sourceEvidence": ".ok_or(\"browser_session_launch_record_missing\")?;"
+        }
+      ],
+      "policySource": "docs/dev/policies/0054-browser-product-contract.md",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "unavailable"
     },
     "browser_activity_claim_missing": {
       "recipe": "control_changed",
@@ -8669,10 +8791,12 @@
       "evidenceClass": "unknown"
     },
     "browser_session_expiry_start_unqualified": {
+      "legacy": true,
       "recipe": "legacy_session_expiry",
       "owningChecks": [
         {
-          "path": "cli/src/native/browser_session_host.rs"
+          "path": "cli/src/native/browser_session_host.rs",
+          "revision": "5761f656d836547d2191163ec8c8d3545b50cbe1"
         }
       ],
       "policySource": "AGENTS.md",
@@ -21820,6 +21944,42 @@
   "sourceBaseline": "bf181f4ca",
   "knownCoverageGaps": [],
   "exclusions": [
+    {
+      "code": "browser_command",
+      "source": "cli/src/native/browser_launch_custody_store.rs",
+      "sourceEvidence": "\"tool\":\"browser_command\", \"action\":\"launch_status\",",
+      "reason": "This field names the public inspection tool in a successful open readback response."
+    },
+    {
+      "code": "browser_session_idle_retirement_held",
+      "source": "crates/agent-browser-service-model/src/browser_session_manager.rs",
+      "sourceEvidence": "Inspect current task ownership and connected viewers",
+      "reason": "A retention hold explains why the successful reaper result kept the browser running."
+    },
+    {
+      "code": "browser_session_idle_authority_changed",
+      "source": "crates/agent-browser-service-model/src/browser_session_manager.rs",
+      "sourceEvidence": "Inspect the task and retry after current custody or viewer activity settles.",
+      "reason": "A retention hold in the reaper result describes current activity protecting the browser."
+    },
+    {
+      "code": "browser_session_idle_effect_unverified",
+      "source": "crates/agent-browser-service-model/src/browser_session_manager.rs",
+      "sourceEvidence": "Inspect the original close operation and read back the target before retrying.",
+      "reason": "This retention hold accompanies the separately preserved original close error in deferred_browser_errors."
+    },
+    {
+      "code": "browser_session_idle_viewer_active",
+      "source": "crates/agent-browser-service-model/src/remote_view_session_effects.rs",
+      "sourceEvidence": "Close the active viewer or wait for the viewer to disconnect.",
+      "reason": "A positive viewer observation protects the browser and is returned as a retention hold."
+    },
+    {
+      "code": "browser_session_idle_assignment_activity_active",
+      "source": "crates/agent-browser-service-model/src/remote_view_session_effects.rs",
+      "sourceEvidence": "Let the active browser operation finish or reconcile it through its owner.",
+      "reason": "The retention report lists the active operation already protecting this assignment."
+    },
     {
       "code": "browser_control_ready_template",
       "source": "cli/src/remote_view_doctor.rs",

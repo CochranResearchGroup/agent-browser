@@ -1710,7 +1710,13 @@
       "producerChecks": [
         {
           "path": "cli/src/native/cdp/chrome.rs",
-          "sourceEvidence": "Chrome not found. Checked:\\n"
+          "owningFunction": "launch_chrome",
+          "sourceEvidence": "Stock Google Chrome not found. Install it through your operating system or configure a Chromium StealthCDP build."
+        },
+        {
+          "path": "cli/src/native/cdp/chrome.rs",
+          "owningFunction": "launch_chrome_detached",
+          "sourceEvidence": "Stock Google Chrome not found. Install it through your operating system or configure a Chromium StealthCDP build."
         }
       ],
       "classifierCheck": {
@@ -1719,13 +1725,13 @@
         "sourceEvidence": "\"browser_action_executable_unavailable\""
       },
       "positiveExample": {
-        "message": "Chrome not found. Checked:\n  configured original cache",
+        "message": "Stock Google Chrome not found. Install it through your operating system or configure a Chromium StealthCDP build.",
         "expectedCode": "browser_action_executable_unavailable"
       },
       "testCheck": {
         "path": "crates/agent-browser-service-model/src/failure_recourse.rs",
         "owningFunction": "browser_compatibility_recognition_preserves_original_uncertainty",
-        "sourceEvidence": "\"Chrome not found. Checked:\\n  configured original cache\""
+        "sourceEvidence": "\"Stock Google Chrome not found. Install it through your operating system or configure a Chromium StealthCDP build.\""
       }
     },
     {

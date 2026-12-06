@@ -555,6 +555,14 @@ function validateRecoveryCall(call) {
     assert(duplicateSchema.includes(`"${call.arguments.params.choice}"`), `Unavailable profile duplicate choice ${call.arguments.params.choice}`);
     return;
   }
+  if (call.tool === 'browser_command' && ['launch_status', 'failure_log'].includes(call.arguments.action) && !Object.hasOwn(call.arguments, 'taskId')) {
+    const action = call.arguments.action;
+    const field = action === 'launch_status' ? 'launchId' : 'occurrenceId';
+    assert.deepEqual(call.arguments, {action, params: {[field]: '$' + field}});
+    const owner = readFileSync('cli/src/mcp.rs', 'utf8');
+    assert(owner.includes('arguments["action"] == "' + action + '"') && owner.includes('"' + field + '"'), 'Missing public occurrence or launch readback branch');
+    return;
+  }
   assert.equal(call.arguments.taskId, '$taskId', 'Recovery must retain exact task scope');
   if (call.tool === 'browser_command') {
     assert(allowedActions.has(call.arguments.action), `Unavailable recovery action ${call.arguments.action}`);
