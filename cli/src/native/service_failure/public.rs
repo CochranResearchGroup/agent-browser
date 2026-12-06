@@ -358,7 +358,25 @@ pub(crate) fn attach_public_failure(response: &mut Value, command: &Value, sourc
         &journal_code
     };
     if provisioning_failure {
+        failure["providerCause"] = json!("desktop_provisioning_failed");
         failure["recommendedAction"] = json!("inspect_failed_remote_view_reservations");
+    }
+    let mut details = json!({
+        "effectState":failure["effectState"],
+        "retryDisposition":failure["retryDisposition"],
+        "recommendedAction":failure["recommendedAction"],
+        "blockingCheck":journal_code,
+        "taskIdSha256":task.map(|id| format!("{:x}", Sha256::digest(id.as_bytes()))),
+        "evidenceFreshness":failure["recoveryPlan"]["evidence"],
+        "policySource":failure["recoveryPlan"]["policySource"],
+        "recoveryCoverage":failure["recoveryRegistry"]["coverage"],
+        "operationIdSha256":command.get("operationId").or_else(||command.get("params").and_then(|params|params.get("operationId"))).and_then(Value::as_str).filter(|id|id.len()<=128).map(|id|format!("{:x}",Sha256::digest(id.as_bytes())))
+    });
+    if provisioning_failure {
+        // This registered observation takes no identifiers or private input.
+        // Preserve it for occurrence-only readers before an open has a task.
+        details["providerCause"] = failure["providerCause"].clone();
+        details["executableNextAction"] = failure["recoveryRegistry"]["inspect"].clone();
     }
     let record = ServiceFailureRecord::new(
         ServiceFailureCategory::ServiceAction,
@@ -373,17 +391,7 @@ pub(crate) fn attach_public_failure(response: &mut Value, command: &Value, sourc
         session_id: task.map(str::to_owned),
         ..Default::default()
     })
-    .with_details(json!({
-        "effectState":failure["effectState"],
-        "retryDisposition":failure["retryDisposition"],
-            "recommendedAction":failure["recommendedAction"],
-            "blockingCheck":journal_code,
-            "taskIdSha256":task.map(|id| format!("{:x}", Sha256::digest(id.as_bytes()))),
-        "evidenceFreshness":failure["recoveryPlan"]["evidence"],
-        "policySource":failure["recoveryPlan"]["policySource"],
-        "recoveryCoverage":failure["recoveryRegistry"]["coverage"],
-        "operationIdSha256":command.get("operationId").or_else(||command.get("params").and_then(|params|params.get("operationId"))).and_then(Value::as_str).filter(|id|id.len()<=128).map(|id|format!("{:x}",Sha256::digest(id.as_bytes())))
-    }));
+    .with_details(details);
     failure["occurrenceId"] = json!(record.occurrence_id);
     failure["logging"] = match append_service_failure(&record) {
         Ok(_) => json!({"state":"durable_pending","projection":"asynchronous"}),
@@ -408,6 +416,7 @@ mod registry_projection_tests {
         );
         let failure = &response["failure"];
         assert_eq!(failure["code"], "remote_view_pool_provisioning_failed");
+        assert_eq!(failure["providerCause"], "desktop_provisioning_failed");
         assert_eq!(
             failure["executableNextAction"]["tool"],
             "remote_view_discovery"
@@ -419,8 +428,14 @@ mod registry_projection_tests {
         assert!(journal.records[0]
             .summary
             .contains("desktop_provisioning_failed"));
+        let details = journal.records[0].details.as_ref().unwrap();
+        assert_eq!(details["providerCause"], failure["providerCause"]);
         assert_eq!(
-            journal.records[0].details.as_ref().unwrap()["recommendedAction"],
+            details["executableNextAction"],
+            failure["executableNextAction"]
+        );
+        assert_eq!(
+            details["recommendedAction"],
             "inspect_failed_remote_view_reservations"
         );
     }

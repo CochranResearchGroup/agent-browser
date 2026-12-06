@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import select
+import secrets
 import signal
 import shutil
 import sqlite3
@@ -22,8 +23,8 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(pool_upgrade=None, worker_script=__file__):
+    parser = argparse.ArgumentParser(description=pool_upgrade.__doc__ if pool_upgrade else __doc__)
     parser.add_argument('--binary', required=True)
     parser.add_argument('--chrome', required=True)
     parser.add_argument('--public-build-adapters',action='store_true')
@@ -48,7 +49,7 @@ def main():
         os.close(write_fd)
         try:
             result = subprocess.run(['unshare', '--user', '--map-current-user', '--keep-caps', '--mount', '--net',
-                '--propagation', 'private', 'python3', str(Path(__file__).resolve()),
+                '--propagation', 'private', 'python3', str(Path(worker_script).resolve()),
                 '--binary', str(Path(args.binary).resolve()), '--chrome', str(Path(args.chrome).resolve()),
                 '--namespace-worker', '--parent-proof-fd', str(read_fd), *(['--public-build-adapters'] if args.public_build_adapters else []), *(['--dashboard-commands'] if args.dashboard_commands else []), *(['--dashboard-ui-probe', str(Path(args.dashboard_ui_probe).resolve())] if args.dashboard_ui_probe else []), *(['--build-target',str(Path(args.build_target).resolve()),'--target-mode',args.target_mode] if args.build_target else []), *(['--delayed-close'] if args.delayed_close else []), *(['--borrowed-source'] if args.borrowed_source else []), *(['--launch-failure', args.launch_failure] if args.launch_failure else []), *(['--restart-owner'] if args.restart_owner else []), *(['--lost-launch-reply'] if args.lost_launch_reply else [])], pass_fds=(read_fd,)).returncode
         finally:
@@ -116,6 +117,10 @@ def main():
         (root / 'Xauthority').touch(mode=0o600)
         env['AGENT_BROWSER_HOSTS_FILE'] = str(root / 'hosts.json')
         (root / 'hosts.json').write_text(json.dumps(dict(version=1, hosts={'fixture':{'origin':'https://browser.fixture.invalid','providerApplication':'agent-browser'}} if args.borrowed_source else {})))
+        upgrade = pool_upgrade(wire, wire2) if pool_upgrade else None
+        if upgrade:
+            env.pop('AGENT_BROWSER_HOSTS_FILE')
+            env['AGENT_BROWSER_SERVICE_RECONCILE_INTERVAL_MS'] = '1500'
         children, registered, operations = [], {}, []
         native_observed_pids=set()
         close_dispatches=[]
@@ -235,6 +240,8 @@ def main():
                 display=displays[0 if selected is wire else 1]
                 operations.append(operation)
                 value = None
+                if upgrade and upgrade.respond(self, body, selected):
+                    return
                 if operation == 'inventory':
                     value = copy.deepcopy(selected['inventory'])
                     value['policy']['pools']['main']['maximum_reserved'] = 2
@@ -285,18 +292,20 @@ def main():
         env['AGENT_BROWSER_REMOTE_VIEW_ORIGIN'] = 'http://127.0.0.1:' + str(provider.server_port)
         mcp, task = None, None
         seq = 0
-        def rpc(method, params):
+        def rpc(method, params, allow_error=False):
             nonlocal seq
             seq += 1
             mcp.stdin.write(json.dumps(dict(jsonrpc='2.0', id=seq, method=method, params=params)) + '\n')
             mcp.stdin.flush()
-            deadline = time.monotonic() + 30
+            deadline = time.monotonic() + (120 if upgrade else 30)
             while time.monotonic() < deadline:
                 assert select.select([mcp.stdout], [], [], deadline - time.monotonic())[0], 'MCP response deadline'
                 line = mcp.stdout.readline()
                 assert line, 'MCP exited before response'
                 reply = json.loads(line)
                 if reply.get('id') == seq:
+                    if allow_error and 'error' in reply:
+                        return reply['error']
                     assert 'error' not in reply, reply.get('error')
                     return reply['result']
             raise AssertionError('MCP response deadline')
@@ -348,7 +357,7 @@ def main():
             payload = json.loads(result['content'][0]['text'])
             assert payload['success'], payload
             return payload['data']
-        def restart_owner():
+        def restart_owner(before_start=None):
             nonlocal mcp
             mcp.terminate(); mcp.wait(timeout=10)
             manifest = json.loads((Path(env['AGENT_BROWSER_SOCKET_DIR']) / 'runtime-host.json').read_text())
@@ -369,6 +378,11 @@ def main():
                     break
                 assert time.monotonic() < deadline, 'fixture runtime owner did not exit'
                 time.sleep(.02)
+            if before_start:
+                for child in children:
+                    if child.pid == owner_pid:
+                        child.wait(timeout=10)
+                before_start()
             with mcp_log.open('a') as diagnostics:
                 mcp = spawn([str(Path(args.binary).resolve()), 'mcp', 'serve'], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=diagnostics, text=True)
@@ -433,6 +447,19 @@ def main():
             mcp.stdin.flush()
             request = dict(profile='manual-fixture', profileMode='persistent', mode='automation' if args.dashboard_commands else 'manual_login', taskKey='source-work',
                            url=env['AGENT_BROWSER_REMOTE_VIEW_ORIGIN']+'/seed', serviceName='fixture', agentName='fixture', taskName='Source work')
+            if upgrade:
+                # An idle private host initializes SQLite without submitting a
+                # service job. Stop it before installing the legacy pending rows.
+                token = secrets.token_hex(32)
+                token_file = Path(env['AGENT_BROWSER_SOCKET_DIR']) / 'runtime-host.token'
+                token_file.touch(mode=0o600)
+                token_file.write_text(token)
+                host_env = dict(env, AGENT_BROWSER_RUNTIME_HOST_PROCESS='1',
+                                AGENT_BROWSER_DAEMON_AUTH_TOKEN=token, AGENT_BROWSER_SESSION='default')
+                with (root / 'bootstrap-host.log').open('w') as diagnostics:
+                    spawn([str(Path(args.binary).resolve())], env=host_env, stdout=diagnostics, stderr=diagnostics)
+                upgrade.exercise(root, dict(request, mode='automation'), rpc, call, restart_owner, browsers)
+                return
             if args.borrowed_source:
                 with (root/'borrowed-chrome.log').open('w') as diagnostics:
                     borrowed=spawn([str(Path(args.chrome).resolve()),'--no-sandbox','--no-first-run','--no-default-browser-check','--disable-dev-shm-usage','--disable-sync','--remote-debugging-port=0','--user-data-dir='+str(profile),env['AGENT_BROWSER_REMOTE_VIEW_ORIGIN']+'/seed'],stdout=subprocess.DEVNULL,stderr=diagnostics)
@@ -727,6 +754,8 @@ def main():
                     break
                 assert time.monotonic() < deadline, 'fixture process residue: ' + str(residue)
                 time.sleep(.02)
+            if upgrade and upgrade.receipt:
+                print(json.dumps(dict(upgrade.receipt, cleanupVerified=True)), flush=True)
         print(json.dumps(dict(passed=True,dashboardCommands=dashboard_commands,dashboardModeCloseCount=dashboard_mode_close_count,dashboardUiVerified=bool(args.dashboard_ui_probe),scope='public MCP profile_duplicate, real Chrome/X11, synthetic Native owner',
             nativeGracefulClose=True,independentProfiles=True,concurrentBrowsers=not args.launch_failure and not args.lost_launch_reply,sourcePreserved=True,
             syntheticCookieContinuity=copy_cookie_preserved,buildPair=build_pair,targetMode=args.target_mode if args.build_target else None,copyLoginRemediated=copy_auth_remediated,credentialEncryptionModified=False,divergentWrites=not args.launch_failure and not args.lost_launch_reply,replayPreserved=True,cleanupVerified=True,
