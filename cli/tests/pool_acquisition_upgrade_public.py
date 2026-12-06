@@ -159,7 +159,7 @@ class UpgradedPool:
         assert record['details']['providerCause'] == failure['providerCause'], record
         journal_action = record['details']['executableNextAction']
         assert journal_action['executable'] and journal_action['tool'] == action['tool'], record
-        assert action['arguments'] == journal_action['arguments'] == {}
+        assert action['arguments'] == journal_action['arguments'] == {'include_hidden': True}
         assert not record['references'].get('jobId') and not record['references'].get('sessionId'), record
         assert not record['details'].get('operationIdSha256'), record
         with sqlite3.connect(db) as connection:

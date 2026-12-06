@@ -427,8 +427,8 @@ function validateRecoveryCall(call) {
       assert(name !== 'accessToken', 'Recovery recipes must not retain private owner tokens');
     }
     if (call.tool === 'remote_view_discovery') {
-      assert.deepEqual(call.arguments, {}, 'Recovery inspects only desktops visible to the authenticated operator');
-      assert(call.precondition?.length > 10);
+      assert.deepEqual(call.arguments, {include_hidden: true}, 'Provisioning inspection must include hidden application pools');
+      assert.match(call.precondition, /operator access/i);
       return;
     }
     const identity = {remote_view_recordings:'recordingId',remote_view_recording_pin:'recordingId',remote_view_pool_inspect:'poolId',remote_view_operation_status:'operationId'}[call.tool];
