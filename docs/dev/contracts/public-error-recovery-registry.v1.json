@@ -44,8 +44,14 @@
       "remediation": [
         {
           "instruction": "The operator can enable agent input with the green arrow or explicitly direct the agent to enable it using browser_control. A request to click alone preserves the block.",
-          "interface": "native_remote_view_or_browser_control_enable_automation",
-          "precondition": "Explicit instruction from the human to change the setting."
+          "precondition": "Explicit instruction from the human to change the setting.",
+          "call": {
+            "tool": "browser_control",
+            "arguments": {
+              "taskId": "$taskId",
+              "operation": "enable_automation"
+            }
+          }
         }
       ],
       "verification": {
@@ -3159,6 +3165,40 @@
       },
       "resumeCondition": "The same original authenticated owner accounts for prior effects and current public admission proves latest service bound is strictly before the existing absolute expiry. Earliest at/beyond expiry is expired; overlap stays unknown. A completed sealed original remains independently readable/replayable without time or current route availability.",
       "maximumAutomaticAttempts": 1
+    },
+    "automation_status_readback": {
+      "rationale": "The desktop automation setting could not be established for the retained task. Human input remains independently controlled in Remote View.",
+      "requiredActor": "caller",
+      "evidenceRequirement": "Current retained task and its Remote View desktop generation.",
+      "inspect": {
+        "tool": "browser_command",
+        "arguments": {
+          "taskId": "$taskId",
+          "action": "task_briefing"
+        }
+      },
+      "remediation": [
+        {
+          "instruction": "Read the retained task briefing to locate its desktop. If the assignment or owner status remains unavailable, report the occurrence and task to the owner. Preserve the current switch setting.",
+          "precondition": "Use the same retained task.",
+          "call": {
+            "tool": "browser_command",
+            "arguments": {
+              "taskId": "$taskId",
+              "action": "task_briefing"
+            }
+          }
+        }
+      ],
+      "verification": {
+        "tool": "browser_control",
+        "arguments": {
+          "taskId": "$taskId",
+          "operation": "automation_status"
+        }
+      },
+      "resumeCondition": "The owner reports the current setting for this task desktop. A change to the setting requires explicit human direction.",
+      "maximumAutomaticAttempts": 0
     }
   },
   "codes": {
@@ -3240,34 +3280,40 @@
       "recipe": "control_changed",
       "owningChecks": [
         {
-          "path": "cli/src/native/browser_human_handoff.rs"
+          "path": "cli/src/native/browser_human_handoff.rs",
+          "revision": "0c96d2f1ae48bad0187793b32753173c0343c0e7"
         }
       ],
       "policySource": "cli/src/native/browser_human_handoff.rs",
       "evidenceFreshness": "not_observed_by_projection",
-      "evidenceClass": "stale"
+      "evidenceClass": "stale",
+      "legacy": true
     },
     "browser_activity_claim_promoted_or_changed": {
       "recipe": "control_changed",
       "owningChecks": [
         {
-          "path": "cli/src/native/browser_human_handoff.rs"
+          "path": "cli/src/native/browser_human_handoff.rs",
+          "revision": "0c96d2f1ae48bad0187793b32753173c0343c0e7"
         }
       ],
       "policySource": "cli/src/native/browser_human_handoff.rs",
       "evidenceFreshness": "not_observed_by_projection",
-      "evidenceClass": "stale"
+      "evidenceClass": "stale",
+      "legacy": true
     },
     "browser_activity_viewer_required": {
       "recipe": "control_changed",
       "owningChecks": [
         {
-          "path": "cli/src/native/browser_human_handoff.rs"
+          "path": "cli/src/native/browser_human_handoff.rs",
+          "revision": "0c96d2f1ae48bad0187793b32753173c0343c0e7"
         }
       ],
       "policySource": "cli/src/native/browser_human_handoff.rs",
       "evidenceFreshness": "not_observed_by_projection",
-      "evidenceClass": "stale"
+      "evidenceClass": "stale",
+      "legacy": true
     },
     "browser_artifact_clock_invalid": {
       "recipe": "clock",
@@ -20256,12 +20302,14 @@
       "recipe": "runtime_custody",
       "owningChecks": [
         {
-          "path": "cli/src/mcp/workflow.rs"
+          "path": "cli/src/mcp/workflow.rs",
+          "revision": "0c96d2f1ae48bad0187793b32753173c0343c0e7"
         }
       ],
       "policySource": "cli/src/mcp/workflow.rs",
       "evidenceFreshness": "not_observed_by_projection",
-      "evidenceClass": "uncertain"
+      "evidenceClass": "uncertain",
+      "legacy": true
     },
     "browser_task_not_found_after_open": {
       "recipe": "runtime_custody",
@@ -21909,6 +21957,78 @@
       "policySource": "cli/src/native/service_profile_recovery.rs",
       "evidenceFreshness": "not_observed_by_projection",
       "evidenceClass": "uncertain"
+    },
+    "browser_automation_assignment_unavailable": {
+      "recipe": "automation_status_readback",
+      "owningChecks": [
+        {
+          "path": "cli/src/native/browser_session_remote_view.rs",
+          "sourceEvidence": "\"browser_automation_assignment_unavailable: refresh the task\""
+        }
+      ],
+      "policySource": "docs/dev/policies/0054-browser-product-contract.md",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "unknown"
+    },
+    "browser_automation_desktop_changed": {
+      "recipe": "automation_status_readback",
+      "owningChecks": [
+        {
+          "path": "cli/src/native/browser_session_remote_view.rs",
+          "sourceEvidence": "\"browser_automation_desktop_changed: refresh the task\""
+        }
+      ],
+      "policySource": "docs/dev/policies/0054-browser-product-contract.md",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "stale"
+    },
+    "browser_automation_desktop_unavailable": {
+      "recipe": "automation_status_readback",
+      "owningChecks": [
+        {
+          "path": "cli/src/mcp/host_control.rs",
+          "sourceEvidence": "issue(\"browser_automation_desktop_unavailable\")"
+        }
+      ],
+      "policySource": "docs/dev/policies/0054-browser-product-contract.md",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "unknown"
+    },
+    "browser_automation_status_unavailable": {
+      "recipe": "automation_status_readback",
+      "owningChecks": [
+        {
+          "path": "cli/src/native/browser_session_remote_view.rs",
+          "sourceEvidence": "\"browser_automation_status_unavailable: refresh the task\""
+        }
+      ],
+      "policySource": "docs/dev/policies/0054-browser-product-contract.md",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "unknown"
+    },
+    "browser_automation_refusal_missing": {
+      "recipe": "original",
+      "owningChecks": [
+        {
+          "path": "cli/src/native/browser_task_operations.rs",
+          "sourceEvidence": ".ok_or(\"browser_automation_refusal_missing\")"
+        }
+      ],
+      "policySource": "docs/dev/policies/0054-browser-product-contract.md",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "unknown"
+    },
+    "browser_handoff_target_changed_before_invitation": {
+      "recipe": "session_handoff",
+      "owningChecks": [
+        {
+          "path": "cli/src/mcp/workflow.rs",
+          "sourceEvidence": "issue(\"browser_handoff_target_changed_before_invitation\")"
+        }
+      ],
+      "policySource": "docs/dev/policies/0054-browser-product-contract.md",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "stale"
     }
   },
   "enforcedProducerCodePrefixes": [
