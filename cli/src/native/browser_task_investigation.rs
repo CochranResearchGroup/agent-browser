@@ -20,7 +20,7 @@ pub(super) fn new_evidence(row: &mut BrowserTaskOperation) {
     row.evidence_references.remove(EXHAUSTED);
 }
 
-fn check(row: &mut BrowserTaskOperation, connection: &Connection) -> Result<(), String> {
+pub(super) fn check(row: &mut BrowserTaskOperation, connection: &Connection) -> Result<(), String> {
     if row.state.is_terminal() {
         return super::validate_no_effect_outcome(row);
     }

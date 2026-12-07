@@ -505,68 +505,19 @@ fn verified_no_effect(original: &BrowserTaskOperation, secret: &[u8; 32]) -> Res
     Ok(proof)
 }
 
-/// Explicit read-first settlement. Only durable owner proof can resolve this
-/// original; no input is dispatched and changed current scope stays refused.
+/// Exercise strict proof rejection separately from the public operator
+/// investigation, which can also report an exhausted unknown.
+#[cfg(test)]
 pub(crate) fn reconcile_native_no_effect(
     task: &str,
     request: &str,
 ) -> Result<BrowserTaskOperation, String> {
-    let secret = key(true)?;
-    let mut store = BrowserSessionSqliteStore::default_sqlite()?;
-    let (snapshot, original) = store.task_operation_snapshot(task, request)?;
-    if let Some(row) = original.filter(|_| {
-        !snapshot
-            .task_operations
-            .get(task)
-            .is_some_and(|rows| rows.contains_key(request))
-    }) {
-        if row.state == BrowserTaskOperationState::OwnerRefusedNoEffect {
-            verified_no_effect(&row, &secret)?;
-            return Ok(row);
-        }
-        return Err("browser_native_no_effect_original_not_eligible".into());
-    }
-    store.mutate_session_state_with_connection(|state, connection| {
-        let original = state
-            .task_operations
-            .get(task)
-            .and_then(|rows| rows.get(request))
-            .cloned()
-            .ok_or("browser_task_operation_not_found")?;
-        super::browser_task_operation_retention::check(connection, task, request, true)?;
-        verified_no_effect(&original, &secret)?;
-        if original.state == BrowserTaskOperationState::OwnerRefusedNoEffect {
-            return Ok(original);
-        }
-        if original.action != "native_input"
-            || !matches!(
-                original.state,
-                BrowserTaskOperationState::Pending | BrowserTaskOperationState::Uncertain
-            )
-        {
-            return Err("browser_native_no_effect_original_not_eligible".into());
-        }
-        // Current identity/epoch may have advanced since this historical refusal.
-        // Its immutable signed original remains valid; only a NEW intent needs
-        // current context/freshness. No rollback/adoption is authorized here.
-        let row = state
-            .task_operations
-            .get_mut(task)
-            .unwrap()
-            .get_mut(request)
-            .unwrap();
-        row.state = BrowserTaskOperationState::OwnerRefusedNoEffect;
-        row.completed_at_ms = Some(now_ms()?);
-        let schema: i64 = connection
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .map_err(|_| "browser_native_no_effect_publication_failed")?;
-        if schema < 7 {
-            connection
-                .pragma_update(None, "user_version", 7)
-                .map_err(|_| "browser_native_no_effect_publication_failed")?;
-        }
-        super::browser_task_operation_retention::record(connection, row)?;
-        Ok(row.clone())
+    BrowserSessionSqliteStore::default_sqlite()?.mutate_session_state_with_connection(|state, c| {
+        investigation::with_original(state, c, task, request, |row, c| {
+            verified_no_effect(row, &key(true)?)?;
+            investigation::check(row, c)?;
+            Ok(row.clone())
+        })
     })
 }
 
