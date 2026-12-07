@@ -4,7 +4,7 @@ Product lane: PL-BUGFIX
 Work item: #850
 Branch: fix/missing-profile-executable
 Baseline: 39dc094ebfa9de3ddee5c50b1f637343d53461bd
-State: IN_PROGRESS
+State: CLOSED (source validation)
 
 ## Outcome
 
@@ -29,3 +29,25 @@ The first run failed fixture setup because its parent directory was absent; that
 ## Retained recovery evidence
 
 The added missing-executable case in `recovery_restores_peer_tabs_and_failed_restoration_keeps_unpublished_custody` was RED because recovery returned a launched browser despite the local preflight rejection. After checking preflight immediately after positive absence, `AGENT_BROWSER_CARGO_CACHE=off scripts/ci/cargo-safe.sh test -p agent-browser-service-model --test browser_handoff_recovery --test remote_view_browser_launch -- --test-threads=1` passed all 13 tests. The new case checks no pending launch claim and no provider/process effects.
+
+## Final source checks
+
+Code checkpoint: `4dd19606c9d76443f28b0aa75dfe9b7537e77376`, published as PR851.
+
+- Full `agent-browser-service-model` suite:442 passed, 0 failed, 0 ignored.
+- `scripts/ci/rust-tests.sh --focused native::browser_session_runtime::tests::`:38 passed, 0 failed, 8 existing real-Chrome tests ignored.
+- `scripts/ci/rust-tests.sh --focused build_selection_tests`:8 passed, 0 failed.
+- Workspace `cargo-safe.sh fmt --all --manifest-path Cargo.toml -- --check` and `cargo-safe.sh clippy --workspace --manifest-path Cargo.toml -- -D warnings`:passed. Cargo caching was disabled for this lane after the compiler-version query stalled.
+- Policy wiring, changed documentation links and Remote View handoff documentation checks:passed. The docs site built with `pnpm --dir docs exec next build --webpack`; the final Linux scope wording passed the same build and documentation gates.
+
+The broader runtime gate first exposed a synthetic launcher that counted version probes as profile launches. Its explicit version-query branch corrects only the fixture; all original startup isolation and peer assertions remain. No baseline-binary execution is claimed for that source-causal finding.
+
+Installer fixture setup first selected an unrelated fallback binary, then correctly rejected a source-built binary without embedded dashboard assets. Building the dashboard and recompiling supplied complete source-built bytes. To bound fixture sealing cost, the589MiB debug binary was copied and stripped of debug sections. Its code and embedded-data sections compare identical. The 169 MiB fixture copy has SHA256 `8952fca7063a4e250d63e5eb053b6db087d001ae10b5e03031c025c02cdf25ef`. The original slow disposable invocation was cancelled through an exact pidfd-bound child and its finally cleanup reported zero runtime-host residue; its interrupted planned transaction is not a product-failure or passing receipt. The complete fixture passed against the stripped copy and retired two exact owned runtime hosts with zero residue. This is test qualification, not a production-promotable candidate.
+
+Passed behavior checks are reused only for unchanged Rust logic and fixtures. Building existing dashboard assets changes the installer fixture payload; it does not change the tested missing-executable logic. No hosted CI or production installation ran, and installed shared guidance was not overwritten.
+
+The complete source-pinned installer fixture, workstation host-provision fixture, fresh-workstation VM harness, workstation assets, PostgreSQL durability and route-user synchronization checks all passed. The fixture binary retains the same code and embedded-data sections as the complete source-built debug binary; debug sections were removed for validation cost only.
+
+## Review and disposition
+
+[Standards and Spec review](missing-browser-850-review.md) is complete with one corrected fixture portability finding and no unresolved blockers. PR851 integrates the bounded source outcome. The merge and checkout closeout are read back separately; neither source acceptance nor fixture installation grants production deployment authority. The installed shared skill and production runtime remain unchanged by this source slice.

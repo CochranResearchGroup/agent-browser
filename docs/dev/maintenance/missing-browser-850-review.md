@@ -20,7 +20,7 @@ assertions remain unchanged; the first failing gate remains recorded evidence.
 
 The build resolver is shared by discovery and the existing owner recovery path.
 No new viewer, access authority, profile-reset mechanism or implicit browser
-fallback was added. Formatting and strict Clippy are separate tool gates.
+fallback was added. Formatting and strict workspace Clippy passed as separate tool gates.
 
 ## Spec
 

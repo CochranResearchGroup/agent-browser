@@ -10,12 +10,12 @@ lanes:
     target: main
     accountable_owner: ecochran76
     work_items: [CochranResearchGroup/agent-browser#850]
-    plan_state: IN_PROGRESS
-    custody_state: ACTIVE_WORKTREE
+    plan_state: CLOSED
+    custody_state: INTEGRATED
     dependencies: []
     overlaps: []
     reconciled_overlaps: ["Operator explicitly admitted one isolated repair checkout; preserve all existing checkout and runtime custody."]
-    validation_status: TDD regression preparation
+    validation_status: "PR851 source acceptance;442 model and46 focused CLI tests passed,8 real-Chrome tests ignored; strict Rust/docs and source-pinned installer fixtures passed; no production deployment"
     updated_at: 2026-12-07
   - id: RESPONSIVE-HANDOFF-832
     product_lane: PL-BUGFIX
