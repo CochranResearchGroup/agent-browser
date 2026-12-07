@@ -28,7 +28,9 @@ fn focus_authority<'a>(
             Err("operator_focus_browser_missing".into())
         };
     }
-    let store = BrowserSessionSqliteStore::default_sqlite()?;
+    let store = BrowserSessionSqliteStore::open_read_only(
+        &BrowserSessionSqliteStore::default_sqlite_path()?,
+    )?;
     let managed = store.load_focus_ownership()?;
     let browser = managed
         .browsers
