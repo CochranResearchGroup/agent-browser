@@ -5022,6 +5022,7 @@ fn competing_link_delete_and_policy_write_publish_one_restart_safe_outcome() {
             let (start_tx, start_rx) = std::sync::mpsc::channel();
             starts.push(start_tx);
             workers.push(scope.spawn(move || {
+                let _clock = crate::connection::stable_time::HostFixtureClock::install(150);
                 let provider = Rc::new(RefCell::new(Provider::default()));
                 let calls = Rc::new(Cell::new(0));
                 let mut owner = host(fixture, provider.clone(), calls.clone());
@@ -5486,7 +5487,10 @@ fn configured_pressure_retires_inactive_tab_without_revoking_its_link() {
     }));
     assert_eq!(link["success"], true, "{link}");
     assert_eq!(link["data"]["expired"], false, "{link}");
-    assert!(link["data"]["expiresAtMs"].is_null());
+    assert_eq!(
+        link["data"]["expiresAtMs"],
+        alice["browserSession"]["handoffExpiresAtMs"]
+    );
     assert_eq!(calls.get(), 2);
 }
 
