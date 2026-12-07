@@ -3707,6 +3707,66 @@ fn disposable_handoff_defaults_to_seven_days_across_restart() {
 }
 
 #[test]
+fn new_disposable_human_invitation_uses_issuance_time_and_expiry_preserves_control() {
+    use crate::connection::stable_time::{fixture_stamp, Fixture as TimeFixture};
+    use crate::native::browser_host_control::{begin_handoff, handoff_intent, prepare_handoff};
+    let sandbox = Fixture::new();
+    let service = sandbox.root.join(".agent-browser/service");
+    std::fs::create_dir_all(&service).unwrap();
+    let env = crate::test_utils::EnvGuard::new(&["HOME", "AGENT_BROWSER_TEST_ALLOW_LIVE_HOME"]);
+    env.set("HOME", sandbox.root.to_str().unwrap());
+    env.set("AGENT_BROWSER_TEST_ALLOW_LIVE_HOME", "1");
+    let fixture = Fixture::with_root(service, true);
+    let provider = Rc::new(RefCell::new(Provider::default()));
+    let calls = Rc::new(Cell::new(0));
+    let mut consumer = host(&fixture, provider.clone(), calls.clone());
+    let opened = consumer
+        .execute_managed_command(
+            "Alice",
+            &serde_json::json!({
+                "action":"navigate", "url":"https://synthetic.example/", "activityAtMs":100
+            }),
+        )
+        .unwrap()
+        .unwrap();
+    let template = opened["browserSession"]["handoffId"].as_str().unwrap();
+    let task = opened["browserSession"]["sessionId"].as_str().unwrap();
+    let keep = consumer.handle_command(&serde_json::json!({
+        "action":"service_remote_view_handoff_resolve","handoffId":template,
+        "handoffOperation":"set_link_lifetime","ttlMs":0
+    }));
+    assert_eq!(keep["success"], true, "{keep}");
+    let clock = Rc::new(Cell::new(200));
+    let observed = clock.clone();
+    let _clock = TimeFixture::observe_with(move || Ok(fixture_stamp(observed.get())));
+    let invitation = prepare_handoff(consumer.state(), task, "interactive", 300).unwrap();
+    let expiry = 200 + 7 * 24 * 60 * 60 * 1_000;
+    assert_eq!(invitation.created_at_ms, Some(200));
+    assert_eq!(invitation.expires_at_ms, Some(expiry));
+    drop(consumer);
+    let mut consumer = host(&fixture, provider, calls);
+    assert_eq!(
+        consumer.state().remote_view_tab_handoffs[template].expires_at_ms,
+        None
+    );
+    let target = resolve_remote_view_tab_handoff(consumer.state(), &invitation.id).unwrap();
+    let digest = remote_view_native_target_digest(&invitation.id, &target).unwrap();
+    let browser = target.browser.id.clone();
+    begin_handoff(&browser, &invitation.id, &digest).unwrap();
+    clock.set(expiry);
+    let inspected = consumer.handle_command(&serde_json::json!({
+        "action":"service_remote_view_handoff_resolve","handoffId":invitation.id,
+        "handoffOperation":"inspect"
+    }));
+    assert_eq!(inspected["data"]["expired"], true, "{inspected}");
+    assert_eq!(
+        handoff_intent(&browser, &invitation.id, &digest).unwrap(),
+        "interactive"
+    );
+    assert!(consumer.state().tabs.contains_key(&invitation.tab_id));
+}
+
+#[test]
 fn legacy_handoff_without_expiry_stays_perpetual_after_upgrade() {
     let fixture = Fixture::new();
     let provider = Rc::new(RefCell::new(Provider::default()));
