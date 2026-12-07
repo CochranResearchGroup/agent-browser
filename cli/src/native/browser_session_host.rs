@@ -3641,6 +3641,7 @@ where
             "presentationState":"native_desktop","operatorVisible":{"state":"ready","proofScope":"owned_browser_window"}});
         if std::env::var_os("AGENT_BROWSER_DEBUG").is_some() {
             result["browserSession"]["selectionStagesMs"] = serde_json::json!({
+                "runtimeSnapshotReads":selected["runtimeSnapshotReads"],
                 "prepareLink":link_prepared.as_millis(),
                 "prepareObservation":(observation_prepared-link_prepared).as_millis(),
                 "focus":(started.elapsed()-observation_prepared).as_millis(),

@@ -2373,6 +2373,10 @@ fn run_browser_worker(
                 reply,
             } => {
                 let mut command = command;
+                let focus_reads = (command["action"] == "view_focus"
+                    && command["operatorFocus"] == true
+                    && std::env::var_os("AGENT_BROWSER_DEBUG").is_some())
+                .then(super::browser_session_store::session_snapshot_read_count);
                 if let Err(error) = super::browser_host_policy::bind_command_task(
                     &mut command,
                     &session_id,
@@ -2381,8 +2385,11 @@ fn run_browser_worker(
                     let _ = reply.send(Err(error));
                     continue;
                 }
-                let result = super::browser_host_control::guarded(&browser.id, &command, || {
-                    match browsers.get_mut(&browser.id) {
+                let mut result = super::browser_host_control::guarded(
+                    &browser.id,
+                    &command,
+                    || {
+                        match browsers.get_mut(&browser.id) {
                     Some(state) => runtime.block_on(async {
                         if command["action"] == "view_focus" && command["operatorFocus"] == true {
                             // No marker clearing or target activation may precede
@@ -2452,7 +2459,13 @@ fn run_browser_worker(
                     }),
                     None => Err("browser_session_runtime_browser_missing".to_string()),
                 }
-                });
+                    },
+                );
+                if let (Some(before), Ok(response)) = (focus_reads, &mut result) {
+                    response["runtimeSnapshotReads"] =
+                        (super::browser_session_store::session_snapshot_read_count() - before)
+                            .into();
+                }
                 let _ = reply.send(result);
             }
             BrowserRuntimeCommand::IdleInventory { scope, reply } => {
