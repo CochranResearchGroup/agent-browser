@@ -266,6 +266,31 @@ impl BrowserSessionSqliteStore {
         }
     }
 
+    /// Runtime dispatch repeats policy and control checks after crossing the
+    /// owner thread. Existing-tab focus needs the current live state and the
+    /// selected tab's links at both boundaries, independently of all history.
+    pub(crate) fn dispatch_state_read_only(
+        command: &serde_json::Value,
+    ) -> Result<Option<BrowserSessionState>, String> {
+        if command["action"] == "view_focus"
+            && command["operatorFocus"] == true
+            && command.get("hostControlReopen").is_none()
+            && command.get("hostControlReturnObservation").is_none()
+        {
+            if let (Some(browser), Some(target)) =
+                (command["browserId"].as_str(), command["targetId"].as_str())
+            {
+                let path = Self::default_sqlite_path()?;
+                if !path.try_exists().map_err(|e| format!("browser_runtime_database_inspect_failed:{e}"))? {
+                    return Ok(None);
+                }
+                let store = Self::open_read_only(&path)?;
+                return selection_snapshot(&store.connection, browser, target).map(Some);
+            }
+        }
+        Self::default_session_state_read_only()
+    }
+
     /// Inspect one existing logical task without acquiring a daemon or browser.
     /// The same per-browser evidence is exposed in CLI/HTTP workspace inventory.
     pub(crate) fn inspect_task_mode(&self, task_id: &str) -> Result<serde_json::Value, String> {

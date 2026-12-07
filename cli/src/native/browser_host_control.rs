@@ -1018,7 +1018,7 @@ pub(crate) fn admit_command_at(
     check_automation_input: bool,
 ) -> Result<Option<Admission>, String> {
     let name = command["sessionName"].as_str().or(name);
-    let Some(state) = BrowserSessionSqliteStore::default_session_state_read_only()? else {
+    let Some(state) = BrowserSessionSqliteStore::dispatch_state_read_only(command)? else {
         if command.get("hostControlReopen").is_some() {
             return Err("browser_handoff_reopen_scope_invalid".into());
         }
