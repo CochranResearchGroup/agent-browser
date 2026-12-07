@@ -1426,6 +1426,20 @@ fn screenshot_produced(response: &crate::connection::Response) -> bool {
         || length >= 12 && &header[..4] == b"RIFF" && &header[8..12] == b"WEBP"
 }
 
+/// A late transport reply can race a background check of a signed refusal.
+fn settled_before_completion(
+    row: &BrowserTaskOperation,
+    original: &BrowserTaskOperation,
+) -> Result<bool, String> {
+    if row.fingerprint == original.fingerprint
+        && row.state == BrowserTaskOperationState::OwnerRefusedNoEffect
+    {
+        validate_no_effect_outcome(row)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// Merge completion into the current owner document, tolerating unrelated task
 /// activity while preserving the original immutable dispatch identity.
 pub(crate) fn finish(
@@ -1441,21 +1455,32 @@ pub(crate) fn finish(
     });
     let mut references = original.evidence_references.clone();
     if original.action == "native_input" && references.contains_key("nativeObservationRequestId") {
-        let state = BrowserSessionSqliteStore::open_read_only(
+        let store = BrowserSessionSqliteStore::open_read_only(
             &BrowserSessionSqliteStore::default_sqlite_path()?,
-        )?
-        .load_session_state()?;
-        references = state
+        )?;
+        let state = store.load_session_state()?;
+        let active = state
             .task_operations
             .get(&original.task_id)
-            .and_then(|rows| rows.get(&original.request_id))
-            .filter(|row| {
-                row.fingerprint == original.fingerprint
-                    && row.state == BrowserTaskOperationState::Pending
-            })
-            .ok_or("browser_native_original_operation_missing")?
-            .evidence_references
-            .clone();
+            .and_then(|rows| rows.get(&original.request_id));
+        let archived;
+        let row = if let Some(row) = active {
+            row
+        } else {
+            archived = store.archived_task_operation(&original.task_id, &original.request_id)?;
+            archived
+                .as_ref()
+                .ok_or("browser_native_original_operation_missing")?
+        };
+        if settled_before_completion(row, original)? {
+            return Ok(row.clone());
+        }
+        if row.fingerprint != original.fingerprint
+            || row.state != BrowserTaskOperationState::Pending
+        {
+            return Err("browser_native_original_operation_missing".into());
+        }
+        references = row.evidence_references.clone();
         if !references.contains_key("nativeSitePolicy")
             || !references.contains_key("nativeProviderId")
         {
@@ -1620,11 +1645,27 @@ pub(crate) fn finish(
     let completed = now_ms()?;
     BrowserSessionSqliteStore::default_sqlite()?.mutate_session_state_with_connection(
         |state, connection| {
-            let current = state
+            let Some(current) = state
                 .task_operations
                 .get_mut(&original.task_id)
                 .and_then(|rows| rows.get_mut(&original.request_id))
-                .ok_or("browser_task_operation_original_missing")?;
+            else {
+                if let Some(archived) =
+                    super::browser_session_store::task_operation_archive::archived(
+                        connection,
+                        &original.task_id,
+                        &original.request_id,
+                    )?
+                {
+                    if settled_before_completion(&archived, original)? {
+                        return Ok(archived);
+                    }
+                }
+                return Err("browser_task_operation_original_missing".into());
+            };
+            if settled_before_completion(current, original)? {
+                return Ok(current.clone());
+            }
             if current.fingerprint != original.fingerprint
                 || current.state != BrowserTaskOperationState::Pending
             {

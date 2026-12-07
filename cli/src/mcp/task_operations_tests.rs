@@ -660,7 +660,15 @@ fn native_image_public_completion_case(
         )
         .unwrap();
         if round_fault == Some("no_effect") {
+            let original = store.load_session_state().unwrap().task_operations["task"]
+                ["image-attempt"]
+                .clone();
             assert_eq!(store.investigate_task_operations(8).unwrap()["settled"], 1);
+            let late = crate::native::browser_task_operations::finish(&original, None).unwrap();
+            assert_eq!(
+                late.state,
+                agent_browser_service_model::BrowserTaskOperationState::OwnerRefusedNoEffect
+            );
             assert_eq!(store.investigate_task_operations(8).unwrap()["checked"], 0);
             assert_eq!(
                 dispatched, 1,
