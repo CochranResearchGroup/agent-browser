@@ -13,6 +13,7 @@ import { createSmokeContext, createMcpStdioClient } from './smoke-utils.js';
 import {
   createBoundViewerOutageProbe,
   exerciseBoundViewerOutage,
+  measureHandoffLinkPaint,
 } from './smoke-bound-viewer-outage.js';
 const outage = process.env.AGENT_BROWSER_SMOKE_BOUND_VIEWER_OUTAGE === '1';
 const cdpFree = outage && process.env.AGENT_BROWSER_SMOKE_CDP_FREE === '1';
@@ -345,7 +346,11 @@ try {
   page.on('requestfailed', (r) =>
     console.error('Native request failed', new URL(r.url()).pathname, r.failure()?.errorText)
   );
-  await page.goto(handoff.handoffUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  if (outage) {
+    evidence.handoffLinkFirstVisibleFrame = await measureHandoffLinkPaint(page, handoff.handoffUrl);
+  } else {
+    await page.goto(handoff.handoffUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  }
   assert.equal(new URL(page.url()).hostname, 'native.p238.test');
   evidence.viewerUrl = page.url();
   try {

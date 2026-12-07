@@ -53,6 +53,19 @@ async function paintAt(page, rgb) {
   throw Error('Native viewer did not paint receiver color ' + rgb.join(','));
 }
 
+// Measure from activating the operator link through the first identifiable desktop pixels.
+export async function measureHandoffLinkPaint(page, handoffUrl) {
+  await page.setContent('<a id="handoff">Open desktop</a>');
+  const link = page.locator('#handoff');
+  await link.evaluate((anchor, url) => { anchor.href = url; }, handoffUrl);
+  const before = await stableObservation();
+  const started = process.hrtime.bigint();
+  await link.click();
+  const painted = await paintAt(page, [44, 97, 76]);
+  const after = await stableObservation();
+  return { elapsedMs: millis(started, painted), stableUpperMs: stableUpperMs(before, after) };
+}
+
 export function createBoundViewerOutageProbe() {
   const events = [];
   const pageLoads = [];
