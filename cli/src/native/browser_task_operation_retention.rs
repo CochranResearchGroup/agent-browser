@@ -7,6 +7,8 @@ use agent_browser_service_model::{
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 
+mod active_import;
+
 pub(crate) const RETRY_WINDOW_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 const BATCH: i64 = 64;
 const TICK_MS: i64 = 60_000;
@@ -342,19 +344,7 @@ fn import_history(connection: &Connection) -> Result<(), String> {
         .map_err(|_| STORE_ERROR)?;
     let mut budget = BATCH;
     if !active_done {
-        budget-=import_rows(connection,"SELECT op.value FROM state_documents d,
-             json_each(d.json,'$.taskOperations') task,json_each(task.value) op
-             WHERE d.kind='browser_session_state' AND NOT EXISTS(
-                SELECT 1 FROM task_receipt_lifetimes l WHERE l.task_id=task.key AND l.request_id=op.key)
-             LIMIT ?1",budget)?;
-        if budget > 0 {
-            connection
-                .execute(
-                    "UPDATE task_receipt_import SET active_done=1 WHERE id=1",
-                    [],
-                )
-                .map_err(|_| STORE_ERROR)?;
-        }
+        budget -= active_import::import(connection, budget)?;
     }
     if !archive_done && budget > 0 {
         if has_table(connection, "task_operation_archive")? {
@@ -423,27 +413,14 @@ fn import_archived_batch(connection: &Connection, budget: i64) -> Result<i64, St
     Ok(rows.len() as i64)
 }
 
-fn import_rows(connection: &Connection, query: &str, budget: i64) -> Result<i64, String> {
-    let mut statement = connection.prepare(query).map_err(|_| STORE_ERROR)?;
-    let originals = statement
-        .query_map([budget], |r| r.get::<_, String>(0))
-        .map_err(|_| STORE_ERROR)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| STORE_ERROR)?;
-    let count = originals.len() as i64;
-    for encoded in originals {
-        let row = serde_json::from_str(&encoded)
-            .map_err(|_| "browser_task_operation_archive_record_invalid")?;
-        record_at(connection, &row, BOOTSTRAP)?;
-    }
-    Ok(count)
-}
-
 pub(crate) fn cleanup_expired_receipts(
     connection: &mut Connection,
     now: &ServiceTimeOrigin,
 ) -> Result<(), String> {
     now.validate()?;
+    if !active_import::prepare(connection)? {
+        return Ok(());
+    }
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| STORE_ERROR)?;
@@ -456,20 +433,6 @@ pub(crate) fn cleanup_expired_receipts(
         )
         .map_err(|_| STORE_ERROR)?;
     if importing {
-        // Older runtimes do not maintain this index. Fence their writers in
-        // the first populated import transaction, before any cursor is final.
-        // An empty database remains eligible for a future legacy import.
-        let has_originals: bool = tx.query_row(
-            "SELECT (SELECT rows>0 FROM task_receipt_counts WHERE id=1) OR EXISTS(
-                SELECT 1 FROM state_documents d,json_each(d.json,'$.taskOperations') t,json_each(t.value)
-                WHERE d.kind='browser_session_state')",
-            [], |row| row.get(0),
-        ).map_err(|_| STORE_ERROR)?;
-        if !has_originals
-            && !super::browser_session_store::task_operation_archive::has_history(&tx)?
-        {
-            return tx.commit().map_err(|_| STORE_ERROR.into());
-        }
         import_history(&tx)?;
         protect_against_downgrade(&tx)?;
     }
@@ -874,6 +837,141 @@ mod tests {
         assert!(check(&c, "task", &id, false)
             .unwrap_err()
             .starts_with("browser_task_operation_expired"));
+    }
+
+    #[test]
+    fn successive_active_receipt_batches_do_not_rescan_the_canonical_document() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        let mut c = database();
+        let rows = (0..300)
+            .map(|i| {
+                let id = format!("old-{i}");
+                (
+                    id.clone(),
+                    serde_json::to_value(original(
+                        &id,
+                        BrowserTaskOperationState::OwnerAcknowledged,
+                    ))
+                    .unwrap(),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>();
+        c.execute(
+            "UPDATE state_documents SET json=?1",
+            [json!({"taskOperations":{"task":rows}}).to_string()],
+        )
+        .unwrap();
+        let now = 1_700_000_000_000;
+        sweep(&mut c, now).unwrap();
+        assert_eq!(stats(&c).unwrap()["trackedRequests"], 64);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let observed = reads.clone();
+        c.authorizer(Some(move |ctx: AuthContext<'_>| {
+            if matches!(
+                ctx.action,
+                AuthAction::Read {
+                    table_name: "state_documents",
+                    column_name: "json"
+                }
+            ) {
+                observed.fetch_add(1, Ordering::Relaxed);
+            }
+            Authorization::Allow
+        }))
+        .unwrap();
+        for n in 2..=4 {
+            sweep(&mut c, now).unwrap();
+            assert_eq!(stats(&c).unwrap()["trackedRequests"], 64 * n);
+        }
+        assert_eq!(
+            reads.load(Ordering::Relaxed),
+            0,
+            "resumed legacy import reread the active payload"
+        );
+    }
+
+    #[test]
+    fn active_upgrade_snapshot_yields_to_a_late_publication_and_resumes_after_restart() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+        let path =
+            std::env::temp_dir().join(format!("active-import-{}.sqlite3", uuid::Uuid::new_v4()));
+        let mut db = Connection::open(&path).unwrap();
+        db.execute_batch("PRAGMA journal_mode=WAL;PRAGMA user_version=8;
+            CREATE TABLE state_documents(kind TEXT PRIMARY KEY,schema_version TEXT,json TEXT NOT NULL);
+            INSERT INTO state_documents VALUES('browser_session_state','v1','{}')").unwrap();
+        let start = 1_700_000_000_000;
+        sweep(&mut db, start).unwrap();
+        let rows = (0..140)
+            .map(|i| {
+                let id = format!("old-{i:03}");
+                (
+                    id.clone(),
+                    serde_json::to_value(original(&id, BrowserTaskOperationState::Pending))
+                        .unwrap(),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>();
+        db.execute(
+            "UPDATE state_documents SET json=?1",
+            [json!({"taskOperations":{"task":rows}}).to_string()],
+        )
+        .unwrap();
+        let writer = Connection::open(&path).unwrap();
+        writer.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let injected = Arc::new(AtomicBool::new(false));
+        let once = injected.clone();
+        db.authorizer(Some(move |ctx:AuthContext<'_>|{
+            if matches!(ctx.action,AuthAction::Read{table_name:"state_documents",column_name:"json"}) && !once.swap(true,Ordering::SeqCst) {
+                let late=original("late",BrowserTaskOperationState::OwnerAcknowledged);
+                writer.execute("UPDATE state_documents SET json=json_set(json,'$.taskOperations.task.late',json(?1))",[serde_json::to_string(&late).unwrap()]).unwrap();
+            }
+            Authorization::Allow
+        })).unwrap();
+        assert!(
+            sweep(&mut db, start).is_err(),
+            "stale legacy snapshot must yield to foreground publication"
+        );
+        assert!(injected.load(Ordering::SeqCst));
+        drop(db);
+        let mut db = Connection::open(&path).unwrap();
+        assert_eq!(
+            db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            8
+        );
+        sweep(&mut db, start).unwrap();
+        assert_eq!(stats(&db).unwrap()["trackedRequests"], 64);
+        drop(db);
+        let mut db = Connection::open(&path).unwrap();
+        let settled = original("old-139", BrowserTaskOperationState::OwnerAcknowledged);
+        put(&db, &settled);
+        for _ in 0..3 {
+            sweep(&mut db, start + TICK_MS as u64).unwrap();
+        }
+        assert_eq!(stats(&db).unwrap()["trackedRequests"], 141);
+        for id in ["late", "old-139"] {
+            let ended:bool=db.query_row("SELECT ended IS NOT NULL FROM task_receipt_lifetimes WHERE task_id='task' AND request_id=?1",[id],|r|r.get(0)).unwrap();
+            assert!(ended, "{id} retained its newer terminal result");
+        }
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM task_receipt_active_snapshot",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        drop(db);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
