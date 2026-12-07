@@ -239,6 +239,9 @@ fn record_at(
             .get("investigationExhausted")
             .is_some_and(|s| s == "true");
     let needs_investigation = !exhausted
+        && !row
+            .evidence_references
+            .contains_key(super::browser_task_operations::investigation::EVIDENCE_ISSUE)
         && (row.state == BrowserTaskOperationState::Uncertain
             || (row.state == BrowserTaskOperationState::Pending
                 && row

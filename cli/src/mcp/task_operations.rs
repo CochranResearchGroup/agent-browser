@@ -5,9 +5,12 @@ use agent_browser_service_model::BrowserTaskOperation;
 use serde_json::{json, Value};
 
 pub(super) fn investigation_summary(operation: &BrowserTaskOperation) -> Option<Value> {
-    crate::native::browser_task_operations::investigation::exhausted(operation).then(|| json!({
-        "status":"exhausted","label":"Outcome unknown","action":operation.action,
-        "occurredAtMs":operation.created_at_ms,"polling":false,
+    use crate::native::browser_task_operations::investigation::{exhausted, EVIDENCE_ISSUE};
+    let issue = operation.evidence_references.get(EVIDENCE_ISSUE);
+    (exhausted(operation) || issue.is_some()).then(|| json!({
+        "status":if issue.is_some() {"awaiting_evidence"} else {"exhausted"},
+        "label":"Outcome unknown","action":operation.action,"occurredAtMs":operation.created_at_ms,
+        "evidenceIssue":issue,"polling":false,
         "nextAction":"Only a fresh instruction can start a new attempt. Reconcile this original to check new evidence."
     }))
 }
@@ -47,7 +50,7 @@ pub(super) fn lookup(task_id: &str, request_id: &str) -> Result<Value, String> {
     let (state, operation) = store.task_operation_snapshot(task_id, request_id)?;
     let operation = operation.ok_or("browser_task_operation_not_found")?;
     crate::native::browser_task_operations::validate_no_effect_outcome(&operation)?;
-    if crate::native::browser_task_operations::investigation::exhausted(&operation) {
+    if investigation_summary(&operation).is_some() {
         return Ok(json!({"schemaVersion":"agent-browser.task-operation.v1",
             "operation":projection(&operation),"currentContext":"not_requested",
             "liveObservation":"not_performed","nextAction":"await_new_evidence_or_fresh_instruction"}));

@@ -461,10 +461,15 @@ fn store_refusal(
             "fingerprint":original.fingerprint,"callerFingerprint":original.evidence_references.get("callerCommandFingerprint"),"context":scope,"nativeTarget":target,"effectStatus":"no_effect",
             "originalResponse":{"success":false,"code":code,"error":error}});
         let encoded = serde_json::to_string(&proof).map_err(|_| "browser_native_no_effect_proof_invalid")?;
-        if let Some(prior) = original.evidence_references.get(NO_EFFECT_PROOF) {
-            return if prior == &encoded { Ok(()) } else { Err("browser_native_no_effect_proof_conflict".into()) };
+        if original.evidence_references.get(NO_EFFECT_PROOF).is_some_and(|prior| prior != &encoded) {
+            return Err("browser_native_no_effect_proof_conflict".into());
         }
         let signature = hex::encode(mac(&secret, &proof)?.finalize().into_bytes());
+        if original.evidence_references.get(NO_EFFECT_SIGNATURE) == Some(&signature)
+            && original.evidence_references.get(NO_EFFECT_PROOF) == Some(&encoded)
+            && !original.evidence_references.contains_key(investigation::EVIDENCE_ISSUE) {
+            return Ok(());
+        }
         original.evidence_references.insert(NO_EFFECT_PROOF.into(), encoded);
         original.evidence_references.insert(NO_EFFECT_SIGNATURE.into(), signature);
         investigation::new_evidence(original);

@@ -573,13 +573,13 @@ fn native_image_public_completion_case(
         } else {
             "browser_native_time_unavailable:cause=stable_time_client_start_failed"
         };
-        if let Some((command, proof)) = delayed_proof {
+        if let Some((command, proof)) = &delayed_proof {
             assert_eq!(
                 store.investigate_task_operations(8).unwrap()["exhausted"],
                 1
             );
             assert_eq!(store.investigate_task_operations(8).unwrap()["checked"], 0);
-            crate::native::browser_task_operations::record_native_no_effect(&command, &proof)
+            crate::native::browser_task_operations::record_native_no_effect(command, proof)
                 .unwrap();
             let reopened = task_operations::lookup("task", "image-attempt").unwrap();
             assert!(
@@ -611,6 +611,13 @@ fn native_image_public_completion_case(
             )
             .unwrap_err()
             .contains("proof_invalid")
+        );
+        assert_eq!(store.investigate_task_operations(8).unwrap()["deferred"], 1);
+        assert_eq!(store.investigate_task_operations(8).unwrap()["checked"], 0);
+        let unavailable = task_operations::lookup("task", "image-attempt").unwrap();
+        assert_eq!(
+            unavailable["operation"]["investigation"]["status"],
+            "awaiting_evidence"
         );
         store
             .mutate_session_state(|state| {
@@ -650,6 +657,10 @@ fn native_image_public_completion_case(
                 Ok(())
             })
             .unwrap();
+        if let Some((command, proof)) = &delayed_proof {
+            crate::native::browser_task_operations::record_native_no_effect(command, proof)
+                .unwrap();
+        }
         let advanced = crate::native::browser_host_control::change(
             "browser",
             "takeover",
