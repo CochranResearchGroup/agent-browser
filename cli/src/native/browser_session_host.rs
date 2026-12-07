@@ -1334,6 +1334,22 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         Ok((target, digest))
     }
 
+    fn refresh_native_observation_target(
+        &mut self,
+        id: &str,
+        now_ms: u64,
+        digest: &str,
+    ) -> Result<(), String> {
+        let link = self.state.remote_view_tab_handoffs.get(id).cloned();
+        self.refresh_before_ordinary_command()?;
+        if self.state.remote_view_tab_handoffs.get(id) != link.as_ref()
+            || self.native_handoff_target(id, now_ms)?.1 != digest
+        {
+            return Err("remote_view_human_use_target_changed".into());
+        }
+        Ok(())
+    }
+
     fn prepare_native_handoff_observation(
         &mut self,
         id: &str,
@@ -1343,13 +1359,10 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             RemoteViewNativeHandoffUseState, RemoteViewTabNativeObservation,
         };
         let (target, digest) = self.native_handoff_target(id, now_ms)?;
-        self.effects.begin_operation(&self.persisted_state)?;
+        self.effects
+            .begin_browser_operation(&self.persisted_state, &target.browser)?;
         let provider_target = self.effects.native_handoff_assignment_target(&target)?;
-        if self.native_handoff_target(id, now_ms)?.1 != digest
-            || self.persistence.load_session_state()? != self.persisted_state
-        {
-            return Err("remote_view_human_use_target_changed".into());
-        }
+        self.refresh_native_observation_target(id, now_ms, &digest)?;
         let previous = self
             .state
             .remote_view_tab_handoffs
@@ -1362,15 +1375,12 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             binding.target_digest == digest && binding.provider_target == provider_target
         }) {
             if let Some(observation) = &binding.observation {
-                self.effects.begin_operation(&self.persisted_state)?;
+                self.effects
+                    .begin_browser_operation(&self.persisted_state, &target.browser)?;
                 let read = self
                     .effects
                     .observe_native_handoff_use(&target, observation)?;
-                if self.native_handoff_target(id, now_ms)?.1 != digest
-                    || self.persistence.load_session_state()? != self.persisted_state
-                {
-                    return Err("remote_view_human_use_target_changed".into());
-                }
+                self.refresh_native_observation_target(id, now_ms, &digest)?;
                 replace = read.state == RemoteViewNativeHandoffUseState::Expired;
             }
         }
@@ -1396,18 +1406,15 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         let observation = match binding.observation {
             Some(observation) => observation,
             None => {
-                self.effects.begin_operation(&self.persisted_state)?;
+                self.effects
+                    .begin_browser_operation(&self.persisted_state, &target.browser)?;
                 let observation = self.effects.register_native_handoff_observation(
                     &target,
                     &binding.provider_target,
                     &digest,
                     &binding.idempotency_key,
                 )?;
-                if self.native_handoff_target(id, now_ms)?.1 != digest
-                    || self.persistence.load_session_state()? != self.persisted_state
-                {
-                    return Err("remote_view_human_use_target_changed".into());
-                }
+                self.refresh_native_observation_target(id, now_ms, &digest)?;
                 self.state
                     .remote_view_tab_handoffs
                     .get_mut(id)
@@ -3478,7 +3485,8 @@ where
             .get(browser_id)
             .ok_or("operator_focus_browser_missing")?
             .clone();
-        self.effects.begin_operation(&self.persisted_state)?;
+        self.effects
+            .begin_browser_operation(&self.persisted_state, &browser)?;
         self.effects
             .retain_live_browser_for_handoff(&self.persisted_state, &browser)?;
         let id = self
@@ -3507,7 +3515,14 @@ where
                 .remote_view_tab_handoffs
                 .insert(id.clone(), link.clone());
         }
-        self.commit_state()?;
+        // Reselecting an existing tab normally leaves its durable link unchanged.
+        if self.state != self.persisted_state
+            || self.effects.pending_launch_intent().is_some()
+            || !self.effects.pending_idle_retirement_ids().is_empty()
+            || !self.effects.pending_browser_activity_ids().is_empty()
+        {
+            self.commit_state()?;
+        }
         let unused = self
             .state
             .tab_metadata
@@ -3575,7 +3590,8 @@ where
         {
             return Err("operator_focus_binding_changed".into());
         }
-        self.effects.begin_operation(&self.persisted_state)?;
+        self.effects
+            .begin_browser_operation(&self.persisted_state, &browser)?;
         // Restart keeps the owned process but drops its in-memory CDP manager.
         // Reattach by exact recorded identity without launching a replacement.
         if !self.effects.browser_is_live(&browser)? {
