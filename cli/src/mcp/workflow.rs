@@ -102,7 +102,7 @@ fn cli(args: &[&str]) -> Result<Value, JsonRpcError> {
     Ok(value)
 }
 
-fn ensure_transport(session: &str, samples: &mut Vec<Value>) -> Result<(), JsonRpcError> {
+pub(super) fn ensure_transport(session: &str, samples: &mut Vec<Value>) -> Result<(), String> {
     let flags = crate::flags::parse_flags(&["--session".to_string(), session.to_string()]);
     let proxy = flags.proxy.as_deref().map(crate::parse_proxy);
     let keychain_password = std::env::var("AGENT_BROWSER_KEYCHAIN_PASSWORD").ok();
@@ -122,7 +122,7 @@ fn ensure_transport(session: &str, samples: &mut Vec<Value>) -> Result<(), JsonR
     };
     let (result, readiness) = ensure_daemon_with_latency(session, &options);
     samples.extend(readiness);
-    result.map_err(|error| issue(format!("workflow_transport_start_failed:{error}")))?;
+    result.map_err(|error| format!("workflow_transport_start_failed:{error}"))?;
     Ok(())
 }
 
@@ -137,14 +137,7 @@ pub(super) fn execute(command: Value, session: &str) -> Result<Value, JsonRpcErr
     let mut readiness = Vec::new();
     let (result, mut samples) =
         super::task_operations::transport_with_latency(command, |command| {
-            ensure_transport(&session, &mut readiness).map_err(|error| {
-                let cause = error
-                    .data
-                    .as_ref()
-                    .and_then(|data| data["message"].as_str())
-                    .unwrap_or(error.message);
-                format!("workflow_transport_start_failed:{cause}")
-            })?;
+            ensure_transport(&session, &mut readiness)?;
             send_command(command, &session)
         });
     samples.extend(readiness);
