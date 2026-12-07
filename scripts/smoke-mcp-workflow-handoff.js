@@ -317,6 +317,9 @@ workflow: try {
     evidence.peer = peer;
   }
   if (measureSelection) {
+    const mode = await call('browser_command', { taskId: task.taskId, action: 'mode' });
+    assert.equal(mode.mode, 'cdp');
+    evidence.targetMode = mode.mode;
     peer = await call('browser_open', {
       profile: 'native-fixture', profileMode: 'persistent', taskKey: 'bob',
       serviceName:'HumanHandoffFixture', agentName:'SourceRegression', taskName:'Bob selection',
