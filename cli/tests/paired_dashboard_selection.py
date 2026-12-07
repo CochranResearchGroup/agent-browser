@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import sqlite3
 import sys
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from known_desktop_dashboard_performance import DashboardSelections
@@ -22,8 +23,12 @@ if __name__ == '__main__':
         request = Request('http://127.0.0.1:55447/api/service/request',
                           data=json.dumps(command).encode(), headers={
                               'Content-Type': 'application/json', 'Cookie': fixture['cookie']})
-        with urlopen(request, timeout=60) as response:
-            result = json.load(response)
+        try:
+            with urlopen(request, timeout=60) as response:
+                result = json.load(response)
+        except HTTPError as error:
+            failure = json.load(error)
+            raise AssertionError((error.code, failure.get('code'), failure.get('error'))) from error
         assert result.get('success'), result.get('error')
         return result['data']
 

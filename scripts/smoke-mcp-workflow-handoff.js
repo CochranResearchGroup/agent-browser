@@ -2,7 +2,8 @@
 /** Synthetic MCP-to-native-viewer acceptance against an explicitly prepared private provider. */
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, mkdirSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { createServer as httpServer, request as httpRequest } from 'node:http';
 import { createServer as httpsServer } from 'node:https';
@@ -259,6 +260,12 @@ workflow: try {
   }
   await listen(auth, 55446);
   await listen(edge, 55440);
+  if (measureSelection) {
+    const stream = await promisify(execFile)(binary, ['--json', 'stream', 'enable'], {env, timeout: 30000});
+    const port = JSON.parse(stream.stdout).data.port;
+    assert(Number.isInteger(port) && port > 0);
+    env.AGENT_BROWSER_DASHBOARD_BACKEND_PORT = String(port);
+  }
   backend = spawn(binary, [], {
     env: {
       ...env,
