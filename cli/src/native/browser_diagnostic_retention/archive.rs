@@ -35,8 +35,8 @@ pub(super) fn prepare(db: &mut Connection, now: &ServiceTimeOrigin) -> Result<bo
                  CREATE VIEW diagnostic_archive_source AS
                     SELECT sequence,kind,COALESCE(json_extract(json,'$.id'),'') AS record_id,
                       CASE WHEN kind='sessionHistory' THEN
-                        CASE WHEN typeof(json_extract(json,'$.endedAtMs'))='integer' THEN max(json_extract(json,'$.endedAtMs'),0) ELSE 0 END
-                      ELSE CASE WHEN typeof(json_extract(json,'$.closedAtMs'))='integer' THEN max(json_extract(json,'$.closedAtMs'),0) ELSE 0 END END AS recorded_ms,
+                        CASE WHEN json_type(json,'$.endedAtMs')='integer' AND typeof(json_extract(json,'$.endedAtMs'))='integer' THEN max(json_extract(json,'$.endedAtMs'),0) ELSE 0 END
+                      ELSE CASE WHEN json_type(json,'$.closedAtMs')='integer' AND typeof(json_extract(json,'$.closedAtMs'))='integer' THEN max(json_extract(json,'$.closedAtMs'),0) ELSE 0 END END AS recorded_ms,
                       length(CAST(json AS BLOB)) AS logical_bytes
                     FROM terminal_history_archive WHERE kind IN ('sessionHistory','tabHistory');
                  CREATE TRIGGER diagnostic_archive_insert AFTER INSERT ON terminal_history_archive BEGIN
