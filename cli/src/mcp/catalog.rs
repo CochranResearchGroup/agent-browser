@@ -211,19 +211,19 @@ fn operation_schema(category: &str, operation: &str) -> Result<Value, super::Jso
                 "properties":{"occurrenceId":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":1000}}})),
             "task_operation" => Some(json!({"type":"object","additionalProperties":false,
                 "properties":{"requestId":{"type":"string","minLength":1},
-                    "operation":{"enum":["capacity","reconcile"]},"scope":{"enum":["task","defaults"]},
+                    "operation":{"enum":["capacity","reconcile","new_request_id","migrate_request_ids"]},"scope":{"enum":["task","defaults"]},
                     "policy":{"type":"object","additionalProperties":false,"properties":{
                         "initialCapacity":{"type":"integer","minimum":1},
                         "extensionIncrement":{"type":"integer","minimum":1},
                         "maximumCapacity":{"type":"integer","minimum":1},
-                        "maximumLoginSteps":{"type":"integer","minimum":1},
+                        "retryWindowMs":{"type":"integer","minimum":1},"maximumLoginSteps":{"type":"integer","minimum":1},
                         "maximumArtifactReferences":{"type":"integer","minimum":1},
                         "maximumRetentionClaims":{"type":"integer","minimum":1},
                         "maximumPopupAdmissions":{"type":"integer","minimum":1},
                         "maximumReconnectRequests":{"type":"integer","minimum":1},
                         "maximumRuntimeLanes":{"type":"integer","minimum":1}},
                         "required":["initialCapacity","extensionIncrement","maximumCapacity"]}},
-                "anyOf":[{"required":["requestId"]},{"properties":{"operation":{"const":"capacity"}},"required":["operation"]}]})),
+                "anyOf":[{"required":["requestId"]},{"properties":{"operation":{"enum":["capacity","new_request_id"]}},"required":["operation"]}]})),
             "task_briefing" | "mode" | "native_paste_target" | "back" | "forward" | "reload" | "service_resources" => {
                 Some(json!({"type":"object",
                 "additionalProperties":false,"properties":{},"required":[]}))

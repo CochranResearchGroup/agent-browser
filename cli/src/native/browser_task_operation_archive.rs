@@ -19,6 +19,9 @@ pub(crate) struct CapacityPolicy {
     pub(crate) initial_capacity: usize,
     pub(crate) extension_increment: usize,
     pub(crate) maximum_capacity: usize,
+    /// Result lifetime for newly settled operations, including archived results.
+    #[serde(default = "default_retry_window_ms")]
+    pub(crate) retry_window_ms: u64,
     /// Per episode; live updates do not reset unresolved task input.
     #[serde(default = "default_login_steps")]
     pub(crate) maximum_login_steps: usize,
@@ -36,6 +39,15 @@ pub(crate) struct CapacityPolicy {
     /// Global host admission uses system defaults, never a task override.
     #[serde(default = "default_runtime_lanes")]
     pub(crate) maximum_runtime_lanes: usize,
+}
+fn default_retry_window_ms() -> u64 {
+    crate::native::browser_task_operation_retention::RETRY_WINDOW_MS
+}
+pub(crate) fn retry_window_ms(connection: &Connection, task: &str) -> Result<u64, String> {
+    let config = configuration(connection)?;
+    let policy = config.effective(task).0;
+    policy.validate()?;
+    Ok(policy.retry_window_ms)
 }
 fn default_reconnect_requests() -> usize {
     128
@@ -63,6 +75,7 @@ impl Default for CapacityPolicy {
             initial_capacity: 256,
             extension_increment: 256,
             maximum_capacity: 4096,
+            retry_window_ms: default_retry_window_ms(),
             maximum_login_steps: default_login_steps(),
             maximum_artifact_references: default_artifact_references(),
             maximum_retention_claims: default_retention_claims(),
@@ -76,6 +89,8 @@ impl CapacityPolicy {
     fn validate(&self) -> Result<(), String> {
         if self.initial_capacity == 0
             || self.extension_increment == 0
+            || self.retry_window_ms == 0
+            || self.retry_window_ms > i64::MAX as u64
             || self.maximum_capacity < self.initial_capacity
             || self.maximum_login_steps == 0
             || self.maximum_artifact_references == 0
@@ -84,7 +99,7 @@ impl CapacityPolicy {
             || self.maximum_reconnect_requests == 0
             || self.maximum_runtime_lanes == 0
         {
-            return Err("browser_task_operation_capacity_policy_invalid: use positive initialCapacity and extensionIncrement with maximumCapacity at least initialCapacity; maximumLoginSteps, maximumArtifactReferences, maximumRetentionClaims maximumPopupAdmissions, maximumReconnectRequests and maximumRuntimeLanes must be positive".into());
+            return Err("browser_task_operation_capacity_policy_invalid: use positive retryWindowMs within signed 64-bit range, initialCapacity and extensionIncrement with maximumCapacity at least initialCapacity; maximumLoginSteps, maximumArtifactReferences, maximumRetentionClaims maximumPopupAdmissions, maximumReconnectRequests and maximumRuntimeLanes must be positive".into());
         }
         Ok(())
     }
@@ -236,16 +251,30 @@ pub(super) fn strip_archived_json(
     connection: &Connection,
     encoded: String,
 ) -> Result<String, String> {
-    if !has_archive(connection)? {
+    let archived = has_archive(connection)?;
+    let retired = crate::native::browser_task_operation_retention::publication_fence(connection)?;
+    if !archived && !retired {
         return Ok(encoded);
     }
-    // Usually the publisher already holds a bounded active snapshot. Avoid
-    // another Rust parse/serialization unless a stale host resurrected history.
-    let overlaps: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM json_each(?1,'$.taskOperations') tasks JOIN json_each(tasks.value) operations JOIN task_operation_archive archived ON archived.task_id=tasks.key AND archived.request_id=operations.key)",
-        [&encoded], |row| row.get(0),
-    ).map_err(|_| "browser_task_operation_archive_read_failed")?;
-    if !overlaps {
+    let mut predicates = Vec::new();
+    if archived {
+        predicates.push("EXISTS(SELECT 1 FROM task_operation_archive a WHERE a.task_id=task.key AND a.request_id=op.key)");
+    }
+    if retired {
+        predicates.push(crate::native::browser_task_operation_retention::FORGOTTEN_ORIGINAL);
+    }
+    let sql=format!("SELECT task.key,op.key FROM json_each(?1,'$.taskOperations') task,json_each(task.value) op WHERE {}",predicates.join(" OR "));
+    let mut statement = connection
+        .prepare(&sql)
+        .map_err(|_| "browser_task_operation_archive_read_failed")?;
+    let stale = statement
+        .query_map([&encoded], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(|_| "browser_task_operation_archive_read_failed")?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "browser_task_operation_archive_read_failed")?;
+    if stale.is_empty() {
         return Ok(encoded);
     }
     let mut value: Value =
@@ -254,18 +283,11 @@ pub(super) fn strip_archived_json(
         .get_mut("taskOperations")
         .and_then(Value::as_object_mut)
     {
-        for (task, records) in tasks {
-            if let Some(records) = records.as_object_mut() {
-                let requests = serde_json::to_string(&records.keys().collect::<Vec<_>>())
-                    .map_err(|_| "browser_task_operation_document_invalid")?;
-                let mut statement = connection.prepare("SELECT request_id FROM task_operation_archive WHERE task_id=?1 AND request_id IN (SELECT value FROM json_each(?2))").map_err(|_| "browser_task_operation_archive_read_failed")?;
-                let archived = statement
-                    .query_map(params![task, requests], |row| row.get::<_, String>(0))
-                    .map_err(|_| "browser_task_operation_archive_read_failed")?;
-                for request in archived {
-                    records.remove(
-                        &request.map_err(|_| "browser_task_operation_archive_read_failed")?,
-                    );
+        for (task, id) in stale {
+            if let Some(records) = tasks.get_mut(&task).and_then(Value::as_object_mut) {
+                records.remove(&id);
+                if records.is_empty() {
+                    tasks.remove(&task);
                 }
             }
         }
@@ -395,7 +417,8 @@ impl BrowserSessionSqliteStore {
             .values()
             .filter(|claim| claim.released)
             .count();
-        let result = json!({"retentionClaimActiveCount":retention_active,"retentionClaimReleasedHistoryCount":retention_released,"retentionClaimCountScope":"all_retained_sessions","retentionClaimLimit":policy.maximum_retention_claims,"popupAdmissionLimit":policy.maximum_popup_admissions,"reconnectRequestLimit":policy.maximum_reconnect_requests,"runtimeLaneLimit":config.defaults.maximum_runtime_lanes,"runtimeLanePolicySource":"system_default","artifactReferenceCount":artifact_count,"artifactReferenceLimit":policy.maximum_artifact_references,"schemaVersion":POLICY_SCHEMA,"taskId":task,"policy":policy,"policySource":source,"capacity":capacity,"activeCount":active,"archivedCount":archived,"unresolvedCount":unresolved,"automaticArchival":true,"automaticExtension":true,"requiresRestart":false,"nextAction":{"tool":"browser_command","arguments":{"taskId":task,"action":"task_operation","params":{"operation":"capacity"}}}});
+        let retry_receipts = crate::native::browser_task_operation_retention::stats(&transaction)?;
+        let result = json!({"retryReceipts":retry_receipts,"retentionClaimActiveCount":retention_active,"retentionClaimReleasedHistoryCount":retention_released,"retentionClaimCountScope":"all_retained_sessions","retentionClaimLimit":policy.maximum_retention_claims,"popupAdmissionLimit":policy.maximum_popup_admissions,"reconnectRequestLimit":policy.maximum_reconnect_requests,"runtimeLaneLimit":config.defaults.maximum_runtime_lanes,"runtimeLanePolicySource":"system_default","artifactReferenceCount":artifact_count,"artifactReferenceLimit":policy.maximum_artifact_references,"schemaVersion":POLICY_SCHEMA,"taskId":task,"policy":policy,"policySource":source,"capacity":capacity,"activeCount":active,"archivedCount":archived,"unresolvedCount":unresolved,"automaticArchival":true,"automaticExtension":true,"requiresRestart":false,"nextAction":{"tool":"browser_command","arguments":{"taskId":task,"action":"task_operation","params":{"operation":"capacity"}}}});
         transaction.commit().map_err(|_| {
             "browser_task_operation_capacity_commit_failed: inspect effective policy before retry"
         })?;
