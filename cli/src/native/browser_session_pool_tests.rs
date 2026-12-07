@@ -3624,7 +3624,12 @@ fn durable_named_handoff_has_no_default_expiry_across_restart() {
 }
 
 #[test]
-fn disposable_handoff_defaults_perpetual_across_restart() {
+fn disposable_handoff_defaults_to_seven_days_across_restart() {
+    use crate::connection::stable_time::{fixture_stamp, Fixture as TimeFixture};
+    const WEEK: u64 = 7 * 24 * 60 * 60 * 1_000;
+    let service_time = Rc::new(Cell::new(100_u64));
+    let clock = service_time.clone();
+    let _time = TimeFixture::observe_with(move || Ok(fixture_stamp(clock.get())));
     let fixture = Fixture::new();
     let provider = Rc::new(RefCell::new(Provider::default()));
     let calls = Rc::new(Cell::new(0));
@@ -3638,8 +3643,13 @@ fn disposable_handoff_defaults_perpetual_across_restart() {
         )
         .unwrap()
         .unwrap();
-    assert!(
-        opened["browserSession"]["handoffExpiresAtMs"].is_null(),
+    assert_eq!(
+        opened["browserSession"]["handoffCreatedAtMs"], 100,
+        "{opened}"
+    );
+    assert_eq!(
+        opened["browserSession"]["handoffExpiresAtMs"],
+        100 + WEEK,
         "{opened}"
     );
     let id = opened["browserSession"]["handoffId"]
@@ -3654,7 +3664,45 @@ fn disposable_handoff_defaults_perpetual_across_restart() {
     }));
     assert_eq!(inspected["success"], true, "{inspected}");
     assert_eq!(inspected["data"]["expired"], false);
-    assert!(inspected["data"]["expiresAtMs"].is_null());
+    assert_eq!(inspected["data"]["expiresAtMs"], 100 + WEEK);
+    service_time.set(100 + WEEK);
+    let expired = consumer.handle_command(&serde_json::json!({
+        "action":"service_remote_view_handoff_resolve", "handoffId":id, "handoffOperation":"inspect"
+    }));
+    assert_eq!(expired["data"]["expired"], true, "{expired}");
+    assert!(consumer
+        .state()
+        .tabs
+        .contains_key(opened["browserSession"]["tabId"].as_str().unwrap()));
+    assert!(consumer
+        .state()
+        .browsers
+        .contains_key(opened["browserSession"]["browserId"].as_str().unwrap()));
+    // A new invitation to the same open tab has a fresh deadline and the old URL stays expired.
+    let fresh = consumer
+        .execute_managed_command(
+            "Alice",
+            &serde_json::json!({
+                "action":"navigate","url":"https://synthetic.example/","activityAtMs":123
+            }),
+        )
+        .unwrap()
+        .unwrap();
+    assert_ne!(fresh["browserSession"]["handoffId"], id);
+    assert_eq!(
+        fresh["browserSession"]["targetId"],
+        opened["browserSession"]["targetId"]
+    );
+    assert_eq!(
+        fresh["browserSession"]["handoffExpiresAtMs"],
+        100 + WEEK * 2
+    );
+    let keep = consumer.handle_command(&serde_json::json!({
+        "action":"service_remote_view_handoff_resolve","handoffId":fresh["browserSession"]["handoffId"],
+        "handoffOperation":"set_link_lifetime","ttlMs":0
+    }));
+    assert_eq!(keep["success"], true, "{keep}");
+    assert_eq!(keep["data"]["expiresAtMs"], serde_json::Value::Null);
     assert_eq!(calls.get(), 1);
 }
 

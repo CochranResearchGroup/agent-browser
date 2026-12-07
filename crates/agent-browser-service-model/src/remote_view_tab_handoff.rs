@@ -7,12 +7,16 @@ use crate::{
     ServiceTimeOrigin,
 };
 
-/// Persisted profile-aware retention. None means no automatic link expiry.
+const DEFAULT_DISPOSABLE_LINK_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+
+/// Persisted profile-aware retention for newly issued links.
 /// Changes apply to newly issued links, never rewriting an existing expiry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct BrowserRetentionPolicy {
     pub durable_handoff_ttl_ms: Option<u64>,
+    /// A legacy null selects the current disposable default. An explicit zero
+    /// preserves the operator's perpetual override across restarts.
     pub disposable_handoff_ttl_ms: Option<u64>,
     pub disposable_inactivity_ms: u64,
 }
@@ -20,17 +24,25 @@ impl Default for BrowserRetentionPolicy {
     fn default() -> Self {
         Self {
             durable_handoff_ttl_ms: None,
-            disposable_handoff_ttl_ms: None,
+            disposable_handoff_ttl_ms: Some(DEFAULT_DISPOSABLE_LINK_LIFETIME_MS),
             disposable_inactivity_ms: 24 * 60 * 60 * 1_000,
         }
     }
 }
 impl BrowserRetentionPolicy {
+    pub fn handoff_lifetime_ms(&self, disposable: bool) -> Option<u64> {
+        if disposable {
+            let ttl = self
+                .disposable_handoff_ttl_ms
+                .unwrap_or(DEFAULT_DISPOSABLE_LINK_LIFETIME_MS);
+            (ttl > 0).then_some(ttl)
+        } else {
+            self.durable_handoff_ttl_ms
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
-        if self.durable_handoff_ttl_ms == Some(0)
-            || self.disposable_handoff_ttl_ms == Some(0)
-            || self.disposable_inactivity_ms == 0
-        {
+        if self.durable_handoff_ttl_ms == Some(0) || self.disposable_inactivity_ms == 0 {
             return Err("browser_retention_policy_invalid".into());
         }
         Ok(())
@@ -175,38 +187,9 @@ pub fn retain_remote_view_tab_handoff_at(
     tab_id: &str,
     now_ms: u64,
 ) -> Result<RemoteViewTabHandoff, String> {
-    if handoff_id.is_empty()
-        || handoff_id.len() > 128
-        || !handoff_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    {
-        return Err("remote_view_tab_handoff_id_invalid".into());
-    }
-    let proposed = RemoteViewTabHandoff {
-        id: handoff_id.into(),
-        session_id: session_id.into(),
-        tab_id: tab_id.into(),
-        view: None,
-        created_at_ms: None,
-        expires_at_ms: None,
-        retention_time: None,
-        resume: None,
-        recreation: None,
-        reopen: None,
-        target_expired: false,
-        native_observation: None,
-    };
-    join(state, &proposed)?;
-    if let Some(existing) = state.remote_view_tab_handoffs.get(handoff_id) {
-        return if existing.id == proposed.id
-            && existing.session_id == proposed.session_id
-            && existing.tab_id == proposed.tab_id
-        {
-            Ok(existing.clone())
-        } else {
-            Err("remote_view_tab_handoff_id_conflict".into())
-        };
+    let proposed = RemoteViewTabHandoff::for_tab(state, handoff_id, session_id, tab_id)?;
+    if state.remote_view_tab_handoffs.contains_key(handoff_id) {
+        return Ok(proposed);
     }
     if let Some(existing) = state.remote_view_tab_handoffs.values().find(|record| {
         record.session_id == session_id
@@ -384,10 +367,53 @@ fn join(
 }
 
 /// Historical finite TTL retained for explicit compatibility callers.
-/// Current new-link defaults are perpetual.
+/// Profile-specific defaults are owned by BrowserRetentionPolicy.
 pub const DEFAULT_REMOTE_VIEW_HANDOFF_TTL_MS: u64 = 24 * 60 * 60 * 1_000;
 
 impl RemoteViewTabHandoff {
+    /// Prepare an exact binding before publication. The caller can qualify a new
+    /// link's lifetime before any uninitialized record becomes visible.
+    pub fn for_tab(
+        state: &BrowserSessionState,
+        handoff_id: &str,
+        session_id: &str,
+        tab_id: &str,
+    ) -> Result<Self, String> {
+        if handoff_id.is_empty()
+            || handoff_id.len() > 128
+            || !handoff_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        {
+            return Err("remote_view_tab_handoff_id_invalid".into());
+        }
+        let proposed = RemoteViewTabHandoff {
+            id: handoff_id.into(),
+            session_id: session_id.into(),
+            tab_id: tab_id.into(),
+            view: None,
+            created_at_ms: None,
+            expires_at_ms: None,
+            retention_time: None,
+            resume: None,
+            recreation: None,
+            reopen: None,
+            target_expired: false,
+            native_observation: None,
+        };
+        join(state, &proposed)?;
+        if let Some(existing) = state.remote_view_tab_handoffs.get(handoff_id) {
+            return if existing.id == proposed.id
+                && existing.session_id == proposed.session_id
+                && existing.tab_id == proposed.tab_id
+            {
+                Ok(existing.clone())
+            } else {
+                Err("remote_view_tab_handoff_id_conflict".into())
+            };
+        }
+        Ok(proposed)
+    }
     /// Initialize once. Reading or reopening a link never renews its lifetime.
     pub fn initialize_link_retention(&mut self, now_ms: u64, ttl_ms: u64) -> Result<(), String> {
         self.initialize_profile_retention(now_ms, Some(ttl_ms))
@@ -442,6 +468,12 @@ impl RemoteViewTabHandoff {
             return Err("remote_view_handoff_time_uncertain".into());
         }
         Ok(())
+    }
+
+    /// Keep reconstruction evidence until the service can establish that the
+    /// link expired. An unqualified clock or legacy deadline still pins it.
+    pub fn pins_history_at(&self, current: &ServiceTimeOrigin) -> bool {
+        !matches!(self.check_link_with_time(Some(current)), Err(error) if error == "remote_view_handoff_expired")
     }
 
     /// Explicit authorized same-link renewal can replace a legacy or expired
@@ -550,6 +582,28 @@ mod retention_tests {
     use super::*;
 
     #[test]
+    fn legacy_disposable_default_and_explicit_overrides_select_new_link_lifetimes() {
+        for (stored, expected) in [
+            (
+                serde_json::Value::Null,
+                Some(DEFAULT_DISPOSABLE_LINK_LIFETIME_MS),
+            ),
+            (serde_json::json!(0), None),
+            (serde_json::json!(2500), Some(2500)),
+        ] {
+            let policy: BrowserRetentionPolicy = serde_json::from_value(serde_json::json!({
+                "durableHandoffTtlMs":null, "disposableHandoffTtlMs":stored, "disposableInactivityMs":86400000,
+            })).unwrap();
+            policy.validate().unwrap();
+            assert_eq!(policy.handoff_lifetime_ms(true), expected);
+            assert_eq!(policy.handoff_lifetime_ms(false), None);
+            let restarted: BrowserRetentionPolicy =
+                serde_json::from_value(serde_json::to_value(policy).unwrap()).unwrap();
+            assert_eq!(restarted.handoff_lifetime_ms(true), expected);
+        }
+    }
+
+    #[test]
     fn handoff_link_retention_migrates_once_extends_and_expires_without_changing_target() {
         let mut link: RemoteViewTabHandoff =
             serde_json::from_str(r#"{"id":"link","sessionId":"session","tabId":"tab"}"#).unwrap();
@@ -570,8 +624,11 @@ mod retention_tests {
         link.extend_qualified_retention(origin(106), 1).unwrap();
         assert_eq!(link.expires_at_ms, Some(125));
         assert!(link.check_link_with_time(Some(&origin(124))).is_ok());
+        assert!(link.pins_history_at(&origin(124)));
+        assert!(!link.pins_history_at(&origin(125)));
         let mut overlap = origin(124);
         overlap.latest_utc_ms = 126;
+        assert!(link.pins_history_at(&overlap));
         assert_eq!(
             link.check_link_with_time(Some(&overlap)).unwrap_err(),
             "remote_view_handoff_time_uncertain"

@@ -44,6 +44,10 @@ For `remote_view_pool_provisioning_failed`, Remote View exhausted both desktop r
 
 If the open fails before creating a task, call `browser_command` with action `failure_log` and the returned `failure.occurrenceId` in `params.occurrenceId`. The matching record contains `details.providerCause` and `details.executableNextAction`.
 
+New disposable-profile handoffs expire after seven days by default. Include the returned
+handoff expiry when sharing the link. Durable-profile links default to perpetual validity.
+The Handoffs drawer lets the operator extend a link or keep it indefinitely.
+
 ## Handoff creator context
 
 A compatible Remote View gateway can open an administrator handoff directly on its verified desktop generation. Browser focus and usage registration are unnecessary for this redirect. Opening the desktop alone does not record first human use.

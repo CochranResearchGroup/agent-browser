@@ -306,7 +306,7 @@ Existing-tab operator handoff uses the shared browser owner directly without a
 legacy HTTP launch lane or scheduler job; signed focus and desktop ordering
 still gate the effect.
 
-**Handoff link lifetime**: The configurable period during which a handoff link can be used. The default is perpetual. Link expiry does not end the target tab or delete the link record.
+**Handoff link lifetime**: The configurable period during which a handoff link can be used. New disposable-profile links default to seven days. Durable-profile links default to perpetual validity. Link expiry leaves the open tab and its human input available.
 
 **Tab lifecycle ownership**: Shared responsibility for tracking activity and applying retention to an individual tab, independent of exclusive input control. A targeted Agent Browser read or action adopts that tab when interaction begins, even if its reply is lost; discovery alone leaves unknown tabs untouched and adoption claims neither the profile nor peer tabs.
 

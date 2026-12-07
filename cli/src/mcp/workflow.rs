@@ -1075,15 +1075,18 @@ pub(super) fn handoff(arguments: &Value, transport_session: &str) -> Result<Valu
                         .any(|scope| scope.browser.id == task.browser_id)
             })
         }) {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|_| issue("remote_view_clock_invalid"))?
-                .as_millis() as u64;
-            if let Some(link) = before.remote_view_tab_handoffs.values().find(|link| {
-                link.session_id == task.id
-                    && task.current_tab_id.as_ref() == Some(&link.tab_id)
-                    && link.check_link_at(now).is_ok()
-            }) {
+            if let Some(link) = task
+                .current_tab_id
+                .as_ref()
+                .map(|tab| {
+                    crate::native::browser_session_remote_view::reusable_tab_handoff(
+                        &before, &task.id, tab,
+                    )
+                })
+                .transpose()
+                .map_err(issue)?
+                .flatten()
+            {
                 // Rejoin the original handoff owner before the ordinary URL
                 // read. That read remains blocked until idle custody clears.
                 execute(
@@ -1203,6 +1206,7 @@ pub(super) fn handoff(arguments: &Value, transport_session: &str) -> Result<Valu
         transport_session,
         json!({}),
         json!({"taskId":task_id,"handoffId":retained.id,"handoffUrl":handoff_url.as_str(),
+            "handoffExpiresAtMs":retained.expires_at_ms,
             "operatorVisible":presentation["operatorVisible"],"interaction":{"intent":interaction,"automationInputEnabled":enabled,"automationPaused":paused,"automationStatusError":admission.err(),"cooperativeOnly":true,"state":if interaction=="interactive" {"awaiting_recipient"} else {"view"}}}),
         false,
     ))
