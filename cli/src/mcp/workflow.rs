@@ -316,7 +316,8 @@ pub(super) fn inspect_briefing(task_id: &str) -> Result<Value, String> {
                 .filter(|operation| !operation.state.is_terminal())
                 .map(|operation| {
                     json!({"source":"task_operation","operationId":operation.request_id,
-                "state":operation.state,"retryAllowed":false})
+                "state":operation.state,"action":operation.action,"occurredAtMs":operation.created_at_ms,
+                "investigation":super::task_operations::projection(operation)["investigation"],"retryAllowed":false})
                 }),
         );
     }

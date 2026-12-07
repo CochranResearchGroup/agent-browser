@@ -10,7 +10,9 @@ For MCP `browser_open`, supply an optional `requestId` when you need durable lau
 
 For Native application-pool `remote_view_open`, use the top-level `openRequestId` for an initial Open. An identical retry returns launch readback. Existing-target selection uses its existing continuation.
 
-### Task operation capacity
+#For an uncertain browser action, inspect its original with `agent-browser --json mcp task-operation TASK REQUEST`. After background reconciliation checks the available evidence, **Outcome unknown** includes the action and its original time. Agent Browser stops checking that action and the browser remains usable. New owner evidence or an operator's `reconcile` request checks the original again. A new attempt requires a fresh instruction and a new request ID.
+
+## Task operation capacity
 
 Inspect or update capacity through the existing task-operation interface:
 

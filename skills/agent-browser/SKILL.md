@@ -6,6 +6,8 @@ allowed-tools: Bash(agent-browser:*)
 
 # Agent Browser
 
+For an uncertain browser action, inspect its original with `agent-browser --json mcp task-operation TASK REQUEST`. After background reconciliation checks the available evidence, **Outcome unknown** includes the action and its original time. Agent Browser stops checking that action and the browser remains usable. New owner evidence or an operator's `reconcile` request checks the original again. A new attempt requires a fresh instruction and a new request ID.
+
 Change operation, artifact, reconnect and lane budgets live: [capacity guide](references/cli-and-service.md#task-operation-capacity).
 
 For recovery, capacity and owner continuation, see [continuation](references/cli-and-service.md#continue-after-a-refusal).

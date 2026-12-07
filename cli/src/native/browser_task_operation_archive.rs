@@ -199,7 +199,11 @@ pub(crate) fn make_room(
     }
     let completed: Vec<String> = rows
         .iter()
-        .filter(|(_, row)| row.state.is_terminal() && row.completed_at_ms.is_some())
+        .filter(|(_, row)| {
+            (row.state.is_terminal()
+                || crate::native::browser_task_operations::investigation::exhausted(row))
+                && row.completed_at_ms.is_some()
+        })
         .map(|(id, _)| id.clone())
         .collect();
     if !completed.is_empty() {

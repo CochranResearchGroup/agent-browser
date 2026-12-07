@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+#[path = "browser_task_investigation.rs"]
+pub(crate) mod investigation;
+
 use super::browser_session_store::BrowserSessionSqliteStore;
 
 /// Native budgets include archived originals, while ordinary task reads keep a
@@ -443,10 +446,11 @@ fn store_refusal(
     let request = command["id"]
         .as_str()
         .ok_or("browser_native_no_effect_scope_invalid")?;
-    BrowserSessionSqliteStore::default_sqlite()?.mutate_session_state(|state| {
-        let original = state.task_operations.get_mut(task).and_then(|rows| rows.get_mut(request))
-            .filter(|row| matches!(row.state, BrowserTaskOperationState::Pending | BrowserTaskOperationState::Uncertain))
-            .ok_or("browser_native_no_effect_original_missing")?;
+    BrowserSessionSqliteStore::default_sqlite()?.mutate_session_state_with_connection(|state, connection| {
+        investigation::with_original(state, connection,task,request, |original, connection| {
+        if !matches!(original.state,BrowserTaskOperationState::Pending | BrowserTaskOperationState::Uncertain) {
+            return Err("browser_native_no_effect_original_missing".into());
+        }
         let scope = RetainedContext::from_operation(original);
         let expected_scope: RetainedContext = serde_json::from_value(command["taskOperationExpected"]["context"].clone()).map_err(|_| "browser_native_no_effect_scope_invalid")?;
         let seal = command["taskOperationExpected"]["dispatchSeal"].as_str().and_then(|seal| hex::decode(seal).ok()).ok_or("browser_native_no_effect_scope_invalid")?;
@@ -463,7 +467,9 @@ fn store_refusal(
         let signature = hex::encode(mac(&secret, &proof)?.finalize().into_bytes());
         original.evidence_references.insert(NO_EFFECT_PROOF.into(), encoded);
         original.evidence_references.insert(NO_EFFECT_SIGNATURE.into(), signature);
-        Ok(())
+        investigation::new_evidence(original);
+        super::browser_task_operation_retention::record(connection, original)
+        })
     })
 }
 
