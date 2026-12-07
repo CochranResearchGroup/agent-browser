@@ -1411,7 +1411,7 @@
       "producerChecks": [
         {
           "path": "cli/src/connection.rs",
-          "sourceEvidence": "\"Failed to connect: {}\""
+          "sourceEvidence": "\"Failed to connect: {error}\""
         }
       ],
       "classifierCheck": {
