@@ -257,7 +257,11 @@ fn pressure_is_one_byte_budget_and_each_sweep_preserves_policy_updates() {
             |r| r.get::<_, i64>(0),
         )
         .unwrap();
-    set_policy(&mut db, &json!({"maximumBytes":total-(bytes as u64)-1}).to_string()).unwrap();
+    set_policy(
+        &mut db,
+        &json!({"maximumBytes":total-(bytes as u64)-1}).to_string(),
+    )
+    .unwrap();
     until_idle(&mut db, &clock(5));
     let remaining = doc(&db);
     assert_eq!(remaining["tabHistory"], json!([]));
@@ -315,4 +319,40 @@ fn foreground_writer_keeps_its_uncommitted_changes_and_cleanup_retries() {
     drop(background);
     drop(foreground);
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn steady_publication_stays_within_the_shared_budget_across_sixty_days() {
+    let mut db = fixture(json!({"navigationHistory":[],"tabHistory":[]}));
+    set_policy(&mut db, r#"{"maximumBytes":2048}"#).unwrap();
+    for day in 1..=60 {
+        let mut state = doc(&db);
+        for visit in 0..12 {
+            state["navigationHistory"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({
+                    "url":format!("https://example.test/{day}/{visit}"),"visitedAtMs":day*DAY
+                }));
+        }
+        state["tabHistory"].as_array_mut().unwrap().push(json!({
+            "id":format!("tab-{day}"),"closedAtMs":day*DAY
+        }));
+        db.execute("UPDATE state_documents SET json=?1", [state.to_string()])
+            .unwrap();
+        archive(&db, &format!("session-{day}"), day * DAY);
+        until_idle(&mut db, &clock(day));
+        let report = status(&db).unwrap();
+        assert!(
+            report["lastBatch"]["remaining"]["logicalBytes"]
+                .as_u64()
+                .unwrap()
+                <= 2048
+        );
+        assert!(doc(&db)["navigationHistory"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|record| record["visitedAtMs"].as_u64().unwrap() + 7 * DAY > day * DAY));
+    }
 }
