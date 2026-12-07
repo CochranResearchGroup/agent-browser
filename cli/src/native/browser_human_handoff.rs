@@ -441,7 +441,6 @@ pub(crate) fn prepare_handoff(
         let active = state.remote_view_tab_handoffs.values().find(|link| {
             link.session_id == task_id
                 && link.tab_id == tab_id
-                && crate::native::browser_session_remote_view::check_handoff_time(link).is_ok()
                 && agent_browser_service_model::resolve_remote_view_tab_handoff(state, &link.id)
                     .and_then(|target| {
                         agent_browser_service_model::remote_view_native_target_digest(
@@ -452,6 +451,7 @@ pub(crate) fn prepare_handoff(
                         handoff_intent(&task.browser_id, &link.id, &digest).map(str::to_owned)
                     })
                     .is_ok_and(|intent| intent == "interactive")
+                && crate::native::browser_session_remote_view::check_handoff_time(link).is_ok()
         });
         if let Some(link) = active {
             link.clone()
@@ -465,7 +465,8 @@ pub(crate) fn prepare_handoff(
             if state.disposable_profiles.contains_key(&task.profile_id) {
                 link.created_at_ms = None;
                 if let Some(ttl) = state.retention_policy.handoff_lifetime_ms(true) {
-                    let origin = crate::connection::stable_time::authority_now()?.service_origin()?;
+                    let origin =
+                        crate::connection::stable_time::authority_now()?.service_origin()?;
                     link.renew_link_lifetime(Some(origin), ttl)?;
                 } else {
                     link.renew_link_lifetime(None, 0)?;
