@@ -310,9 +310,7 @@ fn read_pins(snapshot: &Value, now: &ServiceTimeOrigin) -> Result<Pins, String> 
             let link: RemoteViewTabHandoff = serde_json::from_value(raw.clone())
                 .map_err(|_| "diagnostic_retention_handoff_invalid")?;
             let usage = Usage::row(raw.to_string().len() as u64);
-            if link.check_link_with_time(Some(now)).err().as_deref()
-                == Some("remote_view_handoff_expired")
-            {
+            if !link.pins_history_at(now) {
                 pins.expired_links.add(usage);
                 continue;
             }
