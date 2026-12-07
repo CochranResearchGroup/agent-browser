@@ -20,7 +20,10 @@ pub(crate) struct CapacityPolicy {
     pub(crate) extension_increment: usize,
     pub(crate) maximum_capacity: usize,
     /// Result lifetime for newly settled operations, including archived results.
-    #[serde(default = "default_retry_window_ms")]
+    #[serde(
+        default = "default_retry_window_ms",
+        skip_serializing_if = "is_default_retry_window"
+    )]
     pub(crate) retry_window_ms: u64,
     /// Per episode; live updates do not reset unresolved task input.
     #[serde(default = "default_login_steps")]
@@ -42,6 +45,9 @@ pub(crate) struct CapacityPolicy {
 }
 fn default_retry_window_ms() -> u64 {
     crate::native::browser_task_operation_retention::RETRY_WINDOW_MS
+}
+fn is_default_retry_window(window: &u64) -> bool {
+    *window == default_retry_window_ms()
 }
 pub(crate) fn retry_window_ms(connection: &Connection, task: &str) -> Result<u64, String> {
     let config = configuration(connection)?;
@@ -378,6 +384,13 @@ impl BrowserSessionSqliteStore {
         }
         let mut config = configuration(&transaction)?;
         if let Some(policy) = policy {
+            // The older policy reader rejects unknown fields. Default windows
+            // retain its original encoding; an explicit new window fences it.
+            if !is_default_retry_window(&policy.retry_window_ms) {
+                crate::native::browser_task_operation_retention::protect_against_downgrade(
+                    &transaction,
+                )?;
+            }
             if scope == "defaults" {
                 config.defaults = policy;
             } else {
@@ -419,7 +432,9 @@ impl BrowserSessionSqliteStore {
             .filter(|claim| claim.released)
             .count();
         let retry_receipts = crate::native::browser_task_operation_retention::stats(&transaction)?;
-        let result = json!({"retryReceipts":retry_receipts,"retentionClaimActiveCount":retention_active,"retentionClaimReleasedHistoryCount":retention_released,"retentionClaimCountScope":"all_retained_sessions","retentionClaimLimit":policy.maximum_retention_claims,"popupAdmissionLimit":policy.maximum_popup_admissions,"reconnectRequestLimit":policy.maximum_reconnect_requests,"runtimeLaneLimit":config.defaults.maximum_runtime_lanes,"runtimeLanePolicySource":"system_default","artifactReferenceCount":artifact_count,"artifactReferenceLimit":policy.maximum_artifact_references,"schemaVersion":POLICY_SCHEMA,"taskId":task,"policy":policy,"policySource":source,"capacity":capacity,"activeCount":active,"archivedCount":archived,"unresolvedCount":unresolved,"automaticArchival":true,"automaticExtension":true,"requiresRestart":false,"nextAction":{"tool":"browser_command","arguments":{"taskId":task,"action":"task_operation","params":{"operation":"capacity"}}}});
+        let mut effective_policy = json!(policy);
+        effective_policy["retryWindowMs"] = json!(policy.retry_window_ms);
+        let result = json!({"retryReceipts":retry_receipts,"retentionClaimActiveCount":retention_active,"retentionClaimReleasedHistoryCount":retention_released,"retentionClaimCountScope":"all_retained_sessions","retentionClaimLimit":policy.maximum_retention_claims,"popupAdmissionLimit":policy.maximum_popup_admissions,"reconnectRequestLimit":policy.maximum_reconnect_requests,"runtimeLaneLimit":config.defaults.maximum_runtime_lanes,"runtimeLanePolicySource":"system_default","artifactReferenceCount":artifact_count,"artifactReferenceLimit":policy.maximum_artifact_references,"schemaVersion":POLICY_SCHEMA,"taskId":task,"policy":effective_policy,"policySource":source,"capacity":capacity,"activeCount":active,"archivedCount":archived,"unresolvedCount":unresolved,"automaticArchival":true,"automaticExtension":true,"requiresRestart":false,"nextAction":{"tool":"browser_command","arguments":{"taskId":task,"action":"task_operation","params":{"operation":"capacity"}}}});
         transaction.commit().map_err(|_| {
             "browser_task_operation_capacity_commit_failed: inspect effective policy before retry"
         })?;
@@ -430,6 +445,49 @@ impl BrowserSessionSqliteStore {
 #[cfg(test)]
 mod artifact_capacity_tests {
     use super::*;
+
+    #[test]
+    fn retry_window_default_policy_remains_readable_until_a_custom_window_is_saved() {
+        let root =
+            std::env::temp_dir().join(format!("task-window-policy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let (mut store, _) =
+            BrowserSessionSqliteStore::open_or_migrate(&root, &root.join("legacy.json")).unwrap();
+        let mut state = BrowserSessionState::default();
+        state.sessions.insert("task".into(),serde_json::from_value(json!({"id":"task","name":"test","profileId":"p","browserId":"b","createdAtMs":1,"lastActivityAtMs":1,"expiresAtMs":0})).unwrap());
+        store.save_session_state(&state).unwrap();
+        let default = CapacityPolicy::default();
+        let report = store
+            .task_operation_capacity("task", "task", Some(default.clone()))
+            .unwrap();
+        assert_eq!(report["policy"]["retryWindowMs"], default.retry_window_ms);
+        let encoded: String = store
+            .connection
+            .query_row(
+                "SELECT json FROM state_documents WHERE kind=?1",
+                [POLICY_DOCUMENT],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!encoded.contains("retryWindowMs"));
+        super::super::validate_runtime_schema_with_max(&store.connection, 8).unwrap();
+        store
+            .task_operation_capacity(
+                "task",
+                "task",
+                Some(CapacityPolicy {
+                    retry_window_ms: 1234,
+                    ..default
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            super::super::validate_runtime_schema_with_max(&store.connection, 8).unwrap_err(),
+            "browser_runtime_database_schema_unsupported:9"
+        );
+        drop(store);
+        crate::test_utils::remove_owned_fixture_dir(&root).unwrap();
+    }
 
     #[test]
     fn retained_task_artifact_limit_updates_live_without_dropping_references() {

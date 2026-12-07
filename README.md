@@ -46,9 +46,10 @@ markers. After upgrading every client for a task, use `migrate_request_ids`
 with that task's settled versioned `requestId` to retire its legacy namespace.
 Keep legacy compatibility for tasks used by Native Saved Login or Native
 challenge SDK helpers that require their caller's original ID format.
-Future unknown legacy IDs on that task receive the expired response. The first
-background pass over a populated receipt store migrates it to runtime schema 9.
-Earlier runtimes cannot open the migrated store. Cleanup conservatively uses
+Future unknown legacy IDs on that task receive the expired response. Saving a
+custom retry window or running the first background pass over a populated
+receipt store migrates it to runtime schema 9. Earlier runtimes cannot open
+the migrated store. Cleanup conservatively uses
 the first qualified time bound after settlement. The retained result remains
 available while that bound or the cleanup worker is delayed.
 
