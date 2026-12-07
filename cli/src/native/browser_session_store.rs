@@ -726,9 +726,7 @@ impl BrowserSessionSqliteStore {
         let (schema, json): (String, String) = self
             .connection
             .query_row(
-                "SELECT schema_version, json_remove(json, '$.navigationHistory',
-             '$.taskOperations', '$.remoteViewTabHandoffs', '$.sessionHistory',
-             '$.tabHistory') FROM state_documents WHERE kind = ?1",
+                "SELECT schema_version,json FROM selection_live WHERE kind = ?1",
                 params![SESSION_STATE_DOCUMENT],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )

@@ -3,9 +3,9 @@
 //! derived rows through SQLite triggers in the same transaction as their write.
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-const LIVE: &str = "json_remove(NEW.json,'$.remoteViewTabHandoffs','$.taskOperations',
+const HISTORY_PATHS: &str = "'$.remoteViewTabHandoffs','$.taskOperations',
     '$.navigationHistory','$.sessionHistory','$.tabHistory','$.taskArtifactReferences',
-    '$.navigationDailySummaries','$.historyCompactionEvents')";
+    '$.navigationDailySummaries','$.historyCompactionEvents'";
 
 fn installed(connection: &Connection) -> Result<bool, String> {
     connection.query_row(
@@ -20,10 +20,10 @@ pub(super) fn support_legacy_read_only(connection: &Connection) -> Result<(), St
     if installed(connection)? {
         return Ok(());
     }
-    connection.execute_batch("CREATE TEMP VIEW selection_live AS
-        SELECT kind,schema_version,json FROM main.state_documents WHERE kind='browser_session_state';
+    connection.execute_batch(&format!("CREATE TEMP VIEW selection_live AS
+        SELECT kind,schema_version,json_remove(json,{HISTORY_PATHS}) AS json FROM main.state_documents WHERE kind='browser_session_state';
         CREATE TEMP VIEW selection_links AS SELECT link.key AS id, json_extract(link.value,'$.tabId') AS tab_id, link.value AS record
-        FROM main.state_documents AS s, json_each(s.json,'$.remoteViewTabHandoffs') AS link WHERE s.kind='browser_session_state';")
+        FROM main.state_documents AS s, json_each(s.json,'$.remoteViewTabHandoffs') AS link WHERE s.kind='browser_session_state';"))
         .map_err(|error|format!("selection_index_read_only_failed:{error}"))
 }
 
@@ -41,7 +41,7 @@ pub(super) fn ensure(connection: &Connection) -> Result<(), String> {
     tx.execute_batch(schema)
         .map_err(|error| format!("selection_index_create_failed:{error}"))?;
     let update = format!("INSERT INTO selection_live(kind,schema_version,json)
-        VALUES(NEW.kind,NEW.schema_version,{LIVE})
+        VALUES(NEW.kind,NEW.schema_version,json_remove(NEW.json,{HISTORY_PATHS}))
         ON CONFLICT(kind) DO UPDATE SET schema_version=excluded.schema_version,json=excluded.json;
         DELETE FROM selection_links;
         INSERT INTO selection_links(id,tab_id,record)
