@@ -281,7 +281,10 @@ impl BrowserSessionSqliteStore {
                 (command["browserId"].as_str(), command["targetId"].as_str())
             {
                 let path = Self::default_sqlite_path()?;
-                if !path.try_exists().map_err(|e| format!("browser_runtime_database_inspect_failed:{e}"))? {
+                if !path
+                    .try_exists()
+                    .map_err(|e| format!("browser_runtime_database_inspect_failed:{e}"))?
+                {
                     return Ok(None);
                 }
                 let store = Self::open_read_only(&path)?;
