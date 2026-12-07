@@ -750,7 +750,7 @@ impl BrowserSessionSqliteStore {
     /// Fresh ownership projection for mode inspection. History is retained in
     /// storage but is not an input to physical process or owner comparisons.
     /// Keep every other field so new live ownership metadata is not dropped.
-    fn load_mode_state(&self) -> Result<BrowserSessionState, String> {
+    pub(super) fn load_mode_state(&self) -> Result<BrowserSessionState, String> {
         let (schema, json): (String, String) = self
             .connection
             .query_row(

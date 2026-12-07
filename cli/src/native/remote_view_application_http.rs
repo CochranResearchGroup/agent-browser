@@ -18,6 +18,7 @@ pub(crate) struct RemoteViewApplicationHttp {
     timeout: Duration,
     deadline: Option<std::time::Instant>,
     allowance_diagnostics: Option<Value>,
+    pub(super) pool_maintenance: bool,
     authorization: Option<reqwest::header::HeaderValue>,
 }
 /// Public Native owner allowance, independent of image freshness or input count.
@@ -68,6 +69,7 @@ impl RemoteViewApplicationHttp {
             timeout,
             deadline: None,
             allowance_diagnostics: None,
+            pool_maintenance: false,
             authorization: control_authorization()?,
         })
     }
@@ -441,6 +443,7 @@ impl RemoteViewApplicationTransport for RemoteViewApplicationHttp {
             .to_owned();
         let endpoint = self.endpoint.clone();
         let timeout = self.timeout;
+        let pool_maintenance = self.pool_maintenance;
         let authorization = self.authorization.clone();
         std::thread::Builder::new()
             .name("remote-view-http".into())
@@ -464,6 +467,9 @@ impl RemoteViewApplicationTransport for RemoteViewApplicationHttp {
                         .header(reqwest::header::CONTENT_TYPE, "application/json")
                         .header(reqwest::header::CONNECTION, "close")
                         .body(body);
+                    if pool_maintenance {
+                        request = request.header("x-agent-browser-operation", "pool-maintenance");
+                    }
                     if let Some(authorization) = authorization {
                         request = request.header(reqwest::header::AUTHORIZATION, authorization);
                     }

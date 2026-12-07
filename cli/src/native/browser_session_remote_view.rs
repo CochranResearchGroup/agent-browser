@@ -141,11 +141,18 @@ pub(crate) fn remote_view_settings_present() -> bool {
 /// Runtime setup validates explicit settings without reading or mutating the
 /// provider. Capacity preparation belongs to a new browser's placement demand.
 pub(super) fn configured_remote_view() -> Result<Option<RemoteViewRuntimeContext>, String> {
+    configured_remote_view_for(false)
+}
+
+fn configured_remote_view_for(
+    pool_maintenance: bool,
+) -> Result<Option<RemoteViewRuntimeContext>, String> {
     runtime_context(
         setting("AGENT_BROWSER_REMOTE_VIEW_ORIGIN")?,
         setting("AGENT_BROWSER_REMOTE_VIEW_POOL")?,
         setting("AGENT_BROWSER_REMOTE_VIEW_APPLICATION")?,
         setting("AGENT_BROWSER_REMOTE_VIEW_DESKTOP_COUNT")?,
+        pool_maintenance,
     )
 }
 
@@ -336,11 +343,11 @@ pub(crate) fn replenish_configured_remote_view_pool() -> Result<(), String> {
     if std::env::var_os("AGENT_BROWSER_HOSTS_FILE").is_some() {
         return Ok(());
     }
-    let Some(mut context) = configured_remote_view()? else {
+    let Some(mut context) = configured_remote_view_for(true)? else {
         return Ok(());
     };
     let mut store = BrowserSessionSqliteStore::default_sqlite()?;
-    let state = store.load_session_state()?;
+    let state = store.load_mode_state()?;
     maintain_only_standalone_pool(false, &state, || {
         super::browser_session_pool_maintenance::maintain_pool(
             &mut context.adapter,
@@ -369,6 +376,7 @@ fn runtime_context(
     pool: Option<String>,
     application: Option<String>,
     count: Option<String>,
+    pool_maintenance: bool,
 ) -> Result<Option<RemoteViewRuntimeContext>, String> {
     let (origin, pool, application, count) = match (origin, pool, application, count) {
         (None, None, None, None) => return Ok(None),
@@ -384,8 +392,9 @@ fn runtime_context(
         .ok()
         .filter(|count| *count > 0)
         .ok_or_else(|| "remote_view_runtime_desktop_count_invalid".to_string())?;
-    let transport = RemoteViewApplicationHttp::new(&origin, Duration::from_secs(15))
+    let mut transport = RemoteViewApplicationHttp::new(&origin, Duration::from_secs(15))
         .map_err(|_| "remote_view_runtime_origin_invalid".to_string())?;
+    transport.pool_maintenance = pool_maintenance;
     let adapter = RemoteViewApplicationAdapter::new(
         application.unwrap_or_else(|| "agent-browser".into()),
         transport,
@@ -1263,24 +1272,34 @@ mod tests {
 
     #[test]
     fn browser_session_runtime_configuration_performs_no_provider_request() {
-        assert!(runtime_context(None, None, None, None).unwrap().is_none());
+        assert!(runtime_context(None, None, None, None, false)
+            .unwrap()
+            .is_none());
         let origin = Some("http://127.0.0.1:1".into());
         let pool = Some("main".into());
-        let context = runtime_context(origin.clone(), pool.clone(), None, None)
+        let context = runtime_context(origin.clone(), pool.clone(), None, None, false)
             .unwrap()
             .unwrap();
         assert_eq!(context.pool.desired_desktops, 1);
         assert_eq!(context.pool.name, "main");
-        assert!(runtime_context(origin.clone(), None, None, None).is_err());
-        assert!(runtime_context(None, pool.clone(), None, None).is_err());
-        assert!(runtime_context(None, None, None, Some("1".into())).is_err());
+        assert!(runtime_context(origin.clone(), None, None, None, false).is_err());
+        assert!(runtime_context(None, pool.clone(), None, None, false).is_err());
+        assert!(runtime_context(None, None, None, Some("1".into()), false).is_err());
         for count in ["0", "-1", "private-secret", "4294967296"] {
-            let error = runtime_context(origin.clone(), pool.clone(), None, Some(count.into()))
-                .err()
-                .unwrap();
+            let error = runtime_context(
+                origin.clone(),
+                pool.clone(),
+                None,
+                Some(count.into()),
+                false,
+            )
+            .err()
+            .unwrap();
             assert_eq!(error, "remote_view_runtime_desktop_count_invalid");
         }
-        assert!(runtime_context(Some("http://example.test".into()), pool, None, None).is_err());
+        assert!(
+            runtime_context(Some("http://example.test".into()), pool, None, None, false).is_err()
+        );
     }
 }
 

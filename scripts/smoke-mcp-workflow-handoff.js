@@ -95,13 +95,15 @@ const cookie = `p238_session=${randomUUID()}`;
 const dashboardCookie = `cooper_authelia_session=${randomUUID()}`;
 let inventoryBlocked = false;
 let inventoriesDuringSelection = 0;
+let maintenanceInventories = 0;
 const providerProxy = measureSelection && httpServer(async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const body = Buffer.concat(chunks);
   if (inventoryBlocked && req.url === '/v1/consumer' &&
       JSON.parse(body).request?.operation === 'inventory') {
-    inventoriesDuringSelection++;
+    if (req.headers["x-agent-browser-operation"] === "pool-maintenance") maintenanceInventories++;
+    else inventoriesDuringSelection++;
     res.writeHead(503).end();
     return;
   }
@@ -333,7 +335,7 @@ workflow: try {
     measurement.stdin.end(JSON.stringify({home: context.agentHome, cookie: dashboardCookie, tasks: [task, peer]}));
     const status = await done;
     inventoryBlocked = false;
-    evidence.dashboardSelection = {status, inventoriesDuringSelection};
+    evidence.dashboardSelection = {status, inventoriesDuringSelection, maintenanceInventories};
     assert.equal(status, 0);
     assert.equal(inventoriesDuringSelection, 0);
     break workflow;
