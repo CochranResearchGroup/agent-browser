@@ -136,6 +136,22 @@ preserves unspecified fields. The owner processes at most 128 removals per
 batch outside browser requests and yields on SQLite contention. Diagnostics
 without a reliable date receive one grace period from upgrade.
 
+On a populated installation, `migrationGraceOriginMs` records the first
+qualified cleanup observation. Each undated diagnostic uses its class lifetime
+from that origin, including archived records. Restarting the owner resumes the
+archive cursor and keeps the same origin. Reliably dated records can expire in
+the first batch. `operationReceipts.legacyReplayMarkers` counts expired
+unversioned request IDs retained to prevent duplicate input. Existing callers
+can continue using their original IDs within their retry window. When the
+first populated receipt import promotes the runtime to schema 9, restart with
+a reader that supports schema 9.
+
+Existing perpetual bookmarks keep their target. A legacy finite bookmark
+with `time_unqualified` retains its target while its owner inspects the
+reported time evidence and explicitly renews the same link with
+`set_link_lifetime`. A finite bookmark that already carries a qualified
+origin keeps its deadline.
+
 ## Reset production tasks
 
 For a fresh local production start on Linux with user-systemd, preview first:
