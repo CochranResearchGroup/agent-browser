@@ -2197,6 +2197,9 @@ impl<
         self.effects
             .prove_recovery_absence(browser, profile)
             .map_err(|_| "browser_session_recovery_absence_unproven")?;
+        // A missing local executable is an actionable selection problem, not
+        // an uncertain launch. Check it before custody or provider mutation.
+        self.effects.preflight_launch(profile)?;
         // Startup may have observed this profile live. Recheck its interrupted
         // launches when absence becomes provable in a long-lived host, before
         // reserving a replacement. No other profile's custody is changed.

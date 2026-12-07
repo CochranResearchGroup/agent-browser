@@ -1926,7 +1926,15 @@ fn run_browser_worker(
             }
             BrowserRuntimeCommand::PreflightLaunch { profile, reply } => {
                 let path = Path::new(&profile.user_data_dir);
-                let result = if !path.is_absolute() {
+                // Resolve the same profile pin used by both launch modes before
+                // process admission. Missing pins must offer recovery rather than
+                // becoming an ambiguous private spawn failure.
+                let executable = profile_executables
+                    .get(&profile.id)
+                    .or(config.executable_path.as_ref());
+                let result = if executable.is_some_and(|path| !Path::new(path).is_file()) {
+                    Err("browser_build_unavailable:selected browser executable is missing; inspect browser_build and choose an installed replacement".to_string())
+                } else if !path.is_absolute() {
                     Err("browser_session_profile_path_not_absolute".to_string())
                 } else if path.exists() && !path.is_dir() {
                     Err("browser_session_profile_path_not_directory".to_string())
@@ -3815,6 +3823,53 @@ mod tests {
     }
 
     #[test]
+    fn missing_profile_browser_is_reported_before_launch_with_recovery_inspection() {
+        let root = TempDirectory::new();
+        let directory = root.0.join("profile");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("preserved-state"), "keep").unwrap();
+        let missing = root.0.join("removed-browser");
+        let mut runtime = BrowserManagerRuntime::start(Default::default()).unwrap();
+        runtime
+            .select_profile_browser_executable(
+                "profile".into(),
+                missing.to_string_lossy().into_owned(),
+            )
+            .unwrap();
+        let profile = BrowserProfileCatalogEntry {
+            id: "profile".into(),
+            name: "profile".into(),
+            user_data_dir: directory.to_string_lossy().into_owned(),
+            kind: BrowserProfileKind::Named,
+            manual_login_url: None,
+        };
+        let error = runtime.preflight_launch(&profile).unwrap_err();
+        assert!(error.starts_with("browser_build_unavailable:"), "{error}");
+        assert!(
+            error.contains("browser_build") && error.contains("inspect"),
+            "{error}"
+        );
+        assert!(
+            !error.contains(missing.to_str().unwrap()),
+            "private executable path must stay private"
+        );
+        assert_eq!(
+            fs::read_to_string(directory.join("preserved-state")).unwrap(),
+            "keep"
+        );
+        runtime
+            .select_profile_browser_executable(
+                "profile".into(),
+                std::env::current_exe()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+            .unwrap();
+        runtime.preflight_launch(&profile).unwrap();
+    }
+
+    #[test]
     fn profile_build_pin_does_not_change_unrelated_launches() {
         let root = TempDirectory::new();
         let default = root
@@ -3927,7 +3982,7 @@ mod tests {
             let path = root.0.join(format!("{name}-chrome"));
             fs::write(
                 &path,
-                "#!/bin/sh\nprofile=\nfor argument in \"$@\"; do\n  case \"$argument\" in --user-data-dir=*) profile=${argument#--user-data-dir=} ;; esac\ndone\nprintf '%s\\n' \"$profile\" >> \"$0.launches\"\nexit 71\n",
+                "#!/bin/sh\nfor argument in \"$@\"; do\n  if [ \"$argument\" = --version ]; then printf 'Chromium 158.0.0.0\\n'; exit 0; fi\ndone\nprofile=\nfor argument in \"$@\"; do\n  case \"$argument\" in --user-data-dir=*) profile=${argument#--user-data-dir=} ;; esac\ndone\nprintf '%s\\n' \"$profile\" >> \"$0.launches\"\nexit 71\n",
             )
             .unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();

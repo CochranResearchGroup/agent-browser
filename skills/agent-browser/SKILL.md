@@ -28,7 +28,13 @@ Builds: [defaults/readiness](references/cli-and-service.md#build-readiness).
 
 `candidate status` exposes `coordinationLedger`; `candidate inspect` uses `--input-closure`; `candidate install` needs `--sealed-artifact`. [Guide](references/cli-and-service.md#sealed-candidate-maintenance).
 
-Use `chromiumQ` when an explicit browser-build selection is needed.
+Use `chromiumQ` when an explicit browser-build selection is needed. A missing
+profile pin returns `browser_build_unavailable` before a new launch claim.
+Inspect `browser_build` for the exact profile and review its `recovery.options`.
+Use the chosen structured `cli` executable/arguments through the existing
+explicit Remote View open path; current ChromiumQ comes from its ready manifest.
+Preserve original tasks and inspect uncertain launch outcomes before selection.
+Do not reset the profile or silently substitute another browser.
 The legacy `stealthcdp_chromium` input continues to select the same browser
 during migration. New service output uses `chromiumQ`.
 
