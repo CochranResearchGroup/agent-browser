@@ -284,3 +284,115 @@ fn build_selection_opaque_discovery_choice_executes_without_exposing_profile_pat
         .to_string()
         .contains(&fixture.root.to_string_lossy().to_string()));
 }
+
+#[test]
+fn missing_browser_inspection_offers_current_chromiumq_recovery_for_retained_tasks() {
+    let fixture = Fixture::new();
+    let profile = fixture.root.join("profile-a");
+    std::fs::create_dir_all(&profile).unwrap();
+    std::fs::write(profile.join("preserved-state"), "keep").unwrap();
+    let calls = Rc::new(Cell::new(0));
+    let requests = Rc::new(Cell::new(0));
+    let mut host = fixture.host(Mode::Success, calls.clone(), requests.clone());
+    let opened = host.handle_command(&json!({"action":"browser_session_open","profileId":"profile-a","sessionName":"retained-task"}));
+    assert_eq!(opened["success"], true, "{opened}");
+    let store = fixture.store(false);
+    let mut state = store.load_session_state().unwrap();
+    state.profile_executables.insert(
+        "profile-a".into(),
+        fixture
+            .root
+            .join("removed-browser")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    store.save_session_state(&state).unwrap();
+    let before = state;
+    let counts = (calls.get(), requests.get());
+    let artifact = fixture.root.join("current-chromiumq");
+    std::fs::create_dir_all(&artifact).unwrap();
+    std::fs::copy("/usr/bin/python3", artifact.join("chrome")).unwrap();
+    let smoke = artifact.join("smoke.json");
+    std::fs::write(
+        &smoke,
+        r#"{"success":true,"checks":{"navigatorWebdriver":"false"}}"#,
+    )
+    .unwrap();
+    let manifest = artifact.join("manifest.json");
+    std::fs::write(&manifest, json!({
+        "schema":"chromiumQ.artifact.v1", "artifactName":"current-test-build", "chromeVersion":"Chromium 158.0.0.0",
+        "executable":{"relativePath":"chrome","sha256":"test"},"smoke":{"relativePath":"smoke.json"}
+    }).to_string()).unwrap();
+    let environment = crate::test_utils::EnvGuard::new(&["AGENT_BROWSER_CHROMIUMQ_MANIFEST_PATH"]);
+    environment.set(
+        "AGENT_BROWSER_CHROMIUMQ_MANIFEST_PATH",
+        manifest.to_str().unwrap(),
+    );
+    let inspect =
+        json!({"action":"browser_session_build_select","profileId":"profile-a","choice":"inspect"});
+    let response = host.handle_command(&inspect);
+    assert_eq!(response["success"], true, "{response}");
+    let data = &response["data"];
+    assert_eq!(
+        data["recovery"]["reason"], "selected_executable_missing",
+        "{response}"
+    );
+    let choice = data["recovery"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["browserBuild"] == "chromiumQ")
+        .expect("current manifest-backed ChromiumQ must be offered");
+    assert_eq!(choice["cli"]["executable"], "agent-browser");
+    let args = choice["cli"]["arguments"].as_array().unwrap();
+    for expected in [
+        "remote-view",
+        "open",
+        "--runtime-profile",
+        "profile-a",
+        "--browser-build",
+        "chromiumQ",
+        "--session-name",
+    ] {
+        assert!(
+            args.contains(&json!(expected)),
+            "missing {expected}: {choice}"
+        );
+    }
+    assert!(data["availableBuilds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["id"] == choice["buildId"] && row["available"] == true));
+    assert_eq!(data["activeTasks"][0]["id"], opened["data"]["sessionId"]);
+    assert_eq!(
+        store.load_session_state().unwrap(),
+        before,
+        "offering recovery preserves all original tasks and pins"
+    );
+    assert_eq!(
+        (calls.get(), requests.get()),
+        counts,
+        "inspection cannot launch, close or contact the provider"
+    );
+    assert_eq!(
+        std::fs::read_to_string(profile.join("preserved-state")).unwrap(),
+        "keep"
+    );
+    assert!(
+        !response
+            .to_string()
+            .contains(fixture.root.to_str().unwrap()),
+        "private filesystem paths stay private"
+    );
+    std::fs::write(&smoke, r#"{"success":false}"#).unwrap();
+    let unavailable = host.handle_command(&inspect);
+    assert!(
+        !unavailable["data"]["recovery"]["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["browserBuild"] == "chromiumQ"),
+        "an unready manifest must not offer an executable recovery"
+    );
+}

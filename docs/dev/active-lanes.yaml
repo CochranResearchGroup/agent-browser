@@ -2,6 +2,21 @@
 schema_version: 1
 work_item_tracking: required
 lanes:
+  - id: MISSING-BROWSER-850
+    product_lane: PL-BUGFIX
+    objective: Offer explicit ChromiumQ recovery when a selected executable is missing
+    plan: docs/dev/maintenance/missing-browser-850.md
+    branch: fix/missing-profile-executable
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#850]
+    plan_state: IN_PROGRESS
+    custody_state: ACTIVE_WORKTREE
+    dependencies: []
+    overlaps: []
+    reconciled_overlaps: ["Operator explicitly admitted one isolated repair checkout; preserve all existing checkout and runtime custody."]
+    validation_status: TDD regression preparation
+    updated_at: 2026-12-07
   - id: RESPONSIVE-HANDOFF-832
     product_lane: PL-BUGFIX
     objective: Preserve human input authority, measure visible response and recover desktop provisioning

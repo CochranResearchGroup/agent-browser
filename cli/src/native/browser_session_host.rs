@@ -252,40 +252,9 @@ pub(crate) async fn execute_shared_remote_view_open(
             command["manualLogin"] = serde_json::json!(true);
         }
         let selected_build = optional_string(&command, "browserBuild");
-        let selected_executable = match selected_build {
-            None => None,
-            Some("stock_chrome" | "cdp_free_headed") => {
-                let launcher = super::cdp::chrome::find_chrome()
-                    .ok_or("browser_build_executable_unavailable:stock_chrome")?
-                    .canonicalize()
-                    .map_err(|_| "browser_build_executable_unavailable:stock_chrome")?;
-                // Linux Google Chrome discovery can return its shell wrapper.
-                // Launch the sibling browser binary so the process proof binds
-                // the executable itself rather than the wrapper script.
-                let binary = launcher.parent().map(|parent| parent.join("chrome"));
-                Some(
-                    if launcher
-                        .file_name()
-                        .is_some_and(|name| name.to_string_lossy().starts_with("google-chrome"))
-                        && binary.as_ref().is_some_and(|path| path.is_file())
-                    {
-                        binary.ok_or("browser_build_executable_unavailable:stock_chrome")?
-                    } else {
-                        launcher
-                    },
-                )
-            }
-            Some("chromiumQ") => {
-                let flags = crate::flags::parse_flags(&["agent-browser".into()]);
-                let manifest = flags
-                    .browser_build_manifest_status
-                    .get("chromiumQ")
-                    .filter(|status| status["ready"] == true)
-                    .ok_or("browser_build_manifest_unavailable:chromiumQ")?;
-                Some(PathBuf::from(required_string(manifest, "executablePath")?))
-            }
-            Some(_) => return Err("browser_build_selector_unsupported".into()),
-        };
+        let selected_executable = selected_build
+            .map(browser_build_selection::launch_build_executable)
+            .transpose()?;
         if let Some(path) = &selected_executable {
             let expected = path
                 .canonicalize()

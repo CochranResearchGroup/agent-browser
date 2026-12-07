@@ -51,6 +51,41 @@ pub(super) fn build_id(path: &str, sha256: &str) -> String {
         Sha256::digest(format!("{path}\0{sha256}").as_bytes())
     )
 }
+/// Resolve the same explicit build selector used by owner-controlled recovery.
+/// ChromiumQ always comes from its current ready manifest, never an old pin.
+pub(super) fn launch_build_executable(build: &str) -> Result<PathBuf, String> {
+    let path = match build {
+        "stock_chrome" | "cdp_free_headed" => {
+            let launcher = super::super::cdp::chrome::find_chrome()
+                .ok_or("browser_build_executable_unavailable:stock_chrome")?
+                .canonicalize()
+                .map_err(|_| "browser_build_executable_unavailable:stock_chrome")?;
+            let binary = launcher.parent().map(|parent| parent.join("chrome"));
+            if launcher
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("google-chrome"))
+                && binary.as_ref().is_some_and(|path| path.is_file())
+            {
+                binary.ok_or("browser_build_executable_unavailable:stock_chrome")?
+            } else {
+                launcher
+            }
+        }
+        "chromiumQ" => {
+            let flags = crate::flags::parse_flags(&["agent-browser".into()]);
+            let manifest = flags
+                .browser_build_manifest_status
+                .get("chromiumQ")
+                .filter(|status| status["ready"] == true)
+                .ok_or("browser_build_manifest_unavailable:chromiumQ")?;
+            PathBuf::from(required_string(manifest, "executablePath")?)
+        }
+        _ => return Err("browser_build_selector_unsupported".into()),
+    };
+    path.canonicalize()
+        .map_err(|_| "browser_build_executable_unavailable".into())
+}
+
 fn candidate_paths(command: &Value, additional: &[String]) -> Result<Vec<PathBuf>, String> {
     let mut paths = std::collections::BTreeSet::new();
     if let Some(path) = optional_string(command, "executablePath") {
@@ -59,6 +94,9 @@ fn candidate_paths(command: &Value, additional: &[String]) -> Result<Vec<PathBuf
         }
         paths.insert(PathBuf::from(path));
     } else {
+        if let Ok(path) = launch_build_executable("chromiumQ") {
+            paths.insert(path);
+        }
         for path in additional {
             if Path::new(path).is_absolute() {
                 paths.insert(PathBuf::from(path));
@@ -92,6 +130,43 @@ fn candidate_paths(command: &Value, additional: &[String]) -> Result<Vec<PathBuf
         .into_iter()
         .collect())
 }
+/// Offer the existing explicit owner recovery route without changing profile
+/// data, retired task identity, launch custody or the selected browser.
+fn missing_browser_recovery(
+    profile: &BrowserProfileCatalogEntry,
+    pin: Option<&ExecutableEvidence>,
+    builds: &[ExecutableEvidence],
+) -> Value {
+    if pin.is_none_or(|pin| Path::new(&pin.path).is_file()) {
+        return Value::Null;
+    }
+    let mut options = Vec::new();
+    if profile.kind == agent_browser_service_model::BrowserProfileKind::Named {
+        for build in ["chromiumQ", "stock_chrome"] {
+            let Ok(path) = launch_build_executable(build) else {
+                continue;
+            };
+            let Some(evidence) = builds.iter().find(|row| {
+                Path::new(&row.path) == path && row.available && row.native_binary == Some(true)
+            }) else {
+                continue;
+            };
+            let session = format!(
+                "browser-recovery-{:x}",
+                Sha256::digest(profile.id.as_bytes())
+            );
+            options.push(json!({"browserBuild":build,"buildId":evidence.id,
+                "cli":{"executable":"agent-browser","arguments":["remote-view","open","about:blank",
+                "--runtime-profile",profile.id,"--browser-build",build,"--session-name",session,
+                "--service-name","agent-browser","--agent-name","browser-recovery",
+                "--task-name","Recover selected browser","--origin-kind","agent","--json"]}}));
+        }
+    }
+    json!({"reason":"selected_executable_missing","requiresExplicitSelection":true,
+        "browserEffects":"none","options":options,
+        "continuation":"Inspect the original launch outcome, choose an installed build, then continue retained tasks. Never replay uncertain website actions."})
+}
+
 pub(super) fn compatibility(
     profile_version: Option<&str>,
     source_family: Option<&str>,
@@ -464,6 +539,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
                 .cloned()
                 .unwrap_or_else(|| inspect_executable(Path::new(path)))
         });
+        let recovery = missing_browser_recovery(profile, pin.as_ref(), &rows);
         let profile_version = profile_data_version(profile);
         let source_family = pin.as_ref().and_then(|pin| pin.family.as_deref());
         let available = rows
@@ -504,7 +580,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
             .collect::<Vec<_>>();
         Ok(
             json!({"schemaVersion":"agent-browser.build-selection.v1","profileId":profile.id,"profileName":profile.name,
-            "profileDataVersion":profile_version,"profileKind":profile.kind,"nextLaunchMode":if profile.manual_login_url.is_some(){"cdp_free"}else{"cdp"},"nextLaunchBuild":pin.as_ref().map(ExecutableEvidence::public),"currentSelectionOperationId":current_selection,"activeTasks":active_tasks,"activeOperationId":state.profile_operation_ids.get(profile_id),"credentialStorage":"unverified","profileDataReadable":"unverified",
+            "profileDataVersion":profile_version,"profileKind":profile.kind,"nextLaunchMode":if profile.manual_login_url.is_some(){"cdp_free"}else{"cdp"},"nextLaunchBuild":pin.as_ref().map(ExecutableEvidence::public),"recovery":recovery,"currentSelectionOperationId":current_selection,"activeTasks":active_tasks,"activeOperationId":state.profile_operation_ids.get(profile_id),"credentialStorage":"unverified","profileDataReadable":"unverified",
             "availableBuilds":available,"observedAtMs":current_unix_ms(),
             "warning":"A build change may migrate profile data or lose login. Previous executable selection does not restore profile bytes."}),
         )

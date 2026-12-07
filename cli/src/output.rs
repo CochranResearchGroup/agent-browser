@@ -7500,6 +7500,9 @@ Commands:
   Native login proof: no password/OCR/image export; independent account verification required
   browser-native TASK ACTION JSON Input/capture <=1Mpx
   browser-build JSON Inspect/select/open profile build
+  Missing selected browsers: inspect browser_build for recovery.options[].cli.
+  Explicit recovery uses the current ChromiumQ manifest and preserves retained tasks.
+  Inspect original outcomes before selecting; profile reset is unnecessary.
   Workspace Open browser: compact toolbar; disposable CDP-free is the default.
   Choose Chrome/Chromium, an exact installed build, profile and optional URL.
   New durable profiles retain data; manual tasks remain until explicitly closed.

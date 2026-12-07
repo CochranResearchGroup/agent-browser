@@ -5,6 +5,7 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 #[derive(Default)]
 struct Evidence {
     interrupt_recovery_launch: bool,
+    missing_executable: bool,
     initial_profile_vacant: bool,
     initial_attachment_error: bool,
     pending: Option<BrowserLaunchCustodyRecord>,
@@ -323,6 +324,14 @@ struct Runtime {
     restored_tabs: bool,
 }
 impl RemoteViewBrowserProcessEffects for Runtime {
+    fn preflight_launch(&mut self, _: &BrowserProfileCatalogEntry) -> Result<(), String> {
+        if self.evidence.borrow().missing_executable {
+            Err("browser_build_unavailable:selected browser executable is missing".into())
+        } else {
+            Ok(())
+        }
+    }
+
     fn prove_recovery_absence(
         &mut self,
         _: &ManagedBrowserInstance,
@@ -523,13 +532,21 @@ impl BrowserSessionEffects for Runtime {
 
 #[test]
 fn recovery_restores_peer_tabs_and_failed_restoration_keeps_unpublished_custody() {
-    for (absent, fail_restoration, reject_environment, restored_tabs, interrupt_launch) in [
-        (false, false, false, false, false),
-        (true, true, false, false, false),
-        (true, false, false, false, false),
-        (true, false, true, false, false),
-        (true, false, false, true, false),
-        (true, false, false, false, true),
+    for (
+        absent,
+        fail_restoration,
+        reject_environment,
+        restored_tabs,
+        interrupt_launch,
+        missing_executable,
+    ) in [
+        (false, false, false, false, false, false),
+        (true, true, false, false, false, false),
+        (true, false, false, false, false, false),
+        (true, false, true, false, false, false),
+        (true, false, false, true, false, false),
+        (true, false, false, false, true, false),
+        (true, false, false, false, false, true),
     ] {
         let mut f: Value = serde_json::from_str(include_str!(
             "../../../docs/dev/contracts/remote-view-application-r3.v1.fixture.json"
@@ -541,6 +558,7 @@ fn recovery_restores_peer_tabs_and_failed_restoration_keeps_unpublished_custody(
         let evidence = Rc::new(RefCell::new(Evidence {
             prior: Some(assignment.clone()),
             interrupt_recovery_launch: interrupt_launch,
+            missing_executable,
             ..Default::default()
         }));
         let profile = BrowserProfileCatalogEntry {
@@ -607,7 +625,22 @@ fn recovery_restores_peer_tabs_and_failed_restoration_keeps_unpublished_custody(
         .unwrap();
         effects.begin_operation(&state).unwrap();
         let outcome = effects.recover_browser(&browser, &profile, &tabs, &navigation);
-        if interrupt_launch {
+        if missing_executable {
+            assert_eq!(
+                outcome.unwrap_err(),
+                "browser_build_unavailable:selected browser executable is missing"
+            );
+            let evidence = evidence.borrow();
+            assert!(
+                evidence.pending.is_none(),
+                "a missing executable cannot create uncertain launch custody"
+            );
+            assert_eq!(
+                evidence.effects,
+                ["absence"],
+                "provider and process effects must not begin"
+            );
+        } else if interrupt_launch {
             let error = outcome.unwrap_err();
             let evidence = evidence.borrow();
             let pending = evidence.pending.as_ref().unwrap();

@@ -7829,6 +7829,21 @@ same fields. Discovery returns opaque `selection` fields (`buildId`,
 another installed build, include an absolute `executablePath` in inspection.
 Inspecting does not close a browser or modify its profile.
 
+On Linux, if a profile's selected executable has disappeared, launch preflight reports
+`browser_build_unavailable` before creating a new launch claim. Inspect
+`browser_build` for that exact profile. Its `recovery` object identifies
+`selected_executable_missing` and offers supported installed replacements in
+`options[].cli`, including ChromiumQ from its current ready manifest. The
+structured command contains an executable and an argument array; pass arguments
+separately rather than interpolating them into a shell command. A retained task
+uses the existing explicit `remote-view open` recovery route with
+`--runtime-profile`, `--browser-build` and `--session-name`, so retained metadata
+does not require the inactive-profile selector. Inspect the original outcome
+before executing a choice. Browser replacement remains explicit and preserves
+the profile and retained tasks through the normal ownership checks; it never
+replays uncertain website actions. Authentication and Native viewer readiness
+still require their own observations.
+
 For an inactive profile, use `choice: "select_for_next_launch"`, a stable
 `operationId`, selected build fields, `mode: "cdp"` or `"cdp_free"`, and
 `ownerConfirmed: true`. This atomically records the pin, mode and receipt.
