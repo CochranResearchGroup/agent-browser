@@ -648,6 +648,52 @@ mod tests {
         )
     }
 
+    /// Advance only the disposable private Chromium acceptance database. The
+    /// shipping service has no caller-supplied clock or maintenance endpoint.
+    #[test]
+    #[ignore = "driven by cli/tests/receipt_retry_public.py in its private network/mount namespace"]
+    fn private_chromium_receipt_fixture_advance_retry_window() {
+        let root = std::path::PathBuf::from(std::env::var_os("AB_RECEIPT_FIXTURE_ROOT").unwrap())
+            .canonicalize()
+            .unwrap();
+        assert_eq!(root.parent(), Some(std::env::temp_dir().as_path()));
+        assert!(root
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("ab403-public-"));
+        assert_eq!(
+            std::fs::read_to_string(root.join("receipt-fixture-private-namespace")).unwrap(),
+            std::fs::read_link("/proc/self/ns/net")
+                .unwrap()
+                .to_string_lossy()
+        );
+        let path = root
+            .join(".agent-browser/service/runtime.sqlite3")
+            .canonicalize()
+            .unwrap();
+        assert!(path.starts_with(&root));
+        let mut connection =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        let latest: i64 = connection
+            .query_row(
+                "SELECT latest_tick_ms FROM task_receipt_clock WHERE id=1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let start = (latest as u64 + 60_000).max(1_700_000_000_000);
+        sweep(&mut connection, start).unwrap();
+        sweep(&mut connection, start + 60_000).unwrap();
+        sweep(&mut connection, start + 60_000 + RETRY_WINDOW_MS).unwrap();
+        assert!(
+            stats(&connection).unwrap()["reclaimedOriginals"]
+                .as_i64()
+                .unwrap()
+                > 0
+        );
+    }
+
     #[test]
     fn retry_window_settlement_of_an_old_request_starts_a_new_result_window() {
         let mut c = database();
