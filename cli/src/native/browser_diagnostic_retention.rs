@@ -531,7 +531,7 @@ fn owner_pass() -> Result<bool, String> {
         return Ok(false);
     };
     let db = store.remote_view_mutation_connection();
-    let result = (|| {
+    let result: Result<bool, String> = (|| {
         let now = crate::connection::stable_time::authority_now()?.service_origin()?;
         let diagnostics = run_batch(db, &now);
         let receipts = super::browser_task_operation_retention::cleanup_expired_receipts(db, &now);
