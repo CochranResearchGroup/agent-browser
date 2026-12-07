@@ -6,6 +6,8 @@ Agent Browser coordinates browser automation and operator-visible remote control
 
 **Task operation capacity**: Runtime-configured active history capacity, distinct from lifetime operation count. Acknowledged completed records move to durable original-operation custody before extension; pending and uncertain records remain active. Archived originals retain lookup, duplicate protection and Native attempt/episode evidence.
 
+**Operation retry window**: The documented period during which a caller can resubmit an original browser operation and recover its recorded outcome. After expiry, a late replay cannot execute the action again. A fresh operator instruction can initiate a new operation.
+
 **Retention and popup admission**: Live operational policy bounds unreleased retained claims and new eligible popup admissions. Released original claims remain discoverable without consuming admission. Popup overflow defers targets while the original task continues; increasing policy does not replay input or expand access.
 
 **Inactivity observation**: The owner starts an inactivity window at its first StableTime observation of the current activity record. It preserves that observation across restart. Successful activity renews the addressed tab and session. The first observation gives legacy records a fresh window, and automatic closure starts only after the configured interval has elapsed within StableTime bounds.
