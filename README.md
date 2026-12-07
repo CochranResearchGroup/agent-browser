@@ -29,6 +29,22 @@ records. Pending and uncertain operations remain active. Native episode and
 attempt checks include archived history. Archival retains evidence; it does not
 delete records or reset an attempt budget.
 
+Completed operations have a seven-day retry window by default. Set the optional
+positive `retryWindowMs` on the capacity policy to change the window for newly
+settled operations. Automatic cleanup uses qualified time and preserves Native
+attempt evidence while its task needs it. Within the window, retry the same
+request ID to recover the original result. An expired retry sends no input.
+Issue a fresh ID only for a new instruction.
+
+Ordinary addressed commands obtain versioned request IDs automatically. For a
+retry across a lost response, call `task_operation` with
+`{"operation":"new_request_id"}` before dispatch and supply the returned
+`requestId` on every attempt. Older client-supplied IDs keep compact duplicate
+markers. After upgrading every client for a task, use `migrate_request_ids`
+with that task's settled versioned `requestId` to retire its legacy namespace.
+Future unknown legacy IDs on that task receive the expired response. Receipt
+retirement requires runtime schema 9.
+
 If unsettled operations fill the configured maximum, inspect and reconcile the
 originals or increase the appropriate configured capacity through this interface.
 Changing a request ID does not make an uncertain effect safe to repeat.

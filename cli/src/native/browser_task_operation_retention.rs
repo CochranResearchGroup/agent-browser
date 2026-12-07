@@ -1,0 +1,645 @@
+//! Durable receipt lifetimes. An admission generation fences old request IDs
+//! after their results are gone. The result window belongs to the generation
+//! in which the outcome became known, even for a much older pending request.
+use agent_browser_service_model::{
+    BrowserTaskOperation, BrowserTaskOperationState, ServiceTimeOrigin,
+};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde_json::{json, Value};
+
+pub(crate) const RETRY_WINDOW_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+const BATCH: i64 = 64;
+const TICK_MS: i64 = 60_000;
+const BOOTSTRAP: i64 = 1;
+
+const EXPIRED: &str = "browser_task_operation_expired: the original request has expired and cannot run again. For a fresh instruction omit requestId or obtain a new one with task_operation new_request_id.";
+const STORE_ERROR: &str = "browser_task_operation_retention_store_unavailable: inspect runtime storage before retrying the same request";
+
+/// A tilde was invalid in every legacy request ID.
+pub(super) fn generation(request: &str) -> Option<i64> {
+    let (prefix, suffix) = request.strip_prefix("r1~")?.split_once('~')?;
+    let number = prefix.parse::<i64>().ok()?;
+    (number > 0
+        && prefix == number.to_string()
+        && super::browser_task_operations::valid_legacy_id(suffix))
+    .then_some(number)
+}
+
+fn has_table(connection: &Connection, name: &str) -> Result<bool, String> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+            [name],
+            |r| r.get(0),
+        )
+        .map_err(|_| STORE_ERROR.into())
+}
+
+fn initialize(connection: &Connection) -> Result<(), String> {
+    if has_table(connection, "task_receipt_clock")? {
+        return Ok(());
+    }
+    connection.execute_batch("
+        CREATE TABLE task_receipt_clock(id INTEGER PRIMARY KEY CHECK(id=1), current INTEGER NOT NULL, retired INTEGER NOT NULL, latest_tick_ms INTEGER NOT NULL, observed_lower_ms INTEGER NOT NULL);
+        INSERT INTO task_receipt_clock VALUES(1,1,0,0,0);
+        CREATE TABLE task_receipt_epochs(generation INTEGER PRIMARY KEY, closed_upper_ms INTEGER);
+        CREATE TABLE task_receipt_lifetimes(
+            task_id TEXT NOT NULL, request_id TEXT NOT NULL, issued INTEGER, ended INTEGER, window_ms INTEGER NOT NULL,
+            exhausted INTEGER NOT NULL, needs_investigation INTEGER NOT NULL, native_input INTEGER NOT NULL, observation_id TEXT,
+            held INTEGER NOT NULL DEFAULT 0, expired INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(task_id,request_id));
+        CREATE INDEX task_receipt_due ON task_receipt_lifetimes(held,expired,ended);
+        CREATE INDEX task_receipt_unsettled ON task_receipt_lifetimes(task_id,request_id) WHERE needs_investigation=1;
+        CREATE INDEX task_receipt_expired ON task_receipt_lifetimes(expired) WHERE expired=1;
+        CREATE INDEX task_receipt_observations ON task_receipt_lifetimes(task_id,observation_id) WHERE observation_id IS NOT NULL;
+        CREATE TABLE task_receipt_versioned_tasks(task_id TEXT PRIMARY KEY);
+        CREATE TABLE task_receipt_import(id INTEGER PRIMARY KEY CHECK(id=1),active_done INTEGER NOT NULL,archive_done INTEGER NOT NULL);
+        INSERT INTO task_receipt_import VALUES(1,0,0);
+        CREATE TABLE task_receipt_counts(id INTEGER PRIMARY KEY CHECK(id=1),rows INTEGER NOT NULL,
+          identifier_bytes INTEGER NOT NULL,legacy_markers INTEGER NOT NULL,held INTEGER NOT NULL);
+        INSERT INTO task_receipt_counts VALUES(1,0,0,0,0);
+        CREATE TRIGGER task_receipt_add AFTER INSERT ON task_receipt_lifetimes BEGIN
+          UPDATE task_receipt_counts SET rows=rows+1,
+             identifier_bytes=identifier_bytes+length(CAST(NEW.task_id AS BLOB))+length(CAST(NEW.request_id AS BLOB)),
+             legacy_markers=legacy_markers+(NEW.expired AND NEW.issued IS NULL), held=held+NEW.held WHERE id=1;
+        END;
+        CREATE TRIGGER task_receipt_remove AFTER DELETE ON task_receipt_lifetimes BEGIN
+          UPDATE task_receipt_counts SET rows=rows-1,
+             identifier_bytes=identifier_bytes-length(CAST(OLD.task_id AS BLOB))-length(CAST(OLD.request_id AS BLOB)),
+             legacy_markers=legacy_markers-(OLD.expired AND OLD.issued IS NULL), held=held-OLD.held WHERE id=1;
+        END;
+        CREATE TRIGGER task_receipt_change AFTER UPDATE OF expired,held ON task_receipt_lifetimes BEGIN
+          UPDATE task_receipt_counts SET legacy_markers=legacy_markers+(NEW.expired AND NEW.issued IS NULL)-(OLD.expired AND OLD.issued IS NULL),
+             held=held+NEW.held-OLD.held WHERE id=1;
+        END;
+    ").map_err(|_| STORE_ERROR.to_owned())
+}
+
+fn clock(connection: &Connection) -> Result<(i64, i64), String> {
+    if !has_table(connection, "task_receipt_clock")? {
+        return Ok((BOOTSTRAP, 0));
+    }
+    connection
+        .query_row(
+            "SELECT current,retired FROM task_receipt_clock WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|_| STORE_ERROR.into())
+}
+
+/// Mint a client-addressable ID without a reservation or provider operation.
+pub(super) fn issue(connection: &Connection) -> Result<String, String> {
+    Ok(format!(
+        "r1~{}~{}",
+        clock(connection)?.0,
+        uuid::Uuid::new_v4()
+    ))
+}
+
+pub(super) fn check(
+    connection: &Connection,
+    task: &str,
+    request: &str,
+    original_exists: bool,
+) -> Result<(), String> {
+    let issued = generation(request);
+    let (current, retired) = clock(connection)?;
+    if issued.is_some_and(|generation| generation > current) {
+        return Err("browser_task_operation_request_generation_unknown: obtain a current request ID with task_operation new_request_id".into());
+    }
+    if !has_table(connection, "task_receipt_clock")? {
+        return Ok(());
+    }
+    let expired: Option<bool> = connection
+        .query_row(
+            "SELECT l.expired OR l.held OR
+            (l.exhausted AND l.issued IS NOT NULL AND l.issued<=c.retired) OR
+            COALESCE(e.closed_upper_ms<=c.observed_lower_ms-l.window_ms,0)
+         FROM task_receipt_lifetimes l JOIN task_receipt_clock c ON c.id=1
+         LEFT JOIN task_receipt_epochs e ON e.generation=l.ended
+         WHERE l.task_id=?1 AND l.request_id=?2",
+            params![task, request],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| STORE_ERROR)?;
+    if expired == Some(true) || (expired.is_none() && issued.is_some_and(|i| i <= retired)) {
+        return Err(EXPIRED.into());
+    }
+    if issued.is_none() && expired.is_none() && only_versioned(connection, task)? {
+        return Err(EXPIRED.into());
+    }
+    if expired.is_some() && !original_exists {
+        return Err("browser_task_operation_original_missing: recover the recorded original before continuing this request".into());
+    }
+    Ok(())
+}
+
+fn only_versioned(connection: &Connection, task: &str) -> Result<bool, String> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_receipt_versioned_tasks WHERE task_id=?1)",
+            [task],
+            |r| r.get(0),
+        )
+        .map_err(|_| STORE_ERROR.into())
+}
+
+/// One-way, optional caller migration. Verify that a modern original actually
+/// settled on this task and that every legacy original has been indexed before
+/// unknown legacy IDs can be refused. Existing live results keep their windows.
+pub(super) fn finish_client_migration(
+    connection: &mut Connection,
+    task: &str,
+    proof: &str,
+) -> Result<Value, String> {
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| STORE_ERROR)?;
+    initialize(&tx)?;
+    if !only_versioned(&tx, task)? {
+        let indexed: bool = tx
+            .query_row(
+                "SELECT active_done AND archive_done FROM task_receipt_import WHERE id=1",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|_| STORE_ERROR)?;
+        if !indexed {
+            return Err("browser_task_operation_legacy_import_pending: existing replay protection is active. New versioned requests already work. Recheck migration after the next background cleanup.".into());
+        }
+        let settled:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM task_receipt_lifetimes WHERE task_id=?1 AND request_id=?2 AND issued IS NOT NULL AND ended IS NOT NULL AND exhausted=0 AND expired=0 AND held=0)",params![task,proof],|r|r.get(0)).map_err(|_|STORE_ERROR)?;
+        if !settled {
+            return Err("browser_task_operation_migration_proof_required: supply the requestId of a settled versioned operation from this task after its callers have switched to versioned IDs.".into());
+        }
+        check(&tx, task, proof, true)?;
+        tx.execute(
+            "INSERT INTO task_receipt_versioned_tasks(task_id) VALUES(?1)",
+            [task],
+        )
+        .map_err(|_| STORE_ERROR)?;
+        protect_against_downgrade(&tx)?;
+    }
+    tx.commit().map_err(|_| STORE_ERROR)?;
+    Ok(json!({"taskId":task,"newLegacyRequestsAccepted":false,"retainedResultsReadable":true}))
+}
+
+fn protect_against_downgrade(connection: &Connection) -> Result<(), String> {
+    let schema: i64 = connection
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(|_| STORE_ERROR)?;
+    if schema < 9 {
+        connection
+            .pragma_update(None, "user_version", 9)
+            .map_err(|_| STORE_ERROR)?;
+    }
+    Ok(())
+}
+
+/// Match only ids whose payload was already deleted. Live long-window results
+/// retain a lifetime row, including when their original generation is retired.
+pub(super) fn publication_fence(connection: &Connection) -> Result<bool, String> {
+    if !has_table(connection, "task_receipt_clock")? {
+        return Ok(false);
+    }
+    connection.query_row("SELECT retired>0 OR EXISTS(SELECT 1 FROM task_receipt_lifetimes WHERE expired=1) OR EXISTS(SELECT 1 FROM task_receipt_versioned_tasks) FROM task_receipt_clock WHERE id=1",[],|r|r.get(0)).map_err(|_|STORE_ERROR.into())
+}
+
+pub(super) const FORGOTTEN_ORIGINAL: &str = "(
+  EXISTS(SELECT 1 FROM task_receipt_lifetimes l WHERE l.task_id=task.key AND l.request_id=op.key AND l.expired=1)
+  OR (NOT EXISTS(SELECT 1 FROM task_receipt_lifetimes l WHERE l.task_id=task.key AND l.request_id=op.key)
+      AND ((op.key LIKE 'r1~%' AND CAST(substr(op.key,4,instr(substr(op.key,4),'~')-1) AS INTEGER)
+          <=(SELECT retired FROM task_receipt_clock WHERE id=1))
+        OR EXISTS(SELECT 1 FROM task_receipt_versioned_tasks v WHERE v.task_id=task.key AND op.key NOT LIKE 'r1~%'))))";
+
+/// Called inside the transaction that creates or settles the original. A
+/// background authority observation bounds completion. No time client or
+/// inventory lookup runs on the dispatch path.
+pub(crate) fn record(connection: &Connection, row: &BrowserTaskOperation) -> Result<(), String> {
+    initialize(connection)?;
+    record_at(connection, row, clock(connection)?.0)
+}
+
+fn record_at(
+    connection: &Connection,
+    row: &BrowserTaskOperation,
+    current: i64,
+) -> Result<(), String> {
+    let exhausted = row.state == BrowserTaskOperationState::Uncertain
+        && row
+            .evidence_references
+            .get("investigationExhausted")
+            .is_some_and(|s| s == "true");
+    let needs_investigation = !exhausted
+        && (row.state == BrowserTaskOperationState::Uncertain
+            || (row.state == BrowserTaskOperationState::Pending
+                && row
+                    .evidence_references
+                    .contains_key(super::browser_task_operations::NO_EFFECT_PROOF)));
+    let issued = generation(&row.request_id);
+    // Legacy exhaustion can discard its payload after a grace period while
+    // retaining the identity. A versioned unknown awaits its issuance fence.
+    let ended = (row.state.is_terminal() || (exhausted && issued.is_none())).then_some(current);
+    let window = super::browser_session_store::task_operation_archive::retry_window_ms(
+        connection,
+        &row.task_id,
+    )?;
+    let input = row.action == "native_input"
+        && row.state != BrowserTaskOperationState::OwnerRefusedNoEffect;
+    let observation = row
+        .evidence_references
+        .get("nativeObservationRequestId")
+        .or_else(|| {
+            row.evidence_references
+                .get("nativeLoginObservationRequestId")
+        });
+    connection.execute(
+        "INSERT INTO task_receipt_lifetimes(task_id,request_id,issued,ended,window_ms,exhausted,native_input,observation_id,needs_investigation)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
+         ON CONFLICT(task_id,request_id) DO UPDATE SET ended=excluded.ended,window_ms=excluded.window_ms,
+         needs_investigation=excluded.needs_investigation,exhausted=excluded.exhausted,native_input=excluded.native_input,observation_id=excluded.observation_id",
+        params![row.task_id,row.request_id,issued,ended,window as i64,exhausted,input,observation,needs_investigation]).map_err(|_|STORE_ERROR)?;
+    Ok(())
+}
+
+/// Counts and logical identifier bytes only; original payloads live in the
+/// session document or original archive and are reported separately.
+pub(crate) fn stats(connection: &Connection) -> Result<Value, String> {
+    let (rows, bytes, legacy, held) = if has_table(connection, "task_receipt_counts")? {
+        connection.query_row("SELECT rows,identifier_bytes,legacy_markers,held FROM task_receipt_counts WHERE id=1",[],
+            |r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?))).map_err(|_|STORE_ERROR)?
+    } else {
+        (0, 0, 0, 0)
+    };
+    Ok(
+        json!({"trackedRequests":rows,"logicalIdentifierBytes":bytes,"legacyReplayMarkers":legacy,"protectedNativeEvidenceCount":held}),
+    )
+}
+
+fn advance(connection: &Connection, now: &ServiceTimeOrigin) -> Result<(), String> {
+    let (current, _) = clock(connection)?;
+    let last: i64 = connection
+        .query_row(
+            "SELECT latest_tick_ms FROM task_receipt_clock WHERE id=1",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|_| STORE_ERROR)?;
+    let earliest = now.earliest_utc_ms as i64;
+    let latest = now.latest_utc_ms as i64;
+    if last == 0 || earliest >= last.saturating_add(TICK_MS) {
+        // The observation may predate writer-lock acquisition. It safely
+        // bounds epochs that were closed by an already committed previous pass.
+        connection
+            .execute(
+                "UPDATE task_receipt_epochs SET closed_upper_ms=?1 WHERE closed_upper_ms IS NULL",
+                [latest],
+            )
+            .map_err(|_| STORE_ERROR)?;
+        connection
+            .execute(
+                "INSERT INTO task_receipt_epochs(generation) VALUES(?1)",
+                [current],
+            )
+            .map_err(|_| STORE_ERROR)?;
+        connection
+            .execute(
+                "UPDATE task_receipt_clock SET current=current+1, latest_tick_ms=?1 WHERE id=1",
+                [latest],
+            )
+            .map_err(|_| STORE_ERROR)?;
+    }
+    connection.execute(
+        "UPDATE task_receipt_clock SET observed_lower_ms=MAX(observed_lower_ms,?1),
+         retired=MAX(retired,COALESCE((SELECT MAX(generation) FROM task_receipt_epochs WHERE closed_upper_ms<=?2),0))
+         WHERE id=1",params![earliest,earliest-RETRY_WINDOW_MS as i64]).map_err(|_|STORE_ERROR)?;
+    Ok(())
+}
+
+/// Undated guest-clock originals get one grace origin at upgrade. Both the
+/// imported rows and the cursor flags commit in the same bounded transaction.
+fn import_history(connection: &Connection) -> Result<(), String> {
+    let (active_done, archive_done): (bool, bool) = connection
+        .query_row(
+            "SELECT active_done,archive_done FROM task_receipt_import WHERE id=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|_| STORE_ERROR)?;
+    let mut budget = BATCH;
+    if !active_done {
+        budget-=import_rows(connection,"SELECT op.value FROM state_documents d,
+             json_each(d.json,'$.taskOperations') task,json_each(task.value) op
+             WHERE d.kind='browser_session_state' AND NOT EXISTS(
+                SELECT 1 FROM task_receipt_lifetimes l WHERE l.task_id=task.key AND l.request_id=op.key)
+             LIMIT ?1",budget)?;
+        if budget > 0 {
+            connection
+                .execute(
+                    "UPDATE task_receipt_import SET active_done=1 WHERE id=1",
+                    [],
+                )
+                .map_err(|_| STORE_ERROR)?;
+        }
+    }
+    if !archive_done && budget > 0 {
+        if has_table(connection, "task_operation_archive")? {
+            budget-=import_rows(connection,"SELECT a.json FROM task_operation_archive a
+                WHERE NOT EXISTS(SELECT 1 FROM task_receipt_lifetimes l WHERE l.task_id=a.task_id AND l.request_id=a.request_id)
+                LIMIT ?1",budget)?;
+        }
+        if budget > 0 {
+            connection
+                .execute(
+                    "UPDATE task_receipt_import SET archive_done=1 WHERE id=1",
+                    [],
+                )
+                .map_err(|_| STORE_ERROR)?;
+        }
+    }
+    Ok(())
+}
+
+fn import_rows(connection: &Connection, query: &str, budget: i64) -> Result<i64, String> {
+    let mut statement = connection.prepare(query).map_err(|_| STORE_ERROR)?;
+    let originals = statement
+        .query_map([budget], |r| r.get::<_, String>(0))
+        .map_err(|_| STORE_ERROR)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| STORE_ERROR)?;
+    let count = originals.len() as i64;
+    for encoded in originals {
+        let row = serde_json::from_str(&encoded)
+            .map_err(|_| "browser_task_operation_archive_record_invalid")?;
+        record_at(connection, &row, BOOTSTRAP)?;
+    }
+    Ok(count)
+}
+
+pub(crate) fn cleanup_expired_receipts(
+    connection: &mut Connection,
+    now: &ServiceTimeOrigin,
+) -> Result<(), String> {
+    now.validate()?;
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| STORE_ERROR)?;
+    initialize(&tx)?;
+    import_history(&tx)?;
+    let work:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM task_receipt_lifetimes WHERE expired=0 OR issued IS NOT NULL OR task_id IN (SELECT task_id FROM task_receipt_versioned_tasks))",[],|r|r.get(0)).map_err(|_|STORE_ERROR)?;
+    if work {
+        advance(&tx, now)?;
+        reclaim(&tx)?;
+        // Never discard an epoch still used by a live retry promise or a
+        // partially imported legacy generation.
+        tx.execute("DELETE FROM task_receipt_epochs WHERE generation<=(SELECT retired FROM task_receipt_clock)
+             AND (generation<>1 OR EXISTS(SELECT 1 FROM task_receipt_import WHERE active_done AND archive_done))
+             AND NOT EXISTS(SELECT 1 FROM task_receipt_lifetimes l WHERE l.ended=task_receipt_epochs.generation AND l.held=0 AND l.expired=0)",
+             []).map_err(|_|STORE_ERROR)?;
+    }
+    tx.commit().map_err(|_| STORE_ERROR.into())
+}
+
+fn reclaim(connection: &Connection) -> Result<(), String> {
+    let mut query=connection.prepare(
+        "SELECT l.task_id,l.request_id,l.issued,l.native_input,l.expired FROM task_receipt_lifetimes l
+         JOIN task_receipt_clock c ON c.id=1 LEFT JOIN task_receipt_epochs e ON e.generation=l.ended
+         WHERE (l.expired=1 AND (l.issued<=c.retired OR (l.issued IS NULL AND l.task_id IN (SELECT task_id FROM task_receipt_versioned_tasks)))) OR
+               (l.expired=0 AND l.held=0 AND
+                ((l.exhausted AND l.issued<=c.retired) OR e.closed_upper_ms<=c.observed_lower_ms-l.window_ms)) OR
+               (l.held=1 AND l.task_id NOT IN (SELECT session.key FROM state_documents d,json_each(d.json,'$.sessions') session WHERE d.kind='browser_session_state'))
+         ORDER BY l.expired DESC,l.ended,l.task_id,l.request_id LIMIT ?1").map_err(|_|STORE_ERROR)?;
+    let due = query
+        .query_map([BATCH], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, bool>(3)?,
+                r.get::<_, bool>(4)?,
+            ))
+        })
+        .map_err(|_| STORE_ERROR)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| STORE_ERROR)?;
+    drop(query);
+    if due.is_empty() {
+        return Ok(());
+    }
+    let archived = has_table(connection, "task_operation_archive")?;
+    let (_, floor) = clock(connection)?;
+    let mut removals = json!({});
+    let mut changed = false;
+    for (task, id, issued, native_input, expired) in due {
+        if !expired {
+            let protects_native=native_input || connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_receipt_lifetimes WHERE task_id=?1 AND observation_id=?2 AND native_input=1)",
+                params![task,id],|r|r.get::<_,bool>(0)).map_err(|_|STORE_ERROR)?;
+            if protects_native {
+                let live:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM state_documents d,json_each(d.json,'$.sessions') s WHERE d.kind='browser_session_state' AND s.key=?1)",[&task],|r|r.get(0)).map_err(|_|STORE_ERROR)?;
+                if live {
+                    connection.execute("UPDATE task_receipt_lifetimes SET held=1 WHERE task_id=?1 AND request_id=?2",params![task,id]).map_err(|_|STORE_ERROR)?;
+                    continue;
+                }
+            }
+            if archived {
+                connection
+                    .execute(
+                        "DELETE FROM task_operation_archive WHERE task_id=?1 AND request_id=?2",
+                        params![task, id],
+                    )
+                    .map_err(|_| STORE_ERROR)?;
+            }
+            removals["taskOperations"][&task][&id] = Value::Null;
+            changed = true;
+        }
+        if issued.is_some_and(|g| g <= floor)
+            || (issued.is_none() && only_versioned(connection, &task)?)
+        {
+            connection
+                .execute(
+                    "DELETE FROM task_receipt_lifetimes WHERE task_id=?1 AND request_id=?2",
+                    params![task, id],
+                )
+                .map_err(|_| STORE_ERROR)?;
+        } else {
+            // An unversioned legacy original still needs its identity. A modern
+            // key whose custom result window is short only needs this marker
+            // until its first-admission generation retires.
+            connection.execute("UPDATE task_receipt_lifetimes SET expired=1,held=0,ended=NULL,native_input=0,observation_id=NULL WHERE task_id=?1 AND request_id=?2",params![task,id]).map_err(|_|STORE_ERROR)?;
+        }
+    }
+    if changed {
+        // One merge patch removes active copies; IDs are literal JSON keys.
+        connection.execute("WITH patched(doc) AS MATERIALIZED (
+            SELECT json_patch(json,?1) FROM state_documents WHERE kind='browser_session_state'),
+            empty_tasks(patch) AS (
+            SELECT json_object('taskOperations',json_group_object(t.key,NULL))
+              FROM patched,json_each(doc,'$.taskOperations') t WHERE t.value='{}')
+            UPDATE state_documents SET json=json_patch((SELECT doc FROM patched),(SELECT patch FROM empty_tasks))
+            WHERE kind='browser_session_state'",[removals.to_string()]).map_err(|_|STORE_ERROR)?;
+    }
+    protect_against_downgrade(connection)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn original(id: &str, state: BrowserTaskOperationState) -> BrowserTaskOperation {
+        serde_json::from_value(json!({
+            "taskId":"task","requestId":id,"profileId":"p","browserId":"b","tabId":"tab","targetId":"target",
+            "processPid":12,"controlEpoch":1,"action":"click","fingerprint":"fixture","state":state,
+            "createdAtMs":1,"completedAtMs":2,"evidenceReferences":{}
+        })).unwrap()
+    }
+
+    fn database() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE state_documents(kind TEXT PRIMARY KEY,schema_version TEXT NOT NULL,json TEXT NOT NULL);
+            INSERT INTO state_documents VALUES('browser_session_state','fixture','{}');
+            PRAGMA user_version=8;").unwrap();
+        c
+    }
+
+    fn put(c: &Connection, row: &BrowserTaskOperation) {
+        c.execute("UPDATE state_documents SET json=json_patch(json,?1) WHERE kind='browser_session_state'",[json!({"taskOperations":{&row.task_id:{&row.request_id:row}}}).to_string()]).unwrap();
+        record(c, row).unwrap();
+    }
+
+    fn sweep(c: &mut Connection, ms: u64) -> Result<(), String> {
+        cleanup_expired_receipts(
+            c,
+            &ServiceTimeOrigin::new("fixture".into(), ms, ms).unwrap(),
+        )
+    }
+
+    #[test]
+    fn retry_window_settlement_of_an_old_request_starts_a_new_result_window() {
+        let mut c = database();
+        let id = issue(&c).unwrap();
+        let mut row = original(&id, BrowserTaskOperationState::Pending);
+        put(&c, &row);
+        let start = 1_700_000_000_000;
+        sweep(&mut c, start).unwrap();
+        sweep(&mut c, start + 60_000).unwrap();
+        let late = start + 60_000 + RETRY_WINDOW_MS;
+        sweep(&mut c, late).unwrap();
+        // An old issuance generation can still have an unsettled original.
+        check(&c, "task", &id, true).unwrap();
+        row.state = BrowserTaskOperationState::OwnerAcknowledged;
+        put(&c, &row);
+        sweep(&mut c, late + 60_000).unwrap();
+        sweep(&mut c, late + 120_000).unwrap();
+        sweep(&mut c, late + 120_000 + RETRY_WINDOW_MS - 1).unwrap();
+        check(&c, "task", &id, true).unwrap();
+        sweep(&mut c, late + 120_000 + RETRY_WINDOW_MS).unwrap();
+        assert!(check(&c, "task", &id, false)
+            .unwrap_err()
+            .starts_with("browser_task_operation_expired"));
+    }
+
+    #[test]
+    fn retry_window_exhausted_unknown_is_removed_only_with_irreversible_replay_protection() {
+        let mut c = database();
+        let unknown = issue(&c).unwrap();
+        let unsettled = issue(&c).unwrap();
+        let mut exhausted = original(&unknown, BrowserTaskOperationState::Uncertain);
+        exhausted
+            .evidence_references
+            .insert("investigationExhausted".into(), "true".into());
+        put(&c, &exhausted);
+        put(
+            &c,
+            &original(&unsettled, BrowserTaskOperationState::Uncertain),
+        );
+        let start = 1_700_000_000_000;
+        sweep(&mut c, start).unwrap();
+        sweep(&mut c, start + 60_000).unwrap();
+        check(&c, "task", &unknown, true).unwrap();
+        sweep(&mut c, start + 60_000 + RETRY_WINDOW_MS).unwrap();
+        assert!(check(&c, "task", &unknown, false)
+            .unwrap_err()
+            .starts_with("browser_task_operation_expired"));
+        check(&c, "task", &unsettled, true).unwrap();
+        let permanent_markers: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM task_receipt_lifetimes WHERE request_id=?1",
+                [&unknown],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(permanent_markers, 0);
+    }
+
+    #[test]
+    fn retry_window_failed_cleanup_keeps_original_and_retirement_atomic() {
+        let mut c = database();
+        let id = issue(&c).unwrap();
+        put(
+            &c,
+            &original(&id, BrowserTaskOperationState::OwnerAcknowledged),
+        );
+        let start = 1_700_000_000_000;
+        sweep(&mut c, start).unwrap();
+        sweep(&mut c, start + 60_000).unwrap();
+        let expires = start + 60_000 + RETRY_WINDOW_MS;
+        c.execute_batch("CREATE TRIGGER fail_gc BEFORE UPDATE ON state_documents BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+        assert!(sweep(&mut c, expires).is_err());
+        check(&c, "task", &id, true).unwrap();
+        assert_eq!(
+            c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            8
+        );
+        c.execute_batch("DROP TRIGGER fail_gc").unwrap();
+        sweep(&mut c, expires).unwrap();
+        assert_eq!(
+            super::super::browser_session_store::validate_runtime_schema_with_max(&c, 8)
+                .unwrap_err(),
+            "browser_runtime_database_schema_unsupported:9"
+        );
+        super::super::browser_session_store::validate_runtime_schema_with_max(&c, 9).unwrap();
+        assert!(check(&c, "task", &id, false)
+            .unwrap_err()
+            .starts_with("browser_task_operation_expired"));
+    }
+
+    #[test]
+    fn retry_window_keeps_native_attempt_accounting_while_its_task_is_live() {
+        let mut c = database();
+        c.execute(
+            "UPDATE state_documents SET json=?1",
+            [json!({"sessions":{"task":{"id":"task"}}}).to_string()],
+        )
+        .unwrap();
+        let capture = issue(&c).unwrap();
+        let input = issue(&c).unwrap();
+        let mut observed = original(&capture, BrowserTaskOperationState::OwnerAcknowledged);
+        observed.action = "native_capture".into();
+        let mut attempt = original(&input, BrowserTaskOperationState::OwnerAcknowledged);
+        attempt.action = "native_input".into();
+        attempt
+            .evidence_references
+            .insert("nativeObservationRequestId".into(), capture.clone());
+        put(&c, &observed);
+        put(&c, &attempt);
+        let start = 1_700_000_000_000;
+        sweep(&mut c, start).unwrap();
+        sweep(&mut c, start + 60_000).unwrap();
+        let expires = start + 60_000 + RETRY_WINDOW_MS;
+        sweep(&mut c, expires).unwrap();
+        assert_eq!(stats(&c).unwrap()["protectedNativeEvidenceCount"], 2);
+        assert!(check(&c, "task", &input, true)
+            .unwrap_err()
+            .starts_with("browser_task_operation_expired"));
+        c.execute(
+            "UPDATE state_documents SET json=json_remove(json,'$.sessions.task')",
+            [],
+        )
+        .unwrap();
+        sweep(&mut c, expires + 60_000).unwrap();
+        assert_eq!(stats(&c).unwrap()["trackedRequests"], 0);
+    }
+}

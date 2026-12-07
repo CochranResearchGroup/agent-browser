@@ -130,6 +130,74 @@ impl BrowserSessionSqliteStore {
     pub(super) fn remote_view_mutation_connection(&mut self) -> &mut Connection {
         &mut self.connection
     }
+    pub(crate) fn new_task_request_id(&self) -> Result<String, String> {
+        super::browser_task_operation_retention::issue(&self.connection)
+    }
+
+    /// Read the original, its retention fence and its task state from one
+    /// snapshot. A concurrent archival or expiry cannot split this join.
+    pub(crate) fn task_operation_snapshot(
+        &self,
+        task: &str,
+        request: &str,
+    ) -> Result<
+        (
+            BrowserSessionState,
+            Option<agent_browser_service_model::BrowserTaskOperation>,
+        ),
+        String,
+    > {
+        let transaction = self
+            .connection
+            .unchecked_transaction()
+            .map_err(|_| "browser_task_operation_read_begin_failed")?;
+        let state: BrowserSessionState = load_document(
+            &transaction,
+            SESSION_STATE_DOCUMENT,
+            BROWSER_SESSION_STATE_SCHEMA_V1,
+        )?;
+        let original = match state
+            .task_operations
+            .get(task)
+            .and_then(|rows| rows.get(request))
+        {
+            Some(active) => Some(active.clone()),
+            None => task_operation_archive::archived(&transaction, task, request)?,
+        };
+        if original
+            .as_ref()
+            .is_some_and(|row| row.task_id != task || row.request_id != request)
+        {
+            return Err("browser_task_operation_identity_conflict".into());
+        }
+        super::browser_task_operation_retention::check(
+            &transaction,
+            task,
+            request,
+            original.is_some(),
+        )?;
+        transaction
+            .commit()
+            .map_err(|_| "browser_task_operation_read_commit_failed")?;
+        Ok((state, original))
+    }
+
+    pub(crate) fn finish_request_id_migration(
+        &mut self,
+        task: &str,
+        proof: &str,
+    ) -> Result<serde_json::Value, String> {
+        super::browser_task_operation_retention::finish_client_migration(
+            &mut self.connection,
+            task,
+            proof,
+        )
+    }
+
+    pub(crate) fn request_retry_window_ms(&self, task: &str) -> Result<u64, String> {
+        task_operation_archive::retry_window_ms(&self.connection, task)
+    }
+
     pub(crate) fn default_sqlite_path() -> Result<PathBuf, String> {
         let legacy_state_path = default_service_state_path()?;
         let service_directory = legacy_state_path
@@ -1501,7 +1569,7 @@ fn initialize_runtime_schema(connection: &Connection) -> Result<(), String> {
 fn validate_runtime_schema(connection: &Connection) -> Result<(), String> {
     validate_runtime_schema_with_max(connection, BROWSER_RUNTIME_DATABASE_MAX_SCHEMA)
 }
-fn validate_runtime_schema_with_max(connection: &Connection, maximum: i64) -> Result<(), String> {
+pub(super) fn validate_runtime_schema_with_max(connection: &Connection, maximum: i64) -> Result<(), String> {
     let version = connection
         .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
         .map_err(|error| format!("browser_runtime_database_schema_read_failed:{error}"))?;
