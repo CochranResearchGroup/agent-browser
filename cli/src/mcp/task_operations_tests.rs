@@ -1435,3 +1435,208 @@ fn public_task_history_archives_and_originals_still_replay_after_restart() {
     })
     .unwrap();
 }
+
+#[test]
+fn retry_window_issues_stateless_ids_for_fresh_instructions() {
+    let root = std::env::temp_dir().join(format!("retry-window-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let env = crate::test_utils::EnvGuard::new(&["HOME", "AGENT_BROWSER_HOME"]);
+    env.set("HOME", root.to_str().unwrap());
+    env.set("AGENT_BROWSER_HOME", root.to_str().unwrap());
+    let store =
+        crate::native::browser_session_store::BrowserSessionSqliteStore::default_sqlite().unwrap();
+    drop(store);
+    let args = json!({"taskId":"task","params":{"operation":"new_request_id"}});
+    let issue = || {
+        let result = task_operations::call(&args, "unused").unwrap();
+        let payload: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["data"]["retryWindowMs"], 604800000_u64);
+        payload["data"]["requestId"].as_str().unwrap().to_string()
+    };
+    let first = issue();
+    assert_ne!(first, issue());
+    assert!(first.starts_with("r1~"), "{first}");
+    drop(env);
+    crate::test_utils::remove_owned_fixture_dir(&root).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn retry_window_expired_click_never_dispatches_after_restart_and_fresh_identical_click_does() {
+    use crate::native::browser_session_store::BrowserSessionSqliteStore;
+    use crate::native::browser_task_operation_retention::{
+        cleanup_expired_receipts, RETRY_WINDOW_MS,
+    };
+    use agent_browser_service_model::{BrowserSessionState, ServiceTimeOrigin};
+    use std::cell::Cell;
+    use std::process::{Child, Command};
+
+    struct OwnedChild(Child);
+    impl Drop for OwnedChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let root = std::env::temp_dir().join(format!("retry-window-click-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let env = crate::test_utils::EnvGuard::new(&[
+        "HOME",
+        "AGENT_BROWSER_HOME",
+        "AGENT_BROWSER_TEST_ALLOW_LIVE_HOME",
+    ]);
+    env.set("HOME", root.to_str().unwrap());
+    env.set("AGENT_BROWSER_HOME", root.to_str().unwrap());
+    env.set("AGENT_BROWSER_TEST_ALLOW_LIVE_HOME", "1");
+    let executable = root.join("chrome");
+    std::fs::copy("/bin/sleep", &executable).unwrap();
+    let child = OwnedChild(Command::new(&executable).arg("240").spawn().unwrap());
+    let crate::process_identity::ProcessObservation::Observed(process) =
+        crate::process_identity::observe_process(child.0.id())
+    else {
+        panic!("fixture process missing")
+    };
+    let mut state = serde_json::to_value(BrowserSessionState::default()).unwrap();
+    state["sessions"] = json!({"task":{"id":"task","name":"retention","profileId":"p","browserId":"b","createdAtMs":1,"lastActivityAtMs":1,"expiresAtMs":0,"currentTabId":"tab"}});
+    state["browsers"] = json!({"b":{"id":"b","profileId":"p","pid":child.0.id(),"cdpEndpoint":"","desktop":null,"activeSessionIds":["task"]}});
+    state["tabs"] = json!({"tab":{"id":"tab","targetId":"target","browserId":"b","sessionId":"task","createdAtMs":1,"lastActivityAtMs":1}});
+    state["sharedBrowserIds"] = json!(["b"]);
+    state["adoptedBrowserProcessIdentities"] = json!({"b":{"profileId":"p","cdpEndpoint":"","process":{"pid":process.pid,"startToken":process.start_token,"executablePath":process.executable_path,"browserFamily":process.browser_family}}});
+    let mut store = BrowserSessionSqliteStore::default_sqlite().unwrap();
+    store
+        .save_session_state(&serde_json::from_value(state).unwrap())
+        .unwrap();
+    store
+        .task_operation_capacity(
+            "task",
+            "task",
+            Some(
+                serde_json::from_value(
+                    json!({"initialCapacity":1,"extensionIncrement":1,"maximumCapacity":8}),
+                )
+                .unwrap(),
+            ),
+        )
+        .unwrap();
+    drop(store);
+
+    let calls = Cell::new(0);
+    let click = |id: Option<&str>, succeeds: bool| -> Result<Value, String> {
+        let mut args =
+            json!({"name":"browser_click","arguments":{"taskId":"task","selector":"#submit"}});
+        if let Some(id) = id {
+            args["arguments"]["requestId"] = json!(id);
+        }
+        let mut outcome = None;
+        task_operations::with_context(Some(&args), || {
+            outcome = Some(
+                task_operations::transport(
+                    json!({"id":"incoming-command", "action":"click","selector":"#submit"}),
+                    |_| {
+                        calls.set(calls.get() + 1);
+                        if succeeds {
+                            Ok(crate::connection::Response {
+                                success: true,
+                                ..Default::default()
+                            })
+                        } else {
+                            Err("transport closed".into())
+                        }
+                    },
+                )
+                .map(|r| r.data.unwrap()),
+            );
+            Ok(Value::Null)
+        })
+        .unwrap();
+        outcome.unwrap()
+    };
+    let db = BrowserSessionSqliteStore::default_sqlite_path().unwrap();
+    // Every maintenance pass uses a new connection, including after reclamation.
+    let sweep = |ms: u64| {
+        let mut conn = rusqlite::Connection::open(&db).unwrap();
+        cleanup_expired_receipts(
+            &mut conn,
+            &ServiceTimeOrigin::new("fixture".into(), ms, ms).unwrap(),
+        )
+        .unwrap();
+    };
+    let first = click(None, true).unwrap();
+    let id = first["taskOperation"]["requestId"].as_str().unwrap();
+    assert!(id.starts_with("r1~"));
+    click(Some("original-legacy"), true).unwrap(); // Archive the versioned click.
+    assert!(click(Some(id), true).unwrap()["replayed"] == true);
+    assert_eq!(calls.get(), 2);
+    let start = 1_700_000_000_000;
+    sweep(start);
+    sweep(start + 60_000);
+    sweep(start + 60_000 + RETRY_WINDOW_MS - 1);
+    assert!(task_operations::lookup("task", id).is_ok());
+    // A later result stays available when the first completion epoch expires.
+    let recent = click(None, true).unwrap();
+    let recent_id = recent["taskOperation"]["requestId"].as_str().unwrap();
+    sweep(start + 60_000 + RETRY_WINDOW_MS);
+    for expired in [id, "original-legacy"] {
+        assert!(task_operations::lookup("task", expired)
+            .unwrap_err()
+            .starts_with("browser_task_operation_expired"));
+        assert!(click(Some(expired), true)
+            .unwrap_err()
+            .starts_with("browser_task_operation_expired"));
+    }
+    assert_eq!(calls.get(), 3);
+    assert!(click(Some(recent_id), true).unwrap()["replayed"] == true);
+    let fresh = click(None, true).unwrap();
+    assert_ne!(fresh["taskOperation"]["requestId"], id);
+    assert_eq!(calls.get(), 4);
+    let store = BrowserSessionSqliteStore::open_read_only(&db).unwrap();
+    assert!(store.archived_task_operation("task", id).unwrap().is_none());
+    assert!(store.load_session_state().unwrap().task_operations["task"]
+        .get("original-legacy")
+        .is_none());
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let old_current: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(old_current, 9);
+    let receipt = crate::native::browser_task_operation_retention::stats(&conn).unwrap();
+    assert_eq!(receipt["legacyReplayMarkers"], 1);
+    assert!(
+        !conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_receipt_lifetimes WHERE request_id=?1)",
+                [id],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap(),
+        "retired versioned IDs require zero per-request tombstones"
+    );
+    drop((conn, store));
+    let migrate = |proof: &str| {
+        task_operations::call(
+            &json!({"taskId":"task","params":{"operation":"migrate_request_ids","requestId":proof}}),
+            "unused",
+        )
+    };
+    assert!(migrate("r1~1~never-executed").is_err());
+    migrate(recent_id).unwrap();
+    sweep(start + RETRY_WINDOW_MS + 120_000);
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    assert_eq!(
+        crate::native::browser_task_operation_retention::stats(&conn).unwrap()
+            ["legacyReplayMarkers"],
+        0
+    );
+    assert!(click(Some("original-legacy"), true)
+        .unwrap_err()
+        .starts_with("browser_task_operation_expired"));
+    assert!(click(Some("new-unversioned-after-migration"), true)
+        .unwrap_err()
+        .starts_with("browser_task_operation_expired"));
+    assert_eq!(calls.get(), 4);
+    assert!(click(None, true).unwrap()["dispatchAttempted"] == true);
+    assert_eq!(calls.get(), 5);
+    drop((conn, child, env));
+    crate::test_utils::remove_owned_fixture_dir(&root).unwrap();
+}
