@@ -3109,20 +3109,30 @@ Installation captures explicit settings into the host unit. Shell changes do not
 alter a running host. Service Status reports the effective launch reserve/source
 and archive counts under `browserRuntime.storage.terminalHistory`.
 
-Older completed session/tab evidence moves atomically into an append-only archive
-in the existing SQLite runtime database, with no automatic expiry. Handoff
-references retain their evidence beyond the recent-record budget. Live tasks,
-tabs and handoff lifetimes are unchanged.
+Completed session and tab summaries move to the SQLite archive beyond the
+active count limit. The runtime owner applies one retention policy to diagnostics
+in both locations. Individual navigation events and their URL-bearing daily
+summaries default to seven days, completed tab and session summaries to thirty
+days, with a shared 64 MiB logical byte budget. Under pressure, the oldest
+eligible records expire first. Current target recovery and qualifying handoff
+evidence remain available to reopen the browser. Operation receipts have
+independent retention.
 
 ```bash
 agent-browser runtime history sessions 100 --json
 agent-browser runtime history tabs 100 --json
-# Use data.nextCursor from the previous page:
 agent-browser runtime history sessions 100 42 --json
+agent-browser runtime history retention --json
+agent-browser runtime history retention set '{"maximumBytes":33554432,"navigationDays":3}' --json
 ```
 
-Archive pages are newest-first and capped at 1000 records. The command reads an
-existing database without creating state, migrating it or launching a browser.
+Archive pages are newest-first, with up to 1000 records and a `nextCursor`.
+Retention readback includes effective policy, last cleanup, reclaimed bytes by
+reason, protected evidence, logical overage and physical database bytes (main
+file plus WAL). Reclaimed logical bytes can become reusable SQLite space. A
+policy edit retains unspecified fields and takes effect in the running owner.
+Background cleanup yields to foreground writers and limits each batch to 128
+deletions. Undated diagnostics receive one grace period from upgrade.
 
 ### Reset the production runtime
 

@@ -1147,7 +1147,7 @@ export interface ServiceBrowserRuntimeOperationalStatus {
     databaseBytes: number;
     backupState: 'missing' | 'verified' | 'gap';
     backupSha256: string | null;
-    terminalHistory?: { activeLimit: number; archivedSessionCount: number; archivedTabCount: number; retention: 'durable_no_expiry' };
+    terminalHistory?: { activeLimit: number; archivedSessionCount: number; archivedTabCount: number; retention: 'durable_no_expiry' | 'diagnostic_retention_policy' };
   };
   migration?: {
     importedSourceCount: number;

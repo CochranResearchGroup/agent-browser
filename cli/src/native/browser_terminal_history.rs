@@ -1,4 +1,4 @@
-//! Bounded working history backed by append-only records in the same SQLite transaction.
+//! Bounded working history backed by archived records in the same SQLite transaction.
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -107,7 +107,12 @@ pub(super) fn prepare_json(connection: &Connection, json: &str) -> Result<String
                         .map_err(|_| "terminal_history_record_invalid")?;
                     let digest = format!("{:x}", Sha256::digest(payload.as_bytes()));
                     connection.execute(
-                        "INSERT OR IGNORE INTO terminal_history_archive(kind,digest,json) VALUES (?1,?2,?3)",
+                        "INSERT OR IGNORE INTO terminal_history_archive(sequence,kind,digest,json)
+                         SELECT 1 + max(
+                            COALESCE((SELECT MAX(sequence) FROM terminal_history_archive),0),
+                            COALESCE((SELECT CAST(value AS INTEGER) FROM runtime_metadata
+                                      WHERE key='terminal_history_archive_last_deleted'),0)
+                         ),?1,?2,?3",
                         params![kind, digest, payload],
                     ).map_err(|_| "terminal_history_archive_write_failed")?;
                 }
@@ -194,6 +199,6 @@ pub(super) fn status(connection: &Connection) -> Result<Value, String> {
             .map_err(|_| "terminal_history_archive_read_failed")?;
     }
     Ok(
-        serde_json::json!({"activeLimit":active_limit()?,"archivedSessionCount":sessions,"archivedTabCount":tabs,"retention":"durable_no_expiry"}),
+        serde_json::json!({"activeLimit":active_limit()?,"archivedSessionCount":sessions,"archivedTabCount":tabs,"retention":"diagnostic_retention_policy"}),
     )
 }

@@ -963,6 +963,7 @@ async fn run_socket_server(
     )?;
     router.preload_supervised_lanes(session).await?;
     let browser_session_reaper = spawn_browser_session_reaper(router.clone());
+    let history_retention = super::browser_diagnostic_retention::spawn_worker();
 
     let (reset_tx, mut reset_rx) = mpsc::channel::<()>(64);
     let reset_tx = idle_timeout_ms.map(|_| Arc::new(reset_tx));
@@ -1024,6 +1025,7 @@ async fn run_socket_server(
     }
 
     browser_session_reaper.abort();
+    history_retention.abort();
     let _ = browser_session_reaper.await;
 
     Ok(())
@@ -1083,6 +1085,7 @@ async fn run_socket_server(
     )?;
     router.preload_supervised_lanes(session).await?;
     let browser_session_reaper = spawn_browser_session_reaper(router.clone());
+    let history_retention = super::browser_diagnostic_retention::spawn_worker();
 
     let (reset_tx, mut reset_rx) = mpsc::channel::<()>(64);
     let reset_tx = idle_timeout_ms.map(|_| Arc::new(reset_tx));
@@ -1141,6 +1144,7 @@ async fn run_socket_server(
     }
 
     browser_session_reaper.abort();
+    history_retention.abort();
     let _ = browser_session_reaper.await;
 
     Ok(())
