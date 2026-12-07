@@ -37,4 +37,5 @@ if __name__ == '__main__':
     helper = Path(os.environ['AGENT_BROWSER_SMOKE_TIME_OBSERVER']).resolve(strict=True)
     sys.path.insert(0, str(helper.parent))
     from administrator_time_observation import observation
-    benchmark.measure(database, fixture['tasks'], select, observation)
+    from managed_verification_latency import bound_ms
+    benchmark.measure(database, fixture['tasks'], select, observation, bound_ms)

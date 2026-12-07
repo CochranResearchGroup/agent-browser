@@ -68,7 +68,7 @@ class DashboardSelections:
         self.receipt = dict(workloads=results, poolInventoryRequests=self.inventory_requests,
                             maintenanceInventoryRequests=self.maintenance_inventory_requests)
 
-    def measure(self, db_path, tasks, select, observe_time=None):
+    def measure(self, db_path, tasks, select, observe_time=None, bound_ms=None):
         results = {}
         for workload in ('small', 'historical'):
             with sqlite3.connect(db_path) as db:
@@ -114,10 +114,7 @@ class DashboardSelections:
                 self.started = None
                 if before is not None:
                     after = observe_time()
-                    assert after['epoch'] == before['epoch']
-                    upper = int(after['latestUtcNs']) - int(before['earliestUtcNs'])
-                    assert upper >= 0
-                    qualified_upper_ms.append(upper / 1_000_000)
+                    qualified_upper_ms.append(bound_ms(before, after))
                 owner_timings.append({**response.get('selectionDiagnostics', {}),
                                       'stagesMs': response.get('selectionStagesMs')})
                 if elapsed[-1] > slowest_ms:
