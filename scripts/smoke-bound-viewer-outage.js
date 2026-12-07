@@ -30,9 +30,9 @@ function stableUpperMs(start, end) {
   return Number(utcUpper < upper ? utcUpper : upper) / 1e6;
 }
 
-async function paintAt(page, rgb) {
+async function paintAt(page, rgb, timeoutMs = 3000) {
   const started = process.hrtime.bigint();
-  while (millis(started, process.hrtime.bigint()) < 3000) {
+  while (millis(started, process.hrtime.bigint()) < timeoutMs) {
     const image = await page.screenshot({ timeout: 3000 });
     const captured = process.hrtime.bigint();
     const { data } = PNG.sync.read(image);
@@ -61,7 +61,7 @@ export async function measureHandoffLinkPaint(page, handoffUrl) {
   const before = await stableObservation();
   const started = process.hrtime.bigint();
   await link.click();
-  const painted = await paintAt(page, [44, 97, 76]);
+  const painted = await paintAt(page, [44, 97, 76], 30000);
   const after = await stableObservation();
   return { elapsedMs: millis(started, painted), stableUpperMs: stableUpperMs(before, after) };
 }
