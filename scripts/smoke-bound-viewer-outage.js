@@ -73,9 +73,13 @@ export async function measureHandoffLinkPaint(page, handoffUrl) {
   page.on('domcontentloaded', domReady);
   page.on('websocket', socket);
   try {
-    await link.click();
-    const painted = await paintAt(page, [44, 97, 76], 30000);
-    const after = await stableObservation();
+    const [, {painted, after}] = await Promise.all([
+      link.click(),
+      (async () => {
+        const painted = await paintAt(page, [44, 97, 76], 30000);
+        return { painted, after: await stableObservation() };
+      })(),
+    ]);
     return { ...stages, elapsedMs: millis(started, painted), stableUpperMs: stableUpperMs(before, after) };
   } finally {
     page.off('response', documentResponse);
