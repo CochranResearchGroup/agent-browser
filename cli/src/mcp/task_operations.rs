@@ -4,6 +4,14 @@ use crate::native::browser_session_store::BrowserSessionSqliteStore;
 use agent_browser_service_model::BrowserTaskOperation;
 use serde_json::{json, Value};
 
+pub(super) fn investigation_summary(operation: &BrowserTaskOperation) -> Option<Value> {
+    crate::native::browser_task_operations::investigation::exhausted(operation).then(|| json!({
+        "status":"exhausted","label":"Outcome unknown","action":operation.action,
+        "occurredAtMs":operation.created_at_ms,"polling":false,
+        "nextAction":"Only a fresh instruction can start a new attempt. Reconcile this original to check new evidence."
+    }))
+}
+
 pub(super) fn projection(operation: &BrowserTaskOperation) -> Value {
     let references = operation
         .evidence_references
@@ -20,7 +28,6 @@ pub(super) fn projection(operation: &BrowserTaskOperation) -> Value {
         .collect::<std::collections::BTreeMap<_, _>>();
     let no_effect = operation.state
         == agent_browser_service_model::BrowserTaskOperationState::OwnerRefusedNoEffect;
-    let exhausted = crate::native::browser_task_operations::investigation::exhausted(operation);
     json!({"requestId":operation.request_id,"taskId":operation.task_id,
         "profileId":operation.profile_id,"browserId":operation.browser_id,
         "tabId":operation.tab_id,"targetId":operation.target_id,
@@ -28,10 +35,7 @@ pub(super) fn projection(operation: &BrowserTaskOperation) -> Value {
         "action":operation.action,"state":operation.state,
         "createdAtMs":operation.created_at_ms,"completedAtMs":operation.completed_at_ms,
         "evidenceReferences":references,"retryAllowed":false,
-        "investigation":if exhausted {
-            json!({"status":"exhausted","label":"Outcome unknown","action":operation.action,
-                "occurredAtMs":operation.created_at_ms,"polling":false,"nextAction":"Only a fresh instruction can start a new attempt. Reconcile this original to check new evidence."})
-        } else {Value::Null},
+        "investigation":investigation_summary(operation),
         "effectStatus":if no_effect {"no_effect"} else if operation.state == agent_browser_service_model::BrowserTaskOperationState::OwnerAcknowledged {"acknowledged"} else {"uncertain"},
         "originalResponse":crate::native::browser_task_operations::original_no_effect_failure(operation).map(|error| json!({"success":false,"error":error})),
         "siteOutcome":"unverified"})
