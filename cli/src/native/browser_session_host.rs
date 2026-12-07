@@ -231,6 +231,17 @@ pub(crate) async fn execute_shared_remote_view_open(
     command["humanHandoff"] = serde_json::json!(true);
     pending_human_retention(&command)?;
     tokio::task::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        let reads_before = super::browser_session_store::session_snapshot_read_count();
+        let measured = |mut reply: serde_json::Value, projected: bool| {
+            if std::env::var_os("AGENT_BROWSER_DEBUG").is_some() {
+                reply["browserSession"]["selectionDiagnostics"] = serde_json::json!({
+                    "projected": projected, "ownerMs": started.elapsed().as_millis(),
+                    "ownerSnapshotReads": super::browser_session_store::session_snapshot_read_count() - reads_before
+                });
+            }
+            Some(reply)
+        };
         let mut shared = shared
             .requests
             .lock()
@@ -246,7 +257,6 @@ pub(crate) async fn execute_shared_remote_view_open(
             && host.effects.pending_idle_retirement_ids().is_empty()
             && host.effects.pending_browser_activity_ids().is_empty()
         {
-            let snapshot_reads = super::browser_session_store::session_snapshot_read_count();
             let (current, catalog) = host.persistence.load_selection_snapshot(
                 required_string(&command, "browserId")?, required_string(&command, "targetId")?,
             )?;
@@ -265,16 +275,12 @@ pub(crate) async fn execute_shared_remote_view_open(
                 if command.get("openRequestId").is_some() {
                     return Err("openRequestId addresses a browser launch. Use the existing target handoff without an Open request ID.".into());
                 }
-                host.prepare_existing_task_handoff(&name, &command).map(Some)
+                host.prepare_existing_task_handoff(&name, &command).map(|reply| measured(reply, true))
             })();
             if host.selection_projection {
                 restore_selection_history(&mut host.state, old_state, &addressed_tabs);
                 restore_selection_history(&mut host.persisted_state, old_baseline, &addressed_tabs);
                 host.selection_projection = false;
-            }
-            if std::env::var_os("AGENT_BROWSER_DEBUG").is_some() {
-                eprintln!("[dashboard-selection] owner_snapshot_reads={}",
-                    super::browser_session_store::session_snapshot_read_count() - snapshot_reads);
             }
             return result;
         }
@@ -287,7 +293,7 @@ pub(crate) async fn execute_shared_remote_view_open(
             if command.get("openRequestId").is_some() {
                 return Err("openRequestId addresses a browser launch. Use the existing target handoff without an Open request ID.".into());
             }
-            return host.prepare_existing_task_handoff(&name, &command).map(Some);
+            return host.prepare_existing_task_handoff(&name, &command).map(|reply| measured(reply, false));
         }
         validate_handoff_ttl(&command, current_unix_ms(), &agent_browser_service_model::BrowserRetentionPolicy::default())?;
         let initial_open = if let Some(request_id) = optional_string(&command, "openRequestId") {

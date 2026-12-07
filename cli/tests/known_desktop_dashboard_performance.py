@@ -1,7 +1,6 @@
 """Time authenticated existing-desktop selections on an isolated native provider."""
 import json
 import math
-import re
 import sqlite3
 import time
 
@@ -91,8 +90,7 @@ class DashboardSelections:
                                      jobTimeoutMs=10000, params=dict(targetId=target, maximize=True,
                                      displayAllocationId=self.desktop, browserId=task['browserId'],
                                      sessionName=name)))
-            log_path = root / 'bootstrap-host.log'
-            log_start = log_path.stat().st_size
+            owner_timings = []
             elapsed = []
             slowest_ms = 0
             slowest_events = []
@@ -102,20 +100,18 @@ class DashboardSelections:
                 response = call('dashboard_service_request', requests[selected])
                 elapsed.append((time.perf_counter_ns() - start) / 1_000_000)
                 self.started = None
+                owner_timings.append(response.get('selectionDiagnostics', {}))
                 if elapsed[-1] > slowest_ms:
                     slowest_ms, slowest_events = elapsed[-1], self.provider_events
                 assert response['operatorVisible']['state'] == 'ready', response
             p95 = sorted(elapsed)[math.ceil(.95 * len(elapsed)) - 1]
-            with log_path.open('rb') as log:
-                log.seek(log_start)
-                reads = [int(count) for count in re.findall(
-                    rb'\[dashboard-selection\] owner_snapshot_reads=(\d+)', log.read())]
+            reads = [timing.get('ownerSnapshotReads') for timing in owner_timings]
             navigation_after, operations_after, bytes_after = history_shape()
             assert navigation_after >= navigation_before and operations_after >= operations_before, (
                 workload, 'history was reclaimed during selection measurements')
             results[workload] = dict(stateBytesBefore=bytes_before, stateBytesAfter=bytes_after,
                                      navigationRows=navigation_after, operationGroups=operations_after, p95Ms=p95, elapsedMs=elapsed, ownerSnapshotReads=reads,
-                                     slowestProviderTimelineMs=slowest_events)
+                                     ownerTimings=owner_timings, slowestProviderTimelineMs=slowest_events)
             print(json.dumps({workload: results[workload]}), flush=True)
         assert all(sample['ownerSnapshotReads'] == [0] * 21 for sample in results.values()), results
         assert self.inventory_requests == 0, self.inventory_requests
