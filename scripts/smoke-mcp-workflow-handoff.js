@@ -126,7 +126,8 @@ const auth = httpServer((req, res) => {
     res.end();
     return;
   }
-  res.writeHead(204, { 'Remote-User': 'p238-operator' });
+  const dashboard = measureSelection && req.headers.cookie === dashboardCookie;
+  res.writeHead(dashboard ? 200 : 204, { 'Remote-User': 'p238-operator' });
   res.end();
 });
 function headers(req, native) {
