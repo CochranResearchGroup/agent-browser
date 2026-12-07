@@ -526,18 +526,25 @@ fn run_batch(db: &mut Connection, now: &ServiceTimeOrigin) -> Result<bool, Strin
 
 /// Run outside every request/foreground session lock. Existing stores only:
 /// starting a daemon with no managed workspace creates no retention database.
-fn owner_pass() -> Result<bool, String> {
+pub(crate) fn owner_pass() -> Result<bool, String> {
     let Some(mut store) = BrowserSessionSqliteStore::open_existing_for_maintenance()? else {
         return Ok(false);
     };
     let result: Result<bool, String> = (|| {
-        let db = store.remote_view_mutation_connection();
-        let now = crate::connection::stable_time::authority_now()?.service_origin()?;
-        let diagnostics = run_batch(db, &now);
-        let receipts = super::browser_task_operation_retention::cleanup_expired_receipts(db, &now);
+        let retention = crate::connection::stable_time::authority_now()
+            .and_then(|observation| observation.service_origin())
+            .and_then(|now| {
+                let db = store.remote_view_mutation_connection();
+                let diagnostics = run_batch(db, &now);
+                let receipts =
+                    super::browser_task_operation_retention::cleanup_expired_receipts(db, &now);
+                let pending = diagnostics?;
+                receipts?;
+                Ok(pending)
+            });
+        // Original dispatch evidence can be examined without measuring its age.
         let investigations = store.investigate_task_operations(32);
-        let pending = diagnostics?;
-        receipts?;
+        let pending = retention?;
         investigations?;
         Ok(pending)
     })();

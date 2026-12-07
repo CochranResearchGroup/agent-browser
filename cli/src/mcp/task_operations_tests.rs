@@ -307,6 +307,22 @@ fn native_image_public_region_original_retains_scope_and_one_attempt() {
     native_image_public_completion_case(true, true, None, false, None);
     native_image_public_completion_case(false, true, None, false, None);
 }
+// Exercise the same independent SQLite owner pass the runtime timer invokes.
+fn maintenance_during_time_outage() {
+    use crate::native::browser_diagnostic_retention::{command, owner_pass};
+    let before = command(&[]).unwrap();
+    let _outage =
+        crate::connection::stable_time::Fixture::set(Err("stable_time_service_unavailable".into()));
+    assert_eq!(owner_pass().unwrap_err(), "stable_time_service_unavailable");
+    let after = command(&[]).unwrap();
+    assert_eq!(after["lastBatch"], before["lastBatch"]);
+    assert_eq!(
+        after["migrationGraceOriginMs"],
+        before["migrationGraceOriginMs"]
+    );
+    assert_eq!(after["lastError"], "stable_time_service_unavailable");
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn native_owner_no_effect_reconciles_failed_original_and_preserves_archive_replay() {
@@ -574,9 +590,12 @@ fn native_image_public_completion_case(
             "browser_native_time_unavailable:cause=stable_time_client_start_failed"
         };
         if let Some((command, proof)) = &delayed_proof {
+            maintenance_during_time_outage();
             assert_eq!(
-                store.investigate_task_operations(8).unwrap()["exhausted"],
-                1
+                task_operations::lookup("task", "image-attempt").unwrap()["operation"]
+                    ["investigation"]["status"],
+                "exhausted",
+                "The queued original has no further evidence; checking it needs no age measurement"
             );
             assert_eq!(store.investigate_task_operations(8).unwrap()["checked"], 0);
             crate::native::browser_task_operations::record_native_no_effect(command, proof)
@@ -674,7 +693,12 @@ fn native_image_public_completion_case(
             let original = store.load_session_state().unwrap().task_operations["task"]
                 ["image-attempt"]
                 .clone();
-            assert_eq!(store.investigate_task_operations(8).unwrap()["settled"], 1);
+            maintenance_during_time_outage();
+            assert_eq!(
+                task_operations::lookup("task", "image-attempt").unwrap()["operation"]["state"],
+                "owner_refused_no_effect",
+                "The original signed pre-input refusal is independently verifiable during the outage"
+            );
             let late = crate::native::browser_task_operations::finish(&original, None).unwrap();
             assert_eq!(
                 late.state,
