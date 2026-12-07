@@ -4909,7 +4909,7 @@ mod tests {
 
         assert_eq!(
             error,
-            "profile_acquisition_preflight_live_foreign_principal_authority"
+            "profile_acquisition_preflight_live_foreign_principal_authority: blocker=live_foreign_principal_authority"
         );
         assert!(repository
             .load_snapshot()
@@ -4958,7 +4958,7 @@ mod tests {
 
         assert_eq!(
             error,
-            "profile_acquisition_preflight_existing_session_profile_identity_unproven"
+            "profile_acquisition_preflight_existing_session_profile_identity_unproven: blocker=existing_session_profile_identity_unproven"
         );
         assert!(repository
             .load_snapshot()

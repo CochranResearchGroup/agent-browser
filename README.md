@@ -520,6 +520,19 @@ pnpm test:wsl-windows-chromium-profile-live  # Validate WSL Windows profile writ
 npm, Homebrew, and Cargo are not authoritative release channels for this fork.
 Use GitHub release binaries or build from source.
 
+Native Remote View workstation adoption supports Ubuntu 24.04 and 26.04 on
+x86_64. It verifies the enrolled Remote View and protected lease authority
+before activating services. Legacy RDP/Guacamole host provisioning remains
+limited to Ubuntu 24.04. Disk, executable, ownership and runtime-preservation
+checks apply to both native releases.
+
+Existing authority installations can retain their enrolled operator group with
+`AGENT_BROWSER_PRIVILEGED_GROUP` in the private managed dotenv file. Installation
+and verification load this setting while preserving explicit environment
+overrides. Verified orphan-browser adoption initializes its observation-only
+owner before preparing the lifecycle transfer; candidate effects remain disabled
+until the ordinary transfer commit succeeds.
+
 ### From Source
 
 ```bash
@@ -4879,7 +4892,7 @@ Canonical release authenticates the profile capability and exact current claim i
 
 A strict claim may advertise `recover_plan`, but the legacy CLI, HTTP, MCP, generated-client, and dashboard recovery plan/apply adapters currently fail closed with `lease_authority_protected_recovery_surface_required`. A recovery bearer cannot be retained in Service State. These public operations become executable only after principal registration, resource registration, claim acquisition, planning, and apply all route through the protected authority service.
 
-`service recovery acquire --profile-id <id> --capability-file <path>` is the high-level capability-bound profile acquisition entry point. It never accepts a client-selected daemon route. On Linux, the protected root authority enrolls the exact profile path, authenticates the capability, derives a fresh principal-owned route, acquires one broker-managed ephemeral claim, and consumes one in-process browser-launch permit. Retained Service State sessions, owners, transitions, and warnings are observational only and cannot select the route or deny the launch. HTTP uses `POST /api/service/profiles/acquire`, MCP uses `service_profile_acquire`, and generated clients use `acquireServiceProfile()`.
+`service recovery acquire --profile-id <id> --capability-file <path>` is the high-level capability-bound profile acquisition entry point. Linux dispatch reaches its protected capability validation even when a retained daemon-owner binding is observation-only; ordinary browser actions retain their current-owner checks. It never accepts a client-selected daemon route. On Linux, the protected root authority enrolls the exact profile path, authenticates the capability, derives a fresh principal-owned route, acquires one broker-managed ephemeral claim, and consumes one in-process browser-launch permit. Retained Service State sessions, owners, transitions, and warnings are observational only and cannot select the route or deny the launch. HTTP uses `POST /api/service/profiles/acquire`, MCP uses `service_profile_acquire`, and generated clients use `acquireServiceProfile()`.
 
 An acquired Linux response contains `leaseAuthority.kind=protected` with the current claim and committed process-backed owner. It never returns an executable authorization. Browser launch and owner registration complete through the protected authority before the response is emitted. If completion fails, Agent Browser closes the launched browser and records the consumed intent as uncertain before any retry. A confirmed close reconciles the exact owner ID and generation. A failed or unproven shutdown retains that owner for later reconciliation. Non-Linux builds retain the compatibility acquisition path until the protected authority service is ported.
 

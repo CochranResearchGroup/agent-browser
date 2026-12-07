@@ -6,6 +6,14 @@ allowed-tools: Bash(agent-browser:*)
 
 # Agent Browser
 
+Native Remote View workstation adoption supports Ubuntu 24.04 and 26.04 on
+x86_64 with the existing enrolled provider and protected lease authority.
+Legacy host provisioning remains Ubuntu 24.04 only. Use the supported installer
+preview and preserve its ownership, disk and runtime checks.
+Preserve an existing authority's enrolled group through
+`AGENT_BROWSER_PRIVILEGED_GROUP` in the managed dotenv file before diagnosing
+an installation mismatch or requesting administrator authentication.
+
 Change operation, artifact, reconnect and lane budgets live: [capacity guide](references/cli-and-service.md#task-operation-capacity).
 
 For recovery, capacity and owner continuation, see [continuation](references/cli-and-service.md#continue-after-a-refusal).
@@ -119,6 +127,8 @@ idle browsers and unreferenced disposable profiles. Read [sharing and continuity
 before coordinating peers, foreground input or lifecycle effects.
 
 ## CLI fallback
+
+For Linux capability-bound profile acquisition with retained owner warnings, follow the [profile lease guidance](references/cli-and-service.md); acquisition uses protected authority while ordinary actions retain current-owner checks.
 
 If browser_open is absent, report missing MCP integration and use installed CLI help while configuring the client. Preserve task IDs, profiles, peers and uncertain originals. Read [CLI fallback](references/cli-and-service.md#cli-fallback) before maintenance, closed-task recovery or fallback commands.
 
