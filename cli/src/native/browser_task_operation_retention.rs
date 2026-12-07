@@ -779,6 +779,33 @@ mod tests {
     }
 
     #[test]
+    fn retry_window_batch_limit_preserves_replay_protection_during_reclamation() {
+        let mut c = database();
+        let ids: Vec<_> = (0..BATCH + 3).map(|_| issue(&c).unwrap()).collect();
+        for id in &ids {
+            put(
+                &c,
+                &original(id, BrowserTaskOperationState::OwnerAcknowledged),
+            );
+        }
+        let start = 1_700_000_000_000;
+        sweep(&mut c, start).unwrap();
+        sweep(&mut c, start + 60_000).unwrap();
+        let expires = start + 60_000 + RETRY_WINDOW_MS;
+        sweep(&mut c, expires).unwrap();
+        assert_eq!(stats(&c).unwrap()["reclaimedOriginals"], BATCH);
+        assert_eq!(stats(&c).unwrap()["trackedRequests"], 3);
+        for id in &ids {
+            assert!(check(&c, "task", id, true)
+                .unwrap_err()
+                .starts_with("browser_task_operation_expired"));
+        }
+        sweep(&mut c, expires).unwrap();
+        assert_eq!(stats(&c).unwrap()["reclaimedOriginals"], BATCH + 3);
+        assert_eq!(stats(&c).unwrap()["trackedRequests"], 0);
+    }
+
+    #[test]
     fn retry_window_keeps_native_attempt_accounting_while_its_task_is_live() {
         let mut c = database();
         c.execute(
