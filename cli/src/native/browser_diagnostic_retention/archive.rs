@@ -114,8 +114,8 @@ pub(super) fn prepare(db: &mut Connection, now: &ServiceTimeOrigin) -> Result<bo
 
 fn sum_usage(row: &rusqlite::Row<'_>) -> rusqlite::Result<Usage> {
     Ok(Usage {
-        records: row.get(0)?,
-        logical_bytes: row.get(1)?,
+        records: row.get::<_, i64>(0)? as u64,
+        logical_bytes: row.get::<_, i64>(1)? as u64,
     })
 }
 
@@ -162,6 +162,7 @@ pub(super) fn scan(db: &Connection, sweep: &mut Sweep<'_>, pins: &Pins) -> Resul
         // suffice to select a global bounded batch across active and archive.
         const BASE:&str="FROM diagnostic_archive_rows a WHERE kind=?1 AND
             NOT EXISTS(SELECT 1 FROM temp.diagnostic_pins p WHERE p.kind=a.kind AND p.id=a.record_id)";
+        let latest_sql_ms = i64::try_from(sweep.now.latest_utc_ms).unwrap_or(i64::MAX);
         let grace_active = sweep.under_age_limit(kind, sweep.grace_ms);
         for date_range in [
             "recorded_ms>0 AND recorded_ms<=?2",
@@ -170,7 +171,7 @@ pub(super) fn scan(db: &Connection, sweep: &mut Sweep<'_>, pins: &Pins) -> Resul
         ] {
             if date_range != "recorded_ms>0 AND recorded_ms<=?2" && grace_active {
                 let uncategorized=db.query_row(&format!("SELECT COUNT(*),COALESCE(SUM(logical_bytes),0) {BASE} AND {date_range}"),
-                    params![kind.field(),sweep.now.latest_utc_ms],sum_usage).map_err(database_error)?;
+                    params![kind.field(),latest_sql_ms],sum_usage).map_err(database_error)?;
                 sweep.protected_grace.add(uncategorized);
                 continue;
             }
@@ -183,14 +184,14 @@ pub(super) fn scan(db: &Connection, sweep: &mut Sweep<'_>, pins: &Pins) -> Resul
                 .query_map(
                     params![
                         kind.field(),
-                        sweep.now.latest_utc_ms,
+                        latest_sql_ms,
                         (MAX_BATCH + 1) as i64
                     ],
                     |r| {
                         Ok((
                             r.get::<_, i64>(0)?,
-                            r.get::<_, u64>(1)?,
-                            r.get::<_, u64>(2)?,
+                            r.get::<_, i64>(1)? as u64,
+                            r.get::<_, i64>(2)? as u64,
                         ))
                     },
                 )

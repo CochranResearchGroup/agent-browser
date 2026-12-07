@@ -210,10 +210,10 @@ fn legacy_archive_backfill_is_bounded_and_tracks_concurrent_publications() {
     assert!(run_batch(&mut db, &clock(40)).unwrap());
     assert_eq!(
         db.query_row("SELECT COUNT(*) FROM diagnostic_archive_rows", [], |r| {
-            r.get::<_, usize>(0)
+            r.get::<_, i64>(0)
         })
         .unwrap(),
-        MAX_BATCH
+        MAX_BATCH as i64
     );
     archive(&db, "fresh", 40 * DAY);
     db.execute(
@@ -254,10 +254,10 @@ fn pressure_is_one_byte_budget_and_each_sweep_preserves_policy_updates() {
         .query_row(
             "SELECT logical_bytes FROM diagnostic_archive_rows",
             [],
-            |r| r.get::<_, u64>(0),
+            |r| r.get::<_, i64>(0),
         )
         .unwrap();
-    set_policy(&mut db, &json!({"maximumBytes":total-bytes-1}).to_string()).unwrap();
+    set_policy(&mut db, &json!({"maximumBytes":total-(bytes as u64)-1}).to_string()).unwrap();
     until_idle(&mut db, &clock(5));
     let remaining = doc(&db);
     assert_eq!(remaining["tabHistory"], json!([]));
