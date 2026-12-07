@@ -320,6 +320,11 @@ pub(crate) fn attach_public_failure(response: &mut Value, command: &Value, sourc
     if command["action"] == "failure_log" {
         failure["effectState"] = json!("no_effect");
     }
+    if code == "browser_task_operation_expired" {
+        failure["effectState"] = json!("no_effect");
+        failure["phase"] = json!("child_admission");
+        failure["recommendedAction"] = json!("inspect_current_task_before_a_fresh_instruction");
+    }
     if code == "browser_task_operation_capacity_reached" {
         failure["effectState"] = json!("no_effect");
         failure["phase"] = json!("child_admission");
