@@ -192,7 +192,7 @@ pub(super) fn finish_client_migration(
     Ok(json!({"taskId":task,"newLegacyRequestsAccepted":false,"retainedResultsReadable":true}))
 }
 
-fn protect_against_downgrade(connection: &Connection) -> Result<(), String> {
+pub(super) fn protect_against_downgrade(connection: &Connection) -> Result<(), String> {
     let schema: i64 = connection
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(|_| STORE_ERROR)?;
