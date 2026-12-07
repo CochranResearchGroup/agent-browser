@@ -442,11 +442,6 @@ thread_local! { static NATIVE_FIXTURE: std::cell::RefCell<Option<FixtureObserver
 pub(crate) struct Fixture(Option<FixtureObserver>);
 #[cfg(test)]
 impl Fixture {
-    /// A host fixture supplies its own clock unless the test models timing or an outage.
-    pub(crate) fn default_for_host(ms: u64) -> Option<Self> {
-        let installed = NATIVE_FIXTURE.with(|source| source.borrow().is_some());
-        (!installed).then(|| Self::set(Ok(fixture_stamp(ms))))
-    }
     pub(crate) fn set(reading: Result<Stamp, String>) -> Self {
         Self::observe_with(move || reading.clone())
     }
@@ -461,6 +456,31 @@ impl Drop for Fixture {
     }
 }
 
+/// The shared SQLite fixture can be borrowed by worker threads. Its optional
+/// default observer lives only in the thread that installed it.
+#[cfg(test)]
+pub(crate) struct HostFixtureClock(std::thread::ThreadId);
+#[cfg(test)]
+impl HostFixtureClock {
+    pub(crate) fn install(ms: u64) -> Option<Self> {
+        NATIVE_FIXTURE.with(|source| {
+            let mut observer = source.borrow_mut();
+            if observer.is_some() {
+                return None;
+            }
+            *observer = Some(std::rc::Rc::new(move || Ok(fixture_stamp(ms))));
+            Some(Self(std::thread::current().id()))
+        })
+    }
+}
+#[cfg(test)]
+impl Drop for HostFixtureClock {
+    fn drop(&mut self) {
+        if self.0 == std::thread::current().id() {
+            NATIVE_FIXTURE.with(|source| source.borrow_mut().take());
+        }
+    }
+}
 #[cfg(test)]
 pub(crate) fn fixture_stamp(ms: u64) -> Stamp {
     Stamp {
