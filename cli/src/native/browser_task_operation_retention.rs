@@ -59,8 +59,8 @@ fn initialize(connection: &Connection) -> Result<(), String> {
         CREATE INDEX task_receipt_expired ON task_receipt_lifetimes(expired) WHERE expired=1;
         CREATE INDEX task_receipt_observations ON task_receipt_lifetimes(task_id,observation_id) WHERE observation_id IS NOT NULL;
         CREATE TABLE task_receipt_versioned_tasks(task_id TEXT PRIMARY KEY);
-        CREATE TABLE task_receipt_import(id INTEGER PRIMARY KEY CHECK(id=1),active_done INTEGER NOT NULL,archive_done INTEGER NOT NULL);
-        INSERT INTO task_receipt_import VALUES(1,0,0);
+        CREATE TABLE task_receipt_import(id INTEGER PRIMARY KEY CHECK(id=1),active_done INTEGER NOT NULL,archive_done INTEGER NOT NULL,archive_task TEXT NOT NULL DEFAULT '',archive_id TEXT NOT NULL DEFAULT '');
+        INSERT INTO task_receipt_import(id,active_done,archive_done) VALUES(1,0,0);
         CREATE TABLE task_receipt_counts(id INTEGER PRIMARY KEY CHECK(id=1),rows INTEGER NOT NULL,
           identifier_bytes INTEGER NOT NULL,legacy_markers INTEGER NOT NULL,held INTEGER NOT NULL,reclaimed INTEGER NOT NULL);
         INSERT INTO task_receipt_counts VALUES(1,0,0,0,0,0);
@@ -355,9 +355,7 @@ fn import_history(connection: &Connection) -> Result<(), String> {
     }
     if !archive_done && budget > 0 {
         if has_table(connection, "task_operation_archive")? {
-            budget-=import_rows(connection,"SELECT a.json FROM task_operation_archive a
-                WHERE NOT EXISTS(SELECT 1 FROM task_receipt_lifetimes l WHERE l.task_id=a.task_id AND l.request_id=a.request_id)
-                LIMIT ?1",budget)?;
+            budget -= import_archived_batch(connection, budget)?;
         }
         if budget > 0 {
             connection
@@ -369,6 +367,57 @@ fn import_history(connection: &Connection) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Resume by original archive key even if other callers already indexed some
+/// entries. Each pass examines at most its remaining budget of payloads.
+fn import_archived_batch(connection: &Connection, budget: i64) -> Result<i64, String> {
+    let (task, id): (String, String) = connection
+        .query_row(
+            "SELECT archive_task,archive_id FROM task_receipt_import WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|_| STORE_ERROR)?;
+    let mut statement = connection
+        .prepare(
+            "SELECT a.task_id,a.request_id,CASE WHEN l.request_id IS NULL THEN a.json END
+         FROM task_operation_archive a LEFT JOIN task_receipt_lifetimes l
+           ON l.task_id=a.task_id AND l.request_id=a.request_id
+         WHERE (a.task_id,a.request_id)>(?1,?2)
+         ORDER BY a.task_id,a.request_id LIMIT ?3",
+        )
+        .map_err(|_| STORE_ERROR)?;
+    let rows = statement
+        .query_map(params![task, id, budget], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })
+        .map_err(|_| STORE_ERROR)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| STORE_ERROR)?;
+    for (task, id, encoded) in &rows {
+        if let Some(encoded) = encoded {
+            let row: BrowserTaskOperation = serde_json::from_str(encoded)
+                .map_err(|_| "browser_task_operation_archive_record_invalid")?;
+            if &row.task_id != task || &row.request_id != id {
+                return Err("browser_task_operation_archive_identity_conflict".into());
+            }
+            record_at(connection, &row, BOOTSTRAP)?;
+        }
+    }
+    if let Some((task, id, _)) = rows.last() {
+        connection
+            .execute(
+                "UPDATE task_receipt_import SET archive_task=?1,archive_id=?2 WHERE id=1",
+                params![task, id],
+            )
+            .map_err(|_| STORE_ERROR)?;
+    }
+    Ok(rows.len() as i64)
 }
 
 fn import_rows(connection: &Connection, query: &str, budget: i64) -> Result<i64, String> {
@@ -776,6 +825,40 @@ mod tests {
         assert!(check(&c, "task", &id, false)
             .unwrap_err()
             .starts_with("browser_task_operation_expired"));
+    }
+
+    #[test]
+    fn retry_window_archive_import_resumes_after_its_last_examined_identity() {
+        let mut c = database();
+        c.execute_batch("CREATE TABLE task_operation_archive(task_id TEXT,request_id TEXT,json TEXT,PRIMARY KEY(task_id,request_id));").unwrap();
+        for n in 0..BATCH + 2 {
+            let id = format!("legacy-{n:04}");
+            let row = original(&id, BrowserTaskOperationState::OwnerAcknowledged);
+            c.execute(
+                "INSERT INTO task_operation_archive VALUES('task',?1,?2)",
+                params![id, serde_json::to_string(&row).unwrap()],
+            )
+            .unwrap();
+        }
+        let start = 1_700_000_000_000;
+        sweep(&mut c, start).unwrap();
+        assert_eq!(stats(&c).unwrap()["trackedRequests"], BATCH);
+        assert_eq!(
+            c.query_row("SELECT archive_id FROM task_receipt_import", [], |r| r
+                .get::<_, String>(
+                0
+            ))
+            .unwrap(),
+            format!("legacy-{:04}", BATCH - 1)
+        );
+        sweep(&mut c, start + 60_000).unwrap();
+        assert_eq!(stats(&c).unwrap()["trackedRequests"], BATCH + 2);
+        assert!(c
+            .query_row("SELECT archive_done FROM task_receipt_import", [], |r| r
+                .get::<_, bool>(
+                0
+            ))
+            .unwrap());
     }
 
     #[test]
