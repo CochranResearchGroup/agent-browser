@@ -5,6 +5,7 @@ use super::*;
 use rusqlite::{params, Connection};
 
 const EXHAUSTED: &str = "investigationExhausted";
+pub(crate) const EVIDENCE_ISSUE: &str = "investigationEvidenceIssue";
 
 pub(crate) fn exhausted(row: &BrowserTaskOperation) -> bool {
     row.state == BrowserTaskOperationState::Uncertain
@@ -18,6 +19,7 @@ pub(crate) fn exhausted(row: &BrowserTaskOperation) -> bool {
 /// reopens the original, even when capacity has already archived its payload.
 pub(super) fn new_evidence(row: &mut BrowserTaskOperation) {
     row.evidence_references.remove(EXHAUSTED);
+    row.evidence_references.remove(EVIDENCE_ISSUE);
 }
 
 pub(super) fn check(row: &mut BrowserTaskOperation, connection: &Connection) -> Result<(), String> {
@@ -25,7 +27,21 @@ pub(super) fn check(row: &mut BrowserTaskOperation, connection: &Connection) -> 
         return super::validate_no_effect_outcome(row);
     }
     if row.evidence_references.contains_key(NO_EFFECT_PROOF) {
-        verified_no_effect(row, &key(true)?)?;
+        if let Err(error) = key(true).and_then(|secret| verified_no_effect(row, &secret)) {
+            // Keep the original protected even when the proof cannot currently
+            // be read. Identical evidence is checked again only on request.
+            let cause = error.split(':').next().unwrap_or("owner_proof_unavailable");
+            if row
+                .evidence_references
+                .get(EVIDENCE_ISSUE)
+                .is_some_and(|prior| prior == cause)
+            {
+                return Ok(());
+            }
+            row.evidence_references
+                .insert(EVIDENCE_ISSUE.into(), cause.into());
+            return super::super::browser_task_operation_retention::record(connection, row);
+        }
         let completed = now_ms()?;
         row.state = BrowserTaskOperationState::OwnerRefusedNoEffect;
         row.completed_at_ms.get_or_insert(completed);
@@ -159,13 +175,13 @@ impl BrowserSessionSqliteStore {
                     if row.state.is_terminal() {
                         settled += 1;
                     }
+                    if row.evidence_references.contains_key(EVIDENCE_ISSUE) {
+                        deferred += 1;
+                    }
                     Ok(())
                 });
                 if let Err(error) = outcome {
-                    if error.starts_with("browser_task_operation_key_")
-                        || error.starts_with("browser_native_no_effect_proof_")
-                        || error.starts_with("browser_native_no_effect_scope_")
-                        || error.starts_with("browser_task_operation_expired")
+                    if error.starts_with("browser_task_operation_expired")
                         || error == "browser_task_operation_not_found"
                     {
                         deferred += 1;
