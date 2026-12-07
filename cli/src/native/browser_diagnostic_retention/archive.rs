@@ -182,11 +182,7 @@ pub(super) fn scan(db: &Connection, sweep: &mut Sweep<'_>, pins: &Pins) -> Resul
             let mut statement = db.prepare(&sql).map_err(database_error)?;
             let rows = statement
                 .query_map(
-                    params![
-                        kind.field(),
-                        latest_sql_ms,
-                        (MAX_BATCH + 1) as i64
-                    ],
+                    params![kind.field(), latest_sql_ms, (MAX_BATCH + 1) as i64],
                     |r| {
                         Ok((
                             r.get::<_, i64>(0)?,
