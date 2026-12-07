@@ -1721,8 +1721,14 @@ fn exhausted_task_investigations_stop_and_operator_can_recheck_without_input() {
         pass,
         json!({"checked":1,"exhausted":1,"settled":0,"deferred":0})
     );
+    let before = crate::native::browser_session_store::session_snapshot_read_count();
     let next = store.investigate_task_operations(10).unwrap();
     assert_eq!(next["checked"], 0);
+    assert_eq!(
+        crate::native::browser_session_store::session_snapshot_read_count(),
+        before,
+        "An empty evidence queue must not load the whole session"
+    );
     let public = |operation: Option<&str>| {
         let mut args =
             json!({"taskId":"task","action":"task_operation","params":{"requestId":"lost-click"}});
