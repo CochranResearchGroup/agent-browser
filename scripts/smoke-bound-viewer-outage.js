@@ -60,10 +60,28 @@ export async function measureHandoffLinkPaint(page, handoffUrl) {
   await link.evaluate((anchor, url) => { anchor.href = url; }, handoffUrl);
   const before = await stableObservation();
   const started = process.hrtime.bigint();
-  await link.click();
-  const painted = await paintAt(page, [44, 97, 76], 30000);
-  const after = await stableObservation();
-  return { elapsedMs: millis(started, painted), stableUpperMs: stableUpperMs(before, after) };
+  const stages = {};
+  const elapsed = () => millis(started, process.hrtime.bigint());
+  const documentResponse = (response) => {
+    if (response.request().resourceType() !== 'document') return;
+    if (response.status() >= 300 && response.status() < 400) stages.redirectResponseMs ??= elapsed();
+    if (response.ok()) stages.documentResponseMs ??= elapsed();
+  };
+  const domReady = () => { stages.domContentLoadedMs ??= elapsed(); };
+  const socket = () => { stages.firstWebSocketMs ??= elapsed(); };
+  page.on('response', documentResponse);
+  page.on('domcontentloaded', domReady);
+  page.on('websocket', socket);
+  try {
+    await link.click();
+    const painted = await paintAt(page, [44, 97, 76], 30000);
+    const after = await stableObservation();
+    return { ...stages, elapsedMs: millis(started, painted), stableUpperMs: stableUpperMs(before, after) };
+  } finally {
+    page.off('response', documentResponse);
+    page.off('domcontentloaded', domReady);
+    page.off('websocket', socket);
+  }
 }
 
 export function createBoundViewerOutageProbe() {
