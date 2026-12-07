@@ -155,6 +155,24 @@ impl BrowserSessionSqliteStore {
         Ok(Self { connection })
     }
 
+    /// Background retention never migrates or creates a store. A foreground
+    /// writer immediately wins SQLite contention on this independent connection.
+    pub(super) fn open_existing_for_maintenance() -> Result<Option<Self>, String> {
+        let path = Self::default_sqlite_path()?;
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Ok(m) if m.file_type().is_file() => (),
+            _ => return Err("diagnostic_retention_database_unavailable".into()),
+        }
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(|e| format!("diagnostic_retention_database_open_failed:{e}"))?;
+        connection
+            .busy_timeout(Duration::ZERO)
+            .map_err(|_| "diagnostic_retention_database_timeout_failed")?;
+        validate_runtime_schema(&connection)?;
+        Ok(Some(Self { connection }))
+    }
+
     /// Open an existing Browser Runtime database without migrations or writes.
     pub(crate) fn open_read_only(path: &Path) -> Result<Self, String> {
         let metadata = fs::symlink_metadata(path)

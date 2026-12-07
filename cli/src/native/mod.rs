@@ -11,6 +11,7 @@ pub(crate) mod authentication_run;
 pub mod browser;
 #[allow(dead_code)]
 pub mod browser_context;
+pub(crate) mod browser_diagnostic_retention;
 #[allow(dead_code)]
 pub mod browser_download;
 #[allow(dead_code)]

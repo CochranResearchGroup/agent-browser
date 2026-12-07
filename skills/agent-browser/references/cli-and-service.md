@@ -177,10 +177,13 @@ Workstation installation captures explicit settings into the supervisor unit.
 value instead of the default 25% RAM. There is no default hard memory cap.
 
 `AGENT_BROWSER_TERMINAL_HISTORY_LIMIT` sets recent unreferenced completed records
-per kind in active memory (default 1000; zero archives all). Older records remain
-in an append-only SQLite archive with no automatic expiry. Archival and active
-publication are atomic. Handoff references retain their evidence beyond this
-budget. Service Status reports effective reserve/source and archive counts.
+per kind in active memory (default 1000, zero archives all). Active and archived
+diagnostics share a 64 MiB budget. Navigation details default to seven days and
+completed session/tab summaries to thirty days. Inspect effective policy,
+reclaimed and protected bytes and physical database size with
+`agent-browser runtime history retention --json`. Change selected fields with
+`agent-browser runtime history retention set '{"navigationDays":3}' --json`.
+The owner applies the policy automatically in bounded background batches.
 
 Read archived evidence with `agent-browser runtime history sessions 100 --json`
 or `agent-browser runtime history tabs 100 --json`. Pass `data.nextCursor` as

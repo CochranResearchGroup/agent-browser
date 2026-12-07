@@ -510,7 +510,7 @@
                   "minimum": 0
                 },
                 "retention": {
-                  "const": "durable_no_expiry"
+                  "enum": ["durable_no_expiry", "diagnostic_retention_policy"]
                 }
               },
               "additionalProperties": false

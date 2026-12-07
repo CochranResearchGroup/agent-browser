@@ -1052,6 +1052,9 @@ fn run_runtime_command(clean: &[String], flags: &Flags) {
     match clean.get(1).map(|s| s.as_str()) {
         Some("history") => {
             let result = (|| -> Result<serde_json::Value, String> {
+                if clean.get(2).is_some_and(|kind| kind == "retention") {
+                    return native::browser_diagnostic_retention::command(&clean[3..]);
+                }
                 if clean.len() > 5 {
                     return Err("terminal_history_arguments_invalid".into());
                 }

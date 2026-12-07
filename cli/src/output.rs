@@ -7819,7 +7819,12 @@ Usage: agent-browser runtime history [sessions|tabs] [limit] [before-sequence] -
 Reads an existing SQLite archive without launching, migrating or mutating runtime state.
 Limit defaults to 100 and must be 1 through 1000. Use data.nextCursor as the
 next before-sequence. Recent completed records remain in the active projection.
-Archive history has no automatic expiry. Live tasks and handoff targets are preserved.
+The runtime owner applies one 64 MiB diagnostic budget to active and archived
+records. Navigation details default to 7 days and completed summaries to 30 days.
+Inspect effective policy, removal reasons, protected evidence and physical bytes:
+  agent-browser runtime history retention --json
+Update selected fields in the running owner's policy:
+  agent-browser runtime history retention set '{"navigationDays":7,"summaryDays":30,"maximumBytes":67108864}' --json
 "##
         }
         "runtime" => {
@@ -7833,6 +7838,7 @@ Usage:
   agent-browser runtime login [url] [--attachable]
   agent-browser runtime attach [name]
   agent-browser runtime history [sessions|tabs] [limit] [before-sequence] --json
+  agent-browser runtime history retention [set '<policy-json>'] --json
   agent-browser runtime reset [--dry-run|--apply] [--resume <reset-id>] --json
 
 Commands:

@@ -113,15 +113,28 @@ captures explicit settings into the host unit. Shell changes do not alter a
 running host. Service Status reports the reserve/source and archive counts under
 <code>browserRuntime.storage.terminalHistory</code>.
 
-Older completed session/tab evidence moves atomically into the existing SQLite
-archive. It has no automatic expiry. Handoff references retain target evidence
-beyond the recent-record budget. Live records and link/tab lifetimes are unchanged.
+The SQLite archive shares one retention policy with active diagnostic history.
+Navigation events and URL-bearing daily summaries default to seven days.
+Completed session and tab summaries default to thirty days. The shared logical
+budget is 64 MiB. The background owner expires records by age, then removes
+the oldest eligible diagnostics under byte pressure. It preserves evidence
+needed by current targets and qualifying handoffs. Operation receipts are
+accounted for separately.
 
 ```bash
 agent-browser runtime history sessions 100 --json
 agent-browser runtime history tabs 100 --json
 agent-browser runtime history sessions 100 42 --json
+agent-browser runtime history retention --json
+agent-browser runtime history retention set '{"summaryDays":14,"maximumBytes":33554432}' --json
 ```
+
+The retention readout includes policy, last batch, most recent reclamation,
+removal reasons, remaining logical bytes, protected evidence and overage. The
+main database and WAL file sizes measure physical storage. A partial policy edit
+preserves unspecified fields. The owner processes at most 128 removals per
+batch outside browser requests and yields on SQLite contention. Diagnostics
+without a reliable date receive one grace period from upgrade.
 
 ## Reset production tasks
 
