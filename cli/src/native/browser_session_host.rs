@@ -1159,17 +1159,20 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             &session.id,
             &tab.id,
         )?;
-        if record.created_at_ms.is_none() {
-            let ttl = command
-                .get("handoffTtlMs")
-                .and_then(serde_json::Value::as_u64)
-                .or_else(|| {
-                    self.state.retention_policy.handoff_lifetime_ms(
-                        self.state
-                            .disposable_profiles
-                            .contains_key(&session.profile_id),
-                    )
-                });
+        if prior.is_none() {
+            let ttl = match command.get("handoffTtlMs") {
+                Some(value) => Some(
+                    value
+                        .as_u64()
+                        .filter(|ttl| *ttl > 0)
+                        .ok_or("remote_view_handoff_ttl_invalid")?,
+                ),
+                None => self.state.retention_policy.handoff_lifetime_ms(
+                    self.state
+                        .disposable_profiles
+                        .contains_key(&session.profile_id),
+                ),
+            };
             if let Some(ttl) = ttl {
                 let origin = crate::connection::stable_time::authority_now()?.service_origin()?;
                 record.renew_link_lifetime(Some(origin), ttl)?;
