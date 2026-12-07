@@ -3552,6 +3552,7 @@ where
         name: &str,
         command: &serde_json::Value,
     ) -> Result<serde_json::Value, String> {
+        let started = std::time::Instant::now();
         let now_ms = current_unix_ms();
         let mut focus = command.clone();
         focus["action"] = serde_json::json!("view_focus");
@@ -3624,18 +3625,28 @@ where
                     "handoffId":id,"handoffOperation":"prepare_human","pendingHumanRetentionMs":ttl,"activityAtMs":now_ms}))?;
             }
         }
+        let link_prepared = started.elapsed();
         self.prepare_native_handoff_observation(&id, now_ms)?;
+        let observation_prepared = started.elapsed();
         let selected = self.execute_operator_focus(&focus)?;
         if selected["success"] != true {
             return Ok(selected);
         }
-        Ok(serde_json::json!({"id":command["id"],"success":true,
+        let mut result = serde_json::json!({"id":command["id"],"success":true,
             "data":{"handoffPrepared":true,"tabNavigation":false},
             "browserSession":{"browserId":browser_id,"profileId":session.profile_id,
                 "sessionId":session.id,"sessionName":session.name,"tabId":tab.id,"targetId":tab.target_id,
                 "handoffId":id,"handoffUrl":format!("/remote-view/{id}"),
                 "handoffCreatedAtMs":link.created_at_ms,"handoffExpiresAtMs":link.expires_at_ms},
-            "presentationState":"native_desktop","operatorVisible":{"state":"ready","proofScope":"owned_browser_window"}}))
+            "presentationState":"native_desktop","operatorVisible":{"state":"ready","proofScope":"owned_browser_window"}});
+        if std::env::var_os("AGENT_BROWSER_DEBUG").is_some() {
+            result["browserSession"]["selectionStagesMs"] = serde_json::json!({
+                "prepareLink":link_prepared.as_millis(),
+                "prepareObservation":(observation_prepared-link_prepared).as_millis(),
+                "focus":(started.elapsed()-observation_prepared).as_millis(),
+            });
+        }
+        Ok(result)
     }
 
     /// Keep signed operator focus separate from agent child custody. The runtime

@@ -100,7 +100,8 @@ class DashboardSelections:
                 response = call('dashboard_service_request', requests[selected])
                 elapsed.append((time.perf_counter_ns() - start) / 1_000_000)
                 self.started = None
-                owner_timings.append(response.get('selectionDiagnostics', {}))
+                owner_timings.append({**response.get('selectionDiagnostics', {}),
+                                      'stagesMs': response.get('selectionStagesMs')})
                 if elapsed[-1] > slowest_ms:
                     slowest_ms, slowest_events = elapsed[-1], self.provider_events
                 assert response['operatorVisible']['state'] == 'ready', response
