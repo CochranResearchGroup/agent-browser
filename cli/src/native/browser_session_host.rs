@@ -695,6 +695,13 @@ pub(crate) trait BrowserSessionPersistence {
         self.publish_session_state(expected, state, intent)
     }
     fn load_session_state(&self) -> Result<BrowserSessionState, String>;
+    fn handoff_selection(&self, _id: &str) -> Result<BrowserSessionState, String> {
+        self.load_session_state()
+    }
+    fn focus_ownership(&self) -> Result<BrowserSessionState, String> {
+        self.load_session_state()
+    }
+
     fn compare_and_save_session_state(
         &mut self,
         expected: &BrowserSessionState,
@@ -724,6 +731,13 @@ pub(crate) trait BrowserSessionPersistence {
 }
 
 impl BrowserSessionPersistence for BrowserSessionSqliteStore {
+    fn handoff_selection(&self, id: &str) -> Result<BrowserSessionState, String> {
+        self.load_handoff_selection(id)
+    }
+    fn focus_ownership(&self) -> Result<BrowserSessionState, String> {
+        self.load_focus_ownership()
+    }
+
     fn reconnect_request_limit(&self, task: &str) -> Result<usize, String> {
         BrowserSessionSqliteStore::reconnect_request_limit(self, task)
     }
@@ -1306,13 +1320,18 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
     fn refresh_native_observation_target(
         &mut self,
         id: &str,
-        now_ms: u64,
+        _now_ms: u64,
         digest: &str,
     ) -> Result<(), String> {
-        let link = self.state.remote_view_tab_handoffs.get(id).cloned();
-        self.refresh_before_ordinary_command()?;
-        if self.state.remote_view_tab_handoffs.get(id) != link.as_ref()
-            || self.native_handoff_target(id, now_ms)?.1 != digest
+        let current = self.persistence.handoff_selection(id)?;
+        let link = current
+            .remote_view_tab_handoffs
+            .get(id)
+            .ok_or("remote_view_tab_handoff_missing")?;
+        super::browser_session_remote_view::check_handoff_time(link)?;
+        let target = agent_browser_service_model::resolve_remote_view_tab_handoff(&current, id)?;
+        if Some(link) != self.state.remote_view_tab_handoffs.get(id)
+            || agent_browser_service_model::remote_view_native_target_digest(id, &target)? != digest
         {
             return Err("remote_view_human_use_target_changed".into());
         }
@@ -3553,9 +3572,13 @@ where
             .get(&tab.session_id)
             .ok_or("operator_focus_session_missing")?
             .clone();
+        let current = self.persistence.focus_ownership()?;
         if session.name != name
             || session.browser_id != browser.id
-            || self.persistence.load_session_state()? != self.persisted_state
+            || current.browsers.get(&browser.id) != Some(&browser)
+            || current.tabs.get(&tab.id) != Some(&tab)
+            || current.sessions.get(&session.id) != Some(&session)
+            || current.idle_closed_browsers.contains_key(&browser.id)
         {
             return Err("operator_focus_binding_changed".into());
         }
