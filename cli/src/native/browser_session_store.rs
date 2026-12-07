@@ -44,6 +44,8 @@ pub(crate) use runtime_reset::{
 };
 
 const BROWSER_SESSION_STATE_FILENAME: &str = "browser-session-state.json";
+#[path = "browser_selection_index.rs"]
+mod selection_index;
 const BROWSER_PROFILE_CATALOG_FILENAME: &str = "browser-profile-catalog.json";
 const BROWSER_RUNTIME_DATABASE_FILENAME: &str = "runtime.sqlite3";
 include!("browser_runtime_schema.rs");
@@ -149,6 +151,7 @@ impl BrowserSessionSqliteStore {
         let connection =
             open_runtime_connection(&service_directory.join(BROWSER_RUNTIME_DATABASE_FILENAME))?;
         validate_runtime_schema(&connection)?;
+        selection_index::ensure(&connection)?;
         Ok(Self { connection })
     }
 
@@ -673,7 +676,7 @@ impl BrowserSessionSqliteStore {
                 'tabs', coalesce(json_extract(json, '$.tabs'), json('{}')),
                 'idleClosedBrowsers', coalesce(json_extract(json, '$.idleClosedBrowsers'), json('{}')),
                 'disposableProfiles', coalesce(json_extract(json, '$.disposableProfiles'), json('{}'))
-             ) FROM state_documents WHERE kind=?1 AND schema_version=?2",
+             ) FROM selection_live WHERE kind=?1 AND schema_version=?2",
             params![SESSION_STATE_DOCUMENT, BROWSER_SESSION_STATE_SCHEMA_V1],
             |row| row.get(0),
         ).map_err(|error| format!("operator_focus_owner_read_failed:{error}"))?;
@@ -684,8 +687,8 @@ impl BrowserSessionSqliteStore {
     /// historical records out of the viewer's state. The model validates the join.
     pub(crate) fn load_handoff_selection(&self, id: &str) -> Result<BrowserSessionState, String> {
         let json: Option<String> = self.connection.query_row(
-            "WITH document AS (SELECT json FROM state_documents WHERE kind=?1 AND schema_version=?2),
-                link AS (SELECT value, key FROM document, json_each(document.json,'$.remoteViewTabHandoffs') WHERE key=?3)
+            "WITH document AS (SELECT json FROM selection_live WHERE kind=?1 AND schema_version=?2),
+                link AS (SELECT record AS value,id AS key FROM selection_links WHERE id=?3)
              SELECT json_object(
                 'remoteViewTabHandoffs', json_object(link.key,json(link.value)),
                 'sessions', coalesce(json_extract(document.json, '$.sessions'),json('{}')),
@@ -1648,15 +1651,12 @@ fn selection_snapshot(
     target: &str,
 ) -> Result<BrowserSessionState, String> {
     let json: String = connection.query_row(
-            "WITH doc AS (SELECT json FROM state_documents WHERE kind=?1 AND schema_version=?2),
+            "WITH doc AS (SELECT json FROM selection_live WHERE kind=?1 AND schema_version=?2),
                 tabs AS (SELECT t.key FROM doc,json_each(doc.json,'$.tabs') t
                     WHERE json_extract(t.value,'$.browserId')=?3 AND json_extract(t.value,'$.targetId')=?4),
-                links AS (SELECT link.key,link.value FROM doc,json_each(doc.json,'$.remoteViewTabHandoffs') link
-                    WHERE json_extract(link.value,'$.tabId') IN (SELECT key FROM tabs))
-             SELECT json_set(json_remove(doc.json,'$.remoteViewTabHandoffs','$.taskOperations',
-                '$.navigationHistory','$.sessionHistory','$.tabHistory','$.taskArtifactReferences',
-                '$.navigationDailySummaries','$.historyCompactionEvents'), '$.remoteViewTabHandoffs',
-                (SELECT json_group_object(key,json(value)) FROM links)) FROM doc",
+                links AS (SELECT id,record FROM selection_links WHERE tab_id IN (SELECT key FROM tabs))
+             SELECT json_set(doc.json,'$.remoteViewTabHandoffs',
+                (SELECT json_group_object(id,json(record)) FROM links)) FROM doc",
             params![SESSION_STATE_DOCUMENT,BROWSER_SESSION_STATE_SCHEMA_V1,browser,target],
             |row| row.get(0),
         ).map_err(|error| format!("selection_snapshot_failed:{error}"))?;
@@ -1677,7 +1677,8 @@ fn initialize_runtime_schema(connection: &Connection) -> Result<(), String> {
              );
              PRAGMA user_version=1;",
         )
-        .map_err(|error| format!("browser_runtime_database_schema_failed:{error}"))
+        .map_err(|error| format!("browser_runtime_database_schema_failed:{error}"))?;
+    selection_index::ensure(connection)
 }
 
 fn validate_runtime_schema(connection: &Connection) -> Result<(), String> {

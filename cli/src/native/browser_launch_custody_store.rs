@@ -834,7 +834,7 @@ fn read_published_launch_record(
         .query_row(
             "SELECT json_object('schemaVersion',json_extract(s.json,'$.schemaVersion'),
              'browsers',json_object(b.key,json(b.value)))
-         FROM state_documents s, json_each(s.json,'$.browsers') b
+         FROM selection_live s, json_each(s.json,'$.browsers') b
          WHERE s.kind=?1 AND s.schema_version=?2 AND b.key=?3",
             rusqlite::params![
                 SESSION_STATE_DOCUMENT,
@@ -1315,7 +1315,7 @@ impl BrowserLaunchCustodyStore for BrowserSessionSqliteStore {
             .query_row(
                 "SELECT (SELECT value FROM json_each(s.json,'$.appBrowserAttachments') WHERE key=?1),
                         (SELECT value FROM json_each(s.json,'$.browsers') WHERE key=?1)
-                 FROM state_documents AS s WHERE kind=?2 AND schema_version=?3",
+                 FROM selection_live AS s WHERE kind=?2 AND schema_version=?3",
                 rusqlite::params![browser.id, SESSION_STATE_DOCUMENT, BROWSER_SESSION_STATE_SCHEMA_V1],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )

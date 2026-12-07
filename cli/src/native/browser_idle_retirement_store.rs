@@ -189,7 +189,7 @@ fn activity_ownership(connection: &Connection) -> Result<BrowserSessionState> {
             'sharedBrowserIds',coalesce(json_extract(json,'$.sharedBrowserIds'),json('[]')),
             'sessions',coalesce(json_extract(json,'$.sessions'),json('{}')),
             'tabs',coalesce(json_extract(json,'$.tabs'),json('{}')))
-         FROM state_documents WHERE kind=?1 AND schema_version=?2",
+         FROM selection_live WHERE kind=?1 AND schema_version=?2",
             rusqlite::params![SESSION_STATE_DOCUMENT, BROWSER_SESSION_STATE_SCHEMA_V1],
             |row| row.get(0),
         )
