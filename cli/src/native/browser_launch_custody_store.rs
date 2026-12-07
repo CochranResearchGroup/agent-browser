@@ -813,12 +813,42 @@ fn published_launch_record(
     connection: &Connection,
     browser: &agent_browser_service_model::ManagedBrowserInstance,
 ) -> Result<BrowserLaunchCustodyRecord, LaunchCustodyStoreError> {
-    let state = current(connection)?;
-    if state.browsers.get(&browser.id) != Some(browser) {
-        return Err(LaunchCustodyStoreError::Conflict);
+    if !connection.is_autocommit() {
+        return read_published_launch_record(connection, browser);
     }
-    let ledger = ledger(connection)?;
-    published_launch_record_in(&state, &ledger, browser)
+    let transaction = connection
+        .unchecked_transaction()
+        .map_err(|_| LaunchCustodyStoreError::Unavailable)?;
+    let record = read_published_launch_record(&transaction, browser)?;
+    transaction
+        .commit()
+        .map_err(|_| LaunchCustodyStoreError::Unavailable)?;
+    Ok(record)
+}
+
+fn read_published_launch_record(
+    connection: &Connection,
+    browser: &agent_browser_service_model::ManagedBrowserInstance,
+) -> Result<BrowserLaunchCustodyRecord, LaunchCustodyStoreError> {
+    let json: String = connection
+        .query_row(
+            "SELECT json_object('schemaVersion',json_extract(s.json,'$.schemaVersion'),
+             'browsers',json_object(b.key,json(b.value)))
+         FROM state_documents s, json_each(s.json,'$.browsers') b
+         WHERE s.kind=?1 AND s.schema_version=?2 AND b.key=?3",
+            rusqlite::params![
+                SESSION_STATE_DOCUMENT,
+                BROWSER_SESSION_STATE_SCHEMA_V1,
+                browser.id
+            ],
+            |row| row.get(0),
+        )
+        .map_err(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => LaunchCustodyStoreError::Conflict,
+            _ => LaunchCustodyStoreError::Unavailable,
+        })?;
+    let state = serde_json::from_str(&json).map_err(|_| LaunchCustodyStoreError::InvalidRecord)?;
+    published_launch_record_in(&state, &ledger(connection)?, browser)
 }
 
 fn published_launch_record_in(
@@ -1205,7 +1235,7 @@ impl BrowserLaunchCustodyStore for BrowserSessionSqliteStore {
         {
             return Err(Error::Conflict);
         }
-        let prior = published_launch_record(&transaction, browser)?;
+        let prior = read_published_launch_record(&transaction, browser)?;
         if !exact_owner_release(&prior, released) {
             return Err(Error::Conflict);
         }
@@ -1278,11 +1308,28 @@ impl BrowserLaunchCustodyStore for BrowserSessionSqliteStore {
         browser: &agent_browser_service_model::ManagedBrowserInstance,
     ) -> Result<agent_browser_service_model::RemoteViewAssignmentRecord, LaunchCustodyStoreError>
     {
-        let state = self
-            .load_session_state()
+        // Only the addressed attachment and browser establish presentation custody.
+        // History, task receipts and other windows are unrelated to this read.
+        let (attached, current): (Option<String>, Option<String>) = self
+            .remote_view_mutation_connection()
+            .query_row(
+                "SELECT (SELECT value FROM json_each(s.json,'$.appBrowserAttachments') WHERE key=?1),
+                        (SELECT value FROM json_each(s.json,'$.browsers') WHERE key=?1)
+                 FROM state_documents AS s WHERE kind=?2 AND schema_version=?3",
+                rusqlite::params![browser.id, SESSION_STATE_DOCUMENT, BROWSER_SESSION_STATE_SCHEMA_V1],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
             .map_err(|_| LaunchCustodyStoreError::Unavailable)?;
-        if let Some(attached) = state.app_browser_attachments.get(&browser.id) {
-            if state.browsers.get(&browser.id) != Some(browser)
+        if let Some(attached) = attached {
+            let attached: agent_browser_service_model::BrowserAppAttachment =
+                serde_json::from_str(&attached)
+                    .map_err(|_| LaunchCustodyStoreError::Unavailable)?;
+            let current = current
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(|_| LaunchCustodyStoreError::Unavailable)?;
+            if current.as_ref() != Some(browser)
                 || attached.profile_id != browser.profile_id
                 || attached.request.process.pid != browser.pid
                 || attached.request.cdp_endpoint != browser.cdp_endpoint

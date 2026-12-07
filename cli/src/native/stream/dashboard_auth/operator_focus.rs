@@ -29,7 +29,7 @@ fn focus_authority<'a>(
         };
     }
     let store = BrowserSessionSqliteStore::default_sqlite()?;
-    let managed = store.load_session_state()?;
+    let managed = store.load_focus_ownership()?;
     let browser = managed
         .browsers
         .get(browser_id)
@@ -320,7 +320,7 @@ fn current_native_target(
     use crate::native::browser_session_store::BrowserSessionSqliteStore;
     use agent_browser_service_model::{BrowserLaunchCustodyStore, RemoteViewApplicationAdapter};
     let mut store = BrowserSessionSqliteStore::default_sqlite()?;
-    let managed = store.load_session_state()?;
+    let managed = store.load_focus_ownership()?;
     let browser = managed
         .browsers
         .get(command["browserId"].as_str().unwrap_or_default())

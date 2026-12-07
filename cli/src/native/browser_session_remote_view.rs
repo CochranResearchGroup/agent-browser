@@ -1339,7 +1339,7 @@ fn read_handoff_desktop_presentation(
     qualify_retention: bool,
 ) -> Result<HandoffDesktopPresentation, String> {
     let store = BrowserSessionSqliteStore::default_sqlite()?;
-    let state = store.load_session_state()?;
+    let state = store.load_handoff_selection(id)?;
     if qualify_retention {
         check_handoff_time(
             state
@@ -1416,7 +1416,7 @@ fn read_handoff_desktop_presentation(
             }
             // Mutable activity does not fence a physical target. Rejoin only
             // its exact identity and registration after the private read.
-            let current = store.load_session_state()?;
+            let current = store.load_handoff_selection(id)?;
             let current_link = current
                 .remote_view_tab_handoffs
                 .get(id)

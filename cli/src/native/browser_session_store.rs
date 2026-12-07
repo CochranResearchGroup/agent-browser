@@ -665,6 +665,43 @@ impl BrowserSessionSqliteStore {
         )
     }
 
+    /// The signed operator command joins only live ownership records. Keep historical
+    /// actions, links and navigation outside this read even when cleanup has never run.
+    pub(crate) fn load_focus_ownership(&self) -> Result<BrowserSessionState, String> {
+        let json: String = self.connection.query_row(
+            "SELECT json_object(
+                'browsers', coalesce(json_extract(json, '$.browsers'), json('{}')),
+                'sessions', coalesce(json_extract(json, '$.sessions'), json('{}')),
+                'tabs', coalesce(json_extract(json, '$.tabs'), json('{}')),
+                'idleClosedBrowsers', coalesce(json_extract(json, '$.idleClosedBrowsers'), json('{}')),
+                'disposableProfiles', coalesce(json_extract(json, '$.disposableProfiles'), json('{}'))
+             ) FROM state_documents WHERE kind=?1 AND schema_version=?2",
+            params![SESSION_STATE_DOCUMENT, BROWSER_SESSION_STATE_SCHEMA_V1],
+            |row| row.get(0),
+        ).map_err(|error| format!("operator_focus_owner_read_failed:{error}"))?;
+        serde_json::from_str(&json).map_err(|error| format!("operator_focus_owner_invalid:{error}"))
+    }
+
+    /// Load the durable link and its owner join together, keeping other links and
+    /// historical records out of the viewer's state. The model validates the join.
+    pub(crate) fn load_handoff_selection(&self, id: &str) -> Result<BrowserSessionState, String> {
+        let json: Option<String> = self.connection.query_row(
+            "WITH document AS (SELECT json FROM state_documents WHERE kind=?1 AND schema_version=?2),
+                link AS (SELECT value, key FROM document, json_each(document.json,'$.remoteViewTabHandoffs') WHERE key=?3)
+             SELECT json_object(
+                'remoteViewTabHandoffs', json_object(link.key,json(link.value)),
+                'sessions', coalesce(json_extract(document.json, '$.sessions'),json('{}')),
+                'tabs', coalesce(json_extract(document.json, '$.tabs'),json('{}')),
+                'browsers', coalesce(json_extract(document.json, '$.browsers'),json('{}')),
+                'tabMetadata', coalesce(json_extract(document.json, '$.tabMetadata'),json('{}'))
+             ) FROM document, link",
+            params![SESSION_STATE_DOCUMENT, BROWSER_SESSION_STATE_SCHEMA_V1, id],
+            |row| row.get(0),
+        ).optional().map_err(|error| format!("handoff_selection_read_failed:{error}"))?;
+        serde_json::from_str(&json.ok_or("remote_view_tab_handoff_missing")?)
+            .map_err(|error| format!("handoff_selection_invalid:{error}"))
+    }
+
     /// Read archived terminal evidence without loading all history into the host.
     pub(crate) fn archived_terminal_history(
         &self,
