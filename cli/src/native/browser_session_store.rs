@@ -702,6 +702,44 @@ impl BrowserSessionSqliteStore {
             .map_err(|error| format!("handoff_selection_invalid:{error}"))
     }
 
+    /// Select current command policy, live ownership and links for one addressed
+    /// tab. History is deliberately absent and this projection is never saved
+    /// as a replacement document.
+    pub(crate) fn load_selection_snapshot(
+        &self,
+        browser: &str,
+        target: &str,
+    ) -> Result<(BrowserSessionState, BrowserProfileCatalog), String> {
+        let transaction = self
+            .connection
+            .unchecked_transaction()
+            .map_err(|error| format!("selection_snapshot_failed:{error}"))?;
+        let json: String = transaction.query_row(
+            "WITH doc AS (SELECT json FROM state_documents WHERE kind=?1 AND schema_version=?2),
+                tabs AS (SELECT t.key FROM doc,json_each(doc.json,'$.tabs') t
+                    WHERE json_extract(t.value,'$.browserId')=?3 AND json_extract(t.value,'$.targetId')=?4),
+                links AS (SELECT link.key,link.value FROM doc,json_each(doc.json,'$.remoteViewTabHandoffs') link
+                    WHERE json_extract(link.value,'$.tabId') IN (SELECT key FROM tabs))
+             SELECT json_set(json_remove(doc.json,'$.remoteViewTabHandoffs','$.taskOperations',
+                '$.navigationHistory','$.sessionHistory','$.tabHistory','$.taskArtifactReferences',
+                '$.navigationDailySummaries','$.historyCompactionEvents'), '$.remoteViewTabHandoffs',
+                (SELECT json_group_object(key,json(value)) FROM links)) FROM doc",
+            params![SESSION_STATE_DOCUMENT,BROWSER_SESSION_STATE_SCHEMA_V1,browser,target],
+            |row| row.get(0),
+        ).map_err(|error| format!("selection_snapshot_failed:{error}"))?;
+        let state = serde_json::from_str(&json)
+            .map_err(|error| format!("selection_snapshot_invalid:{error}"))?;
+        let catalog = load_document(
+            &transaction,
+            PROFILE_CATALOG_DOCUMENT,
+            BROWSER_PROFILE_CATALOG_SCHEMA_V1,
+        )?;
+        transaction
+            .commit()
+            .map_err(|error| format!("selection_snapshot_failed:{error}"))?;
+        Ok((state, catalog))
+    }
+
     /// Read archived terminal evidence without loading all history into the host.
     pub(crate) fn archived_terminal_history(
         &self,

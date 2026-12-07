@@ -115,6 +115,7 @@ fn disabled_owner(action: &str) -> (Result<Value, String>, usize) {
         manager_config: BrowserSessionManagerConfig::default(),
         exact_url_history_maximum_bytes: 0,
         native_use_cursor: 0,
+        selection_projection: false,
     };
     let original = RecordedProcessIdentity {
         pid: if action == "native_window_wrong_process" {

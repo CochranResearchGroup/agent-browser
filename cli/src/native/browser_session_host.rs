@@ -196,6 +196,27 @@ pub(crate) fn existing_native_task_handoff(command: &serde_json::Value) -> bool 
         })
 }
 
+/// A projection lives for one request. Preserve the ordinary owner's cached
+/// history if the request did not already reload a complete publication.
+fn restore_selection_history(
+    state: &mut BrowserSessionState,
+    old: BrowserSessionState,
+    addressed_tabs: &std::collections::BTreeSet<String>,
+) {
+    state.task_operations = old.task_operations;
+    state.task_artifact_references = old.task_artifact_references;
+    state.navigation_history = old.navigation_history;
+    state.navigation_daily_summaries = old.navigation_daily_summaries;
+    state.history_compaction_events = old.history_compaction_events;
+    state.session_history = old.session_history;
+    state.tab_history = old.tab_history;
+    state.remote_view_tab_handoffs.extend(
+        old.remote_view_tab_handoffs
+            .into_iter()
+            .filter(|(_, link)| !addressed_tabs.contains(&link.tab_id)),
+    );
+}
+
 /// Open a client-selected persistent profile through the application pool.
 /// Explicit paths are registered once; a changed ID/path binding fails closed.
 pub(crate) async fn execute_shared_remote_view_open(
@@ -218,6 +239,40 @@ pub(crate) async fn execute_shared_remote_view_open(
             *shared = Some(load_default_browser_session_host()?);
         }
         let host = shared.as_mut().ok_or("browser_session_host_missing")?;
+        let selection = command.get("url").is_none()
+            && command["browserId"].is_string() && command["targetId"].is_string();
+        if selection && host.state == host.persisted_state
+            && host.effects.pending_launch_intent().is_none()
+            && host.effects.pending_idle_retirement_ids().is_empty()
+            && host.effects.pending_browser_activity_ids().is_empty()
+        {
+            let (current, catalog) = host.persistence.load_selection_snapshot(
+                required_string(&command, "browserId")?, required_string(&command, "targetId")?,
+            )?;
+            current.retention_policy.validate()?;
+            let addressed_tabs = current.tabs.values()
+                .filter(|tab| command["browserId"] == tab.browser_id && command["targetId"] == tab.target_id)
+                .map(|tab| tab.id.clone()).collect::<std::collections::BTreeSet<_>>();
+            let old_baseline = std::mem::replace(&mut host.persisted_state, current.clone());
+            let old_state = std::mem::replace(&mut host.state, current);
+            host.catalog = catalog;
+            host.selection_projection = true;
+            let result = (|| {
+                super::browser_host_control::check_state(&host.state, &name, &command)?;
+                super::browser_host_reconnect::check_state(&host.state, &name, &command)?;
+                super::browser_host_policy::prepare_command(&host.state, &name, &mut command)?;
+                if command.get("openRequestId").is_some() {
+                    return Err("openRequestId addresses a browser launch. Use the existing target handoff without an Open request ID.".into());
+                }
+                host.prepare_existing_task_handoff(&name, &command).map(Some)
+            })();
+            if host.selection_projection {
+                restore_selection_history(&mut host.state, old_state, &addressed_tabs);
+                restore_selection_history(&mut host.persisted_state, old_baseline, &addressed_tabs);
+                host.selection_projection = false;
+            }
+            return result;
+        }
         host.refresh_before_ordinary_command()?;
         super::browser_host_control::check_state(&host.state, &name, &command)?;
         super::browser_host_reconnect::check_state(&host.state, &name, &command)?;
@@ -884,6 +939,7 @@ pub(crate) struct BrowserSessionHost<P, E> {
     manager_config: BrowserSessionManagerConfig,
     exact_url_history_maximum_bytes: u64,
     native_use_cursor: usize,
+    selection_projection: bool,
 }
 
 impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<P, E> {
@@ -936,6 +992,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             },
             exact_url_history_maximum_bytes: config.exact_url_history_maximum_bytes,
             native_use_cursor: 0,
+            selection_projection: false,
         })
     }
 
@@ -2630,6 +2687,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         }
         current.retention_policy.validate()?;
         self.catalog = catalog;
+        self.selection_projection = false;
         self.state = current.clone();
         self.persisted_state = current;
         Ok(())
@@ -2825,6 +2883,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         // Publication may move completed history into the same durable archive.
         // Adopt its exact active projection so the next CAS sees the same state.
         self.state = self.persistence.load_session_state()?;
+        self.selection_projection = false;
         self.persisted_state = self.state.clone();
         self.effects.acknowledge_launch_publication();
         self.effects
@@ -4826,6 +4885,7 @@ mod tests {
                     manager_config: host.manager_config,
                     exact_url_history_maximum_bytes: host.exact_url_history_maximum_bytes,
                     native_use_cursor: host.native_use_cursor,
+                    selection_projection: host.selection_projection,
                 },
                 Some(listener),
             )
@@ -5377,6 +5437,7 @@ mod tests {
             manager_config: BrowserSessionManagerConfig::default(),
             exact_url_history_maximum_bytes: 1024,
             native_use_cursor: 0,
+            selection_projection: false,
         };
         host.state.browsers.insert(
             launch.browser_id.clone(),
@@ -5563,6 +5624,7 @@ mod tests {
                 },
                 exact_url_history_maximum_bytes: 1024,
                 native_use_cursor: 0,
+                selection_projection: false,
             };
             let binding = BrowserHostBinding {
                 version: 1,
