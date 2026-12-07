@@ -1458,22 +1458,10 @@ pub(crate) fn finish(
         let store = BrowserSessionSqliteStore::open_read_only(
             &BrowserSessionSqliteStore::default_sqlite_path()?,
         )?;
-        let state = store.load_session_state()?;
-        let active = state
-            .task_operations
-            .get(&original.task_id)
-            .and_then(|rows| rows.get(&original.request_id));
-        let archived;
-        let row = if let Some(row) = active {
-            row
-        } else {
-            archived = store.archived_task_operation(&original.task_id, &original.request_id)?;
-            archived
-                .as_ref()
-                .ok_or("browser_native_original_operation_missing")?
-        };
-        if settled_before_completion(row, original)? {
-            return Ok(row.clone());
+        let (_, row) = store.task_operation_snapshot(&original.task_id, &original.request_id)?;
+        let row = row.ok_or("browser_native_original_operation_missing")?;
+        if settled_before_completion(&row, original)? {
+            return Ok(row);
         }
         if row.fingerprint != original.fingerprint
             || row.state != BrowserTaskOperationState::Pending
