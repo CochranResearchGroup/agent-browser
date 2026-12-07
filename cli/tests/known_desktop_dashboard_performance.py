@@ -1,6 +1,7 @@
 """Time authenticated existing-desktop selections on an isolated native provider."""
 import json
 import math
+import re
 import sqlite3
 import time
 
@@ -74,6 +75,8 @@ class DashboardSelections:
                                      jobTimeoutMs=10000, params=dict(targetId=target, maximize=True,
                                      displayAllocationId=self.desktop, browserId=task['browserId'],
                                      sessionName=name)))
+            log_path = root / 'bootstrap-host.log'
+            log_start = log_path.stat().st_size
             elapsed = []
             for selected in (0, 1, 0) * 7:
                 start = time.perf_counter_ns()
@@ -81,8 +84,13 @@ class DashboardSelections:
                 elapsed.append((time.perf_counter_ns() - start) / 1_000_000)
                 assert response['operatorVisible']['state'] == 'ready', response
             p95 = sorted(elapsed)[math.ceil(.95 * len(elapsed)) - 1]
-            results[workload] = dict(p95Ms=p95, elapsedMs=elapsed)
+            with log_path.open('rb') as log:
+                log.seek(log_start)
+                reads = [int(count) for count in re.findall(
+                    rb'\[dashboard-selection\] owner_snapshot_reads=(\d+)', log.read())]
+            results[workload] = dict(p95Ms=p95, elapsedMs=elapsed, ownerSnapshotReads=reads)
             print(json.dumps({workload: results[workload]}), flush=True)
+        assert all(sample['ownerSnapshotReads'] == [0] * 21 for sample in results.values()), results
         assert self.inventory_requests == 0, self.inventory_requests
         assert all(sample['p95Ms'] < 500 for sample in results.values()), results
         self.receipt = dict(workloads=results, poolInventoryRequests=self.inventory_requests)

@@ -185,6 +185,26 @@ impl RemoteViewApplicationHttp {
         self.owner_http_request(reqwest::Method::GET, endpoint, None)
     }
 
+    /// Read the native viewer route for this exact lifecycle generation.
+    pub(crate) fn desktop_join(
+        &mut self,
+        target: &agent_browser_service_model::RemoteViewApplicationTarget,
+    ) -> Result<Value, Error> {
+        let mut endpoint = self.endpoint.clone();
+        endpoint.set_path("/v1/desktops/");
+        endpoint
+            .path_segments_mut()
+            .map_err(|_| Error::Rejected)?
+            .pop_if_empty()
+            .push(&target.desktop_id)
+            .push("join");
+        let body = serde_json::to_vec(
+            &serde_json::json!({"expectedGeneration":target.lifecycle_generation}),
+        )
+        .map_err(|_| Error::Rejected)?;
+        self.owner_http_request(reqwest::Method::POST, endpoint, Some(body))
+    }
+
     /// Existing Remote View agent-desktop API. No browser/CDP attachment or
     /// controller takeover is performed by this transport.
     pub(crate) fn native_request(&mut self, operation: &str, body: &Value) -> Result<Value, Error> {

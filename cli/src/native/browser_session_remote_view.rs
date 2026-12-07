@@ -1338,7 +1338,7 @@ fn read_handoff_desktop_presentation(
     include_native_context: bool,
     qualify_retention: bool,
 ) -> Result<HandoffDesktopPresentation, String> {
-    let store = BrowserSessionSqliteStore::default_sqlite()?;
+    let mut store = BrowserSessionSqliteStore::default_sqlite()?;
     let state = store.load_handoff_selection(id)?;
     if qualify_retention {
         check_handoff_time(
@@ -1367,12 +1367,26 @@ fn read_handoff_desktop_presentation(
         .as_ref()
         .ok_or("remote_view_handoff_desktop_missing")?;
     let mut context = configured_remote_view()?.ok_or("remote_view_runtime_config_missing")?;
-    let inventory = context
+    let assignment = store
+        .published_presentation_assignment(&target.browser)
+        .map_err(|_| "remote_view_handoff_desktop_not_owned")?;
+    let observed = context
         .adapter
-        .inventory()
-        .map_err(|_| "remote_view_runtime_inventory_unavailable")?;
-    let (route, viewing_generation) =
-        owned_desktop_route(&inventory, &desktop.desktop_id, desktop.generation)?;
+        .observe_assignment(&assignment)
+        .map_err(|_| "remote_view_handoff_desktop_unavailable")?;
+    if observed.target.desktop_id != desktop.desktop_id
+        || observed.target.lifecycle_generation != desktop.generation
+    {
+        return Err("remote_view_handoff_desktop_not_owned".into());
+    }
+    let origin =
+        setting("AGENT_BROWSER_REMOTE_VIEW_ORIGIN")?.ok_or("remote_view_runtime_config_missing")?;
+    let mut transport = RemoteViewApplicationHttp::new(&origin, Duration::from_secs(5))
+        .map_err(|_| "remote_view_handoff_desktop_unavailable")?;
+    let joined = transport
+        .desktop_join(&observed.target)
+        .map_err(|_| "remote_view_handoff_desktop_unavailable")?;
+    let (route, viewing_generation) = joined_desktop_route(&joined, &observed.target)?;
     let binding = include_native_context
         .then(|| {
             state.remote_view_tab_handoffs[id]
@@ -1397,19 +1411,12 @@ fn read_handoff_desktop_presentation(
             {
                 return Err("remote_view_human_use_target_changed".into());
             }
-            let assignment = inventory
-                .assignments
-                .iter()
-                .find(|assignment| {
-                    binding
-                        .provider_target
-                        .validate_assignment(assignment)
-                        .is_ok()
-                })
-                .ok_or("remote_view_human_use_target_changed")?;
+            if binding.provider_target != observed.target {
+                return Err("remote_view_human_use_target_changed".into());
+            }
             let read = context
                 .adapter
-                .observe_native_handoff_use_state(assignment, observation)
+                .observe_native_handoff_use_state(&assignment, observation)
                 .map_err(|_| "remote_view_native_use_unavailable")?;
             if read.state == RemoteViewNativeHandoffUseState::Expired {
                 return Err("remote_view_native_observation_expired".into());
@@ -1450,41 +1457,26 @@ fn read_handoff_desktop_presentation(
     })
 }
 
-fn owned_desktop_route(
-    inventory: &RemoteViewApplicationInventory,
-    desktop_id: &str,
-    generation: u64,
+fn joined_desktop_route(
+    joined: &serde_json::Value,
+    target: &RemoteViewApplicationTarget,
 ) -> Result<(String, u64), String> {
-    if !inventory.assignments.iter().any(|assignment| {
-        assignment.desktop_id == desktop_id
-            && assignment.generation == generation
-            && assignment.state == RemoteViewAssignmentState::Active
-    }) {
-        return Err("remote_view_handoff_desktop_not_owned".into());
-    }
-    let desktop = inventory
-        .desktops
-        .iter()
-        .find(|desktop| desktop.desktop_id == desktop_id)
-        .ok_or("remote_view_handoff_desktop_missing")?;
-    let lifecycle = desktop
-        .lifecycle
-        .as_ref()
+    let route = joined["publicRoute"]
+        .as_str()
         .ok_or("remote_view_handoff_desktop_unavailable")?;
-    let viewing = desktop
-        .viewing
-        .as_ref()
-        .ok_or("remote_view_handoff_desktop_unavailable")?;
-    if lifecycle.generation != generation
-        || lifecycle.state != RemoteViewResourceState::Ready
-        || lifecycle.readiness_scope != RemoteViewApplicationReadinessScope::LiveResource
-        || viewing.lifecycle_generation != generation
-        || viewing.desktop_id.is_empty()
-        || viewing.generation == 0
+    if joined["schemaVersion"] != 1
+        || joined["operation"] != "desktop.join"
+        || joined["desktopId"] != target.desktop_id
+        || joined["generation"] != target.lifecycle_generation
+        || joined["viewingDesktopId"] != target.viewing_desktop_id
+        || joined["viewingGeneration"] != target.viewing_generation
+        || !route
+            .strip_prefix('/')
+            .is_some_and(|slot| !slot.is_empty() && slot.bytes().all(|byte| byte.is_ascii_digit()))
     {
         return Err("remote_view_handoff_desktop_unavailable".into());
     }
-    Ok((viewing.public_route.clone(), viewing.generation))
+    Ok((route.to_owned(), target.viewing_generation))
 }
 
 #[cfg(test)]
@@ -1754,30 +1746,25 @@ mod desktop_handoff_tests {
             "../../../docs/dev/contracts/remote-view-application-r3.v1.fixture.json"
         ))
         .unwrap();
-        let mut inventory: RemoteViewApplicationInventory =
-            serde_json::from_value(fixture["inventory"].clone()).unwrap();
-        let id = inventory.desktops[0].desktop_id.clone();
-        inventory.desktops[0].viewing = Some(RemoteViewApplicationDesktopViewing {
-            lifecycle_generation: 7,
-            desktop_id: "33333333-3333-4333-8333-333333333333".into(),
-            generation: 4,
-            public_route: "/1".into(),
-        });
-        assert_eq!(owned_desktop_route(&inventory, &id, 7).unwrap().0, "/1");
-        assert!(owned_desktop_route(&inventory, &id, 8).is_err());
-        inventory.desktops[0]
-            .viewing
-            .as_mut()
-            .unwrap()
-            .lifecycle_generation = 8;
-        assert!(owned_desktop_route(&inventory, &id, 7).is_err());
-        inventory.desktops[0]
-            .viewing
-            .as_mut()
-            .unwrap()
-            .lifecycle_generation = 7;
-        inventory.assignments.clear();
-        assert!(owned_desktop_route(&inventory, &id, 7).is_err());
+        let target: RemoteViewApplicationTarget =
+            serde_json::from_value(fixture["assignmentObservation"]["target"].clone()).unwrap();
+        let joined = serde_json::json!({"schemaVersion":1,"operation":"desktop.join",
+            "desktopId":target.desktop_id,"generation":target.lifecycle_generation,
+            "viewingDesktopId":target.viewing_desktop_id,"viewingGeneration":target.viewing_generation,"publicRoute":"/1"});
+        assert_eq!(
+            joined_desktop_route(&joined, &target).unwrap(),
+            ("/1".into(), target.viewing_generation)
+        );
+        for (key, value) in [
+            ("generation", serde_json::json!(0)),
+            ("viewingGeneration", serde_json::json!(0)),
+            ("viewingDesktopId", serde_json::json!("different")),
+            ("publicRoute", serde_json::json!("//foreign.example")),
+        ] {
+            let mut stale = joined.clone();
+            stale[key] = value;
+            assert!(joined_desktop_route(&stale, &target).is_err(), "{key}");
+        }
     }
 }
 

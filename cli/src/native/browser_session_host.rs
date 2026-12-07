@@ -246,6 +246,7 @@ pub(crate) async fn execute_shared_remote_view_open(
             && host.effects.pending_idle_retirement_ids().is_empty()
             && host.effects.pending_browser_activity_ids().is_empty()
         {
+            let snapshot_reads = super::browser_session_store::session_snapshot_read_count();
             let (current, catalog) = host.persistence.load_selection_snapshot(
                 required_string(&command, "browserId")?, required_string(&command, "targetId")?,
             )?;
@@ -270,6 +271,10 @@ pub(crate) async fn execute_shared_remote_view_open(
                 restore_selection_history(&mut host.state, old_state, &addressed_tabs);
                 restore_selection_history(&mut host.persisted_state, old_baseline, &addressed_tabs);
                 host.selection_projection = false;
+            }
+            if std::env::var_os("AGENT_BROWSER_DEBUG").is_some() {
+                eprintln!("[dashboard-selection] owner_snapshot_reads={}",
+                    super::browser_session_store::session_snapshot_read_count() - snapshot_reads);
             }
             return result;
         }
@@ -750,6 +755,13 @@ pub(crate) trait BrowserSessionPersistence {
         self.publish_session_state(expected, state, intent)
     }
     fn load_session_state(&self) -> Result<BrowserSessionState, String>;
+    fn publish_selection_links(
+        &mut self,
+        _before: &BrowserSessionState,
+        _after: &BrowserSessionState,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
     fn handoff_selection(&self, _id: &str) -> Result<BrowserSessionState, String> {
         self.load_session_state()
     }
@@ -786,6 +798,13 @@ pub(crate) trait BrowserSessionPersistence {
 }
 
 impl BrowserSessionPersistence for BrowserSessionSqliteStore {
+    fn publish_selection_links(
+        &mut self,
+        before: &BrowserSessionState,
+        after: &BrowserSessionState,
+    ) -> Result<bool, String> {
+        BrowserSessionSqliteStore::publish_selection_links(self, before, after)
+    }
     fn handoff_selection(&self, id: &str) -> Result<BrowserSessionState, String> {
         self.load_handoff_selection(id)
     }
@@ -1975,7 +1994,11 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             // consequence choices before a close. It never changes human control.
             return self.profile_duplicate(command);
         }
-        if action == "service_remote_view_handoff_resolve" {
+        if action == "service_remote_view_handoff_resolve"
+            && !(self.selection_projection && command["handoffOperation"] == "prepare_human")
+        {
+            // Nested hold publication validates the already selected tab under
+            // its writer transaction. Independent handoff commands refresh here.
             // Handoff is an ordinary consumer of shared owner state too. Refresh
             // before policy checks or target selection, without replaying effects.
             self.refresh_before_ordinary_command()?;
@@ -2873,6 +2896,17 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             .retain_active_tasks(&self.state.sessions.keys().cloned().collect());
         let intent = self.effects.pending_launch_intent();
         let retirement_ids = self.effects.pending_idle_retirement_ids();
+        if self.selection_projection
+            && intent.is_none()
+            && retirement_ids.is_empty()
+            && self.effects.pending_browser_activity_ids().is_empty()
+            && self
+                .persistence
+                .publish_selection_links(&self.persisted_state, &self.state)?
+        {
+            self.persisted_state.clone_from(&self.state);
+            return Ok(());
+        }
         self.persistence.publish_session_effects(
             &self.persisted_state,
             &self.state,

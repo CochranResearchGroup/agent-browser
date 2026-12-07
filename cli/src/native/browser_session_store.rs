@@ -52,13 +52,11 @@ const BROWSER_RUNTIME_BACKUP_CURRENT: &str = "runtime.current.sqlite3";
 const BROWSER_RUNTIME_BACKUP_PREVIOUS: &str = "runtime.previous.sqlite3";
 const BROWSER_RUNTIME_BACKUP_MANIFEST: &str = "manifest.json";
 pub(super) const SESSION_STATE_DOCUMENT: &str = "browser_session_state";
-#[cfg(test)]
 thread_local! {
     static SESSION_SNAPSHOT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Count real aggregate reads on this test thread, independently of fixture size.
-#[cfg(test)]
+/// Aggregate reads on the calling thread, including request-attributed debug diagnostics.
 pub(crate) fn session_snapshot_read_count() -> usize {
     SESSION_SNAPSHOT_READS.get()
 }
@@ -714,21 +712,7 @@ impl BrowserSessionSqliteStore {
             .connection
             .unchecked_transaction()
             .map_err(|error| format!("selection_snapshot_failed:{error}"))?;
-        let json: String = transaction.query_row(
-            "WITH doc AS (SELECT json FROM state_documents WHERE kind=?1 AND schema_version=?2),
-                tabs AS (SELECT t.key FROM doc,json_each(doc.json,'$.tabs') t
-                    WHERE json_extract(t.value,'$.browserId')=?3 AND json_extract(t.value,'$.targetId')=?4),
-                links AS (SELECT link.key,link.value FROM doc,json_each(doc.json,'$.remoteViewTabHandoffs') link
-                    WHERE json_extract(link.value,'$.tabId') IN (SELECT key FROM tabs))
-             SELECT json_set(json_remove(doc.json,'$.remoteViewTabHandoffs','$.taskOperations',
-                '$.navigationHistory','$.sessionHistory','$.tabHistory','$.taskArtifactReferences',
-                '$.navigationDailySummaries','$.historyCompactionEvents'), '$.remoteViewTabHandoffs',
-                (SELECT json_group_object(key,json(value)) FROM links)) FROM doc",
-            params![SESSION_STATE_DOCUMENT,BROWSER_SESSION_STATE_SCHEMA_V1,browser,target],
-            |row| row.get(0),
-        ).map_err(|error| format!("selection_snapshot_failed:{error}"))?;
-        let state = serde_json::from_str(&json)
-            .map_err(|error| format!("selection_snapshot_invalid:{error}"))?;
+        let state = selection_snapshot(&transaction, browser, target)?;
         let catalog = load_document(
             &transaction,
             PROFILE_CATALOG_DOCUMENT,
@@ -738,6 +722,90 @@ impl BrowserSessionSqliteStore {
             .commit()
             .map_err(|error| format!("selection_snapshot_failed:{error}"))?;
         Ok((state, catalog))
+    }
+
+    /// Publish only the link/hold delta of an existing-target selection. Preserve
+    /// unrelated JSON in SQLite, including concurrent writes and archived history.
+    pub(crate) fn publish_selection_links(
+        &mut self,
+        before: &BrowserSessionState,
+        after: &BrowserSessionState,
+    ) -> Result<bool, String> {
+        let Some(link) = after.remote_view_tab_handoffs.values().next() else {
+            return Ok(false);
+        };
+        let Some(tab) = after.tabs.get(&link.tab_id) else {
+            return Ok(false);
+        };
+        let mut proposed = before.clone();
+        proposed
+            .remote_view_tab_handoffs
+            .clone_from(&after.remote_view_tab_handoffs);
+        if let Some(hold) = after.pending_human_tabs.get(&tab.id) {
+            proposed
+                .pending_human_tabs
+                .insert(tab.id.clone(), hold.clone());
+        }
+        if proposed != *after
+            || before
+                .remote_view_tab_handoffs
+                .keys()
+                .any(|id| !after.remote_view_tab_handoffs.contains_key(id))
+        {
+            return Ok(false);
+        }
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| format!("selection_publication_failed:{error}"))?;
+        let current = selection_snapshot(&transaction, &tab.browser_id, &tab.target_id)?;
+        if current.tabs.get(&tab.id) != Some(tab)
+            || current.sessions.get(&link.session_id) != after.sessions.get(&link.session_id)
+            || current.browsers.get(&tab.browser_id) != after.browsers.get(&tab.browser_id)
+            || current.remote_view_tab_handoffs != before.remote_view_tab_handoffs
+            || current.pending_human_tabs.get(&tab.id) != before.pending_human_tabs.get(&tab.id)
+        {
+            return Err("remote_view_human_use_target_changed".into());
+        }
+        let mut next = current.clone();
+        next.remote_view_tab_handoffs
+            .clone_from(&after.remote_view_tab_handoffs);
+        if let Some(hold) = after.pending_human_tabs.get(&tab.id) {
+            next.pending_human_tabs.insert(tab.id.clone(), hold.clone());
+        }
+        super::browser_idle_retirement_store::reject_retirement_publication(
+            &transaction,
+            &current,
+            &next,
+            &[],
+            &[],
+        )
+        .map_err(|_| "browser_session_publication_idle_retirement_fenced")?;
+        for (id, row) in &after.remote_view_tab_handoffs {
+            if before.remote_view_tab_handoffs.get(id) == Some(row) {
+                continue;
+            }
+            if row.retention_time.is_some() {
+                let version: i64 = transaction
+                    .pragma_query_value(None, "user_version", |r| r.get(0))
+                    .map_err(|error| format!("selection_publication_failed:{error}"))?;
+                if version < 8 {
+                    transaction
+                        .pragma_update(None, "user_version", 8)
+                        .map_err(|error| format!("selection_publication_failed:{error}"))?;
+                }
+            }
+            set_selection_record(&transaction, "remoteViewTabHandoffs", id, row)?;
+        }
+        if let Some(hold) = after.pending_human_tabs.get(&tab.id) {
+            if before.pending_human_tabs.get(&tab.id) != Some(hold) {
+                set_selection_record(&transaction, "pendingHumanTabs", &tab.id, hold)?;
+            }
+        }
+        transaction
+            .commit()
+            .map_err(|error| format!("selection_publication_failed:{error}"))?;
+        Ok(true)
     }
 
     /// Read archived terminal evidence without loading all history into the host.
@@ -1556,6 +1624,45 @@ fn open_runtime_connection(path: &Path) -> Result<Connection, String> {
     Ok(connection)
 }
 
+fn set_selection_record(
+    connection: &Connection,
+    collection: &str,
+    id: &str,
+    row: &impl Serialize,
+) -> Result<(), String> {
+    let key = serde_json::to_string(id).map_err(|error| error.to_string())?;
+    let record = serde_json::to_string(row).map_err(|error| error.to_string())?;
+    let affected = connection.execute(
+        "UPDATE state_documents SET json=json_set(json,?1,json(?2)) WHERE kind=?3 AND schema_version=?4",
+        params![format!("$.{collection}.{key}"), record, SESSION_STATE_DOCUMENT, BROWSER_SESSION_STATE_SCHEMA_V1],
+    ).map_err(|error|format!("selection_publication_failed:{error}"))?;
+    if affected != 1 {
+        return Err("selection_publication_missing".into());
+    }
+    Ok(())
+}
+
+fn selection_snapshot(
+    connection: &Connection,
+    browser: &str,
+    target: &str,
+) -> Result<BrowserSessionState, String> {
+    let json: String = connection.query_row(
+            "WITH doc AS (SELECT json FROM state_documents WHERE kind=?1 AND schema_version=?2),
+                tabs AS (SELECT t.key FROM doc,json_each(doc.json,'$.tabs') t
+                    WHERE json_extract(t.value,'$.browserId')=?3 AND json_extract(t.value,'$.targetId')=?4),
+                links AS (SELECT link.key,link.value FROM doc,json_each(doc.json,'$.remoteViewTabHandoffs') link
+                    WHERE json_extract(link.value,'$.tabId') IN (SELECT key FROM tabs))
+             SELECT json_set(json_remove(doc.json,'$.remoteViewTabHandoffs','$.taskOperations',
+                '$.navigationHistory','$.sessionHistory','$.tabHistory','$.taskArtifactReferences',
+                '$.navigationDailySummaries','$.historyCompactionEvents'), '$.remoteViewTabHandoffs',
+                (SELECT json_group_object(key,json(value)) FROM links)) FROM doc",
+            params![SESSION_STATE_DOCUMENT,BROWSER_SESSION_STATE_SCHEMA_V1,browser,target],
+            |row| row.get(0),
+        ).map_err(|error| format!("selection_snapshot_failed:{error}"))?;
+    serde_json::from_str(&json).map_err(|error| format!("selection_snapshot_invalid:{error}"))
+}
+
 fn initialize_runtime_schema(connection: &Connection) -> Result<(), String> {
     connection
         .execute_batch(
@@ -1668,7 +1775,6 @@ fn load_document<T: DeserializeOwned>(
     kind: &str,
     expected_schema: &str,
 ) -> Result<T, String> {
-    #[cfg(test)]
     if kind == SESSION_STATE_DOCUMENT {
         SESSION_SNAPSHOT_READS.set(SESSION_SNAPSHOT_READS.get() + 1);
     }
@@ -1698,7 +1804,6 @@ pub(super) fn load_optional_document<T: DeserializeOwned + Default>(
     kind: &str,
     expected_schema: &str,
 ) -> Result<T, String> {
-    #[cfg(test)]
     if kind == SESSION_STATE_DOCUMENT {
         SESSION_SNAPSHOT_READS.set(SESSION_SNAPSHOT_READS.get() + 1);
     }

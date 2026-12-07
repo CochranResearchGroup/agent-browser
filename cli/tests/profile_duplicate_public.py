@@ -231,6 +231,24 @@ def main(scenario_factory=None, worker_script=__file__):
                     assert self.rfile.read(int(self.headers['Content-Length']))==b'proof=synthetic-proof'
                     self.send_response(303);self.send_header('Set-Cookie','ab403_session=fresh-copy; Max-Age=3600; Path=/; HttpOnly; SameSite=Lax');self.send_header('Location','/copy-auth');self.end_headers();return
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                if self.path.startswith('/v1/desktops/') and self.path.endswith('/join'):
+                    assert self.headers.get('Authorization') == 'Bearer ' + control_token.read_text()
+                    for slot, owner in enumerate((wire, wire2), start=1):
+                        target = owner['assignmentObservation']['target']
+                        if self.path != f"/v1/desktops/{target['desktopId']}/join":
+                            continue
+                        assert body == dict(expectedGeneration=target['lifecycleGeneration'])
+                        result = dict(schemaVersion=1, operation='desktop.join', desktopId=target['desktopId'],
+                                      generation=target['lifecycleGeneration'], viewingDesktopId=target['viewingDesktopId'],
+                                      viewingGeneration=target['viewingGeneration'], publicRoute=f'/{slot}',
+                                      publicUrl=f'https://native.fixture.invalid/{slot}')
+                        self.send_response(200)
+                        self.send_header('Content-Type','application/json')
+                        self.end_headers()
+                        self.wfile.write(json.dumps(result).encode())
+                        return
+                    self.send_error(404)
+                    return
                 if self.path.startswith('/v1/agent-desktop/'):
                     operation=self.path.rsplit('/',1)[1]
                     selected=wire if body['desktopId']==wire['assignmentObservation']['target']['viewingDesktopId'] else wire2
