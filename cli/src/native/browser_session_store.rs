@@ -875,9 +875,7 @@ impl BrowserSessionSqliteStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| format!("selection_publication_failed:{error}"))?;
         let current = selection_snapshot(&transaction, &tab.browser_id, &tab.target_id)?;
-        if current.tabs.get(&tab.id) != Some(tab)
-            || current.sessions.get(&link.session_id) != after.sessions.get(&link.session_id)
-            || current.browsers.get(&tab.browser_id) != after.browsers.get(&tab.browser_id)
+        if !same_focus_binding(&current, after, tab)
             || current.remote_view_tab_handoffs != before.remote_view_tab_handoffs
             || current.pending_human_tabs.get(&tab.id) != before.pending_human_tabs.get(&tab.id)
         {
@@ -1756,6 +1754,48 @@ fn set_selection_record(
         return Err("selection_publication_missing".into());
     }
     Ok(())
+}
+
+/// A renewed activity deadline or another session joining this process does
+/// not change the selected window. Compare the task and its physical binding.
+pub(super) fn same_focus_binding(
+    current: &BrowserSessionState,
+    expected: &BrowserSessionState,
+    tab: &agent_browser_service_model::ManagedBrowserTab,
+) -> bool {
+    let (
+        Some(current_tab),
+        Some(session),
+        Some(current_session),
+        Some(browser),
+        Some(current_browser),
+    ) = (
+        current.tabs.get(&tab.id),
+        expected.sessions.get(&tab.session_id),
+        current.sessions.get(&tab.session_id),
+        expected.browsers.get(&tab.browser_id),
+        current.browsers.get(&tab.browser_id),
+    )
+    else {
+        return false;
+    };
+    current_tab.id == tab.id
+        && current_tab.target_id == tab.target_id
+        && current_tab.browser_id == tab.browser_id
+        && current_tab.session_id == tab.session_id
+        && current_tab.created_at_ms == tab.created_at_ms
+        && current_session.id == session.id
+        && current_session.name == session.name
+        && current_session.profile_id == session.profile_id
+        && current_session.browser_id == session.browser_id
+        && current_session.created_at_ms == session.created_at_ms
+        && current_browser.id == browser.id
+        && current_browser.profile_id == browser.profile_id
+        && current_browser.pid == browser.pid
+        && current_browser.cdp_endpoint == browser.cdp_endpoint
+        && current_browser.desktop == browser.desktop
+        && current_browser.active_session_ids.contains(&session.id)
+            == browser.active_session_ids.contains(&session.id)
 }
 
 fn selection_snapshot(

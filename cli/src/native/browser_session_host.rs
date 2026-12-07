@@ -3689,9 +3689,7 @@ where
         let current = self.persistence.focus_ownership()?;
         if session.name != name
             || session.browser_id != browser.id
-            || current.browsers.get(&browser.id) != Some(&browser)
-            || current.tabs.get(&tab.id) != Some(&tab)
-            || current.sessions.get(&session.id) != Some(&session)
+            || !super::browser_session_store::same_focus_binding(&current, &self.state, &tab)
             || current.idle_closed_browsers.contains_key(&browser.id)
         {
             return Err("operator_focus_binding_changed".into());
