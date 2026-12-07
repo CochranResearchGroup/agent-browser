@@ -38,9 +38,12 @@ fn check(row: &mut BrowserTaskOperation, connection: &Connection) -> Result<(), 
                 .pragma_update(None, "user_version", 7)
                 .map_err(|_| "browser_native_no_effect_publication_failed")?;
         }
-    } else if row.state == BrowserTaskOperationState::Uncertain {
+    } else if row.state == BrowserTaskOperationState::Uncertain && !exhausted(row) {
         row.evidence_references
             .insert(EXHAUSTED.into(), "true".into());
+    } else {
+        // A manual evidence recheck never renews the original retention window.
+        return Ok(());
     }
     super::super::browser_task_operation_retention::record(connection, row)
 }
