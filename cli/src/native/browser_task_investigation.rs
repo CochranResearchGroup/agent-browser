@@ -60,12 +60,19 @@ pub(super) fn with_original<T>(
         .get_mut(task)
         .and_then(|rows| rows.get_mut(request))
     {
+        super::super::browser_task_operation_retention::check(connection, task, request, true)?;
         return action(row, connection);
     }
-    let mut row = super::super::browser_session_store::task_operation_archive::archived(
+    let archived = super::super::browser_session_store::task_operation_archive::archived(
         connection, task, request,
-    )?
-    .ok_or("browser_task_operation_not_found")?;
+    )?;
+    super::super::browser_task_operation_retention::check(
+        connection,
+        task,
+        request,
+        archived.is_some(),
+    )?;
+    let mut row = archived.ok_or("browser_task_operation_not_found")?;
     let previous = row.clone();
     let result = action(&mut row, connection)?;
     if row != previous {
@@ -158,6 +165,7 @@ impl BrowserSessionSqliteStore {
                     if error.starts_with("browser_task_operation_key_")
                         || error.starts_with("browser_native_no_effect_proof_")
                         || error.starts_with("browser_native_no_effect_scope_")
+                        || error.starts_with("browser_task_operation_expired")
                         || error == "browser_task_operation_not_found"
                     {
                         deferred += 1;
