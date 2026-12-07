@@ -3425,8 +3425,8 @@
       "recipe": "service_build_manifest",
       "owningChecks": [
         {
-          "path": "cli/src/native/browser_session_host.rs",
-          "owningFunction": "explicit selected chromiumQ manifest lookup"
+          "path": "cli/src/native/browser_build_selection.rs",
+          "line": 80
         }
       ],
       "policySource": "cli/src/flags.rs",

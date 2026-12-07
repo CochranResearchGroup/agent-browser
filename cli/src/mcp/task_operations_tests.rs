@@ -1592,6 +1592,10 @@ fn retry_window_expired_click_never_dispatches_after_restart_and_fresh_identical
     let first = click(None, true).unwrap();
     let id = first["taskOperation"]["requestId"].as_str().unwrap();
     assert!(id.starts_with("r1~"));
+    let stale_snapshot = BrowserSessionSqliteStore::open_read_only(&db)
+        .unwrap()
+        .load_session_state()
+        .unwrap();
     click(Some("original-legacy"), true).unwrap(); // Archive the versioned click.
     assert!(click(Some(id), true).unwrap()["replayed"] == true);
     assert_eq!(calls.get(), 2);
@@ -1619,9 +1623,8 @@ fn retry_window_expired_click_never_dispatches_after_restart_and_fresh_identical
     assert_eq!(calls.get(), 4);
     let store = BrowserSessionSqliteStore::open_read_only(&db).unwrap();
     assert!(store.archived_task_operation("task", id).unwrap().is_none());
-    assert!(store.load_session_state().unwrap().task_operations["task"]
-        .get("original-legacy")
-        .is_none());
+    assert!(!store.load_session_state().unwrap().task_operations["task"]
+        .contains_key("original-legacy"));
     let conn = rusqlite::Connection::open(&db).unwrap();
     let old_current: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -1664,6 +1667,16 @@ fn retry_window_expired_click_never_dispatches_after_restart_and_fresh_identical
     assert_eq!(calls.get(), 4);
     assert!(click(None, true).unwrap()["dispatchAttempted"] == true);
     assert_eq!(calls.get(), 5);
+    // A delayed aggregate publisher cannot resurrect a physically deleted receipt.
+    let writer = BrowserSessionSqliteStore::default_sqlite().unwrap();
+    let mut current = writer.load_session_state().unwrap();
+    current.task_operations.get_mut("task").unwrap().insert(
+        id.into(),
+        stale_snapshot.task_operations["task"][id].clone(),
+    );
+    writer.save_session_state(&current).unwrap();
+    assert!(!writer.load_session_state().unwrap().task_operations["task"].contains_key(id));
+    drop(writer);
     drop((conn, child, env));
     crate::test_utils::remove_owned_fixture_dir(&root).unwrap();
 }

@@ -456,6 +456,7 @@ pub(super) fn transport_with_latency(
             }
             return run(command);
         };
+        let supplied_request = context.request_id.is_some();
         let fresh_ordinary = context.request_id.is_none()
             && !operations::eligible_native(
                 command["action"].as_str().unwrap_or_default(),
@@ -501,7 +502,21 @@ pub(super) fn transport_with_latency(
             "task identity to transport lane join",
             &mut samples,
         );
-        addressed?;
+        if let Err(error) = addressed {
+            // A closed task still knows its retired requests. Return the
+            // original retention diagnosis when the transport lane is gone.
+            if supplied_request && error.starts_with("browser_task_not_found:") {
+                let retired = command["id"]
+                    .as_str()
+                    .and_then(|id| operations::exact_original(&context.task_id, id).err());
+                if let Some(diagnosis) =
+                    retired.filter(|message| message.starts_with("browser_task_operation_expired:"))
+                {
+                    return Err(diagnosis);
+                }
+            }
+            return Err(error);
+        }
         let admitted = if operations::eligible_native(
             command["action"].as_str().unwrap_or_default(),
             &command,

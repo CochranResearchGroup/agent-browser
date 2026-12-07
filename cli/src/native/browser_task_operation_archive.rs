@@ -186,7 +186,7 @@ pub(super) fn history(
     }
     Ok(records)
 }
-pub(super) fn has_history(connection: &Connection) -> Result<bool, String> {
+pub(crate) fn has_history(connection: &Connection) -> Result<bool, String> {
     if !has_archive(connection)? {
         return Ok(false);
     }
@@ -332,6 +332,7 @@ impl BrowserSessionSqliteStore {
         policy.validate()?;
         Ok(policy.maximum_login_steps)
     }
+    #[cfg(test)]
     pub(crate) fn archived_task_operation(
         &self,
         task: &str,

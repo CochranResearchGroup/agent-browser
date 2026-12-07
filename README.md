@@ -44,8 +44,11 @@ retry across a lost response, call `task_operation` with
 `requestId` on every attempt. Older client-supplied IDs keep compact duplicate
 markers. After upgrading every client for a task, use `migrate_request_ids`
 with that task's settled versioned `requestId` to retire its legacy namespace.
-Future unknown legacy IDs on that task receive the expired response. Receipt
-retirement requires runtime schema 9.
+Future unknown legacy IDs on that task receive the expired response. The first
+background pass over a populated receipt store migrates it to runtime schema 9.
+Earlier runtimes cannot open the migrated store. Cleanup conservatively uses
+the first qualified time bound after settlement. The retained result remains
+available while that bound or the cleanup worker is delayed.
 
 If unsettled operations fill the configured maximum, inspect and reconcile the
 originals or increase the appropriate configured capacity through this interface.
