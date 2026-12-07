@@ -407,7 +407,7 @@ fn run_batch(db: &mut Connection, now: &ServiceTimeOrigin) -> Result<bool, Strin
         .ok_or("diagnostic_retention_grace_origin_missing")?
         .parse::<u64>()
         .map_err(|_| "diagnostic_retention_grace_origin_invalid")?;
-    let (raw,active_operation_bytes):(String,u64)=tx.query_row(
+    let (raw,active_operation_bytes):(String,i64)=tx.query_row(
         "SELECT json_object('navigationHistory',json_extract(json,'$.navigationHistory'),
             'navigationDailySummaries',json_extract(json,'$.navigationDailySummaries'),
             'sessionHistory',json_extract(json,'$.sessionHistory'),'tabHistory',json_extract(json,'$.tabHistory'),
@@ -480,7 +480,7 @@ fn run_batch(db: &mut Connection, now: &ServiceTimeOrigin) -> Result<bool, Strin
         tx.query_row(
             "SELECT COALESCE(SUM(length(CAST(json AS BLOB))),0) FROM task_operation_archive",
             [],
-            |r| r.get::<_, u64>(0),
+            |r| r.get::<_, i64>(0),
         )
         .map_err(database_error)?
     } else {
