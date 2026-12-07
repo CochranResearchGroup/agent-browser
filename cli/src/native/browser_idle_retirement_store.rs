@@ -181,6 +181,22 @@ pub(super) fn reject_retirement_admission(
 /// Ordinary writers may advance unrelated work, but cannot replace the active
 /// physical projection of a pending operation. The exact atomic retirement
 /// publisher names the operations it settles; every other scope stays fenced.
+fn activity_ownership(connection: &Connection) -> Result<BrowserSessionState> {
+    let json: String = connection
+        .query_row(
+            "SELECT json_object('browsers',coalesce(json_extract(json,'$.browsers'),json('{}')),
+            'idleClosedBrowsers',coalesce(json_extract(json,'$.idleClosedBrowsers'),json('{}')),
+            'sharedBrowserIds',coalesce(json_extract(json,'$.sharedBrowserIds'),json('[]')),
+            'sessions',coalesce(json_extract(json,'$.sessions'),json('{}')),
+            'tabs',coalesce(json_extract(json,'$.tabs'),json('{}')))
+         FROM state_documents WHERE kind=?1 AND schema_version=?2",
+            rusqlite::params![SESSION_STATE_DOCUMENT, BROWSER_SESSION_STATE_SCHEMA_V1],
+            |row| row.get(0),
+        )
+        .map_err(|_| Error::Unavailable)?;
+    serde_json::from_str(&json).map_err(|_| Error::InvalidRecord)
+}
+
 pub(super) fn reject_retirement_publication(
     connection: &Connection,
     before: &BrowserSessionState,
@@ -338,7 +354,7 @@ impl BrowserIdleRetirementCustodyStore for BrowserSessionSqliteStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::Unavailable)?;
         let mut records = ledger(&transaction)?;
-        let actual = current(&transaction)?;
+        let actual = activity_ownership(&transaction)?;
         // Metadata publication is independent of physical browser use. A peer
         // counter, tab timestamp or session membership update must not veto a
         // command on the same browser. Bind admission to the current resource
@@ -666,16 +682,27 @@ impl BrowserSessionSqliteStore {
             .remote_view_mutation_connection()
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::Unavailable)?;
-        let actual = current(&transaction)?;
-        let merged = super::browser_session_host::reconciliation::reconcile_and_record(
-            &transaction,
-            expected,
-            state,
-            &actual,
-        )
-        .map_err(|_| Error::Unavailable)?;
+        let activity_only = ids.is_empty() && launch.is_none() && expected == state;
+        let actual = if activity_only {
+            activity_ownership(&transaction)?
+        } else {
+            current(&transaction)?
+        };
+        let merged = if activity_only {
+            None
+        } else {
+            Some(
+                super::browser_session_host::reconciliation::reconcile_and_record(
+                    &transaction,
+                    expected,
+                    state,
+                    &actual,
+                )
+                .map_err(|_| Error::Unavailable)?,
+            )
+        };
         let expected = &actual;
-        let state = &merged;
+        let state = merged.as_ref().unwrap_or(expected);
         let mut records = ledger(&transaction)?;
         reject_retirement_publication(&transaction, expected, state, ids, activity_ids)?;
         if activity_ids.iter().collect::<BTreeSet<_>>().len() != activity_ids.len() {
@@ -763,13 +790,15 @@ impl BrowserSessionSqliteStore {
             )
             .map_err(|_| Error::Conflict)?;
         }
-        save_document(
-            &transaction,
-            SESSION_STATE_DOCUMENT,
-            BROWSER_SESSION_STATE_SCHEMA_V1,
-            state,
-        )
-        .map_err(|_| Error::Unavailable)?;
+        if !activity_only {
+            save_document(
+                &transaction,
+                SESSION_STATE_DOCUMENT,
+                BROWSER_SESSION_STATE_SCHEMA_V1,
+                state,
+            )
+            .map_err(|_| Error::Unavailable)?;
+        }
         for id in activity_ids {
             // Resource-ended history is immutable outcome evidence, not a
             // transient reservation to delete. A delayed publisher can still
@@ -797,13 +826,15 @@ impl BrowserSessionSqliteStore {
         }
         // History projection may archive terminal rows in this transaction.
         // Bind custody to the actual retained session document, not a pre-archive copy.
-        let published = current(&transaction)?;
-        for id in ids {
-            records
-                .records
-                .get_mut(id)
-                .ok_or(Error::Conflict)?
-                .record_publication(&published)?;
+        if !ids.is_empty() {
+            let published = current(&transaction)?;
+            for id in ids {
+                records
+                    .records
+                    .get_mut(id)
+                    .ok_or(Error::Conflict)?
+                    .record_publication(&published)?;
+            }
         }
         save_document(&transaction, DOCUMENT, SCHEMA, &records).map_err(|_| Error::Unavailable)?;
         transaction.commit().map_err(|_| Error::Unavailable)

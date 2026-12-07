@@ -2907,6 +2907,11 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             self.persisted_state.clone_from(&self.state);
             return Ok(());
         }
+        let activity_only = self.selection_projection
+            && intent.is_none()
+            && retirement_ids.is_empty()
+            && self.state == self.persisted_state
+            && !self.effects.pending_browser_activity_ids().is_empty();
         self.persistence.publish_session_effects(
             &self.persisted_state,
             &self.state,
@@ -2916,9 +2921,11 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         )?;
         // Publication may move completed history into the same durable archive.
         // Adopt its exact active projection so the next CAS sees the same state.
-        self.state = self.persistence.load_session_state()?;
-        self.selection_projection = false;
-        self.persisted_state = self.state.clone();
+        if !activity_only {
+            self.state = self.persistence.load_session_state()?;
+            self.selection_projection = false;
+            self.persisted_state = self.state.clone();
+        }
         self.effects.acknowledge_launch_publication();
         self.effects
             .finish_idle_retirement_publication(&retirement_ids)?;
