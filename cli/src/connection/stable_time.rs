@@ -442,6 +442,11 @@ thread_local! { static NATIVE_FIXTURE: std::cell::RefCell<Option<FixtureObserver
 pub(crate) struct Fixture(Option<FixtureObserver>);
 #[cfg(test)]
 impl Fixture {
+    /// A host fixture supplies its own clock unless the test models timing or an outage.
+    pub(crate) fn default_for_host(ms: u64) -> Option<Self> {
+        let installed = NATIVE_FIXTURE.with(|source| source.borrow().is_some());
+        (!installed).then(|| Self::set(Ok(fixture_stamp(ms))))
+    }
     pub(crate) fn set(reading: Result<Stamp, String>) -> Self {
         Self::observe_with(move || reading.clone())
     }
