@@ -125,8 +125,11 @@ class PopulatedUpgrade(DisposableExpiry):
                 state = json.loads(db.execute(
                     "SELECT json FROM state_documents WHERE kind='browser_session_state'").fetchone()[0])
                 nav = [row['url'] for row in state['navigationHistory'] if row['url'].startswith('https://fixture.invalid/')]
-                archive = db.execute("SELECT COUNT(*) FROM terminal_history_archive WHERE digest LIKE 'session-%'").fetchone()[0]
+                archive, undated_archive = db.execute(
+                    "SELECT COUNT(*),COUNT(*) FILTER (WHERE digest='session-0') "
+                    "FROM terminal_history_archive WHERE digest LIKE 'session-%'").fetchone()
                 return dict(origin=metadata.get('diagnostic_retention_origin_ms'), nav=nav, archive=archive,
+                            undatedArchive=undated_archive,
                             schema=db.execute('PRAGMA user_version').fetchone()[0],
                             error=metadata.get('diagnostic_retention_error'),
                             batch=json.loads(metadata.get('diagnostic_retention_last_batch', '{}')))
@@ -165,7 +168,7 @@ class PopulatedUpgrade(DisposableExpiry):
         # Receipt import commits independently from diagnostic removal.
         wait_for(lambda: snapshot()['schema'] == 9, 8, 'first populated receipt import did not guard schema 9')
         assert first['batch']['moreEligible'] and first['batch']['removedByAge']['records'] == 128
-        assert 'https://fixture.invalid/undated' in first['nav']
+        assert 'https://fixture.invalid/undated' in first['nav'] and first['undatedArchive'] == 1
         self.physical_click(root, browser_pid)
         self.received(2)
         before_restart = len(snapshot()['nav'])
@@ -183,7 +186,7 @@ class PopulatedUpgrade(DisposableExpiry):
         self.received(2)
         resumed = wait_for(lambda: read_batch(sixth_day), 105, 'restarted owner did not resume migration')
         assert resumed['origin'] == str(CREATED) and resumed['schema'] == 9
-        assert 'https://fixture.invalid/undated' in resumed['nav'] and resumed['archive'] >= 1
+        assert 'https://fixture.invalid/undated' in resumed['nav'] and resumed['undatedArchive'] == 1
         assert len(resumed['nav']) <= before_restart
         self.physical_click(root, browser_pid)
         self.received(3)
@@ -207,6 +210,9 @@ class PopulatedUpgrade(DisposableExpiry):
         assert fresh['taskOperation']['requestId'] != LEGACY_CLICK
         self.received(4)
         assert browsers()[0][0] == browser_pid
+        republished = snapshot()
+        assert not republished['nav'] and republished['archive'] == 0
+        assert republished['schema'] == 9 and republished['origin'] == str(CREATED)
         call('browser_close', dict(taskId=task))
         wait_for(lambda: not browsers(), 15, 'fixture browser did not close')
         self.receipt = dict(passed=True, inputCounts=[1,1,2,2,3,3,4], schemaProgression=[7,8,9],
