@@ -1676,7 +1676,7 @@ fn retry_window_expired_click_never_dispatches_after_restart_and_fresh_identical
     assert!(click(None, true).unwrap()["dispatchAttempted"] == true);
     assert_eq!(calls.get(), 5);
     // A delayed aggregate publisher cannot resurrect a physically deleted receipt.
-    let writer = BrowserSessionSqliteStore::default_sqlite().unwrap();
+    let mut writer = BrowserSessionSqliteStore::default_sqlite().unwrap();
     let mut current = writer.load_session_state().unwrap();
     current.task_operations.get_mut("task").unwrap().insert(
         id.into(),
@@ -1684,6 +1684,25 @@ fn retry_window_expired_click_never_dispatches_after_restart_and_fresh_identical
     );
     writer.save_session_state(&current).unwrap();
     assert!(!writer.load_session_state().unwrap().task_operations["task"].contains_key(id));
+    // The browser is still usable while a different original is unresolved.
+    let unknown = writer.new_task_request_id().unwrap();
+    assert!(click(Some(&unknown), false)
+        .unwrap_err()
+        .contains("uncertain"));
+    assert_eq!(
+        writer.investigate_task_operations(8).unwrap()["exhausted"],
+        1
+    );
+    assert_eq!(calls.get(), 6);
+    let replay = click(Some(&unknown), true).unwrap();
+    assert_eq!(replay["dispatchAttempted"], false);
+    assert_eq!(calls.get(), 6);
+    assert_eq!(click(None, true).unwrap()["dispatchAttempted"], true);
+    assert_eq!(calls.get(), 7);
+    assert_eq!(
+        task_operations::lookup("task", &unknown).unwrap()["operation"]["investigation"]["label"],
+        "Outcome unknown"
+    );
     drop(writer);
     drop((conn, child, env));
     crate::test_utils::remove_owned_fixture_dir(&root).unwrap();
