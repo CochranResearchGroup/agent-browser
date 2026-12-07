@@ -43,6 +43,11 @@ pub(super) fn lookup(task_id: &str, request_id: &str) -> Result<Value, String> {
     let (state, operation) = store.task_operation_snapshot(task_id, request_id)?;
     let operation = operation.ok_or("browser_task_operation_not_found")?;
     crate::native::browser_task_operations::validate_no_effect_outcome(&operation)?;
+    if crate::native::browser_task_operations::investigation::exhausted(&operation) {
+        return Ok(json!({"schemaVersion":"agent-browser.task-operation.v1",
+            "operation":projection(&operation),"currentContext":"not_requested",
+            "liveObservation":"not_performed","nextAction":"await_new_evidence_or_fresh_instruction"}));
+    }
     let current = state.sessions.get(task_id);
     let unchanged = current.is_some_and(|task| {
         task.browser_id == operation.browser_id

@@ -1640,3 +1640,89 @@ fn retry_window_expired_click_never_dispatches_after_restart_and_fresh_identical
     drop((conn, child, env));
     crate::test_utils::remove_owned_fixture_dir(&root).unwrap();
 }
+
+#[test]
+fn exhausted_task_investigations_stop_and_operator_can_recheck_without_input() {
+    use crate::native::{
+        browser_session_store::BrowserSessionSqliteStore, browser_task_operation_retention,
+    };
+    use agent_browser_service_model::{BrowserSessionState, BrowserTaskOperation};
+    let directory =
+        std::env::temp_dir().join(format!("task-investigation-{}", uuid::Uuid::new_v4()));
+    let guard = crate::test_utils::EnvGuard::new(&[
+        "HOME",
+        "AGENT_BROWSER_HOME",
+        "AGENT_BROWSER_TEST_ALLOW_LIVE_HOME",
+        "AGENT_BROWSER_SOCKET_DIR",
+    ]);
+    guard.set("HOME", directory.to_str().unwrap());
+    guard.set("AGENT_BROWSER_HOME", directory.to_str().unwrap());
+    guard.set("AGENT_BROWSER_TEST_ALLOW_LIVE_HOME", "1");
+    guard.set(
+        "AGENT_BROWSER_SOCKET_DIR",
+        directory.join("never-started").to_str().unwrap(),
+    );
+    let mut store = BrowserSessionSqliteStore::default_sqlite().unwrap();
+    store
+        .save_session_state(&BrowserSessionState::default())
+        .unwrap();
+    let template = json!({"requestId":"lost-click","taskId":"task","profileId":"profile","browserId":"browser",
+        "tabId":"tab","targetId":"target","processPid":42,"controlEpoch":3,"action":"click",
+        "fingerprint":"original","state":"uncertain","createdAtMs":1234,"completedAtMs":1236,
+        "evidenceReferences":{}});
+    let row: BrowserTaskOperation = serde_json::from_value(template.clone()).unwrap();
+    let mut pending = template;
+    pending["requestId"] = json!("in-flight");
+    pending["state"] = json!("pending");
+    pending["completedAtMs"] = Value::Null;
+    let pending: BrowserTaskOperation = serde_json::from_value(pending).unwrap();
+    store
+        .mutate_session_state_with_connection(|state, conn| {
+            for op in [row, pending] {
+                browser_task_operation_retention::record(conn, &op)?;
+                state
+                    .task_operations
+                    .entry("task".into())
+                    .or_default()
+                    .insert(op.request_id.clone(), op);
+            }
+            Ok(())
+        })
+        .unwrap();
+    let pass = store.investigate_task_operations(10).unwrap();
+    assert_eq!(
+        pass,
+        json!({"checked":1,"exhausted":1,"settled":0,"deferred":0})
+    );
+    let next = store.investigate_task_operations(10).unwrap();
+    assert_eq!(next["checked"], 0);
+    let public = |operation: Option<&str>| {
+        let mut args =
+            json!({"taskId":"task","action":"task_operation","params":{"requestId":"lost-click"}});
+        if let Some(op) = operation {
+            args["params"]["operation"] = json!(op);
+        }
+        let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"browser_command","arguments":args}});
+        let result = handle_jsonrpc_line(&call.to_string(), "never-started").unwrap();
+        assert!(result.get("error").is_none(), "{result}");
+        serde_json::from_str::<Value>(result["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap()["data"]
+            .clone()
+    };
+    for result in [public(None), public(Some("reconcile"))] {
+        let summary = &result["operation"]["investigation"];
+        assert_eq!(summary["label"], "Outcome unknown");
+        assert_eq!(summary["occurredAtMs"], 1234);
+        assert_eq!(summary["action"], "click");
+        assert_eq!(summary["polling"], false);
+        assert_eq!(result["operation"]["retryAllowed"], false);
+        assert_eq!(
+            result["nextAction"],
+            "await_new_evidence_or_fresh_instruction"
+        );
+    }
+    assert_eq!(store.investigate_task_operations(1).unwrap()["checked"], 0);
+    assert!(!directory.join("never-started").exists());
+    drop(store);
+    crate::test_utils::remove_owned_fixture_dir(&directory).unwrap();
+}
