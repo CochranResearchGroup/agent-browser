@@ -20,6 +20,7 @@ def main():
     parser.add_argument('--vnc-port', type=int, required=True)
     parser.add_argument('--subnet', required=True)
     parser.add_argument('--owner-port', type=int, default=55445)
+    parser.add_argument('--dashboard-selection', action='store_true')
     args = parser.parse_args()
     args.results = args.results.resolve()
     args.results.mkdir(mode=0o700, exist_ok=False)
@@ -73,8 +74,10 @@ desktop_control = { adapter = "native_x11", fallback_to_xdotool = false }''')
                 'AGENT_BROWSER_SMOKE_OWNER_PORT': str(args.owner_port),
                 'AGENT_BROWSER_SMOKE_TIME_OBSERVER': str(tests / 'administrator_time_observation.py'),
             }
-            for mode in ('cdp', 'cdp_free'):
-                for transport in ('websocket', 'http'):
+            if args.dashboard_selection:
+                env['AGENT_BROWSER_SMOKE_DASHBOARD_SELECTION'] = '1'
+            for mode in (('cdp',) if args.dashboard_selection else ('cdp', 'cdp_free')):
+                for transport in (('websocket',) if args.dashboard_selection else ('websocket', 'http')):
                     label = f'{mode}-{transport}'
                     env['AGENT_BROWSER_SMOKE_CDP_FREE'] = '1' if mode == 'cdp_free' else '0'
                     env['AGENT_BROWSER_SMOKE_FORCE_HTTP'] = '1' if transport == 'http' else '0'
@@ -94,7 +97,11 @@ desktop_control = { adapter = "native_x11", fallback_to_xdotool = false }''')
                     if status:
                         raise RuntimeError(f'{label} failed, see private log in {args.results}')
                     receipt = args.results / f'bound-outage-{mode}-{int(worker_pid)}.json'
-                    assert json.loads(receipt.read_text())['boundViewerOutage']['rootViewer']
+                    observations = json.loads(receipt.read_text())
+                    if args.dashboard_selection:
+                        assert observations['dashboardSelection']['status'] == 0
+                    else:
+                        assert observations['boundViewerOutage']['rootViewer']
                     print(f'{label} passed', flush=True)
 
     args.adoption_roles = False

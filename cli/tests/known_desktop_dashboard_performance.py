@@ -59,6 +59,11 @@ class DashboardSelections:
         db_path = root / '.agent-browser/service/runtime.sqlite3'
         call('dashboard_ready', {})
         self.inventory_blocked = True
+        results = self.measure(db_path, tasks, lambda request: call('dashboard_service_request', request))
+        assert self.inventory_requests == 0, self.inventory_requests
+        self.receipt = dict(workloads=results, poolInventoryRequests=self.inventory_requests)
+
+    def measure(self, db_path, tasks, select):
         results = {}
         for workload in ('small', 'historical'):
             with sqlite3.connect(db_path) as db:
@@ -97,7 +102,7 @@ class DashboardSelections:
             for selected in (0, 1, 0) * 7:
                 self.provider_events = []
                 start = self.started = time.perf_counter_ns()
-                response = call('dashboard_service_request', requests[selected])
+                response = select(requests[selected])
                 elapsed.append((time.perf_counter_ns() - start) / 1_000_000)
                 self.started = None
                 owner_timings.append({**response.get('selectionDiagnostics', {}),
@@ -115,9 +120,8 @@ class DashboardSelections:
                                      ownerTimings=owner_timings, slowestProviderTimelineMs=slowest_events)
             print(json.dumps({workload: results[workload]}), flush=True)
         assert all(sample['ownerSnapshotReads'] == [0] * 21 for sample in results.values()), results
-        assert self.inventory_requests == 0, self.inventory_requests
         assert all(sample['p95Ms'] < 500 for sample in results.values()), results
-        self.receipt = dict(workloads=results, poolInventoryRequests=self.inventory_requests)
+        return results
 
 
 if __name__ == '__main__':
