@@ -63,7 +63,7 @@ class DashboardSelections:
         assert self.inventory_requests == 0, self.inventory_requests
         self.receipt = dict(workloads=results, poolInventoryRequests=self.inventory_requests)
 
-    def measure(self, db_path, tasks, select):
+    def measure(self, db_path, tasks, select, observe_time=None):
         results = {}
         for workload in ('small', 'historical'):
             with sqlite3.connect(db_path) as db:
@@ -96,15 +96,23 @@ class DashboardSelections:
                                      displayAllocationId=self.desktop, browserId=task['browserId'],
                                      sessionName=name)))
             owner_timings = []
+            qualified_upper_ms = []
             elapsed = []
             slowest_ms = 0
             slowest_events = []
             for selected in (0, 1, 0) * 7:
                 self.provider_events = []
+                before = observe_time() if observe_time else None
                 start = self.started = time.perf_counter_ns()
                 response = select(requests[selected])
                 elapsed.append((time.perf_counter_ns() - start) / 1_000_000)
                 self.started = None
+                if before is not None:
+                    after = observe_time()
+                    assert after['epoch'] == before['epoch']
+                    upper = int(after['latestUtcNs']) - int(before['earliestUtcNs'])
+                    assert upper >= 0
+                    qualified_upper_ms.append(upper / 1_000_000)
                 owner_timings.append({**response.get('selectionDiagnostics', {}),
                                       'stagesMs': response.get('selectionStagesMs')})
                 if elapsed[-1] > slowest_ms:
@@ -118,9 +126,14 @@ class DashboardSelections:
             results[workload] = dict(stateBytesBefore=bytes_before, stateBytesAfter=bytes_after,
                                      navigationRows=navigation_after, operationGroups=operations_after, p95Ms=p95, elapsedMs=elapsed, ownerSnapshotReads=reads,
                                      ownerTimings=owner_timings, slowestProviderTimelineMs=slowest_events)
+            if qualified_upper_ms:
+                rank = math.ceil(.95 * len(qualified_upper_ms)) - 1
+                results[workload]['stableTimeP95UpperMs'] = sorted(qualified_upper_ms)[rank]
             print(json.dumps({workload: results[workload]}), flush=True)
         assert all(sample['ownerSnapshotReads'] == [0] * 21 for sample in results.values()), results
         assert all(sample['p95Ms'] < 500 for sample in results.values()), results
+        if observe_time:
+            assert all(sample['stableTimeP95UpperMs'] < 500 for sample in results.values()), results
         return results
 
 

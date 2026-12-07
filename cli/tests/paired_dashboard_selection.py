@@ -1,5 +1,6 @@
 """Run the same selection workload at the paired native fixture's authenticated dashboard."""
 import json
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -32,4 +33,8 @@ if __name__ == '__main__':
         assert result.get('success'), result.get('error')
         return result['data']
 
-    benchmark.measure(database, fixture['tasks'], select)
+    # The paired provider pins this helper to its supported StableTime client.
+    helper = Path(os.environ['AGENT_BROWSER_SMOKE_TIME_OBSERVER']).resolve(strict=True)
+    sys.path.insert(0, str(helper.parent))
+    from administrator_time_observation import observation
+    benchmark.measure(database, fixture['tasks'], select, observation)
