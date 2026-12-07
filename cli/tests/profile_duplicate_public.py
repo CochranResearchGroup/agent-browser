@@ -23,6 +23,26 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
+def read_display_number(fd):
+    deadline = time.monotonic() + 10
+    number = bytearray()
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+            raise TimeoutError('Xvfb readiness deadline')
+        chunk = os.read(fd, 64)
+        if not chunk:
+            raise ValueError('Xvfb closed its pipe before publishing a display')
+        number.extend(chunk)
+        if len(number) > 32:
+            raise ValueError('Invalid Xvfb display number')
+        if number.endswith(b'\n'):
+            digits = number[:-1]
+            if not digits.isdigit():
+                raise ValueError('Invalid Xvfb display number')
+            return digits.decode('ascii')
+
+
 def main(scenario_factory=None, worker_script=__file__):
     parser = argparse.ArgumentParser(description=scenario_factory.__doc__ if scenario_factory else __doc__)
     parser.add_argument('--binary', required=True)
@@ -419,8 +439,7 @@ def main(scenario_factory=None, worker_script=__file__):
                     xvfb = spawn(['Xvfb', '-displayfd', str(write_fd), '-screen', '0', '1280x800x24', '-nolisten', 'tcp', '-noreset'],
                                  pass_fds=(write_fd,), stdout=subprocess.DEVNULL, stderr=diagnostics)
                 os.close(write_fd)
-                assert select.select([read_fd], [], [], 10)[0], 'Xvfb readiness deadline'
-                display_number = os.read(read_fd, 64).decode().strip()
+                display_number = read_display_number(read_fd)
                 assert display_number.isdecimal() and xvfb.poll() is None, 'Xvfb exited before publishing a display'
                 env['DISPLAY'] = ':' + display_number
             finally:
@@ -440,8 +459,9 @@ def main(scenario_factory=None, worker_script=__file__):
             try:
                 with (root/'xvfb-second.log').open('w') as diagnostics:
                     second=spawn(['Xvfb','-displayfd',str(write2),'-screen','0','1280x800x24','-nolisten','tcp','-noreset'],pass_fds=(write2,),stdout=subprocess.DEVNULL,stderr=diagnostics)
-                os.close(write2);assert select.select([read2],[],[],10)[0],'second display readiness deadline'
-                number=os.read(read2,64).decode().strip();assert number.isdecimal() and second.poll() is None
+                os.close(write2)
+                number = read_display_number(read2)
+                assert second.poll() is None, 'second Xvfb exited before publishing a display'
                 displays.append(':'+number)
             finally:os.close(read2)
             deadline = time.monotonic() + 10

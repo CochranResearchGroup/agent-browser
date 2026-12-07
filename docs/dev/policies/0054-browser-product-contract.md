@@ -13,6 +13,8 @@ Make real browser work easier to complete, easier to hand to a person, and easie
 
 Responsiveness and following the human operator’s instructions are primary design goals. A person should see the effect of input promptly and be able to direct the agent while using the same desktop. The viewer’s eye governs that viewer’s input. The operator controls automation input separately and may instruct the agent to change it on their behalf.
 
+Agent Browser must carry an authorized request through recoverable failures. When one desktop is unusable, continue within the requested pool while another eligible desktop or capacity for one remains. Reconcile an uncertain acquisition before allocating again. If progress stops, explain what failed, which alternatives were tried, and what would let the request continue.
+
 ## Product contract
 
 Agent Browser launches and automates browsers with the profile appropriate to the task: an existing client profile, a managed persistent profile, or a disposable profile. Existing client profiles are supported, not mandatory. Preserve existing authentication and profile data when the task uses them.
