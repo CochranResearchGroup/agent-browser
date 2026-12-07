@@ -161,7 +161,9 @@ class PopulatedUpgrade(DisposableExpiry):
             return json.loads(out.stdout)['data']
         retention('set', '{"maximumBytes":4096}')
         first = wait_for(lambda: read_batch(CREATED), 105, 'first automatic upgrade cleanup timed out')
-        assert first['origin'] == str(CREATED) and first['schema'] == 9
+        assert first['origin'] == str(CREATED)
+        # Receipt import commits independently from diagnostic removal.
+        wait_for(lambda: snapshot()['schema'] == 9, 8, 'first populated receipt import did not guard schema 9')
         assert first['batch']['moreEligible'] and first['batch']['removedByAge']['records'] == 128
         assert 'https://fixture.invalid/undated' in first['nav']
         self.physical_click(root, browser_pid)
@@ -205,6 +207,8 @@ class PopulatedUpgrade(DisposableExpiry):
         assert fresh['taskOperation']['requestId'] != LEGACY_CLICK
         self.received(4)
         assert browsers()[0][0] == browser_pid
+        call('browser_close', dict(taskId=task))
+        wait_for(lambda: not browsers(), 15, 'fixture browser did not close')
         self.receipt = dict(passed=True, inputCounts=[1,1,2,2,3,3,4], schemaProgression=[7,8,9],
             bookmarkContinuity=True, originalBrowserPreserved=True, ownerRestarts=2,
             oldFiniteRenewedAtSameId=True, graceOriginMs=int(final['origin']),
