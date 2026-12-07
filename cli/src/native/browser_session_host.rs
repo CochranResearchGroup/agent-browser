@@ -670,7 +670,7 @@ pub(crate) fn load_default_browser_session_host() -> Result<DefaultBrowserSessio
     }
     if std::env::var_os("AGENT_BROWSER_DISPOSABLE_HANDOFF_TTL_MS").is_some() {
         let ttl = configured_u64("AGENT_BROWSER_DISPOSABLE_HANDOFF_TTL_MS", 0)?;
-        policy.disposable_handoff_ttl_ms = (ttl != 0).then_some(ttl);
+        policy.disposable_handoff_ttl_ms = Some(ttl);
     }
     if std::env::var_os("AGENT_BROWSER_DISPOSABLE_INACTIVITY_MS").is_some() {
         policy.disposable_inactivity_ms =
@@ -1145,37 +1145,37 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         command: &serde_json::Value,
         now_ms: u64,
     ) -> Result<agent_browser_service_model::RemoteViewTabHandoff, String> {
-        let id = self
-            .state
-            .remote_view_tab_handoffs
-            .values()
-            .find(|record| record.session_id == session.id && record.tab_id == tab.id)
+        let prior = super::browser_session_remote_view::reusable_tab_handoff(
+            &self.state,
+            &session.id,
+            &tab.id,
+        )?;
+        let id = prior
             .map(|record| record.id.clone())
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let mut record = agent_browser_service_model::retain_remote_view_tab_handoff_at(
-            &mut self.state,
+        let mut record = agent_browser_service_model::RemoteViewTabHandoff::for_tab(
+            &self.state,
             &id,
             &session.id,
             &tab.id,
-            now_ms,
         )?;
-        let ttl = match command.get("handoffTtlMs") {
-            Some(value) => Some(
-                value
-                    .as_u64()
-                    .filter(|ttl| *ttl > 0)
-                    .ok_or("remote_view_handoff_ttl_invalid")?,
-            ),
-            None if self
-                .state
-                .disposable_profiles
-                .contains_key(&session.profile_id) =>
-            {
-                self.state.retention_policy.disposable_handoff_ttl_ms
-            }
-            None => self.state.retention_policy.durable_handoff_ttl_ms,
-        };
         if record.created_at_ms.is_none() {
+            let ttl = command
+                .get("handoffTtlMs")
+                .and_then(serde_json::Value::as_u64)
+                .or_else(|| {
+                    self.state.retention_policy.handoff_lifetime_ms(
+                        self.state
+                            .disposable_profiles
+                            .contains_key(&session.profile_id),
+                    )
+                });
+            if let Some(ttl) = ttl {
+                let origin = crate::connection::stable_time::authority_now()?.service_origin()?;
+                record.renew_link_lifetime(Some(origin), ttl)?;
+            } else {
+                record.initialize_profile_retention(now_ms, None)?;
+            }
             let enrichment_ttl = self.manager_config.session_idle_timeout_ms;
             if unattended_contacts_enrichment(command)
                 && enrichment_ttl > 0
@@ -1191,12 +1191,6 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                 self.state
                     .tab_lifetime_policy_sources
                     .insert(id.clone(), "unattended_enrichment".to_owned());
-            }
-            if let Some(ttl) = ttl {
-                let origin = crate::connection::stable_time::authority_now()?.service_origin()?;
-                record.renew_link_lifetime(Some(origin), ttl)?;
-            } else {
-                record.initialize_profile_retention(now_ms, None)?;
             }
         }
         record.resume = Some(
@@ -1700,17 +1694,17 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         // One handoff per pass bounds private transport work under the host
         // mutex. Refresh pending context through the owner, so a perpetual
         // public link does not depend on dashboard navigation for registration.
+        let retention_now = std::cell::OnceCell::new();
         let candidates = self
             .state
             .remote_view_tab_handoffs
             .values()
             .filter(|link| {
-                super::browser_session_remote_view::check_handoff_time(link).is_ok()
-                    && (self.state.pending_human_tabs.contains_key(&link.tab_id)
-                        || link
-                            .native_observation
-                            .as_ref()
-                            .is_some_and(|binding| binding.observation.is_some()))
+                (self.state.pending_human_tabs.contains_key(&link.tab_id)
+                    || link
+                        .native_observation
+                        .as_ref()
+                        .is_some_and(|binding| binding.observation.is_some()))
                     && self.state.tabs.contains_key(&link.tab_id)
                     && (self.state.pending_human_tabs.contains_key(&link.tab_id)
                         || self
@@ -1718,6 +1712,18 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                             .tab_metadata
                             .get(&link.tab_id)
                             .is_none_or(|metadata| metadata.first_human_use_at_ms.is_none()))
+                    && (link.expires_at_ms.is_none()
+                        || link
+                            .check_link_with_time(
+                                retention_now
+                                    .get_or_init(|| {
+                                        crate::connection::stable_time::authority_now()
+                                            .and_then(|reading| reading.service_origin())
+                                            .ok()
+                                    })
+                                    .as_ref(),
+                            )
+                            .is_ok())
             })
             .map(|link| link.id.clone())
             .collect::<Vec<_>>();
@@ -3577,31 +3583,19 @@ where
             .begin_browser_operation(&self.persisted_state, &browser)?;
         self.effects
             .retain_live_browser_for_handoff(&self.persisted_state, &browser)?;
-        let id = self
-            .state
-            .remote_view_tab_handoffs
-            .values()
-            .find(|link| link.session_id == session.id && link.tab_id == tab.id)
-            .map(|link| link.id.clone())
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let mut link = agent_browser_service_model::retain_remote_view_tab_handoff_at(
-            &mut self.state,
-            &id,
-            &session.id,
-            &tab.id,
-            now_ms,
-        )?;
+        let mut link = self.retain_ordinary_task_handoff(&session, &tab, command, now_ms)?;
+        let id = link.id.clone();
         if let Some(ttl) = command
             .get("handoffTtlMs")
             .and_then(serde_json::Value::as_u64)
         {
-            if link.expires_at_ms.is_some() || link.created_at_ms.is_none() {
+            if link.expires_at_ms.is_some() {
                 let origin = crate::connection::stable_time::authority_now()?.service_origin()?;
                 link.extend_qualified_retention(origin, ttl)?;
+                self.state
+                    .remote_view_tab_handoffs
+                    .insert(id.clone(), link.clone());
             }
-            self.state
-                .remote_view_tab_handoffs
-                .insert(id.clone(), link.clone());
         }
         // Reselecting an existing tab normally leaves its durable link unchanged.
         if self.state != self.persisted_state

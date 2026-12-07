@@ -1833,6 +1833,39 @@ pub(crate) fn check_handoff_time(
 ) -> Result<(), String> {
     handoff_time(link).map(|_| ())
 }
+/// Find the reusable ordinary handoff for this exact tab. Expired records may
+/// still be inspectable alongside its current link. A time-source failure is
+/// reported to the caller and never used as permission to mint a duplicate.
+pub(crate) fn reusable_tab_handoff<'a>(
+    state: &'a agent_browser_service_model::BrowserSessionState,
+    session_id: &str,
+    tab_id: &str,
+) -> Result<Option<&'a agent_browser_service_model::RemoteViewTabHandoff>, String> {
+    let current = std::cell::OnceCell::new();
+    let mut timing_error = None;
+    for link in state.remote_view_tab_handoffs.values().filter(|link| {
+        link.session_id == session_id && link.tab_id == tab_id && !link.id.starts_with("human-")
+    }) {
+        if link.expires_at_ms.is_none() {
+            return Ok(Some(link));
+        }
+        let timing = current.get_or_init(|| {
+            crate::connection::stable_time::authority_now()
+                .and_then(|reading| reading.service_origin())
+        });
+        match timing
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|origin| link.check_link_with_time(Some(origin)))
+        {
+            Ok(()) => return Ok(Some(link)),
+            Err(error) if error == "remote_view_handoff_expired" => (),
+            Err(error) => timing_error = Some(error),
+        }
+    }
+    timing_error.map_or(Ok(None), Err)
+}
+
 pub(crate) fn handoff_resume_intent(
     state: &agent_browser_service_model::BrowserSessionState,
     id: &str,

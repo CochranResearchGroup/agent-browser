@@ -423,7 +423,7 @@ pub(crate) fn prepare_handoff(
     state: &BrowserSessionState,
     task_id: &str,
     interaction: &str,
-    _now_ms: u64,
+    now_ms: u64,
 ) -> Result<agent_browser_service_model::RemoteViewTabHandoff, String> {
     let task = state
         .sessions
@@ -434,14 +434,9 @@ pub(crate) fn prepare_handoff(
         .as_deref()
         .ok_or("browser_task_current_tab_missing")?;
     let path = BrowserSessionSqliteStore::default_sqlite_path()?;
-    let template = state
-        .remote_view_tab_handoffs
-        .values()
-        .find(|link| {
-            !link.id.starts_with("human-") && link.session_id == task_id && link.tab_id == tab_id
-        })
-        .ok_or("remote_view_tab_handoff_missing")?;
-    crate::native::browser_session_remote_view::check_handoff_time(template)?;
+    let template =
+        super::browser_session_remote_view::reusable_tab_handoff(state, task_id, tab_id)?
+            .ok_or("remote_view_tab_handoff_missing")?;
     let retained = if interaction == "interactive" {
         let active = state.remote_view_tab_handoffs.values().find(|link| {
             link.session_id == task_id
@@ -465,6 +460,18 @@ pub(crate) fn prepare_handoff(
             link.id = format!("human-{}", uuid::Uuid::new_v4());
             link.native_observation = None;
             link.view = None;
+            // This is a newly issued invitation. Existing bookmarks keep their
+            // recorded lifetime, including an unlimited legacy disposable link.
+            if state.disposable_profiles.contains_key(&task.profile_id) {
+                link.created_at_ms = None;
+                if let Some(ttl) = state.retention_policy.handoff_lifetime_ms(true) {
+                    let origin = crate::connection::stable_time::authority_now()?.service_origin()?;
+                    link.renew_link_lifetime(Some(origin), ttl)?;
+                } else {
+                    link.renew_link_lifetime(None, 0)?;
+                    link.initialize_profile_retention(now_ms, None)?;
+                }
+            }
             let mut updated = state.clone();
             updated
                 .remote_view_tab_handoffs
