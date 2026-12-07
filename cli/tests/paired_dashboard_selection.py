@@ -15,7 +15,7 @@ if __name__ == '__main__':
             "select json from state_documents where kind='browser_session_state'"
         ).fetchone()[0])
     first = fixture['tasks'][0]
-    desktop = state['browsers'][first['browserId']]['desktop']['desktopId']
+    desktop = state['browsers'][first['browserId']]['desktop']['desktop_id']
     benchmark = DashboardSelections({'assignment': {'desktopId': desktop}}, None)
 
     def select(command):
