@@ -165,6 +165,7 @@ impl BrowserSessionSqliteStore {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|error| format!("browser_runtime_database_read_only_open_failed:{error}"))?;
         validate_runtime_schema(&connection)?;
+        selection_index::support_legacy_read_only(&connection)?;
         Ok(Self { connection })
     }
 

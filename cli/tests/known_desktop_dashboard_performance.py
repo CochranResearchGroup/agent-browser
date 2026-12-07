@@ -40,10 +40,15 @@ class DashboardSelections:
         self.desktop = original['assignment']['desktopId']
         self.inventory_blocked = False
         self.inventory_requests = 0
+        self.started = None
+        self.provider_events = []
         self.receipt = None
 
     def respond(self, handler, envelope, selected):
-        if self.inventory_blocked and envelope['request']['operation'] == 'inventory':
+        operation = envelope['request']['operation']
+        if self.started is not None:
+            self.provider_events.append((operation, (time.perf_counter_ns() - self.started) / 1_000_000))
+        if self.inventory_blocked and operation == 'inventory':
             self.inventory_requests += 1
             handler.send_response(503)
             handler.end_headers()
@@ -78,17 +83,24 @@ class DashboardSelections:
             log_path = root / 'bootstrap-host.log'
             log_start = log_path.stat().st_size
             elapsed = []
+            slowest_ms = 0
+            slowest_events = []
             for selected in (0, 1, 0) * 7:
-                start = time.perf_counter_ns()
+                self.provider_events = []
+                start = self.started = time.perf_counter_ns()
                 response = call('dashboard_service_request', requests[selected])
                 elapsed.append((time.perf_counter_ns() - start) / 1_000_000)
+                self.started = None
+                if elapsed[-1] > slowest_ms:
+                    slowest_ms, slowest_events = elapsed[-1], self.provider_events
                 assert response['operatorVisible']['state'] == 'ready', response
             p95 = sorted(elapsed)[math.ceil(.95 * len(elapsed)) - 1]
             with log_path.open('rb') as log:
                 log.seek(log_start)
                 reads = [int(count) for count in re.findall(
                     rb'\[dashboard-selection\] owner_snapshot_reads=(\d+)', log.read())]
-            results[workload] = dict(p95Ms=p95, elapsedMs=elapsed, ownerSnapshotReads=reads)
+            results[workload] = dict(p95Ms=p95, elapsedMs=elapsed, ownerSnapshotReads=reads,
+                                     slowestProviderTimelineMs=slowest_events)
             print(json.dumps({workload: results[workload]}), flush=True)
         assert all(sample['ownerSnapshotReads'] == [0] * 21 for sample in results.values()), results
         assert self.inventory_requests == 0, self.inventory_requests

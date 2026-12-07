@@ -7,12 +7,28 @@ const LIVE: &str = "json_remove(NEW.json,'$.remoteViewTabHandoffs','$.taskOperat
     '$.navigationHistory','$.sessionHistory','$.tabHistory','$.taskArtifactReferences',
     '$.navigationDailySummaries','$.historyCompactionEvents')";
 
-pub(super) fn ensure(connection: &Connection) -> Result<(), String> {
-    let installed: bool = connection.query_row(
+fn installed(connection: &Connection) -> Result<bool, String> {
+    connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='selection_live')",
-        [], |row| row.get(0),
-    ).map_err(|error|format!("selection_index_inspect_failed:{error}"))?;
-    if installed {
+        [], |row|row.get(0),
+    ).map_err(|error|format!("selection_index_inspect_failed:{error}"))
+}
+
+/// Read-only inspection can precede the upgraded writer's first start. Expose
+/// the same names on this connection without changing the existing database.
+pub(super) fn support_legacy_read_only(connection: &Connection) -> Result<(), String> {
+    if installed(connection)? {
+        return Ok(());
+    }
+    connection.execute_batch("CREATE TEMP VIEW selection_live AS
+        SELECT kind,schema_version,json FROM main.state_documents WHERE kind='browser_session_state';
+        CREATE TEMP VIEW selection_links AS SELECT link.key AS id, json_extract(link.value,'$.tabId') AS tab_id, link.value AS record
+        FROM main.state_documents AS s, json_each(s.json,'$.remoteViewTabHandoffs') AS link WHERE s.kind='browser_session_state';")
+        .map_err(|error|format!("selection_index_read_only_failed:{error}"))
+}
+
+pub(super) fn ensure(connection: &Connection) -> Result<(), String> {
+    if installed(connection)? {
         return Ok(());
     }
     let tx = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)
@@ -45,4 +61,50 @@ pub(super) fn ensure(connection: &Connection) -> Result<(), String> {
         .map_err(|error|format!("selection_index_seed_failed:{error}"))?;
     tx.commit()
         .map_err(|error| format!("selection_index_commit_failed:{error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn existing_links_are_indexed_and_follow_legacy_writes_and_rollbacks() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(r#"CREATE TABLE state_documents(kind TEXT PRIMARY KEY,schema_version TEXT,json TEXT);
+            INSERT INTO state_documents VALUES('browser_session_state','v1',
+            '{"remoteViewTabHandoffs":{"existing":{"tabId":"a"}},"taskOperations":{"closed":{}},"tabs":{"a":{}}}');"#).unwrap();
+        ensure(&db).unwrap();
+        ensure(&db).unwrap();
+        let live: String = db
+            .query_row("SELECT json FROM selection_live", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&live).unwrap(),
+            serde_json::json!({"tabs":{"a":{}}})
+        );
+        let lookup = |connection: &Connection| {
+            connection
+                .query_row(
+                    "SELECT tab_id FROM selection_links WHERE id='existing'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(lookup(&db), "a");
+        let tx = db.transaction().unwrap();
+        tx.execute("UPDATE state_documents SET json=json_set(json,'$.remoteViewTabHandoffs.existing.tabId','b')",[]).unwrap();
+        assert_eq!(lookup(&tx), "b");
+        tx.rollback().unwrap();
+        assert_eq!(lookup(&db), "a");
+        db.execute(
+            "UPDATE state_documents SET json=json_remove(json,'$.remoteViewTabHandoffs.existing')",
+            [],
+        )
+        .unwrap();
+        let count: i64 = db
+            .query_row("SELECT count(*) FROM selection_links", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
 }
