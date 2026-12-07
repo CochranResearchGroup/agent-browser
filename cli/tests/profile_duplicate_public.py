@@ -143,6 +143,8 @@ def main(scenario_factory=None, worker_script=__file__):
         env['AGENT_BROWSER_HOSTS_FILE'] = str(root / 'hosts.json')
         (root / 'hosts.json').write_text(json.dumps(dict(version=1, hosts={'fixture':{'origin':'https://browser.fixture.invalid','providerApplication':'agent-browser'}} if args.borrowed_source else {})))
         scenario = scenario_factory(wire, wire2) if scenario_factory else None
+        if hasattr(scenario, "configure_environment"):
+            scenario.configure_environment(root, env)
         if getattr(scenario, 'exercise_background_maintenance', False):
             env.pop('AGENT_BROWSER_HOSTS_FILE')
             env['AGENT_BROWSER_SERVICE_RECONCILE_INTERVAL_MS'] = '1500'
@@ -197,6 +199,8 @@ def main(scenario_factory=None, worker_script=__file__):
             def log_message(self, *_):
                 pass
             def do_GET(self):
+                if hasattr(scenario, "serve_page") and scenario.serve_page(self):
+                    return
                 if self.path == '/api/authz/forward-auth':
                     ok = self.headers.get('Cookie') == 'cooper_authelia_session=synthetic'
                     self.send_response(200 if ok else 401)
