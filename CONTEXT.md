@@ -37,6 +37,13 @@ This is independent of a service access-plan recommendation. A required missing
 chromiumQ default cannot authorize generic testing-Chrome discovery; existing
 profile selection and running-browser custody remain separate.
 
+**Missing selected browser**: A disappeared executable pin is a local launch
+precondition failure, detected before new launch custody. Build inspection offers
+explicit installed replacements through the existing owner recovery route,
+including current manifest-backed ChromiumQ. Profile data and retained tasks
+remain owned by their original stores; selecting a replacement neither settles
+unknown website input nor proves authentication or Native viewer readiness.
+
 **Mode replacement handoff lineage**: The owner's frozen original handoff target,
 completed mode operation and currently published replacement process. It permits
 rejoining that same invitation after replacement without changing its control
