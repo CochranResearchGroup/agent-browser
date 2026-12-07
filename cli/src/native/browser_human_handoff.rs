@@ -435,7 +435,7 @@ pub(crate) fn prepare_handoff(
         .ok_or("browser_task_current_tab_missing")?;
     let path = BrowserSessionSqliteStore::default_sqlite_path()?;
     let template =
-        super::browser_session_remote_view::reusable_tab_handoff(state, task_id, tab_id)?
+        crate::native::browser_session_remote_view::reusable_tab_handoff(state, task_id, tab_id)?
             .ok_or("remote_view_tab_handoff_missing")?;
     let retained = if interaction == "interactive" {
         let active = state.remote_view_tab_handoffs.values().find(|link| {
