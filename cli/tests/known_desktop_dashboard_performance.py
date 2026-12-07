@@ -70,6 +70,17 @@ class DashboardSelections:
                     add_history(state)
                     db.execute("update state_documents set json=? where kind='browser_session_state'",
                                (json.dumps(state, separators=(',', ':')),))
+            def history_shape():
+                with sqlite3.connect(db_path) as db:
+                    return db.execute(
+                        "select json_array_length(json,'$.navigationHistory'), "
+                        "(select count(*) from json_each(json,'$.taskOperations')), "
+                        "length(cast(json as blob)) from state_documents "
+                        "where kind='browser_session_state'"
+                    ).fetchone()
+            navigation_before, operations_before, bytes_before = history_shape()
+            if workload == 'historical':
+                assert navigation_before >= 3600 and operations_before >= 1200
             requests = []
             for task in tasks:
                 name = state['sessions'][task['taskId']]['name']
@@ -99,7 +110,11 @@ class DashboardSelections:
                 log.seek(log_start)
                 reads = [int(count) for count in re.findall(
                     rb'\[dashboard-selection\] owner_snapshot_reads=(\d+)', log.read())]
-            results[workload] = dict(p95Ms=p95, elapsedMs=elapsed, ownerSnapshotReads=reads,
+            navigation_after, operations_after, bytes_after = history_shape()
+            assert navigation_after >= navigation_before and operations_after >= operations_before, (
+                workload, 'history was reclaimed during selection measurements')
+            results[workload] = dict(stateBytesBefore=bytes_before, stateBytesAfter=bytes_after,
+                                     navigationRows=navigation_after, operationGroups=operations_after, p95Ms=p95, elapsedMs=elapsed, ownerSnapshotReads=reads,
                                      slowestProviderTimelineMs=slowest_events)
             print(json.dumps({workload: results[workload]}), flush=True)
         assert all(sample['ownerSnapshotReads'] == [0] * 21 for sample in results.values()), results
