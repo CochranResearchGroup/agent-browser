@@ -321,7 +321,9 @@ fn current_native_target(
 ) -> Result<agent_browser_service_model::RemoteViewApplicationTarget, String> {
     use crate::native::browser_session_store::BrowserSessionSqliteStore;
     use agent_browser_service_model::{BrowserLaunchCustodyStore, RemoteViewApplicationAdapter};
-    let mut store = BrowserSessionSqliteStore::default_sqlite()?;
+    let mut store = BrowserSessionSqliteStore::open_read_only(
+        &BrowserSessionSqliteStore::default_sqlite_path()?,
+    )?;
     let managed = store.load_focus_ownership()?;
     let browser = managed
         .browsers
