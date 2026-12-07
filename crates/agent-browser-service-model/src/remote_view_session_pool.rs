@@ -175,6 +175,10 @@ fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore
         .map(|assignment| assignment.assignment_id.clone())
         .collect::<std::collections::BTreeSet<_>>();
     let mut unavailable = std::collections::BTreeSet::new();
+    let mut transient = std::collections::BTreeSet::new();
+    let mut final_observation = false;
+    let mut acquired_targets = std::collections::BTreeSet::new();
+    let mut acquisition_limit_reached = false;
     loop {
         let mut desktop_ids = std::collections::BTreeSet::new();
         let mut candidates = Vec::new();
@@ -204,10 +208,27 @@ fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore
             if unavailable.contains(&identity) {
                 continue;
             }
-            let Ok(windows) = adapter.windows(assignment) else {
-                unavailable.insert(identity);
-                new_observation_failed |= !initial_assignments.contains(&assignment.assignment_id);
-                continue;
+            let windows = match adapter.windows(assignment) {
+                Ok(windows) => windows,
+                Err(error) => {
+                    if matches!(
+                        error,
+                        RemoteViewApplicationAdapterError::Transport(
+                            RemoteViewApplicationTransportError::Unavailable
+                                | RemoteViewApplicationTransportError::OutcomeUnknown
+                                | RemoteViewApplicationTransportError::OwnerFailure {
+                                    status: 500..=599,
+                                    ..
+                                }
+                        )
+                    ) {
+                        transient.insert(identity.clone());
+                    }
+                    unavailable.insert(identity);
+                    new_observation_failed |=
+                        !initial_assignments.contains(&assignment.assignment_id);
+                    continue;
+                }
             };
             let candidate = RemoteViewDesktopCandidate {
                 ready: true,
@@ -225,7 +246,8 @@ fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore
             candidates.push(candidate);
         }
         let warm_minimum_met = assignments.len() >= pool.desired_desktops as usize;
-        let growth_limit_reached = assignments.len() >= maximum as usize;
+        let growth_limit_reached =
+            assignments.len() >= maximum as usize || acquisition_limit_reached;
         let stop_growth = unresolved || (!browser_open && new_observation_failed);
         if !candidates.is_empty() && (warm_minimum_met || stop_growth) {
             return Ok(RemoteViewPreparedSessionPool {
@@ -241,10 +263,22 @@ fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore
                 desktops: observed,
             });
         }
+        if browser_open
+            && (growth_limit_reached || stop_growth)
+            && !final_observation
+            && !transient.is_empty()
+        {
+            unavailable.retain(|identity| !transient.contains(identity));
+            final_observation = true;
+            continue;
+        }
         if stop_growth {
             return Err(pending_failure
                 .unwrap_or("remote_view_runtime_assignment_unavailable")
                 .into());
+        }
+        if acquisition_limit_reached && assignments.len() < maximum as usize {
+            return Err("remote_view_runtime_assignment_unavailable: Desktop assignments changed during placement and none of the attempted targets is usable. Inspect the pool targets and retry the open.".into());
         }
         if growth_limit_reached {
             return Err(if capacity_in_use {
@@ -273,9 +307,14 @@ fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore
             .inventory()
             .map_err(|_| "remote_view_runtime_inventory_unavailable".to_string())?;
         let refreshed = active(&inventory);
-        if !refreshed.contains(&acquired) || refreshed.len() <= assignments.len() {
+        if !refreshed.contains(&acquired) {
             return Err("remote_view_pool_acquisition_readback_required".into());
         }
+        // Peer releases can keep the count flat. Inspect the confirmed target,
+        // bounding further acquisitions if turnover persists or a target repeats.
+        acquisition_limit_reached = !acquired_targets
+            .insert((acquired.desktop_id, acquired.generation))
+            || acquired_targets.len() >= maximum as usize;
         assignments = refreshed;
     }
 }

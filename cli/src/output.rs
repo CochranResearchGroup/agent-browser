@@ -6490,7 +6490,7 @@ Usage: agent-browser remote-view open [url] [options]
        agent-browser remote-view extend <handoff-id> --ttl-ms <milliseconds>
 
 Compatible Remote View gateways open administrator handoffs on the verified desktop generation without waiting for browser focus.
-When existing assignments have no observable viewing target, a fresh browser open requests another desktop until it finds a usable one or reaches the pool limit, provided the previous acquisition is confirmed. The original assignments remain reserved. At the limit, restore a viewing target or make capacity available before opening again.
+When existing assignments have no observable viewing target, a fresh browser open requests another desktop until it finds a usable one or reaches the pool limit, provided the previous acquisition is confirmed. A confirmed replacement remains eligible if another desktop leaves the pool. Before reporting that no target is usable, a fresh open rechecks transient observation failures once. At the limit, restore a viewing target or make capacity available before opening again.
 On remote_view_pool_provisioning_failed, submit a fresh browser open once Remote View provisioning is available (use a new request ID if supplied). Read the failure_log by occurrenceId for the provider cause and executable inspection.
 Resolve addresses an existing logical handoff and refuses explicitly closed tasks.
 A valid link recreates an automatically expired task tab from retained intent.

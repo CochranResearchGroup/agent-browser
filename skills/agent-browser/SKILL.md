@@ -32,7 +32,7 @@ Use `chromiumQ` when an explicit browser-build selection is needed.
 The legacy `stealthcdp_chromium` input continues to select the same browser
 during migration. New service output uses `chromiumQ`.
 
-When existing assignments have no observable viewing target, a fresh browser open requests another desktop until it finds a usable one or reaches the pool limit, provided the previous acquisition is confirmed. The original assignments remain reserved. At the limit, restore a viewing target or make capacity available before opening again.
+When existing assignments have no observable viewing target, a fresh browser open requests another desktop until it finds a usable one or reaches the pool limit, provided the previous acquisition is confirmed. A confirmed replacement remains eligible if another desktop leaves the pool. Before reporting that no target is usable, a fresh open rechecks transient observation failures once. At the limit, restore a viewing target or make capacity available before opening again.
 
 For `remote_view_pool_provisioning_failed`, Remote View exhausted both desktop reservations. Submit a fresh open for the same task once provisioning is available. If supplying a request ID, use a new one. An ambiguous acquisition keeps its original request for reconciliation.
 

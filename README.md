@@ -7398,7 +7398,7 @@ Browser placement reads current public inventory and windows, then refreshes
 exact desktop identity before launch. Occupied healthy desktops retain their
 assignments and become eligible for wrap-around only at the growth limit. Unknown
 window observations cannot qualify a desktop as free or eligible for wrap-around.
-When existing assignments have no observable viewing target, a fresh browser open requests another desktop until it finds a usable one or reaches the pool limit, provided the previous acquisition is confirmed. The original assignments remain reserved. At the limit, restore a viewing target or make capacity available before opening again.
+When existing assignments have no observable viewing target, a fresh browser open requests another desktop until it finds a usable one or reaches the pool limit, provided the previous acquisition is confirmed. A confirmed replacement remains eligible if another desktop leaves the pool. Before reporting that no target is usable, a fresh open rechecks transient observation failures once. At the limit, restore a viewing target or make capacity available before opening again.
 Replacement browsers follow the same vacancy preference and persisted wrap-around
 order after the original process is proven absent. Live profile reuse stays on
 its existing desktop, and explicit desktop placement remains binding.
