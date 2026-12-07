@@ -516,6 +516,7 @@ fn native_image_public_completion_case(
     let params = json!({"name":"browser_command","arguments":{"taskId":"task","action":"native_input","requestId":"image-attempt","params":input}});
     let mut dispatched = 0;
     let mut admission_detail = String::new();
+    let mut delayed_proof = None;
     task_operations::with_context(Some(&params), || {
         let response = task_operations::transport(input.clone(), |command| {
             dispatched += 1;
@@ -530,13 +531,17 @@ fn native_image_public_completion_case(
             ).map_err(|error| {admission_detail=format!("policy:{} clock={:?}",error.split(':').next().unwrap_or("unknown"),task_operations::completion_failure_clock(&error));error})?;
             crate::native::browser_task_operations::retain_native_site_policy(&command, &binding).map_err(|error| {admission_detail=format!("publication:{} clock={:?}",error.split(':').next().unwrap_or("unknown"),task_operations::completion_failure_clock(&error));error})?;
             if matches!(round_fault, Some("no_effect" | "no_effect_bootstrap")) {
-                struct RefusingOwner(&'static str);
-                impl crate::native::browser_native_control::NativeOwner for RefusingOwner {
+                struct RefusingOwner<'a>(&'static str, Option<&'a mut Option<(Value, crate::native::browser_native_control::PreInputRefusal)>>);
+                impl crate::native::browser_native_control::NativeOwner for RefusingOwner<'_> {
                     fn image_observation_clock(&mut self) -> Result<crate::native::browser_native_image::NativeImageClockReading, String> {
                         Err(self.0.into())
                     }
                     fn request(&mut self, _: &str, _: &Value) -> Result<Value,String> { panic!("Refused before any physical attempt") }
                     fn record_pre_input_refusal(&mut self, command: &Value, refusal: &crate::native::browser_native_control::PreInputRefusal) -> Result<(),String> {
+                        if let Some(delayed) = self.1.as_deref_mut() {
+                            *delayed = Some((command.clone(),refusal.clone()));
+                            return Ok(());
+                        }
                         crate::native::browser_task_operations::record_native_no_effect(command, refusal)
                     }
                 }
@@ -545,7 +550,7 @@ fn native_image_public_completion_case(
                 let target = agent_browser_service_model::RemoteViewApplicationTarget { assignment_id:"fixture".into(),registration_id:"fixture".into(),
                     desktop_id:"lifecycle".into(),lifecycle_generation:1,viewing_desktop_id:"viewing".into(),viewing_generation:9 };
                 let cause = if round_fault == Some("no_effect_bootstrap") { "browser_native_owner_unconfigured" } else { "browser_native_time_unavailable:cause=stable_time_client_start_failed" };
-                let error = crate::native::browser_native_control::execute(&original, &target, &command, &mut RefusingOwner(cause)).unwrap_err();
+                let error = crate::native::browser_native_control::execute(&original, &target, &command, &mut RefusingOwner(cause, (round_fault == Some("no_effect")).then_some(&mut delayed_proof))).unwrap_err();
                 return Ok(crate::connection::Response { success:false, error:Some(error), ..Default::default() });
             }
             Ok(crate::connection::Response {
@@ -568,6 +573,20 @@ fn native_image_public_completion_case(
         } else {
             "browser_native_time_unavailable:cause=stable_time_client_start_failed"
         };
+        if let Some((command, proof)) = delayed_proof {
+            assert_eq!(
+                store.investigate_task_operations(8).unwrap()["exhausted"],
+                1
+            );
+            assert_eq!(store.investigate_task_operations(8).unwrap()["checked"], 0);
+            crate::native::browser_task_operations::record_native_no_effect(&command, &proof)
+                .unwrap();
+            let reopened = task_operations::lookup("task", "image-attempt").unwrap();
+            assert!(
+                reopened["operation"]["investigation"].is_null(),
+                "{reopened}"
+            );
+        }
         let signature = store.load_session_state().unwrap().task_operations["task"]
             ["image-attempt"]
             .evidence_references["nativeOwnerNoEffectSignature"]
@@ -640,6 +659,14 @@ fn native_image_public_completion_case(
             false,
         )
         .unwrap();
+        if round_fault == Some("no_effect") {
+            assert_eq!(store.investigate_task_operations(8).unwrap()["settled"], 1);
+            assert_eq!(store.investigate_task_operations(8).unwrap()["checked"], 0);
+            assert_eq!(
+                dispatched, 1,
+                "Late evidence must not attempt the original input again"
+            );
+        }
         let public = task_operations::call(&json!({"taskId":"task","params":{"operation":"reconcile","requestId":"image-attempt","claim":"no_effect"}}), "fixture").unwrap();
         let settled: Value =
             serde_json::from_str(public["content"][0]["text"].as_str().unwrap()).unwrap();
