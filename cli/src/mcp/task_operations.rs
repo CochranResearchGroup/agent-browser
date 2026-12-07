@@ -557,6 +557,8 @@ pub(super) fn send(mut command: Value, route: &str) -> Result<crate::connection:
         route.into()
     };
     transport(command, |command| {
-        crate::connection::send_command(command, &lane)
+        crate::connection::send_addressed_page_command(command, &lane, || {
+            super::workflow::ensure_transport(&lane, &mut Vec::new())
+        })
     })
 }

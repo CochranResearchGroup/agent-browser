@@ -1386,20 +1386,16 @@ fn ensure_daemon_inner(
     Err(format!("Daemon failed to start ({})", endpoint_info))
 }
 
-fn connect(session: &str) -> Result<Connection, String> {
+fn connect(session: &str) -> std::io::Result<Connection> {
     #[cfg(unix)]
     {
         let socket_path = get_socket_path(session);
-        UnixStream::connect(&socket_path)
-            .map(Connection::Unix)
-            .map_err(|e| format!("Failed to connect: {}", e))
+        UnixStream::connect(&socket_path).map(Connection::Unix)
     }
     #[cfg(windows)]
     {
         let port = resolve_port(session);
-        TcpStream::connect(format!("127.0.0.1:{}", port))
-            .map(Connection::Tcp)
-            .map_err(|e| format!("Failed to connect: {}", e))
+        TcpStream::connect(format!("127.0.0.1:{}", port)).map(Connection::Tcp)
     }
 }
 
@@ -1474,9 +1470,43 @@ fn is_command_response_read_timeout(error: &str) -> bool {
             || error.contains("Resource temporarily unavailable"))
 }
 
-fn send_command_once(cmd: &Value, session: &str) -> Result<Response, String> {
-    let mut stream = connect(session)?;
+/// An absent owner socket guarantees that no command bytes reached the
+/// receiver. Recover only that pre-send condition; a write or reply error
+/// leaves the original receipt in charge of the outcome.
+pub(crate) fn send_addressed_page_command(
+    command: Value,
+    session: &str,
+    start_missing_owner: impl FnOnce() -> Result<(), String>,
+) -> Result<Response, String> {
+    if command["noTransportReplay"] != true {
+        return send_command(command, session);
+    }
+    let stream = match connect(session) {
+        Ok(stream) => stream,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            start_missing_owner()?;
+            connect(session).map_err(|error| format!("Failed to connect: {error}"))?
+        }
+        Err(error) => return Err(format!("Failed to connect: {error}")),
+    };
+    send_connected_command(&command, session, stream)
+}
 
+fn send_command_once(cmd: &Value, session: &str) -> Result<Response, String> {
+    let stream = connect(session).map_err(|error| format!("Failed to connect: {error}"))?;
+    send_connected_command(cmd, session, stream)
+}
+
+fn send_connected_command(
+    cmd: &Value,
+    session: &str,
+    mut stream: Connection,
+) -> Result<Response, String> {
     stream.set_read_timeout(Some(Duration::from_secs(300))).ok();
     stream.set_write_timeout(Some(Duration::from_secs(5))).ok();
 
@@ -1501,6 +1531,51 @@ fn send_command_once(cmd: &Value, session: &str) -> Result<Response, String> {
 mod tests {
     use super::*;
     use crate::test_utils::EnvGuard;
+
+    #[cfg(unix)]
+    #[test]
+    fn retry_window_page_send_recovers_before_writing_and_never_after_a_lost_reply() {
+        use std::os::unix::net::UnixListener;
+        let root = std::env::temp_dir().join(format!("ab-page-socket-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let guard = EnvGuard::new(&[
+            "AGENT_BROWSER_SOCKET_DIR",
+            crate::runtime_host::RUNTIME_HOST_ENV,
+        ]);
+        guard.set("AGENT_BROWSER_SOCKET_DIR", root.to_str().unwrap());
+        guard.set(crate::runtime_host::RUNTIME_HOST_ENV, "1");
+        let session = "fixture-lane";
+        write_daemon_auth_token(session, "fixture-token").unwrap();
+        let socket = get_socket_path(session);
+        let mut receiver = None;
+        let command = serde_json::json!({"id":"fixture","action":"click","noTransportReplay":true});
+        let receipt = send_addressed_page_command(command.clone(), session, || {
+            let listener = UnixListener::bind(&socket).unwrap();
+            receiver = Some(thread::spawn(move || {
+                for acknowledged in [true, false] {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut request = String::new();
+                    BufReader::new(&stream).read_line(&mut request).unwrap();
+                    assert_eq!(
+                        serde_json::from_str::<Value>(&request).unwrap()["action"],
+                        "click"
+                    );
+                    if acknowledged {
+                        stream.write_all(b"{\"success\":true}\n").unwrap();
+                    }
+                }
+            }));
+            Ok(())
+        })
+        .unwrap();
+        assert!(receipt.success);
+        let lost = send_addressed_page_command(command, session, || {
+            panic!("a lost reply cannot start another owner or repeat the click")
+        });
+        assert!(lost.is_err());
+        receiver.unwrap().join().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

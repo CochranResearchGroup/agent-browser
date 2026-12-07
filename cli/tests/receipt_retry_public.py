@@ -63,7 +63,12 @@ class ReceiptRetry:
             request['url'] = f'http://127.0.0.1:{server.server_port}/button'
             task = call('browser_open', request)['taskId']
             selector = dict(taskId=task, selector='#submit')
-            call('browser_wait', selector)
+            call('browser_command', dict(taskId=task, action='wait', params=dict(selector='#submit')))
+            active_browsers = browsers()
+            assert len(active_browsers) == 1, active_browsers
+            browser_pid = active_browsers[0][0]
+            private_executable = Path(os.readlink(f'/proc/{browser_pid}/exe'))
+            assert private_executable.parent == root / 'chrome-build', private_executable
             identifier = call('browser_command', dict(taskId=task, action='task_operation',
                               params=dict(operation='new_request_id')))['requestId']
 
@@ -117,9 +122,12 @@ class ReceiptRetry:
             # before checking the final count from the independent HTTP server.
             call('browser_command', dict(taskId=task, action='evaluate', params=dict(script='window.fixtureDrain()')))
             assert observed(2) == 2
+            current_owner_pid = json.loads((root / 's/runtime-host.json').read_text())['pid']
+            assert current_owner_pid != previous_owner_pid
             self.receipt = dict(passed=True, browser='private Chromium', tool='browser_click',
                                 selector='#submit', trustedClickCounts=counts, ownerRestarted=True,
-                                previousOwnerPid=previous_owner_pid, withinWindowReplayed=True,
+                                previousOwnerPid=previous_owner_pid, currentOwnerPid=current_owner_pid,
+                                browserPid=browser_pid, withinWindowReplayed=True,
                                 expiredRetry=failure['code'], replayEffect=failure['effectState'], freshRequestDistinct=True,
                                 originalPayloadRemoved=True, permanentPerRequestMarker=False,
                                 qualifiedClock='synthetic seven-day interval through production cleanup')
