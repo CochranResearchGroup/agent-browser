@@ -115,6 +115,7 @@ pub(super) fn status(db: &Connection) -> Result<Value, String> {
         "policy":read_policy(db)?,"lastReclamation":last_reclamation,"lastBatch":last,"lastError":metadata(db,LAST_ERROR)?,
         "migrationGraceOriginMs":metadata(db,GRACE_ORIGIN)?.map(|n|n.parse::<u64>()).transpose()
             .map_err(|_|"diagnostic_retention_grace_origin_invalid")?});
+    result["operationReceipts"] = super::browser_task_operation_retention::stats(db)?;
     if let Some(path) = db.path().filter(|path| !path.is_empty()) {
         let file_size = |p: &Path| -> Result<u64, String> {
             match std::fs::metadata(p) {
@@ -532,7 +533,11 @@ fn owner_pass() -> Result<bool, String> {
     let db = store.remote_view_mutation_connection();
     let result = (|| {
         let now = crate::connection::stable_time::authority_now()?.service_origin()?;
-        run_batch(db, &now)
+        let diagnostics = run_batch(db, &now);
+        let receipts = super::browser_task_operation_retention::cleanup_expired_receipts(db, &now);
+        let pending = diagnostics?;
+        receipts?;
+        Ok(pending)
     })();
     if let Err(error) = &result {
         if error != "diagnostic_retention_yielded_to_writer" {
