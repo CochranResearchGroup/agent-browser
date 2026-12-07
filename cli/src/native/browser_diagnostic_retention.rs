@@ -530,13 +530,15 @@ fn owner_pass() -> Result<bool, String> {
     let Some(mut store) = BrowserSessionSqliteStore::open_existing_for_maintenance()? else {
         return Ok(false);
     };
-    let db = store.remote_view_mutation_connection();
     let result: Result<bool, String> = (|| {
+        let db = store.remote_view_mutation_connection();
         let now = crate::connection::stable_time::authority_now()?.service_origin()?;
         let diagnostics = run_batch(db, &now);
         let receipts = super::browser_task_operation_retention::cleanup_expired_receipts(db, &now);
+        let investigations = store.investigate_task_operations(32);
         let pending = diagnostics?;
         receipts?;
+        investigations?;
         Ok(pending)
     })();
     if let Err(error) = &result {
@@ -546,7 +548,8 @@ fn owner_pass() -> Result<bool, String> {
                 .split(':')
                 .next()
                 .unwrap_or("diagnostic_retention_failed");
-            let _ = put(db, LAST_ERROR, &code.chars().take(96).collect::<String>());
+            let _ = put(store.remote_view_mutation_connection(), LAST_ERROR,
+                &code.chars().take(96).collect::<String>());
         }
     }
     result
