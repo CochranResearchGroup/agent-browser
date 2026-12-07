@@ -73,9 +73,9 @@ class DashboardSelections:
             def history_shape():
                 with sqlite3.connect(db_path) as db:
                     return db.execute(
-                        "select json_array_length(json,'$.navigationHistory'), "
-                        "(select count(*) from json_each(json,'$.taskOperations')), "
-                        "length(cast(json as blob)) from state_documents "
+                        "select coalesce(json_array_length(s.json,'$.navigationHistory'),0), "
+                        "(select count(*) from json_each(s.json,'$.taskOperations')), "
+                        "length(cast(s.json as blob)) from state_documents as s "
                         "where kind='browser_session_state'"
                     ).fetchone()
             navigation_before, operations_before, bytes_before = history_shape()
