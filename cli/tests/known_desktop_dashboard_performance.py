@@ -38,6 +38,7 @@ class DashboardSelections:
     def __init__(self, original, replacement):
         self.desktop = original['assignment']['desktopId']
         self.inventory_blocked = False
+        self.maintenance_inventory_requests = 0
         self.inventory_requests = 0
         self.started = None
         self.provider_events = []
@@ -48,7 +49,10 @@ class DashboardSelections:
         if self.started is not None:
             self.provider_events.append((operation, (time.perf_counter_ns() - self.started) / 1_000_000))
         if self.inventory_blocked and operation == 'inventory':
-            self.inventory_requests += 1
+            if handler.headers.get("x-agent-browser-operation") == "pool-maintenance":
+                self.maintenance_inventory_requests += 1
+            else:
+                self.inventory_requests += 1
             handler.send_response(503)
             handler.end_headers()
             return True
@@ -61,7 +65,8 @@ class DashboardSelections:
         self.inventory_blocked = True
         results = self.measure(db_path, tasks, lambda request: call('dashboard_service_request', request))
         assert self.inventory_requests == 0, self.inventory_requests
-        self.receipt = dict(workloads=results, poolInventoryRequests=self.inventory_requests)
+        self.receipt = dict(workloads=results, poolInventoryRequests=self.inventory_requests,
+                            maintenanceInventoryRequests=self.maintenance_inventory_requests)
 
     def measure(self, db_path, tasks, select, observe_time=None):
         results = {}
@@ -131,6 +136,9 @@ class DashboardSelections:
                 results[workload]['stableTimeP95UpperMs'] = sorted(qualified_upper_ms)[rank]
             print(json.dumps({workload: results[workload]}), flush=True)
         assert all(sample['ownerSnapshotReads'] == [0] * 21 for sample in results.values()), results
+        for sample in results.values():
+            runtime_reads = [timing['stagesMs']['runtimeSnapshotReads'] for timing in sample['ownerTimings']]
+            assert runtime_reads == [0] * len(sample['elapsedMs']), runtime_reads
         assert all(sample['p95Ms'] < 500 for sample in results.values()), results
         if observe_time:
             assert all(sample['stableTimeP95UpperMs'] < 500 for sample in results.values()), results
