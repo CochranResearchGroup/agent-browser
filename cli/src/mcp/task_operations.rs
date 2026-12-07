@@ -20,6 +20,7 @@ pub(super) fn projection(operation: &BrowserTaskOperation) -> Value {
         .collect::<std::collections::BTreeMap<_, _>>();
     let no_effect = operation.state
         == agent_browser_service_model::BrowserTaskOperationState::OwnerRefusedNoEffect;
+    let exhausted = crate::native::browser_task_operations::investigation::exhausted(operation);
     json!({"requestId":operation.request_id,"taskId":operation.task_id,
         "profileId":operation.profile_id,"browserId":operation.browser_id,
         "tabId":operation.tab_id,"targetId":operation.target_id,
@@ -27,6 +28,10 @@ pub(super) fn projection(operation: &BrowserTaskOperation) -> Value {
         "action":operation.action,"state":operation.state,
         "createdAtMs":operation.created_at_ms,"completedAtMs":operation.completed_at_ms,
         "evidenceReferences":references,"retryAllowed":false,
+        "investigation":if exhausted {
+            json!({"status":"exhausted","label":"Outcome unknown","action":operation.action,
+                "occurredAtMs":operation.created_at_ms,"polling":false,"nextAction":"Only a fresh instruction can start a new attempt. Reconcile this original to check new evidence."})
+        } else {Value::Null},
         "effectStatus":if no_effect {"no_effect"} else if operation.state == agent_browser_service_model::BrowserTaskOperationState::OwnerAcknowledged {"acknowledged"} else {"uncertain"},
         "originalResponse":crate::native::browser_task_operations::original_no_effect_failure(operation).map(|error| json!({"success":false,"error":error})),
         "siteOutcome":"unverified"})
@@ -38,6 +43,11 @@ pub(super) fn lookup(task_id: &str, request_id: &str) -> Result<Value, String> {
     let (state, operation) = store.task_operation_snapshot(task_id, request_id)?;
     let operation = operation.ok_or("browser_task_operation_not_found")?;
     crate::native::browser_task_operations::validate_no_effect_outcome(&operation)?;
+    if crate::native::browser_task_operations::investigation::exhausted(&operation) {
+        return Ok(json!({"schemaVersion":"agent-browser.task-operation.v1",
+            "operation":projection(&operation),"currentContext":"not_requested",
+            "liveObservation":"not_performed","nextAction":"await_new_evidence_or_fresh_instruction"}));
+    }
     let current = state.sessions.get(task_id);
     let unchanged = current.is_some_and(|task| {
         task.browser_id == operation.browser_id
@@ -91,7 +101,7 @@ pub(super) fn call(arguments: &Value, session: &str) -> Result<Value, JsonRpcErr
             .map_err(|e| JsonRpcError::invalid_params(&e))?
     } else if arguments["params"]["operation"] == "reconcile" {
         let request = required_string_argument(&arguments["params"], "requestId")?;
-        crate::native::browser_task_operations::reconcile_native_no_effect(task_id, request)
+        crate::native::browser_task_operations::investigation::requested(task_id, request)
             .map_err(|error| JsonRpcError::invalid_params(&error))?;
         lookup(task_id, request).map_err(|error| JsonRpcError::invalid_params(&error))?
     } else if arguments["params"]["operation"] == "capacity" {

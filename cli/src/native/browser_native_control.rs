@@ -125,6 +125,7 @@ impl InputAttempt {
 }
 /// Minted only by execute after a Native input returns before its physical boundary.
 /// It is deliberately neither deserializable nor constructible by adapters.
+#[cfg_attr(test, derive(Clone))]
 pub struct PreInputRefusal {
     code: String,
     cause: Option<String>,
