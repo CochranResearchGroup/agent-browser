@@ -1793,7 +1793,14 @@ pub(super) fn same_focus_binding(
         && current_browser.profile_id == browser.profile_id
         && current_browser.pid == browser.pid
         && current_browser.cdp_endpoint == browser.cdp_endpoint
-        && current_browser.desktop == browser.desktop
+        && current_browser
+            .desktop
+            .as_ref()
+            .map(|d| (&d.desktop_id, d.generation))
+            == browser
+                .desktop
+                .as_ref()
+                .map(|d| (&d.desktop_id, d.generation))
         && current_browser.active_session_ids.contains(&session.id)
             == browser.active_session_ids.contains(&session.id)
 }
