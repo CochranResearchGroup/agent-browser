@@ -122,7 +122,7 @@ fn matching_ordinary_session(
 /// Read retained session routing without constructing a runtime or launching.
 pub(crate) fn retained_managed_session_selected(name: &str, command: &serde_json::Value) -> bool {
     BrowserSessionSqliteStore::default_sqlite()
-        .and_then(|store| store.load_session_state())
+        .and_then(|store| store.load_focus_ownership())
         .is_ok_and(|state| matching_ordinary_session(&state, name, command))
 }
 
@@ -152,7 +152,7 @@ pub(crate) async fn shared_managed_request_selected(
             return Ok(true);
         }
         Ok(matching_ordinary_session(
-            &BrowserSessionSqliteStore::default_sqlite()?.load_session_state()?,
+            &BrowserSessionSqliteStore::default_sqlite()?.load_focus_ownership()?,
             &name,
             &command,
         ))
@@ -466,7 +466,7 @@ pub(crate) async fn execute_shared_managed_command(
         if host.is_none() {
             if !super::browser_session_remote_view::remote_view_settings_present()
                 && !matching_ordinary_session(
-                    &BrowserSessionSqliteStore::default_sqlite()?.load_session_state()?,
+                    &BrowserSessionSqliteStore::default_sqlite()?.load_focus_ownership()?,
                     &name,
                     &command,
                 )
