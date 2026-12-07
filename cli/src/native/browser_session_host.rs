@@ -1442,8 +1442,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             binding.target_digest == digest && binding.provider_target == provider_target
         }) {
             if let Some(observation) = &binding.observation {
-                self.effects
-                    .begin_browser_operation(&self.persisted_state, &target.browser)?;
+                // The same operation and assignment remain active across this read.
                 let read = self
                     .effects
                     .observe_native_handoff_use(&target, observation)?;
