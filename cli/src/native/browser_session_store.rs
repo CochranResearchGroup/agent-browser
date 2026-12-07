@@ -1769,7 +1769,10 @@ fn initialize_runtime_schema(connection: &Connection) -> Result<(), String> {
 fn validate_runtime_schema(connection: &Connection) -> Result<(), String> {
     validate_runtime_schema_with_max(connection, BROWSER_RUNTIME_DATABASE_MAX_SCHEMA)
 }
-pub(super) fn validate_runtime_schema_with_max(connection: &Connection, maximum: i64) -> Result<(), String> {
+pub(super) fn validate_runtime_schema_with_max(
+    connection: &Connection,
+    maximum: i64,
+) -> Result<(), String> {
     let version = connection
         .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
         .map_err(|error| format!("browser_runtime_database_schema_read_failed:{error}"))?;

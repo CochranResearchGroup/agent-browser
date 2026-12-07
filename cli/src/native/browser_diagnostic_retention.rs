@@ -548,8 +548,11 @@ fn owner_pass() -> Result<bool, String> {
                 .split(':')
                 .next()
                 .unwrap_or("diagnostic_retention_failed");
-            let _ = put(store.remote_view_mutation_connection(), LAST_ERROR,
-                &code.chars().take(96).collect::<String>());
+            let _ = put(
+                store.remote_view_mutation_connection(),
+                LAST_ERROR,
+                &code.chars().take(96).collect::<String>(),
+            );
         }
     }
     result
