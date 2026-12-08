@@ -3825,6 +3825,7 @@ fn legacy_handoff_without_expiry_stays_perpetual_after_upgrade() {
 
 #[test]
 fn configured_durable_retention_survives_restart_and_applies_to_new_links() {
+    let (_clock, _source) = handoff_test_clock();
     let fixture = Fixture::new();
     let provider = Rc::new(RefCell::new(Provider::default()));
     let calls = Rc::new(Cell::new(0));
