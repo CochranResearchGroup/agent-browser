@@ -45,7 +45,6 @@ class KnownDesktop:
         task = call('browser_open', request)
         focus = dict(taskId=task['taskId'])
         self.tab_id = task['tabId']
-        handoff = call('browser_handoff', focus)
         db_path = root / '.agent-browser/service/runtime.sqlite3'
         with sqlite3.connect(db_path) as db:
             snapshot = json.loads(db.execute("select json from state_documents where kind='browser_session_state'").fetchone()[0])
@@ -71,7 +70,8 @@ class KnownDesktop:
         session_id, expiry = self.renewal
         assert state['sessions'][session_id]['expiresAtMs'] == expiry
         operations = list(self.operations)
-        self.changed_link = handoff['handoffId']
+        current_handoff = call('browser_handoff', focus)
+        self.changed_link = current_handoff['handoffId']
         self.peer_db = db_path
         rejected = rpc('tools/call', dict(name='browser_handoff', arguments=focus), allow_error=True)
         assert rejected['data']['failure']['code'] == 'remote_view_human_use_target_changed', rejected
