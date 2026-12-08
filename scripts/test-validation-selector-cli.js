@@ -97,6 +97,10 @@ try {
     assert.equal(gate.coverage.complete, true);
     assert.ok(gate.recommendations.some(check => check.command === 'pnpm test:login-workflow-gate'));
   }
+  const viewer = reportForChangedPaths(['scripts/lib/viewer-input-presentation.js']);
+  assert.equal(viewer.coverage.complete, true);
+  assert.ok(viewer.recommendations.some(check => check.command ===
+    'pnpm exec node --test scripts/test-viewer-input-presentation.mjs'));
   const authFixture = reportForChangedPaths(['scripts/test-owner-staged-factor.js']);
   assert.ok(authFixture.recommendations.some(check => check.command === 'pnpm test:owner-auth-source'),
     'staged-factor fixture must select its public Auth composition');

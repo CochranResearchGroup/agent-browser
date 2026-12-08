@@ -16,6 +16,7 @@ import {
   exerciseBoundViewerOutage,
   measureHandoffLinkPaint,
 } from './smoke-bound-viewer-outage.js';
+import { measureMatchedViewerInput } from './smoke-matched-viewer-input.js';
 const outage = process.env.AGENT_BROWSER_SMOKE_BOUND_VIEWER_OUTAGE === '1';
 const cdpFree = outage && process.env.AGENT_BROWSER_SMOKE_CDP_FREE === '1';
 const measureSelection = process.env.AGENT_BROWSER_SMOKE_DASHBOARD_SELECTION === '1';
@@ -399,7 +400,7 @@ workflow: try {
   console.log('Complete ready handoff returned');
   viewer = await chromium.launch({
     executablePath: chrome,
-    headless: true,
+    headless: process.env.AGENT_BROWSER_SMOKE_OPERATOR_DISPLAY !== '1',
     env,
     args: [
       '--no-sandbox',
@@ -411,7 +412,7 @@ workflow: try {
     ignoreHTTPSErrors: true,
     viewport: { width: 1400, height: 1000 },
   });
-  await viewing.addCookies([
+  const operatorCookies = [
     {
       name: 'p238_session',
       value: cookie.split('=')[1],
@@ -420,7 +421,8 @@ workflow: try {
       secure: true,
       httpOnly: true,
     },
-  ]);
+  ];
+  await viewing.addCookies(operatorCookies);
   const page = await viewing.newPage();
   page.on('pageerror', (e) => console.error('Native viewer script error:', e.message));
   page.on('response', (r) => {
@@ -451,7 +453,33 @@ workflow: try {
     throw e;
   }
   if (outage) {
-    evidence.boundViewerOutage = await exerciseBoundViewerOutage({
+    if (process.env.AGENT_BROWSER_SMOKE_MATCHED_INPUT === '1') {
+      const native = new URL(page.url());
+      native.search = '';
+      native.hash = '';
+      const entries = { direct: native.href, handoff: handoff.handoffUrl };
+      evidence.matchedFirstFrames = {};
+      // Warm the common server equally. Each entry gets a fresh browser context
+      // with the same authenticated operator and no inherited viewer cache.
+      const order = forceHttp ? ['handoff', 'direct'] : ['direct', 'handoff'];
+      for (const entry of order) {
+        const fresh = await viewer.newContext({
+          ignoreHTTPSErrors: true, viewport: { width: 1400, height: 1000 },
+        });
+        try {
+          await fresh.addCookies(operatorCookies);
+          evidence.matchedFirstFrames[entry] = await measureHandoffLinkPaint(
+            await fresh.newPage(), entries[entry],
+          );
+        } finally {
+          await fresh.close();
+        }
+      }
+      await page.bringToFront();
+      evidence.matchedViewerInput = await measureMatchedViewerInput({
+        page, chrome, env, root, events: probe.events, owned: ownedProcesses(),
+      });
+    } else evidence.boundViewerOutage = await exerciseBoundViewerOutage({
       page,
       viewing,
       events: probe.events,

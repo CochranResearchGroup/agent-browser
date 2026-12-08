@@ -89,7 +89,19 @@ function isDocsOrGovernance(file) {
     file.startsWith('skills/')
   ) && !file.startsWith('docs/dev/contracts/');
 }
+export function isViewerInputPresentationSurface(file) {
+  return [
+    'scripts/run-paired-native-viewer.py',
+    'scripts/smoke-bound-viewer-outage.js',
+    'scripts/smoke-mcp-workflow-handoff.js',
+    'scripts/lib/viewer-input-presentation.js',
+    'scripts/smoke-matched-viewer-input.js',
+    'scripts/test-viewer-input-presentation.mjs',
+    'scripts/viewer-x11-pixel-observer.py',
+  ].includes(file);
+}
 function isServiceClient(file) {
+  if (isViewerInputPresentationSurface(file)) return true;
   if (['scripts/test-login-playbook.js', 'scripts/test-login-playbook-hosted.js', 'scripts/test-native-receiving-browser.js'].includes(file)) return true;
   if (['scripts/test-native-image-challenge.js', 'scripts/test-task-briefing-client.js', 'scripts/test-teaching-draft.js', 'scripts/test-teaching-evidence.js', 'scripts/test-teaching-review.js', 'scripts/test-workspace-siteguides.mjs'].includes(file)) return true;
   if ([
@@ -97,13 +109,10 @@ function isServiceClient(file) {
     'scripts/lib/p237_native_provider_fixture.py',
     'scripts/lib/p237_runtime_host_fixture.py',
     'scripts/lib/p571_human_handoff_fixture.py',
-    'scripts/smoke-mcp-workflow-handoff.js',
-    'scripts/run-paired-native-viewer.py',
     'scripts/viewer-fixture-signals.py',
     'scripts/viewer-fixture-worker.py',
     'scripts/test-viewer-fixture-signals.py',
     'scripts/test-viewer-fixture-worker.py',
-    'scripts/smoke-bound-viewer-outage.js',
     'scripts/run-p46-stress-scenario.js',
     'scripts/smoke-service-contracts-no-launch.js',
     'scripts/smoke-service-request.js',
