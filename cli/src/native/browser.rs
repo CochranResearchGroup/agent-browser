@@ -3978,7 +3978,7 @@ mod tests {
                 manager.client.send_command("Runtime.evaluate",Some(json!({"expression":expression,"returnByValue":true})),Some(&session)).await.map_err(|e|format!("set synthetic title for {target}: {e}"))?;
             }
             for (target, title) in [(&alice,"P237 Alice physical"),(&bob,"P237 Bob physical"),(&alice,"P237 Alice physical")] {
-                manager.tab_switch_target_id(target).await.map_err(|e|format!("switch exact physical target {target}: {e}"))?;
+                manager.activate_attached_view_target(target).await.map_err(|e|format!("activate exact physical target {target}: {e}"))?;
                 let focused = manager.focus_for_view(true).await.map_err(|e|format!("focus exact physical target {target}: {e}"))?;
                 let window = manager.client.send_command("Browser.getWindowForTarget",Some(json!({"targetId":target})),None).await?;
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
@@ -4024,7 +4024,7 @@ mod tests {
             println!("physical-background-observation: {}",json!({"targetId":bob,"title":observed_title,"url":observed_url,"beforeWindow":foreground,"afterWindow":after,"inputWindow":input}));
             // Logical observation binding must not suppress explicit native
             // activation of that now-already-bound target.
-            manager.tab_switch_target_id(&bob).await?;
+            manager.activate_attached_view_target(&bob).await?;
             manager.focus_for_view(true).await?;
             let active = std::process::Command::new("xdotool").args(["getactivewindow"]).output().map_err(|e|e.to_string())?;
             let active = String::from_utf8_lossy(&active.stdout).trim().to_owned();
