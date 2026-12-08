@@ -4931,17 +4931,19 @@ fn existing_link_lifetime_switches_finite_and_perpetual_without_target_effects()
     assert_eq!(finite_again["success"], true, "{finite_again}");
     assert_eq!(finite_again["data"]["expiresAtMs"], 210);
     clock.set(210);
-    let elapsed = consumer.handle_command(&serde_json::json!({
-        "action":"service_remote_view_handoff_resolve", "handoffId":id,
-        "handoffOperation":"set_link_lifetime", "ttlMs":0, "activityAtMs":210
-    }));
-    assert_eq!(elapsed["success"], false, "{elapsed}");
     let expired = consumer.handle_command(&serde_json::json!({
         "action":"service_remote_view_handoff_resolve", "handoffId":id,
         "handoffOperation":"inspect", "activityAtMs":210
     }));
     assert_eq!(expired["data"]["expired"], true, "{expired}");
     assert_eq!(expired["data"]["expiresAtMs"], 210);
+    let renewed = consumer.handle_command(&serde_json::json!({
+        "action":"service_remote_view_handoff_resolve", "handoffId":id,
+        "handoffOperation":"set_link_lifetime", "ttlMs":0, "activityAtMs":210
+    }));
+    assert_eq!(renewed["success"], true, "{renewed}");
+    assert_eq!(renewed["data"]["handoffId"], id);
+    assert!(renewed["data"]["expiresAtMs"].is_null());
     assert_eq!(consumer.state().tabs, before.tabs);
     assert_eq!(consumer.state().browsers, before.browsers);
     assert_eq!(consumer.state().sessions, before.sessions);
