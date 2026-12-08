@@ -1971,6 +1971,20 @@ impl BrowserManager {
         Ok(json!({ "index": index, "url": url, "title": title }))
     }
 
+    /// The manager's selected page can differ from Chrome's foreground tab after
+    /// a human switch. Always activate this exact target, even at the same index.
+    pub(crate) async fn activate_attached_view_target(
+        &mut self,
+        target_id: &str,
+    ) -> Result<(), String> {
+        let index = page_index_for_target_id(&self.pages, target_id).ok_or_else(|| {
+            format!("Target ID {target_id} was not found in the attached tab list")
+        })?;
+        self.activate_page(index).await?;
+        self.active_page_index = index;
+        Ok(())
+    }
+
     pub async fn tab_switch_target_id(&mut self, target_id: &str) -> Result<Value, String> {
         let index = page_index_for_target_id(&self.pages, target_id).ok_or_else(|| {
             format!("Target ID {target_id} was not found in the attached tab list")
@@ -2302,86 +2316,72 @@ impl BrowserManager {
         maximize: bool,
         allow_bring_to_front_failure: bool,
     ) -> Result<Value, String> {
+        let started = std::time::Instant::now();
         let bring_to_front_error = match self.bring_to_front().await {
             Ok(()) => None,
             Err(error) if allow_bring_to_front_failure => Some(error),
             Err(error) => return Err(error),
         };
+        let brought = started.elapsed();
         let native_window_focus = self.focus_native_window_for_view();
-
-        if !maximize {
-            let mut result = json!({
-                "broughtToFront": bring_to_front_error.is_none(),
-                "maximizeRequested": false,
-                "maximized": false,
+        let native = started.elapsed();
+        let mut result = json!({
+            "broughtToFront": bring_to_front_error.is_none(),
+            "maximizeRequested": maximize,
+            "maximized": false,
+        });
+        if let Some(focus) = native_window_focus {
+            result["nativeWindowFocus"] = focus;
+        }
+        if let Some(error) = bring_to_front_error {
+            result["bringToFrontError"] = json!(error);
+        }
+        let mut read_bounds = std::time::Duration::ZERO;
+        let mut set_bounds = std::time::Duration::ZERO;
+        let mut already_maximized = None;
+        if maximize {
+            let target_id = self.active_target_id()?;
+            let window_info = self
+                .client
+                .send_command(
+                    "Browser.getWindowForTarget",
+                    Some(json!({ "targetId": target_id })),
+                    None,
+                )
+                .await?;
+            let window_id = window_info
+                .get("windowId")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| "Browser.getWindowForTarget did not return windowId".to_string())?;
+            let read = started.elapsed();
+            read_bounds = read - native;
+            result["windowId"] = json!(window_id);
+            result["maximized"] = json!(true);
+            let was_maximized = window_info["bounds"]["windowState"] == "maximized";
+            already_maximized = Some(was_maximized);
+            if !was_maximized {
+                let reply = self.client.send_command(
+                    "Browser.setWindowBounds",
+                    Some(json!({ "windowId": window_id, "bounds": { "windowState": "maximized" } })),
+                    None,
+                ).await;
+                set_bounds = started.elapsed() - read;
+                if let Err(error) = reply {
+                    result["maximized"] = json!(false);
+                    result["maximizeError"] = json!(error);
+                }
+            }
+        }
+        if std::env::var_os("AGENT_BROWSER_DEBUG").is_some() {
+            result["windowFocusUs"] = json!({
+                "bringToFront": brought.as_micros(),
+                "nativeWindow": (native - brought).as_micros(),
+                "readBounds": read_bounds.as_micros(),
+                "setBounds": set_bounds.as_micros(),
+                "alreadyMaximized": already_maximized,
             });
-            if let Some(native_window_focus) = native_window_focus {
-                result["nativeWindowFocus"] = native_window_focus;
-            }
-            if let Some(error) = bring_to_front_error {
-                result["bringToFrontError"] = json!(error);
-            }
-            return Ok(result);
         }
-
-        let target_id = self.active_target_id()?;
-        let window_info = self
-            .client
-            .send_command(
-                "Browser.getWindowForTarget",
-                Some(json!({ "targetId": target_id })),
-                None,
-            )
-            .await?;
-        let window_id = window_info
-            .get("windowId")
-            .and_then(|v| v.as_i64())
-            .ok_or_else(|| "Browser.getWindowForTarget did not return windowId".to_string())?;
-
-        match self
-            .client
-            .send_command(
-                "Browser.setWindowBounds",
-                Some(json!({
-                    "windowId": window_id,
-                    "bounds": { "windowState": "maximized" },
-                })),
-                None,
-            )
-            .await
-        {
-            Ok(_) => {
-                let mut result = json!({
-                "broughtToFront": bring_to_front_error.is_none(),
-                "maximizeRequested": true,
-                "maximized": true,
-                "windowId": window_id,
-                });
-                if let Some(native_window_focus) = native_window_focus {
-                    result["nativeWindowFocus"] = native_window_focus;
-                }
-                if let Some(error) = bring_to_front_error {
-                    result["bringToFrontError"] = json!(error);
-                }
-                Ok(result)
-            }
-            Err(err) => {
-                let mut result = json!({
-                "broughtToFront": bring_to_front_error.is_none(),
-                "maximizeRequested": true,
-                "maximized": false,
-                "windowId": window_id,
-                "maximizeError": err,
-                });
-                if let Some(native_window_focus) = native_window_focus {
-                    result["nativeWindowFocus"] = native_window_focus;
-                }
-                if let Some(error) = bring_to_front_error {
-                    result["bringToFrontError"] = json!(error);
-                }
-                Ok(result)
-            }
-        }
+        Ok(result)
     }
 
     fn focus_native_window_for_view(&self) -> Option<Value> {
