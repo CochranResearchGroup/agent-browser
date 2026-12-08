@@ -4209,6 +4209,7 @@ fn expired_or_deleted_link_cannot_recreate_missing_target_after_restart() {
 
 #[test]
 fn valid_handoff_can_extend_after_target_expiry_without_recreation() {
+    let (clock, _source) = handoff_test_clock();
     let fixture = Fixture::new();
     let provider = Rc::new(RefCell::new(Provider::default()));
     let calls = Rc::new(Cell::new(0));
@@ -4228,9 +4229,11 @@ fn valid_handoff_can_extend_after_target_expiry_without_recreation() {
         .as_str()
         .unwrap()
         .to_owned();
+    clock.set(130);
     assert_eq!(consumer.reap(130).unwrap().expired_session_ids.len(), 1);
     drop(consumer);
     let mut consumer = host(&fixture, provider.clone(), calls.clone());
+    clock.set(131);
     let extended = consumer.handle_command(&serde_json::json!({
         "action":"service_remote_view_handoff_resolve", "handoffId":id,
         "handoffOperation":"extend", "ttlMs":2_000, "activityAtMs":131
@@ -4240,6 +4243,7 @@ fn valid_handoff_can_extend_after_target_expiry_without_recreation() {
     assert_eq!(extended["data"]["expiresAtMs"], 2_131);
     drop(consumer);
     let mut consumer = host(&fixture, provider.clone(), calls.clone());
+    clock.set(132);
     let inspected = consumer.handle_command(&serde_json::json!({
         "action":"service_remote_view_handoff_resolve", "handoffId":id,
         "handoffOperation":"inspect", "activityAtMs":132
@@ -4252,6 +4256,7 @@ fn valid_handoff_can_extend_after_target_expiry_without_recreation() {
     }));
     assert_eq!(shortened["success"], true, "{shortened}");
     assert_eq!(shortened["data"]["expiresAtMs"], 142, "{shortened}");
+    clock.set(133);
     let perpetual = consumer.handle_command(&serde_json::json!({
         "action":"service_remote_view_handoff_resolve", "handoffId":id,
         "handoffOperation":"set_link_lifetime", "ttlMs":0, "activityAtMs":133
