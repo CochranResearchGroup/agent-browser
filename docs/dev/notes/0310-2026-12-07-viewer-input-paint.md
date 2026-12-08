@@ -23,6 +23,10 @@ The operator witness reads the configured StableTime service immediately after i
 
 The original handoff outage matrix now qualifies visible input using the operator pixel, preserves the screenshot and its own upper bound, and retains a failing timing in the fixture log. In the two-CPU rerun, all 24 gestures across first input, reconnect, and the root viewer qualified. The largest application receipt was 113 ms, largest operator-pixel bound was 502 ms, and largest screenshot bound was 1,210 ms. The Agent Browser owner was suspended. The second viewer retained view-only mode, the ordinary inputs caused zero ownership calls, and the cleanup census found zero fixture processes, containers, networks, or volumes.
 
+A one-CPU sensitivity run qualified all 32 gestures, with a maximum upper bound of 945 ms. A separate one-CPU run completed 24 gestures. A direct Chrome HTTP click reached the application at 280 ms, appeared on the operator display at 983 ms, and had a 1,165 ms upper bound. The sample lacked two qualified readings before the last unpainted pixel, so its duration relative to one second remains unresolved. The remaining CDP-free HTTP case stopped before opening its receiver with `manual_login_native_window_unavailable`.
+
+The Linux supervisor owns the authenticated operator X server separately from the timed browser process. The interruption and timeout tests verify that both the X11 lock and private authority file disappear after termination.
+
 ## Navigation to first frame
 
 Navigation has a separate measurement from input on an established connection. The first cold handoff and the fresh-context comparison use the same solid-color receiver. Fresh clients navigate either to the native Remote View slot or through the opaque Agent Browser handoff. The server is warm for both matched entries. Their order alternates with transport. Native slot entry bypasses the initial Agent Browser handoff redirect. Both entries share the Remote View client and the same source desktop, where the client can still request the optional Agent Browser mode badge.
