@@ -96,12 +96,21 @@ const dashboardCookie = `cooper_authelia_session=${randomUUID()}`;
 let inventoryBlocked = false;
 let inventoriesDuringSelection = 0;
 let maintenanceInventories = 0;
+const selectionProviderTimes = new Map();
 const providerProxy = measureSelection && httpServer(async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const body = Buffer.concat(chunks);
-  if (inventoryBlocked && req.url === '/v1/consumer' &&
-      JSON.parse(body).request?.operation === 'inventory') {
+  const operation = inventoryBlocked && req.url === '/v1/consumer'
+    ? JSON.parse(body).request?.operation : undefined;
+  if (operation) {
+    const start = process.hrtime.bigint();
+    res.once('finish', () => {
+      if (!selectionProviderTimes.has(operation)) selectionProviderTimes.set(operation, []);
+      selectionProviderTimes.get(operation).push(Number(process.hrtime.bigint() - start) / 1e6);
+    });
+  }
+  if (operation === 'inventory') {
     if (req.headers["x-agent-browser-operation"] === "pool-maintenance") maintenanceInventories++;
     else inventoriesDuringSelection++;
     res.writeHead(503).end();
@@ -338,7 +347,12 @@ workflow: try {
     measurement.stdin.end(JSON.stringify({home: context.agentHome, cookie: dashboardCookie, tasks: [task, peer]}));
     const status = await done;
     inventoryBlocked = false;
-    evidence.dashboardSelection = {status, inventoriesDuringSelection, maintenanceInventories};
+    const providerTimings = Object.fromEntries([...selectionProviderTimes].map(([name, times]) => {
+      times.sort((a, b) => a - b);
+      return [name, {count: times.length, p95Ms: times[Math.ceil(times.length * 0.95) - 1],
+        maximumMs: times[times.length - 1]}];
+    }));
+    evidence.dashboardSelection = {status, inventoriesDuringSelection, maintenanceInventories, providerTimings};
     assert.equal(status, 0);
     assert.equal(inventoriesDuringSelection, 0);
     break workflow;
