@@ -465,8 +465,7 @@ pub(crate) fn prepare_handoff(
             if state.disposable_profiles.contains_key(&task.profile_id) {
                 link.created_at_ms = None;
                 if let Some(ttl) = state.retention_policy.handoff_lifetime_ms(true) {
-                    let origin =
-                        crate::connection::stable_time::authority_now()?.service_origin()?;
+                    let origin = crate::connection::stable_time::handoff_now()?.service_origin()?;
                     link.renew_link_lifetime(Some(origin), ttl)?;
                 } else {
                     link.renew_link_lifetime(None, 0)?;

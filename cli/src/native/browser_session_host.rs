@@ -1180,7 +1180,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                 ),
             };
             if let Some(ttl) = ttl {
-                let origin = crate::connection::stable_time::authority_now()?.service_origin()?;
+                let origin = crate::connection::stable_time::handoff_now()?.service_origin()?;
                 record.renew_link_lifetime(Some(origin), ttl)?;
             } else {
                 record.initialize_profile_retention(now_ms, None)?;
@@ -1725,7 +1725,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                             .check_link_with_time(
                                 retention_now
                                     .get_or_init(|| {
-                                        crate::connection::stable_time::authority_now()
+                                        crate::connection::stable_time::handoff_now()
                                             .and_then(|reading| reading.service_origin())
                                             .ok()
                                     })
@@ -2148,7 +2148,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                     let origin = if ttl == 0 {
                         None
                     } else {
-                        Some(crate::connection::stable_time::authority_now()?.service_origin()?)
+                        Some(crate::connection::stable_time::handoff_now()?.service_origin()?)
                     };
                     let link = self
                         .state
@@ -2300,7 +2300,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                         let origin = match retention_now {
                             Some(origin) => origin,
                             None => {
-                                crate::connection::stable_time::authority_now()?.service_origin()?
+                                crate::connection::stable_time::handoff_now()?.service_origin()?
                             }
                         };
                         link.extend_qualified_retention(origin, ttl)?;
@@ -3600,7 +3600,7 @@ where
             .and_then(serde_json::Value::as_u64)
         {
             if link.expires_at_ms.is_some() {
-                let origin = crate::connection::stable_time::authority_now()?.service_origin()?;
+                let origin = crate::connection::stable_time::handoff_now()?.service_origin()?;
                 link.extend_qualified_retention(origin, ttl)?;
                 self.state
                     .remote_view_tab_handoffs

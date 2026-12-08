@@ -456,19 +456,36 @@ impl Drop for Fixture {
     }
 }
 
-/// The shared SQLite fixture can be borrowed by worker threads. Its optional
-/// default observer lives only in the thread that installed it.
+// Handoff fixtures exercise durable selection and link lifetime. Other consumers
+// (including Native capture) must still provide their own qualified observation.
+#[cfg(not(test))]
+pub(crate) use authority_now as handoff_now;
+#[cfg(test)]
+pub(crate) fn handoff_now() -> Result<Stamp, String> {
+    if NATIVE_FIXTURE.with(|source| source.borrow().is_some()) {
+        return authority_now();
+    }
+    HANDOFF_FIXTURE.with(|source| {
+        source
+            .get()
+            .map(fixture_stamp)
+            .ok_or_else(|| "stable_time_client_fixture_missing".to_string())
+    })
+}
+
+#[cfg(test)]
+thread_local! { static HANDOFF_FIXTURE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) }; }
+
 #[cfg(test)]
 pub(crate) struct HostFixtureClock(std::thread::ThreadId);
 #[cfg(test)]
 impl HostFixtureClock {
     pub(crate) fn install(ms: u64) -> Option<Self> {
-        NATIVE_FIXTURE.with(|source| {
-            let mut observer = source.borrow_mut();
-            if observer.is_some() {
+        HANDOFF_FIXTURE.with(|source| {
+            if source.get().is_some() {
                 return None;
             }
-            *observer = Some(std::rc::Rc::new(move || Ok(fixture_stamp(ms))));
+            source.set(Some(ms));
             Some(Self(std::thread::current().id()))
         })
     }
@@ -477,7 +494,7 @@ impl HostFixtureClock {
 impl Drop for HostFixtureClock {
     fn drop(&mut self) {
         if self.0 == std::thread::current().id() {
-            NATIVE_FIXTURE.with(|source| source.borrow_mut().take());
+            HANDOFF_FIXTURE.with(|source| source.set(None));
         }
     }
 }
@@ -495,6 +512,15 @@ pub(crate) fn fixture_stamp(ms: u64) -> Stamp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn handoff_fixture_does_not_supply_native_time_or_hide_explicit_outages() {
+        let _host = HostFixtureClock::install(100).unwrap();
+        assert_eq!(handoff_now().unwrap().earliest_ms(), 100);
+        assert!(native_now().is_err());
+        let _outage = Fixture::set(Err("service unavailable".into()));
+        assert_eq!(handoff_now().unwrap_err(), "service unavailable");
+    }
+
     #[test]
     fn native_age_uses_service_bounds_and_never_guest_wall_or_boot_time() {
         let captured = fixture_stamp(1_000_000);

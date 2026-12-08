@@ -1842,7 +1842,7 @@ pub(crate) fn handoff_time_with_stamp(
     if link.retention_time.is_none() {
         return Err("remote_view_handoff_legacy_time_unqualified: inspect the same handoff; its current owner can explicitly set_link_lifetime to renew this same link without changing authentication or target".into());
     }
-    let stamp = crate::connection::stable_time::authority_now()?;
+    let stamp = crate::connection::stable_time::handoff_now()?;
     let current = stamp.service_origin()?;
     link.check_link_with_time(Some(&current))?;
     Ok(Some((current, stamp)))
@@ -1869,7 +1869,7 @@ pub(crate) fn reusable_tab_handoff<'a>(
             return Ok(Some(link));
         }
         let timing = current.get_or_init(|| {
-            crate::connection::stable_time::authority_now()
+            crate::connection::stable_time::handoff_now()
                 .and_then(|reading| reading.service_origin())
         });
         match timing
