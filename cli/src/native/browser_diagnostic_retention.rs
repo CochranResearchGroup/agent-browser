@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 
 use super::browser_session_store::BrowserSessionSqliteStore;
 
+mod active;
 mod archive;
 #[cfg(test)]
 mod tests;
@@ -102,8 +103,8 @@ fn set_policy(db: &mut Connection, patch: &str) -> Result<(), String> {
     tx.commit().map_err(database_error)
 }
 
-/// This read uses only the persisted settings and last bounded receipt. Physical
-/// file sizes are measured separately from logical diagnostic record bytes.
+/// Operator-requested accounting includes current receipt payload sizes. The
+/// background worker never scans operation payloads to produce diagnostics.
 pub(super) fn status(db: &Connection) -> Result<Value, String> {
     let last: Option<Value> = metadata(db, LAST_BATCH)?
         .map(|s| serde_json::from_str(&s).map_err(|_| "diagnostic_retention_receipt_invalid"))
@@ -115,6 +116,21 @@ pub(super) fn status(db: &Connection) -> Result<Value, String> {
         "policy":read_policy(db)?,"lastReclamation":last_reclamation,"lastBatch":last,"lastError":metadata(db,LAST_ERROR)?,
         "migrationGraceOriginMs":metadata(db,GRACE_ORIGIN)?.map(|n|n.parse::<u64>()).transpose()
             .map_err(|_|"diagnostic_retention_grace_origin_invalid")?});
+    if result["lastBatch"].is_object() {
+        let active_bytes: i64 = db.query_row("SELECT COALESCE(length(CAST(json_extract(json,'$.taskOperations') AS BLOB)),0) FROM state_documents WHERE kind='browser_session_state'",[],|r|r.get(0)).map_err(database_error)?;
+        let archive_bytes: i64 = if archive::table_exists(db, "task_operation_archive")? {
+            db.query_row(
+                "SELECT COALESCE(SUM(length(CAST(json AS BLOB))),0) FROM task_operation_archive",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(database_error)?
+        } else {
+            0
+        };
+        result["lastBatch"]["separateObligations"]["activeOperationBytes"] = json!(active_bytes);
+        result["lastBatch"]["separateObligations"]["archivedOperationBytes"] = json!(archive_bytes);
+    }
     result["operationReceipts"] = super::browser_task_operation_retention::stats(db)?;
     if let Some(path) = db.path().filter(|path| !path.is_empty()) {
         let file_size = |p: &Path| -> Result<u64, String> {
@@ -248,6 +264,7 @@ struct Sweep<'a> {
     protected_recovery: Usage,
     protected_grace: Usage,
     candidates: BinaryHeap<Candidate>,
+    wake: active::Wake,
 }
 impl<'a> Sweep<'a> {
     fn new(now: &'a ServiceTimeOrigin, grace_ms: u64, policy: Policy) -> Self {
@@ -262,6 +279,7 @@ impl<'a> Sweep<'a> {
             protected_recovery: Usage::default(),
             protected_grace: Usage::default(),
             candidates: BinaryHeap::with_capacity(MAX_BATCH + 2),
+            wake: active::Wake::default(),
         }
     }
     fn whole_class(&mut self, kind: Kind, archived: bool, usage: Usage) {
@@ -281,6 +299,13 @@ impl<'a> Sweep<'a> {
     }
     fn consider(&mut self, kind: Kind, location: Location, at: u64, bytes: u64) {
         let effective = if self.dated(at) { at } else { self.grace_ms };
+        let due = effective.saturating_add(kind.lifetime(self.policy));
+        if due > self.now.earliest_utc_ms {
+            self.wake.lower = self.wake.lower.min(due);
+        }
+        if at > self.now.latest_utc_ms {
+            self.wake.upper = self.wake.upper.min(at);
+        }
         let candidate = Candidate {
             under_age_limit: self.under_age_limit(kind, effective),
             at_ms: effective,
@@ -302,6 +327,7 @@ struct Pins {
     live_tabs: BTreeMap<String, (String, String)>,
     valid_links: Usage,
     expired_links: Usage,
+    next_expiry: Option<u64>,
 }
 
 fn read_pins(snapshot: &Value, now: &ServiceTimeOrigin) -> Result<Pins, String> {
@@ -314,6 +340,12 @@ fn read_pins(snapshot: &Value, now: &ServiceTimeOrigin) -> Result<Pins, String> 
             if !link.pins_history_at(now) {
                 pins.expired_links.add(usage);
                 continue;
+            }
+            if let Some(expiry) = link
+                .expires_at_ms
+                .filter(|end| *end > now.earliest_utc_ms && link.retention_time.is_some())
+            {
+                pins.next_expiry = Some(pins.next_expiry.map_or(expiry, |prior| prior.min(expiry)));
             }
             pins.valid_links.add(usage);
             if link.resume.as_ref().and_then(|v| v.url.as_ref()).is_none() {
@@ -362,70 +394,58 @@ fn required_navigation(records: &[Value], pins: &Pins) -> (BTreeSet<usize>, BTre
     )
 }
 
-fn scan_active(sweep: &mut Sweep<'_>, snapshot: &Value, pins: &Pins) {
-    for kind in Kind::ALL {
-        let Some(records) = snapshot[kind.field()].as_array() else {
-            continue;
-        };
-        let (live, links) = if kind == Kind::Navigation {
-            required_navigation(records, pins)
-        } else {
-            Default::default()
-        };
-        for (index, row) in records.iter().enumerate() {
-            let bytes = row.to_string().len() as u64;
-            let usage = Usage::row(bytes);
-            sweep.whole_class(kind, false, usage);
-            let id = row["id"].as_str().unwrap_or("");
-            let at = row[kind.time_field()].as_u64().unwrap_or(0);
-            let pinned = links.contains(&index)
-                || (kind == Kind::SessionSummary && pins.sessions.contains(id))
-                || (kind == Kind::TabSummary && pins.tabs.contains(id));
-            if pinned {
-                sweep.protected_handoff.add(usage);
-            } else if live.contains(&index) {
-                sweep.protected_recovery.add(usage);
-            } else if !sweep.dated(at) && sweep.under_age_limit(kind, sweep.grace_ms) {
-                sweep.protected_grace.add(usage);
-            } else {
-                sweep.consider(kind, Location::Active(kind, index), at, bytes);
-            }
-        }
-    }
-}
-
 /// Read and choose candidates while WAL writers remain free. SQLite refuses a
 /// stale read transaction's promotion to writer, so a concurrent renewal,
 /// selection, policy edit or publication always wins without replay or waiting.
+#[cfg(test)]
 fn run_batch(db: &mut Connection, now: &ServiceTimeOrigin) -> Result<bool, String> {
+    run_batch_cached(db, now, &mut None)
+}
+
+fn run_batch_cached(
+    db: &mut Connection,
+    now: &ServiceTimeOrigin,
+    cache: &mut Option<active::Active>,
+) -> Result<bool, String> {
     now.validate().map_err(str::to_owned)?;
     if archive::prepare(db, now)? {
         return Ok(true);
     }
+    // Finish first-time trigger installation before opening the read snapshot.
+    active::revision(db)?;
     let tx = db.transaction().map_err(database_error)?;
     let policy = read_policy(&tx)?;
     let grace_ms = metadata(&tx, GRACE_ORIGIN)?
         .ok_or("diagnostic_retention_grace_origin_missing")?
         .parse::<u64>()
         .map_err(|_| "diagnostic_retention_grace_origin_invalid")?;
-    let (raw,active_operation_bytes):(String,i64)=tx.query_row(
-        "SELECT json_object('navigationHistory',json_extract(json,'$.navigationHistory'),
-            'navigationDailySummaries',json_extract(json,'$.navigationDailySummaries'),
-            'sessionHistory',json_extract(json,'$.sessionHistory'),'tabHistory',json_extract(json,'$.tabHistory'),
-            'handoffs',json_extract(json,'$.remoteViewTabHandoffs'),'tabs',json_extract(json,'$.tabs')),
-            COALESCE(length(CAST(json_extract(json,'$.taskOperations') AS BLOB)),0)
-        FROM state_documents WHERE kind='browser_session_state'",[],|r|Ok((r.get(0)?,r.get(1)?)))
-        .map_err(database_error)?;
-    let mut snapshot: Value =
-        serde_json::from_str(&raw).map_err(|_| "diagnostic_retention_history_invalid")?;
-    let pins = read_pins(&snapshot, now)?;
+    let revision = active::revision(&tx)?;
+    if cache
+        .as_ref()
+        .is_none_or(|previous| !previous.matches(&revision, now))
+    {
+        *cache = Some(active::Active::load(&tx, revision, now)?);
+    }
+    let active = cache.as_mut().expect("classified active history");
+    if active
+        .idle
+        .is_some_and(|(last, wake)| last == policy && wake.before(now))
+    {
+        if metadata(&tx, LAST_ERROR)?.is_some() {
+            tx.execute("DELETE FROM runtime_metadata WHERE key=?1", [LAST_ERROR])
+                .map_err(database_error)?;
+            tx.commit().map_err(database_error)?;
+        }
+        return Ok(false);
+    }
     let mut sweep = Sweep::new(now, grace_ms, policy);
-    scan_active(&mut sweep, &snapshot, &pins);
-    archive::scan(&tx, &mut sweep, &pins)?;
+    active.scan(&mut sweep);
+    archive::scan(&tx, &mut sweep, &active.pins)?;
+    let pins = &active.pins;
 
     let mut removed_age = Usage::default();
     let mut removed_budget = Usage::default();
-    let mut active_removals: BTreeMap<Kind, BTreeSet<usize>> = BTreeMap::new();
+    let mut active_removals = Vec::new();
     let mut archive_removals = Vec::new();
     let mut pending = false;
     for row in std::mem::take(&mut sweep.candidates).into_sorted_vec() {
@@ -444,8 +464,8 @@ fn run_batch(db: &mut Connection, now: &ServiceTimeOrigin) -> Result<bool, Strin
             removed_age.add(usage)
         }
         match row.location {
-            Location::Active(kind, index) => {
-                active_removals.entry(kind).or_default().insert(index);
+            Location::Active(kind, _) => {
+                active_removals.push(row);
                 sweep
                     .active
                     .get_mut(&kind)
@@ -462,45 +482,16 @@ fn run_batch(db: &mut Connection, now: &ServiceTimeOrigin) -> Result<bool, Strin
             }
         }
     }
-    // Prepare compact changed arrays before acquiring the writer lock.
-    let mut patch = serde_json::Map::new();
-    for (kind, indices) in active_removals {
-        let mut array = snapshot[kind.field()].take();
-        let mut index = 0;
-        array
-            .as_array_mut()
-            .expect("scanned history array")
-            .retain(|_| {
-                let keep = !indices.contains(&index);
-                index += 1;
-                keep
-            });
-        patch.insert(kind.field().to_owned(), array);
-    }
-    let archived_operation_bytes = if archive::table_exists(&tx, "task_operation_archive")? {
-        tx.query_row(
-            "SELECT COALESCE(SUM(length(CAST(json AS BLOB))),0) FROM task_operation_archive",
-            [],
-            |r| r.get::<_, i64>(0),
-        )
-        .map_err(database_error)?
-    } else {
-        0
-    };
     let protected_bytes = sweep.protected_handoff.logical_bytes
         + sweep.protected_recovery.logical_bytes
         + sweep.protected_grace.logical_bytes;
     let receipt = json!({"evaluatedAtMs":now.earliest_utc_ms,"policy":policy,"remaining":sweep.total,
         "active":sweep.active,"archived":sweep.archived,"removedByAge":removed_age,"removedForBudget":removed_budget,
         "protected":{"handoffTarget":sweep.protected_handoff,"liveTabRecovery":sweep.protected_recovery,"undatedGrace":sweep.protected_grace},
-        "separateObligations":{"retainedHandoffs":pins.valid_links,"expiredHandoffs":pins.expired_links,
-            "activeOperationBytes":active_operation_bytes,"archivedOperationBytes":archived_operation_bytes},
+        "separateObligations":{"retainedHandoffs":pins.valid_links,"expiredHandoffs":pins.expired_links},
         "overBudgetBytes":sweep.total.logical_bytes.saturating_sub(policy.maximum_bytes),
         "protectedOverBudgetBytes":protected_bytes.saturating_sub(policy.maximum_bytes),"moreEligible":pending});
-    if !patch.is_empty() {
-        tx.execute("UPDATE state_documents SET json=json_patch(json,?1) WHERE kind='browser_session_state'",
-            [Value::Object(patch).to_string()]).map_err(database_error)?;
-    }
+    active.delete_rows(&tx, &active_removals)?;
     for id in archive_removals {
         tx.execute(
             "DELETE FROM terminal_history_archive WHERE sequence=?1",
@@ -520,13 +511,21 @@ fn run_batch(db: &mut Connection, now: &ServiceTimeOrigin) -> Result<bool, Strin
     }
     tx.execute("DELETE FROM runtime_metadata WHERE key=?1", [LAST_ERROR])
         .map_err(database_error)?;
+    let next_revision = active::revision(&tx)?;
     tx.commit().map_err(database_error)?;
+    active.remove(&active_removals);
+    active.revision = next_revision;
+    active.idle = (!pending).then_some((policy, sweep.wake));
     Ok(pending)
 }
 
 /// Run outside every request/foreground session lock. Existing stores only:
 /// starting a daemon with no managed workspace creates no retention database.
+#[cfg(test)]
 pub(crate) fn owner_pass() -> Result<bool, String> {
+    owner_pass_with_cache(&mut None)
+}
+fn owner_pass_with_cache(cache: &mut Option<active::Active>) -> Result<bool, String> {
     let Some(mut store) = BrowserSessionSqliteStore::open_existing_for_maintenance()? else {
         return Ok(false);
     };
@@ -535,7 +534,7 @@ pub(crate) fn owner_pass() -> Result<bool, String> {
             .and_then(|observation| observation.service_origin())
             .and_then(|now| {
                 let db = store.remote_view_mutation_connection();
-                let diagnostics = run_batch(db, &now);
+                let diagnostics = run_batch_cached(db, &now, cache);
                 let receipts =
                     super::browser_task_operation_retention::cleanup_expired_receipts(db, &now);
                 let pending = diagnostics?;
@@ -571,9 +570,19 @@ pub(crate) fn owner_pass() -> Result<bool, String> {
 pub(super) fn spawn_worker() -> tokio::task::JoinHandle<()> {
     tokio::spawn(async {
         let mut delay = std::time::Duration::from_secs(60);
+        let mut cache = None;
         loop {
             tokio::time::sleep(delay).await;
-            delay = match tokio::task::spawn_blocking(owner_pass).await {
+            let mut owned = cache.take();
+            let pass = tokio::task::spawn_blocking(move || {
+                let result = owner_pass_with_cache(&mut owned);
+                (result, owned)
+            })
+            .await;
+            delay = match pass.map(|(result, next)| {
+                cache = next;
+                result
+            }) {
                 Ok(Ok(true)) => std::time::Duration::from_secs(1),
                 Ok(Err(error)) if error == "diagnostic_retention_yielded_to_writer" => {
                     std::time::Duration::from_secs(5)

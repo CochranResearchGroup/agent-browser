@@ -356,3 +356,56 @@ fn steady_publication_stays_within_the_shared_budget_across_sixty_days() {
             .all(|record| record["visitedAtMs"].as_u64().unwrap() + 7 * DAY > day * DAY));
     }
 }
+
+#[test]
+fn successive_diagnostic_batches_classify_once_and_idle_ticks_read_no_history_payload() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let mut cache = None;
+    let rows = (0..384)
+        .map(|i| json!({"url":i.to_string(),"visitedAtMs":DAY}))
+        .collect::<Vec<_>>();
+    let mut db = fixture(json!({"navigationHistory":rows}));
+    db.execute_batch("CREATE TABLE task_operation_archive(task_id TEXT,request_id TEXT,json TEXT);INSERT INTO task_operation_archive VALUES('t','x','{}');").unwrap();
+    assert!(run_batch_cached(&mut db, &clock(40), &mut cache).unwrap());
+    let reads = Arc::new(AtomicUsize::new(0));
+    let archived = Arc::new(AtomicUsize::new(0));
+    let aggregate_reads = reads.clone();
+    let archived_reads = archived.clone();
+    db.authorizer(Some(move |ctx: AuthContext<'_>| {
+        match ctx.action {
+            AuthAction::Read {
+                table_name: "state_documents",
+                column_name: "json",
+            } => {
+                aggregate_reads.fetch_add(1, Ordering::Relaxed);
+            }
+            AuthAction::Read {
+                table_name: "task_operation_archive",
+                column_name: "json",
+            } => {
+                archived_reads.fetch_add(1, Ordering::Relaxed);
+            }
+            _ => (),
+        }
+        Authorization::Allow
+    }))
+    .unwrap();
+    assert!(run_batch_cached(&mut db, &clock(40), &mut cache).unwrap());
+    assert!(!run_batch_cached(&mut db, &clock(40), &mut cache).unwrap());
+    assert_eq!(
+        archived.load(Ordering::Relaxed),
+        0,
+        "background passes read unrelated archived original payloads"
+    );
+    let before_idle = reads.load(Ordering::Relaxed);
+    assert!(!run_batch_cached(&mut db, &clock(41), &mut cache).unwrap());
+    assert_eq!(
+        reads.load(Ordering::Relaxed),
+        before_idle,
+        "idle tick reopened historical payload"
+    );
+}
