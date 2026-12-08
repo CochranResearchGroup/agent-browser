@@ -3867,6 +3867,68 @@ mod tests {
             .contains("synthetic-private-remote-error"));
     }
 
+    #[tokio::test]
+    async fn focusing_a_maximized_window_preserves_foreground_without_reapplying_bounds() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("ws://{}", listener.local_addr().unwrap());
+        let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let calls = recorded.clone();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let mut window_state = "normal";
+            while let Some(Ok(Message::Text(text))) = socket.next().await {
+                let request: Value = serde_json::from_str(&text).unwrap();
+                let method = request["method"].as_str().unwrap();
+                let result = match method {
+                    "Browser.getWindowForTarget" => {
+                        json!({"windowId": 7, "bounds": {"windowState": window_state}})
+                    }
+                    "Browser.setWindowBounds" => {
+                        assert_eq!(request["params"]["windowId"], 7);
+                        window_state = "maximized";
+                        json!({})
+                    }
+                    _ => json!({}),
+                };
+                if matches!(
+                    method,
+                    "Browser.getWindowForTarget" | "Browser.setWindowBounds" | "Page.bringToFront"
+                ) {
+                    calls.lock().unwrap().push(method.to_owned());
+                }
+                socket
+                    .send(Message::Text(
+                        json!({"id":request["id"],"result":result})
+                            .to_string()
+                            .into(),
+                    ))
+                    .await
+                    .unwrap();
+            }
+        });
+        let manager = BrowserManager::connect_cdp_direct(&endpoint).await.unwrap();
+        for _ in 0..2 {
+            let result = manager.focus_for_view(true).await.unwrap();
+            assert_eq!(result["broughtToFront"], true);
+            assert_eq!(result["maximized"], true);
+        }
+        server.abort();
+        assert_eq!(
+            *recorded.lock().unwrap(),
+            [
+                "Page.bringToFront",
+                "Browser.getWindowForTarget",
+                "Browser.setWindowBounds",
+                "Page.bringToFront",
+                "Browser.getWindowForTarget"
+            ]
+        );
+    }
+
     /// Opt-in physical oracle on a fresh task-owned Xvfb/Openbox desktop.
     /// The private namespace driver owns the display and process cleanup.
     #[cfg(target_os = "linux")]
