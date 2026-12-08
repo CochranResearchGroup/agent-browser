@@ -89,14 +89,12 @@ desktop_control = { adapter = "native_x11", fallback_to_xdotool = false }''')
                     label = f'{mode}-{transport}'
                     env['AGENT_BROWSER_SMOKE_CDP_FREE'] = '1' if mode == 'cdp_free' else '0'
                     env['AGENT_BROWSER_SMOKE_FORCE_HTTP'] = '1' if transport == 'http' else '0'
-                    previous_receipts = set(args.results.glob(f'bound-outage-{mode}-*.json'))
                     with (args.results / (label + '.log')).open('w') as output:
                         command = ['node', 'scripts/smoke-mcp-workflow-handoff.js']
                         if not args.dashboard_selection:
                             # Give the operator browser its own authenticated X server so a
                             # second process can observe the actual composited viewer pixel.
-                            command = ['xvfb-run', '-a', '-n', '310', '-s',
-                                       '-screen 0 1600x1200x24 -nolisten tcp', *command]
+                            command = ['--operator-display', *command]
                         supervisor = subprocess.Popen([
                             sys.executable, REPO / 'scripts/viewer-fixture-worker.py',
                             str(os.getpid()), '300', *command,
@@ -112,10 +110,6 @@ desktop_control = { adapter = "native_x11", fallback_to_xdotool = false }''')
                     if status:
                         raise RuntimeError(f'{label} failed, see private log in {args.results}')
                     receipt = args.results / f'bound-outage-{mode}-{int(worker_pid)}.json'
-                    if not args.dashboard_selection:
-                        # xvfb-run owns the supervised PID. The nested Chrome driver
-                        # emits one new receipt in this exclusively owned result tree.
-                        receipt, = set(args.results.glob(f'bound-outage-{mode}-*.json')) - previous_receipts
                     observations = json.loads(receipt.read_text())
                     if args.dashboard_selection:
                         assert observations['dashboardSelection']['status'] == 0

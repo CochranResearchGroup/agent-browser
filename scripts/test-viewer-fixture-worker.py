@@ -59,6 +59,48 @@ sys.exit(subprocess.call([sys.executable, sys.argv[1], str(os.getpid()), *sys.ar
                     finally:
                         os.close(fd)
 
+    def assert_headed_cleanup(self, expire):
+        with tempfile.TemporaryDirectory() as directory:
+            location = Path(directory) / 'owned'
+            probe = (
+                "import os,sys,time; from pathlib import Path; "
+                "Path(sys.argv[1]).write_text(os.environ['DISPLAY']+'\\n'+os.environ['XAUTHORITY']); "
+                "time.sleep(30)"
+            )
+            worker = subprocess.Popen(['/usr/bin/python3', str(SUPERVISOR), str(os.getpid()), '2' if expire else '20',
+                                       '--operator-display', '/usr/bin/python3', '-c', probe, str(location)],
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                deadline = time.monotonic() + 7
+                while not location.exists() and worker.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.02)
+                self.assertTrue(location.exists(), 'private headed worker did not publish its display')
+                display, authority = location.read_text().splitlines()
+                native_lock = Path('/tmp/.X' + display.removeprefix(':') + '-lock')
+                owned_lock = (native_lock.stat().st_ino, native_lock.read_text())
+                self.assertTrue(Path(authority).is_file())
+                # The cookie is required to read this private display.
+                denied = subprocess.run(['xdotool', 'getdisplaygeometry'], capture_output=True,
+                                        env={**os.environ, 'DISPLAY': display, 'XAUTHORITY': '/dev/null'})
+                self.assertNotEqual(denied.returncode, 0)
+                if not expire:
+                    worker.terminate()
+                worker.wait(timeout=10)
+                self.assertNotEqual(worker.returncode, 0)
+                if native_lock.exists():
+                    self.assertNotEqual((native_lock.stat().st_ino, native_lock.read_text()), owned_lock)
+                self.assertFalse(Path(authority).exists())
+            finally:
+                if worker.poll() is None:
+                    worker.terminate()
+                worker.communicate(timeout=10)
+
+    def test_interrupted_headed_worker_releases_display_and_authority(self):
+        self.assert_headed_cleanup(expire=False)
+
+    def test_expired_headed_worker_releases_display_and_authority(self):
+        self.assert_headed_cleanup(expire=True)
+
     def test_wedged_worker_expires(self):
         self.exercise()
 
