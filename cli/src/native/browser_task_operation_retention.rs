@@ -841,11 +841,6 @@ mod tests {
 
     #[test]
     fn successive_active_receipt_batches_do_not_rescan_the_canonical_document() {
-        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-        use std::sync::{
-            atomic::{AtomicUsize, Ordering},
-            Arc,
-        };
         let mut c = database();
         let rows = (0..300)
             .map(|i| {
@@ -868,30 +863,28 @@ mod tests {
         let now = 1_700_000_000_000;
         sweep(&mut c, now).unwrap();
         assert_eq!(stats(&c).unwrap()["trackedRequests"], 64);
-        let reads = Arc::new(AtomicUsize::new(0));
-        let observed = reads.clone();
-        c.authorizer(Some(move |ctx: AuthContext<'_>| {
-            if matches!(
-                ctx.action,
-                AuthAction::Read {
-                    table_name: "state_documents",
-                    column_name: "json"
-                }
-            ) {
-                observed.fetch_add(1, Ordering::Relaxed);
-            }
-            Authorization::Allow
-        }))
+        // Policy rows share the same table and JSON column. Fail only on
+        // evaluation of the canonical session payload, allowing indexed
+        // configuration reads and unrelated metadata lookups.
+        c.execute_batch(
+            "CREATE TEMP VIEW state_documents AS
+                SELECT kind,schema_version,
+                       CASE WHEN kind='browser_session_state' THEN json('invalid canonical read')
+                            ELSE json END AS json
+                  FROM main.state_documents;",
+        )
         .unwrap();
+        assert!(c
+            .query_row(
+                "SELECT json FROM state_documents WHERE kind='browser_session_state'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .is_err());
         for n in 2..=4 {
             sweep(&mut c, now).unwrap();
             assert_eq!(stats(&c).unwrap()["trackedRequests"], 64 * n);
         }
-        assert_eq!(
-            reads.load(Ordering::Relaxed),
-            0,
-            "resumed legacy import reread the active payload"
-        );
     }
 
     #[test]
