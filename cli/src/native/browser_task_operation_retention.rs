@@ -919,6 +919,15 @@ mod tests {
         .unwrap();
         let writer = Connection::open(&path).unwrap();
         writer.busy_timeout(std::time::Duration::ZERO).unwrap();
+        // With only receipt import pending, a held foreground writer must
+        // select the existing short retry without reporting a broken store.
+        db.busy_timeout(std::time::Duration::ZERO).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert_eq!(
+            sweep(&mut db, start).unwrap_err(),
+            super::super::browser_diagnostic_retention::YIELDED_TO_WRITER
+        );
+        writer.execute_batch("ROLLBACK").unwrap();
         let injected = Arc::new(AtomicBool::new(false));
         let once = injected.clone();
         db.authorizer(Some(move |ctx:AuthContext<'_>|{
@@ -928,8 +937,9 @@ mod tests {
             }
             Authorization::Allow
         })).unwrap();
-        assert!(
-            sweep(&mut db, start).is_err(),
+        assert_eq!(
+            sweep(&mut db, start).unwrap_err(),
+            super::super::browser_diagnostic_retention::YIELDED_TO_WRITER,
             "stale legacy snapshot must yield to foreground publication"
         );
         assert!(injected.load(Ordering::SeqCst));
