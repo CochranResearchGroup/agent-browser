@@ -2188,6 +2188,394 @@
       "matchedInputColumns": ["window","event","dispatchAckMs","receiverMs","nativePixelMs","viewerCanvasMs","operatorPixelMs","operatorPixelStableUpperMs","compositedMs","stableUpperMs","screenshotCount"],
       "measurementCount": 24,
       "startupFailure": {"case":"cdp_free-http","error":"manual_login_native_window_unavailable","receiverPageLoads":0}
+    },
+    {
+      "name": "ownedDisplayFinal",
+      "source": {
+        "checkpoint": "ed70ab9a847bc520e48882aa74acc10b4553c2d5",
+        "candidate_sha256": "1261758839331d405c01555298e38ec215e44dd209ff7d28519d0ee015561a5c"
+      },
+      "cleanup": {"owned_processes":0,"containers":0,"networks":0,"volumes":0},
+      "cases": [
+        {
+          "mode": "cdp",
+          "transport": "websocket",
+          "receiptSha256": "86c4edd1dfd3f015896fcef74d9b358f310940b5d9a1a3a8c864963990f46311",
+          "coldHandoff": {
+            "redirectResponseMs": 352.8,
+            "documentResponseMs": 695.69,
+            "domContentLoadedMs": 1369.92,
+            "firstWebSocketMs": 2721.19,
+            "firstTunnelSocketMs": 2721.33,
+            "firstTunnelMessageMs": 3433.78,
+            "presentationLowerMs": 2703.04,
+            "elapsedMs": 4039.03,
+            "stableUpperMs": 4328.73,
+            "presentedMs": 3856.31,
+            "presentationUpperMs": 4017.54
+          },
+          "freshAuthenticatedEntry": {
+            "direct": {
+              "documentResponseMs": 411.6,
+              "domContentLoadedMs": 719.4,
+              "firstWebSocketMs": 1052.59,
+              "firstTunnelSocketMs": 1052.66,
+              "firstTunnelMessageMs": 1265.88,
+              "presentationLowerMs": 1400.23,
+              "elapsedMs": 2652.9,
+              "stableUpperMs": 2866.21,
+              "presentedMs": 2621.19,
+              "presentationUpperMs": 2728.16
+            },
+            "handoff": {
+              "redirectResponseMs": 397.43,
+              "documentResponseMs": 703.15,
+              "domContentLoadedMs": 1102.51,
+              "firstWebSocketMs": 1567.16,
+              "firstTunnelSocketMs": 1567.27,
+              "firstTunnelMessageMs": 1781.99,
+              "presentationLowerMs": 1866.87,
+              "elapsedMs": 3342.19,
+              "stableUpperMs": 3578.4,
+              "presentedMs": 3172.76,
+              "presentationUpperMs": 3277.7
+            }
+          },
+          "windowMaxima": {
+            "direct": {
+              "dispatchAckMs": 44.23,
+              "receiverMs": 111.64,
+              "nativePixelMs": 121.76,
+              "viewerCanvasMs": 457.25,
+              "operatorPixelMs": 485.7,
+              "operatorPixelStableUpperMs": 678.43,
+              "compositedMs": 824.39,
+              "stableUpperMs": 1290.83
+            },
+            "managed": {
+              "dispatchAckMs": 47.76,
+              "receiverMs": 102.18,
+              "nativePixelMs": 78.45,
+              "viewerCanvasMs": 451.08,
+              "operatorPixelMs": 493.77,
+              "operatorPixelStableUpperMs": 713.53,
+              "compositedMs": 1086.18,
+              "stableUpperMs": 1497.71
+            }
+          },
+          "timingRows": [
+            ["managed","click",21.13,69.64,66.31,451.08,493.77,713.53,1086.18,1497.71,2],
+            ["managed","key",37.31,102.18,78.45,240.3,328.59,395.25,622.95,1118.37,1],
+            ["direct","click",14.13,93.52,92.02,199.54,236.45,315.09,771.59,1290.83,2],
+            ["direct","key",44.23,92.44,103.19,457.25,481.6,678.43,773.65,1250.78,2],
+            ["direct","click",25.59,111.64,121.76,352.92,485.7,567.8,824.39,1114.6,2],
+            ["direct","key",35.39,30.0,33.68,116.03,182.28,283.72,376.26,714.43,1],
+            ["managed","click",12.07,45.73,32.11,146.24,162.71,234.37,326.6,540.72,2],
+            ["managed","key",47.76,46.38,39.56,113.86,287.83,456.18,527.18,874.96,2]
+          ],
+          "unqualifiedOperatorRows": [],
+          "screenshotFailures": [
+            {
+              "row": 0,
+              "capturesMs": [
+                [2.77,515.98,646.24],
+                [653.52,1086.18,1122.4]
+              ]
+            },
+            {
+              "row": 1,
+              "capturesMs": [
+                [1.12,622.95,665.65]
+              ]
+            },
+            {
+              "row": 2,
+              "capturesMs": [
+                [1.85,298.45,374.81],
+                [378.32,771.59,885.36]
+              ]
+            },
+            {
+              "row": 3,
+              "capturesMs": [
+                [9.19,467.76,509.43],
+                [512.17,773.65,906.83]
+              ]
+            },
+            {
+              "row": 4,
+              "capturesMs": [
+                [2.91,474.88,542.84],
+                [543.62,824.39,890.18]
+              ]
+            }
+          ]
+        },
+        {
+          "mode": "cdp",
+          "transport": "http",
+          "receiptSha256": "7300ca64567dc845aa2e09736634a21a28535e871bc7b9519785e905d9454999",
+          "coldHandoff": {
+            "redirectResponseMs": 408.67,
+            "documentResponseMs": 497.01,
+            "domContentLoadedMs": 1397.6,
+            "firstWebSocketMs": 1884.78,
+            "firstTunnelSocketMs": 1884.86,
+            "firstHttpTunnelResponseMs": 2284.99,
+            "presentationLowerMs": 1689.12,
+            "elapsedMs": 3263.55,
+            "stableUpperMs": 3608.06,
+            "presentedMs": 2824.53,
+            "presentationUpperMs": 2986.64
+          },
+          "freshAuthenticatedEntry": {
+            "handoff": {
+              "redirectResponseMs": 586.88,
+              "documentResponseMs": 789.26,
+              "domContentLoadedMs": 1325.73,
+              "firstWebSocketMs": 1756.42,
+              "firstTunnelSocketMs": 1756.49,
+              "firstHttpTunnelResponseMs": 2033.94,
+              "presentationLowerMs": 1050.36,
+              "elapsedMs": 2714.8,
+              "stableUpperMs": 3090.83,
+              "presentedMs": 2496.48,
+              "presentationUpperMs": 2627.0
+            },
+            "direct": {
+              "documentResponseMs": 544.04,
+              "domContentLoadedMs": 1043.8,
+              "firstWebSocketMs": 1397.49,
+              "firstTunnelSocketMs": 1397.57,
+              "firstHttpTunnelResponseMs": 1579.18,
+              "presentationLowerMs": 1298.67,
+              "elapsedMs": 3050.97,
+              "stableUpperMs": 3405.58,
+              "presentedMs": 2910.77,
+              "presentationUpperMs": 3014.68
+            }
+          },
+          "windowMaxima": {
+            "direct": {
+              "dispatchAckMs": 84.48,
+              "receiverMs": 146.85,
+              "nativePixelMs": 115.16,
+              "viewerCanvasMs": 319.45,
+              "operatorPixelMs": 482.78,
+              "operatorPixelStableUpperMs": 576.19,
+              "compositedMs": 986.76,
+              "stableUpperMs": 1319.25
+            },
+            "managed": {
+              "dispatchAckMs": 38.42,
+              "receiverMs": 138.33,
+              "nativePixelMs": 143.73,
+              "viewerCanvasMs": 302.79,
+              "operatorPixelMs": 353.26,
+              "operatorPixelStableUpperMs": 461.75,
+              "compositedMs": 553.23,
+              "stableUpperMs": 789.58
+            }
+          },
+          "timingRows": [
+            ["managed","click",25.0,138.33,143.73,291.22,353.26,461.75,522.84,729.73,2],
+            ["managed","key",19.41,54.78,47.08,161.92,272.47,345.61,297.6,487.62,1],
+            ["direct","click",8.33,70.17,72.23,196.77,226.83,290.4,342.34,672.49,2],
+            ["direct","key",17.51,62.56,69.33,189.33,221.91,293.15,421.46,621.45,2],
+            ["direct","click",19.31,75.83,85.4,307.01,322.43,399.2,497.01,696.31,2],
+            ["direct","key",84.48,146.85,115.16,319.45,482.78,576.19,986.76,1319.25,2],
+            ["managed","click",38.42,76.47,82.28,302.79,293.88,394.52,553.23,789.58,2],
+            ["managed","key",25.05,55.77,40.02,172.09,254.68,323.67,284.65,519.74,1]
+          ],
+          "unqualifiedOperatorRows": [],
+          "screenshotFailures": [
+            {
+              "row": 5,
+              "capturesMs": [
+                [0.98,523.64,576.4],
+                [576.97,986.76,1069.79]
+              ]
+            }
+          ]
+        },
+        {
+          "mode": "cdp_free",
+          "transport": "websocket",
+          "receiptSha256": "e48c0deff3691249a327d24da779b1ca74b3309d1c2a9959cc7cbb00cda4c303",
+          "coldHandoff": {
+            "redirectResponseMs": 316.31,
+            "documentResponseMs": 450.55,
+            "domContentLoadedMs": 728.29,
+            "firstWebSocketMs": 1117.75,
+            "firstTunnelSocketMs": 1117.95,
+            "firstTunnelMessageMs": 1360.03,
+            "presentationLowerMs": 1175.96,
+            "elapsedMs": 3261.01,
+            "stableUpperMs": 3541.63,
+            "presentedMs": 3085.42,
+            "presentationUpperMs": 3248.49
+          },
+          "freshAuthenticatedEntry": {
+            "direct": {
+              "documentResponseMs": 321.46,
+              "domContentLoadedMs": 554.76,
+              "firstWebSocketMs": 900.87,
+              "firstTunnelSocketMs": 900.97,
+              "firstTunnelMessageMs": 1038.11,
+              "presentationLowerMs": 204.81,
+              "elapsedMs": 1653.77,
+              "stableUpperMs": 1894.75,
+              "presentedMs": 1373.78,
+              "presentationUpperMs": 1473.45
+            },
+            "handoff": {
+              "redirectResponseMs": 253.02,
+              "documentResponseMs": 364.1,
+              "domContentLoadedMs": 550.6,
+              "firstWebSocketMs": 872.96,
+              "firstTunnelSocketMs": 873.0,
+              "firstTunnelMessageMs": 1015.37,
+              "presentationLowerMs": 1401.12,
+              "elapsedMs": 2410.29,
+              "stableUpperMs": 2632.26,
+              "presentedMs": 2286.24,
+              "presentationUpperMs": 2385.85
+            }
+          },
+          "windowMaxima": {
+            "direct": {
+              "dispatchAckMs": 21.88,
+              "receiverMs": 90.15,
+              "nativePixelMs": 67.34,
+              "viewerCanvasMs": 193.09,
+              "operatorPixelMs": 250.98,
+              "operatorPixelStableUpperMs": 323.33,
+              "compositedMs": 489.86,
+              "stableUpperMs": 684.55
+            },
+            "managed": {
+              "dispatchAckMs": 28.69,
+              "receiverMs": 72.02,
+              "nativePixelMs": 70.41,
+              "viewerCanvasMs": 194.81,
+              "operatorPixelMs": 199.64,
+              "operatorPixelStableUpperMs": 279.14,
+              "compositedMs": 420.83,
+              "stableUpperMs": 683.87
+            }
+          },
+          "timingRows": [
+            ["managed","click",7.74,43.38,38.11,194.81,199.64,270.54,420.83,628.88,2],
+            ["managed","key",10.09,31.68,42.79,114.62,149.08,210.7,362.78,552.89,2],
+            ["direct","click",6.14,47.67,52.17,193.09,175.96,249.21,341.34,598.66,2],
+            ["direct","key",11.24,33.56,30.18,185.48,170.91,231.1,326.56,523.58,2],
+            ["direct","click",11.02,67.93,67.34,134.81,167.44,243.79,378.5,560.24,2],
+            ["direct","key",21.88,90.15,38.66,139.06,250.98,323.33,489.86,684.55,2],
+            ["managed","click",11.06,72.02,70.41,153.94,191.24,279.14,387.83,683.87,2],
+            ["managed","key",28.69,20.88,20.3,82.16,182.08,259.94,229.21,566.51,1]
+          ],
+          "unqualifiedOperatorRows": [],
+          "screenshotFailures": []
+        },
+        {
+          "mode": "cdp_free",
+          "transport": "http",
+          "receiptSha256": "598e6d373c7fac573a9d065d01715b55babdc2df88460efa2fa7330a8020da9c",
+          "coldHandoff": {
+            "redirectResponseMs": 344.9,
+            "documentResponseMs": 411.45,
+            "domContentLoadedMs": 663.8,
+            "firstWebSocketMs": 1041.5,
+            "firstTunnelSocketMs": 1041.58,
+            "firstHttpTunnelResponseMs": 1169.98,
+            "presentationLowerMs": 566.12,
+            "elapsedMs": 3448.32,
+            "stableUpperMs": 3887.8,
+            "presentedMs": 2723.37,
+            "presentationUpperMs": 2839.75
+          },
+          "freshAuthenticatedEntry": {
+            "handoff": {
+              "redirectResponseMs": 307.01,
+              "documentResponseMs": 347.54,
+              "domContentLoadedMs": 564.7,
+              "firstWebSocketMs": 731.53,
+              "firstTunnelSocketMs": 731.58,
+              "firstHttpTunnelResponseMs": 872.59,
+              "presentationLowerMs": 1054.39,
+              "elapsedMs": 2399.34,
+              "stableUpperMs": 2695.97,
+              "presentedMs": 2263.09,
+              "presentationUpperMs": 2368.6
+            },
+            "direct": {
+              "documentResponseMs": 269.43,
+              "domContentLoadedMs": 650.09,
+              "firstWebSocketMs": 1064.34,
+              "firstTunnelSocketMs": 1064.58,
+              "firstHttpTunnelResponseMs": 1300.7,
+              "presentationLowerMs": 0,
+              "elapsedMs": 2040.16,
+              "stableUpperMs": 2515.72,
+              "presentedMs": 1638.14,
+              "presentationUpperMs": 1749.18
+            }
+          },
+          "windowMaxima": {
+            "direct": {
+              "dispatchAckMs": 44.35,
+              "receiverMs": 153.52,
+              "nativePixelMs": 146.99,
+              "viewerCanvasMs": 410.42,
+              "operatorPixelMs": 425.87,
+              "operatorPixelStableUpperMs": 519.72,
+              "compositedMs": 799.5,
+              "stableUpperMs": 1154.62
+            },
+            "managed": {
+              "dispatchAckMs": 56.02,
+              "receiverMs": 192.4,
+              "nativePixelMs": 209.59,
+              "viewerCanvasMs": 413.71,
+              "operatorPixelMs": 403.71,
+              "operatorPixelStableUpperMs": 536.85,
+              "compositedMs": 989.57,
+              "stableUpperMs": 1417.45
+            }
+          },
+          "timingRows": [
+            ["managed","click",56.02,192.4,209.59,385.5,403.71,536.85,989.57,1417.45,2],
+            ["managed","key",32.86,95.29,55.69,413.71,336.91,418.69,660.89,931.65,2],
+            ["direct","click",37.94,153.52,146.99,410.42,425.87,519.72,799.5,1154.62,2],
+            ["direct","key",41.04,108.24,81.8,175.9,251.42,333.03,387.95,816.68,1],
+            ["direct","click",42.54,82.21,88.54,272.96,304.01,375.93,463.21,741.85,2],
+            ["direct","key",44.35,44.14,58.1,129.2,166.18,242.26,284.31,515.6,1],
+            ["managed","click",14.77,56.89,58.92,182.16,193.23,265.84,317.24,549.11,2],
+            ["managed","key",12.49,38.67,27.41,172.59,187.74,256.97,357.84,544.98,2]
+          ],
+          "unqualifiedOperatorRows": [],
+          "screenshotFailures": [
+            {
+              "row": 0,
+              "capturesMs": [
+                [1.57,399.79,546.65],
+                [554.82,989.57,1052.4]
+              ]
+            },
+            {
+              "row": 2,
+              "capturesMs": [
+                [0.83,413.98,525.34],
+                [526.5,799.5,884.46]
+              ]
+            }
+          ]
+        }
+      ],
+      "matchedInputFileSha256": "f4628231b19f98184317142ffb4b2713bc99c138a16b9ced93f92eee462c88d8",
+      "loadAverage1mRange": [51.31,79.32],
+      "matchedInputColumns": ["window","event","dispatchAckMs","receiverMs","nativePixelMs","viewerCanvasMs","operatorPixelMs","operatorPixelStableUpperMs","compositedMs","stableUpperMs","screenshotCount"],
+      "measurementCount": 32
     }
   ]
 }

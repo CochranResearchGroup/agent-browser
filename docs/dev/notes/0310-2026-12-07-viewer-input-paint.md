@@ -25,7 +25,7 @@ The original handoff outage matrix now qualifies visible input using the operato
 
 A one-CPU sensitivity run qualified all 32 gestures, with a maximum upper bound of 945 ms. A separate one-CPU run completed 24 gestures. A direct Chrome HTTP click reached the application at 280 ms, appeared on the operator display at 983 ms, and had a 1,165 ms upper bound. The sample lacked two qualified readings before the last unpainted pixel, so its duration relative to one second remains unresolved. The remaining CDP-free HTTP case stopped before opening its receiver with `manual_login_native_window_unavailable`.
 
-The Linux supervisor owns the authenticated operator X server separately from the timed browser process. The interruption and timeout tests verify that both the X11 lock and private authority file disappear after termination.
+The Linux supervisor owns the authenticated operator X server separately from the timed browser process. The interruption and timeout tests verify that both the X11 lock and private authority file disappear after termination. On the final two-CPU run with this supervisor, all 32 gestures qualified. The slowest application receipt was 192 ms, the worst operator-pixel upper was 714 ms, and the worst screenshot upper was 1,498 ms. The final cleanup census found zero active fixture resources.
 
 ## Navigation to first frame
 
