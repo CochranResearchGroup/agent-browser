@@ -44,6 +44,8 @@ pub(crate) use runtime_reset::{
 };
 
 const BROWSER_SESSION_STATE_FILENAME: &str = "browser-session-state.json";
+#[path = "browser_selection_index.rs"]
+mod selection_index;
 const BROWSER_PROFILE_CATALOG_FILENAME: &str = "browser-profile-catalog.json";
 const BROWSER_RUNTIME_DATABASE_FILENAME: &str = "runtime.sqlite3";
 include!("browser_runtime_schema.rs");
@@ -52,13 +54,11 @@ const BROWSER_RUNTIME_BACKUP_CURRENT: &str = "runtime.current.sqlite3";
 const BROWSER_RUNTIME_BACKUP_PREVIOUS: &str = "runtime.previous.sqlite3";
 const BROWSER_RUNTIME_BACKUP_MANIFEST: &str = "manifest.json";
 pub(super) const SESSION_STATE_DOCUMENT: &str = "browser_session_state";
-#[cfg(test)]
 thread_local! {
     static SESSION_SNAPSHOT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Count real aggregate reads on this test thread, independently of fixture size.
-#[cfg(test)]
+/// Aggregate reads on the calling thread, including request-attributed debug diagnostics.
 pub(crate) fn session_snapshot_read_count() -> usize {
     SESSION_SNAPSHOT_READS.get()
 }
@@ -130,6 +130,74 @@ impl BrowserSessionSqliteStore {
     pub(super) fn remote_view_mutation_connection(&mut self) -> &mut Connection {
         &mut self.connection
     }
+    pub(crate) fn new_task_request_id(&self) -> Result<String, String> {
+        super::browser_task_operation_retention::issue(&self.connection)
+    }
+
+    /// Read the original, its retention fence and its task state from one
+    /// snapshot. A concurrent archival or expiry cannot split this join.
+    pub(crate) fn task_operation_snapshot(
+        &self,
+        task: &str,
+        request: &str,
+    ) -> Result<
+        (
+            BrowserSessionState,
+            Option<agent_browser_service_model::BrowserTaskOperation>,
+        ),
+        String,
+    > {
+        let transaction = self
+            .connection
+            .unchecked_transaction()
+            .map_err(|_| "browser_task_operation_read_begin_failed")?;
+        let state: BrowserSessionState = load_document(
+            &transaction,
+            SESSION_STATE_DOCUMENT,
+            BROWSER_SESSION_STATE_SCHEMA_V1,
+        )?;
+        let original = match state
+            .task_operations
+            .get(task)
+            .and_then(|rows| rows.get(request))
+        {
+            Some(active) => Some(active.clone()),
+            None => task_operation_archive::archived(&transaction, task, request)?,
+        };
+        if original
+            .as_ref()
+            .is_some_and(|row| row.task_id != task || row.request_id != request)
+        {
+            return Err("browser_task_operation_identity_conflict".into());
+        }
+        super::browser_task_operation_retention::check(
+            &transaction,
+            task,
+            request,
+            original.is_some(),
+        )?;
+        transaction
+            .commit()
+            .map_err(|_| "browser_task_operation_read_commit_failed")?;
+        Ok((state, original))
+    }
+
+    pub(crate) fn finish_request_id_migration(
+        &mut self,
+        task: &str,
+        proof: &str,
+    ) -> Result<serde_json::Value, String> {
+        super::browser_task_operation_retention::finish_client_migration(
+            &mut self.connection,
+            task,
+            proof,
+        )
+    }
+
+    pub(crate) fn request_retry_window_ms(&self, task: &str) -> Result<u64, String> {
+        task_operation_archive::retry_window_ms(&self.connection, task)
+    }
+
     pub(crate) fn default_sqlite_path() -> Result<PathBuf, String> {
         let legacy_state_path = default_service_state_path()?;
         let service_directory = legacy_state_path
@@ -151,7 +219,26 @@ impl BrowserSessionSqliteStore {
         let connection =
             open_runtime_connection(&service_directory.join(BROWSER_RUNTIME_DATABASE_FILENAME))?;
         validate_runtime_schema(&connection)?;
+        selection_index::ensure(&connection)?;
         Ok(Self { connection })
+    }
+
+    /// Background retention never migrates or creates a store. A foreground
+    /// writer immediately wins SQLite contention on this independent connection.
+    pub(super) fn open_existing_for_maintenance() -> Result<Option<Self>, String> {
+        let path = Self::default_sqlite_path()?;
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Ok(m) if m.file_type().is_file() => (),
+            _ => return Err("diagnostic_retention_database_unavailable".into()),
+        }
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(|e| format!("diagnostic_retention_database_open_failed:{e}"))?;
+        connection
+            .busy_timeout(Duration::ZERO)
+            .map_err(|_| "diagnostic_retention_database_timeout_failed")?;
+        validate_runtime_schema(&connection)?;
+        Ok(Some(Self { connection }))
     }
 
     /// Open an existing Browser Runtime database without migrations or writes.
@@ -164,6 +251,7 @@ impl BrowserSessionSqliteStore {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|error| format!("browser_runtime_database_read_only_open_failed:{error}"))?;
         validate_runtime_schema(&connection)?;
+        selection_index::support_legacy_read_only(&connection)?;
         Ok(Self { connection })
     }
 
@@ -176,6 +264,34 @@ impl BrowserSessionSqliteStore {
             Err(_) => Err("browser_runtime_inventory_readback_required".into()),
             Ok(_) => Self::open_read_only(&path)?.load_session_state().map(Some),
         }
+    }
+
+    /// Runtime dispatch repeats policy and control checks after crossing the
+    /// owner thread. Existing-tab focus needs the current live state and the
+    /// selected tab's links at both boundaries, independently of all history.
+    pub(crate) fn dispatch_state_read_only(
+        command: &serde_json::Value,
+    ) -> Result<Option<BrowserSessionState>, String> {
+        if command["action"] == "view_focus"
+            && command["operatorFocus"] == true
+            && command.get("hostControlReopen").is_none()
+            && command.get("hostControlReturnObservation").is_none()
+        {
+            if let (Some(browser), Some(target)) =
+                (command["browserId"].as_str(), command["targetId"].as_str())
+            {
+                let path = Self::default_sqlite_path()?;
+                if !path
+                    .try_exists()
+                    .map_err(|e| format!("browser_runtime_database_inspect_failed:{e}"))?
+                {
+                    return Ok(None);
+                }
+                let store = Self::open_read_only(&path)?;
+                return selection_snapshot(&store.connection, browser, target).map(Some);
+            }
+        }
+        Self::default_session_state_read_only()
     }
 
     /// Inspect one existing logical task without acquiring a daemon or browser.
@@ -634,13 +750,11 @@ impl BrowserSessionSqliteStore {
     /// Fresh ownership projection for mode inspection. History is retained in
     /// storage but is not an input to physical process or owner comparisons.
     /// Keep every other field so new live ownership metadata is not dropped.
-    fn load_mode_state(&self) -> Result<BrowserSessionState, String> {
+    pub(super) fn load_mode_state(&self) -> Result<BrowserSessionState, String> {
         let (schema, json): (String, String) = self
             .connection
             .query_row(
-                "SELECT schema_version, json_remove(json, '$.navigationHistory',
-             '$.taskOperations', '$.remoteViewTabHandoffs', '$.sessionHistory',
-             '$.tabHistory') FROM state_documents WHERE kind = ?1",
+                "SELECT schema_version,json FROM selection_live WHERE kind = ?1",
                 params![SESSION_STATE_DOCUMENT],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -663,6 +777,149 @@ impl BrowserSessionSqliteStore {
             SESSION_STATE_DOCUMENT,
             BROWSER_SESSION_STATE_SCHEMA_V1,
         )
+    }
+
+    /// The signed operator command joins only live ownership records. Keep historical
+    /// actions, links and navigation outside this read even when cleanup has never run.
+    pub(crate) fn load_focus_ownership(&self) -> Result<BrowserSessionState, String> {
+        let json: String = self.connection.query_row(
+            "SELECT json_object(
+                'browsers', coalesce(json_extract(json, '$.browsers'), json('{}')),
+                'sessions', coalesce(json_extract(json, '$.sessions'), json('{}')),
+                'tabs', coalesce(json_extract(json, '$.tabs'), json('{}')),
+                'idleClosedBrowsers', coalesce(json_extract(json, '$.idleClosedBrowsers'), json('{}')),
+                'disposableProfiles', coalesce(json_extract(json, '$.disposableProfiles'), json('{}'))
+             ) FROM selection_live WHERE kind=?1 AND schema_version=?2",
+            params![SESSION_STATE_DOCUMENT, BROWSER_SESSION_STATE_SCHEMA_V1],
+            |row| row.get(0),
+        ).map_err(|error| format!("operator_focus_owner_read_failed:{error}"))?;
+        serde_json::from_str(&json).map_err(|error| format!("operator_focus_owner_invalid:{error}"))
+    }
+
+    /// Load the durable link and its owner join together, keeping other links and
+    /// historical records out of the viewer's state. The model validates the join.
+    pub(crate) fn load_handoff_selection(&self, id: &str) -> Result<BrowserSessionState, String> {
+        let json: Option<String> = self.connection.query_row(
+            "WITH document AS (SELECT json FROM selection_live WHERE kind=?1 AND schema_version=?2),
+                link AS (SELECT record AS value,id AS key FROM selection_links WHERE id=?3)
+             SELECT json_object(
+                'remoteViewTabHandoffs', json_object(link.key,json(link.value)),
+                'sessions', coalesce(json_extract(document.json, '$.sessions'),json('{}')),
+                'tabs', coalesce(json_extract(document.json, '$.tabs'),json('{}')),
+                'browsers', coalesce(json_extract(document.json, '$.browsers'),json('{}')),
+                'tabMetadata', coalesce(json_extract(document.json, '$.tabMetadata'),json('{}'))
+             ) FROM document, link",
+            params![SESSION_STATE_DOCUMENT, BROWSER_SESSION_STATE_SCHEMA_V1, id],
+            |row| row.get(0),
+        ).optional().map_err(|error| format!("handoff_selection_read_failed:{error}"))?;
+        serde_json::from_str(&json.ok_or("remote_view_tab_handoff_missing")?)
+            .map_err(|error| format!("handoff_selection_invalid:{error}"))
+    }
+
+    /// Select current command policy, live ownership and links for one addressed
+    /// tab. History is deliberately absent and this projection is never saved
+    /// as a replacement document.
+    pub(crate) fn load_selection_snapshot(
+        &self,
+        browser: &str,
+        target: &str,
+    ) -> Result<(BrowserSessionState, BrowserProfileCatalog), String> {
+        let transaction = self
+            .connection
+            .unchecked_transaction()
+            .map_err(|error| format!("selection_snapshot_failed:{error}"))?;
+        let state = selection_snapshot(&transaction, browser, target)?;
+        let catalog = load_document(
+            &transaction,
+            PROFILE_CATALOG_DOCUMENT,
+            BROWSER_PROFILE_CATALOG_SCHEMA_V1,
+        )?;
+        transaction
+            .commit()
+            .map_err(|error| format!("selection_snapshot_failed:{error}"))?;
+        Ok((state, catalog))
+    }
+
+    /// Publish only the link/hold delta of an existing-target selection. Preserve
+    /// unrelated JSON in SQLite, including concurrent writes and archived history.
+    pub(crate) fn publish_selection_links(
+        &mut self,
+        before: &BrowserSessionState,
+        after: &BrowserSessionState,
+    ) -> Result<bool, String> {
+        let Some(link) = after.remote_view_tab_handoffs.values().next() else {
+            return Ok(false);
+        };
+        let Some(tab) = after.tabs.get(&link.tab_id) else {
+            return Ok(false);
+        };
+        let mut proposed = before.clone();
+        proposed
+            .remote_view_tab_handoffs
+            .clone_from(&after.remote_view_tab_handoffs);
+        if let Some(hold) = after.pending_human_tabs.get(&tab.id) {
+            proposed
+                .pending_human_tabs
+                .insert(tab.id.clone(), hold.clone());
+        }
+        if proposed != *after
+            || before
+                .remote_view_tab_handoffs
+                .keys()
+                .any(|id| !after.remote_view_tab_handoffs.contains_key(id))
+        {
+            return Ok(false);
+        }
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| format!("selection_publication_failed:{error}"))?;
+        let current = selection_snapshot(&transaction, &tab.browser_id, &tab.target_id)?;
+        if !same_focus_binding(&current, after, tab)
+            || current.remote_view_tab_handoffs != before.remote_view_tab_handoffs
+            || current.pending_human_tabs.get(&tab.id) != before.pending_human_tabs.get(&tab.id)
+        {
+            return Err("remote_view_human_use_target_changed".into());
+        }
+        let mut next = current.clone();
+        next.remote_view_tab_handoffs
+            .clone_from(&after.remote_view_tab_handoffs);
+        if let Some(hold) = after.pending_human_tabs.get(&tab.id) {
+            next.pending_human_tabs.insert(tab.id.clone(), hold.clone());
+        }
+        super::browser_idle_retirement_store::reject_retirement_publication(
+            &transaction,
+            &current,
+            &next,
+            &[],
+            &[],
+        )
+        .map_err(|_| "browser_session_publication_idle_retirement_fenced")?;
+        for (id, row) in &after.remote_view_tab_handoffs {
+            if before.remote_view_tab_handoffs.get(id) == Some(row) {
+                continue;
+            }
+            if row.retention_time.is_some() {
+                let version: i64 = transaction
+                    .pragma_query_value(None, "user_version", |r| r.get(0))
+                    .map_err(|error| format!("selection_publication_failed:{error}"))?;
+                if version < 8 {
+                    transaction
+                        .pragma_update(None, "user_version", 8)
+                        .map_err(|error| format!("selection_publication_failed:{error}"))?;
+                }
+            }
+            set_selection_record(&transaction, "remoteViewTabHandoffs", id, row)?;
+        }
+        if let Some(hold) = after.pending_human_tabs.get(&tab.id) {
+            if before.pending_human_tabs.get(&tab.id) != Some(hold) {
+                set_selection_record(&transaction, "pendingHumanTabs", &tab.id, hold)?;
+            }
+        }
+        transaction
+            .commit()
+            .map_err(|error| format!("selection_publication_failed:{error}"))?;
+        Ok(true)
     }
 
     /// Read archived terminal evidence without loading all history into the host.
@@ -1481,6 +1738,91 @@ fn open_runtime_connection(path: &Path) -> Result<Connection, String> {
     Ok(connection)
 }
 
+fn set_selection_record(
+    connection: &Connection,
+    collection: &str,
+    id: &str,
+    row: &impl Serialize,
+) -> Result<(), String> {
+    let key = serde_json::to_string(id).map_err(|error| error.to_string())?;
+    let record = serde_json::to_string(row).map_err(|error| error.to_string())?;
+    let affected = connection.execute(
+        "UPDATE state_documents SET json=json_set(json,?1,json(?2)) WHERE kind=?3 AND schema_version=?4",
+        params![format!("$.{collection}.{key}"), record, SESSION_STATE_DOCUMENT, BROWSER_SESSION_STATE_SCHEMA_V1],
+    ).map_err(|error|format!("selection_publication_failed:{error}"))?;
+    if affected != 1 {
+        return Err("selection_publication_missing".into());
+    }
+    Ok(())
+}
+
+/// A renewed activity deadline or another session joining this process does
+/// not change the selected window. Compare the task and its physical binding.
+pub(super) fn same_focus_binding(
+    current: &BrowserSessionState,
+    expected: &BrowserSessionState,
+    tab: &agent_browser_service_model::ManagedBrowserTab,
+) -> bool {
+    let (
+        Some(current_tab),
+        Some(session),
+        Some(current_session),
+        Some(browser),
+        Some(current_browser),
+    ) = (
+        current.tabs.get(&tab.id),
+        expected.sessions.get(&tab.session_id),
+        current.sessions.get(&tab.session_id),
+        expected.browsers.get(&tab.browser_id),
+        current.browsers.get(&tab.browser_id),
+    )
+    else {
+        return false;
+    };
+    current_tab.id == tab.id
+        && current_tab.target_id == tab.target_id
+        && current_tab.browser_id == tab.browser_id
+        && current_tab.session_id == tab.session_id
+        && current_tab.created_at_ms == tab.created_at_ms
+        && current_session.id == session.id
+        && current_session.name == session.name
+        && current_session.profile_id == session.profile_id
+        && current_session.browser_id == session.browser_id
+        && current_session.created_at_ms == session.created_at_ms
+        && current_browser.id == browser.id
+        && current_browser.profile_id == browser.profile_id
+        && current_browser.pid == browser.pid
+        && current_browser.cdp_endpoint == browser.cdp_endpoint
+        && current_browser
+            .desktop
+            .as_ref()
+            .map(|d| (&d.desktop_id, d.generation))
+            == browser
+                .desktop
+                .as_ref()
+                .map(|d| (&d.desktop_id, d.generation))
+        && current_browser.active_session_ids.contains(&session.id)
+            == browser.active_session_ids.contains(&session.id)
+}
+
+fn selection_snapshot(
+    connection: &Connection,
+    browser: &str,
+    target: &str,
+) -> Result<BrowserSessionState, String> {
+    let json: String = connection.query_row(
+            "WITH doc AS (SELECT json FROM selection_live WHERE kind=?1 AND schema_version=?2),
+                tabs AS (SELECT t.key FROM doc,json_each(doc.json,'$.tabs') t
+                    WHERE json_extract(t.value,'$.browserId')=?3 AND json_extract(t.value,'$.targetId')=?4),
+                links AS (SELECT id,record FROM selection_links WHERE tab_id IN (SELECT key FROM tabs))
+             SELECT json_set(doc.json,'$.remoteViewTabHandoffs',
+                (SELECT json_group_object(id,json(record)) FROM links)) FROM doc",
+            params![SESSION_STATE_DOCUMENT,BROWSER_SESSION_STATE_SCHEMA_V1,browser,target],
+            |row| row.get(0),
+        ).map_err(|error| format!("selection_snapshot_failed:{error}"))?;
+    serde_json::from_str(&json).map_err(|error| format!("selection_snapshot_invalid:{error}"))
+}
+
 fn initialize_runtime_schema(connection: &Connection) -> Result<(), String> {
     connection
         .execute_batch(
@@ -1495,13 +1837,17 @@ fn initialize_runtime_schema(connection: &Connection) -> Result<(), String> {
              );
              PRAGMA user_version=1;",
         )
-        .map_err(|error| format!("browser_runtime_database_schema_failed:{error}"))
+        .map_err(|error| format!("browser_runtime_database_schema_failed:{error}"))?;
+    selection_index::ensure(connection)
 }
 
 fn validate_runtime_schema(connection: &Connection) -> Result<(), String> {
     validate_runtime_schema_with_max(connection, BROWSER_RUNTIME_DATABASE_MAX_SCHEMA)
 }
-fn validate_runtime_schema_with_max(connection: &Connection, maximum: i64) -> Result<(), String> {
+pub(super) fn validate_runtime_schema_with_max(
+    connection: &Connection,
+    maximum: i64,
+) -> Result<(), String> {
     let version = connection
         .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
         .map_err(|error| format!("browser_runtime_database_schema_read_failed:{error}"))?;
@@ -1593,7 +1939,6 @@ fn load_document<T: DeserializeOwned>(
     kind: &str,
     expected_schema: &str,
 ) -> Result<T, String> {
-    #[cfg(test)]
     if kind == SESSION_STATE_DOCUMENT {
         SESSION_SNAPSHOT_READS.set(SESSION_SNAPSHOT_READS.get() + 1);
     }
@@ -1623,7 +1968,6 @@ pub(super) fn load_optional_document<T: DeserializeOwned + Default>(
     kind: &str,
     expected_schema: &str,
 ) -> Result<T, String> {
-    #[cfg(test)]
     if kind == SESSION_STATE_DOCUMENT {
         SESSION_SNAPSHOT_READS.set(SESSION_SNAPSHOT_READS.get() + 1);
     }

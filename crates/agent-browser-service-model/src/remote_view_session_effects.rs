@@ -956,7 +956,7 @@ impl<
         {
             return Err("remote_view_native_target_changed".into());
         }
-        let assignment = remote_view_tab_assignment(&mut self.adapter, &mut self.store, target)?;
+        let assignment = published_native_assignment(&mut self.store, target)?;
         self.adapter
             .observe_assignment(&assignment)
             .map(|observed| observed.target)
@@ -1037,7 +1037,7 @@ impl<
         {
             return Err("remote_view_native_target_changed".into());
         }
-        let assignment = remote_view_tab_assignment(&mut self.adapter, &mut self.store, target)?;
+        let assignment = published_native_assignment(&mut self.store, target)?;
         if self
             .adapter
             .observe_assignment(&assignment)
@@ -1078,7 +1078,7 @@ impl<
         {
             return Err("remote_view_native_target_changed".into());
         }
-        let assignment = remote_view_tab_assignment(&mut self.adapter, &mut self.store, target)?;
+        let assignment = published_native_assignment(&mut self.store, target)?;
         self.adapter
             .observe_native_handoff_use_state(&assignment, registered)
             .map_err(|_| "remote_view_native_use_unavailable".into())
@@ -2058,6 +2058,28 @@ impl<
             effects.execute_command(browser, tab, session_id, session_name, command)
         })
     }
+}
+
+// Native observation operations verify this exact assignment with Remote View.
+fn published_native_assignment(
+    store: &mut impl BrowserLaunchCustodyStore,
+    target: &RemoteViewTabHandoffTarget,
+) -> Result<RemoteViewAssignmentRecord, String> {
+    let desktop = target
+        .browser
+        .desktop
+        .as_ref()
+        .ok_or("remote_view_tab_view_desktop_missing")?;
+    let assignment = store
+        .published_presentation_assignment(&target.browser)
+        .map_err(|_| "remote_view_tab_view_launch_custody_unavailable")?;
+    if assignment.desktop_id != desktop.desktop_id
+        || assignment.generation != desktop.generation
+        || assignment.state != RemoteViewAssignmentState::Active
+    {
+        return Err("remote_view_tab_view_assignment_conflict".into());
+    }
+    Ok(assignment)
 }
 
 fn remote_view_tab_assignment<T: RemoteViewApplicationTransport>(

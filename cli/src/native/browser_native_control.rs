@@ -118,13 +118,14 @@ impl InputAttempt {
         let result = run();
         self.owner_blocked_first_input = first
             && result.as_ref().is_err_and(|error| {
-                error == super::browser_session_remote_view::AUTOMATION_INPUT_BLOCKED
+                error == super::remote_view_application_http::AUTOMATION_INPUT_BLOCKED
             });
         result
     }
 }
 /// Minted only by execute after a Native input returns before its physical boundary.
 /// It is deliberately neither deserializable nor constructible by adapters.
+#[cfg_attr(test, derive(Clone))]
 pub struct PreInputRefusal {
     code: String,
     cause: Option<String>,
@@ -143,7 +144,7 @@ impl PreInputRefusal {
     }
     pub fn response_error(&self) -> String {
         if self.code == "automation_input_blocked" {
-            return super::browser_session_remote_view::AUTOMATION_INPUT_BLOCKED.into();
+            return super::remote_view_application_http::AUTOMATION_INPUT_BLOCKED.into();
         }
         self.cause.as_ref().map_or_else(
             || self.code.clone(),
@@ -1019,7 +1020,7 @@ mod automation_input_tests {
             owner_blocked_first_input: false,
         };
         let refused =
-            || Err(super::super::browser_session_remote_view::AUTOMATION_INPUT_BLOCKED.into());
+            || Err(super::super::remote_view_application_http::AUTOMATION_INPUT_BLOCKED.into());
         assert!(attempt.submit(refused).is_err());
         assert!(attempt.owner_blocked_first_input);
         let mut partial = InputAttempt {

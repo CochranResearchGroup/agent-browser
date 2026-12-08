@@ -383,6 +383,9 @@ function selectRecommendations(files, base) {
     if (files.some((file) => file === 'packages/dashboard/src/components/service-panel.tsx' || file === 'packages/dashboard/src/app/page.tsx')) {
       add('pnpm test:dashboard-inspector-actions', 'dashboard service inspector action wiring changed');
     }
+    if (files.includes('scripts/test-compact-native-workspace.cjs')) {
+      add('pnpm test:compact-native-workspace', 'compact dashboard workspace fixture changed');
+    }
     add('pnpm build:dashboard', 'dashboard package or dashboard UI changed');
     add(
       'pnpm publish:local-dashboard -- --expect-marker <changed-ui-marker>',

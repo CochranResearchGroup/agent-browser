@@ -6,6 +6,8 @@ Agent Browser coordinates browser automation and operator-visible remote control
 
 **Task operation capacity**: Runtime-configured active history capacity, distinct from lifetime operation count. Acknowledged completed records move to durable original-operation custody before extension; pending and uncertain records remain active. Archived originals retain lookup, duplicate protection and Native attempt/episode evidence.
 
+**Operation retry window**: The documented period during which a caller can resubmit an original browser operation and recover its recorded outcome. After expiry, a late replay cannot execute the action again. A fresh operator instruction can initiate a new operation.
+
 **Retention and popup admission**: Live operational policy bounds unreleased retained claims and new eligible popup admissions. Released original claims remain discoverable without consuming admission. Popup overflow defers targets while the original task continues; increasing policy does not replay input or expand access.
 
 **Inactivity observation**: The owner starts an inactivity window at its first StableTime observation of the current activity record. It preserves that observation across restart. Successful activity renews the addressed tab and session. The first observation gives legacy records a fresh window, and automatic closure starts only after the configured interval has elapsed within StableTime bounds.
@@ -304,7 +306,7 @@ Existing-tab operator handoff uses the shared browser owner directly without a
 legacy HTTP launch lane or scheduler job; signed focus and desktop ordering
 still gate the effect.
 
-**Handoff link lifetime**: The configurable period during which a handoff link can be used. The default is perpetual. Link expiry does not end the target tab or delete the link record.
+**Handoff link lifetime**: The configurable period during which a handoff link can be used. New disposable-profile links default to seven days. Durable-profile links default to perpetual validity. Link expiry leaves the open tab and its human input available.
 
 **Tab lifecycle ownership**: Shared responsibility for tracking activity and applying retention to an individual tab, independent of exclusive input control. A targeted Agent Browser read or action adopts that tab when interaction begins, even if its reply is lost; discovery alone leaves unknown tabs untouched and adoption claims neither the profile nor peer tabs.
 

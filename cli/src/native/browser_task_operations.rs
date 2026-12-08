@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+#[path = "browser_task_investigation.rs"]
+pub(crate) mod investigation;
+
 use super::browser_session_store::BrowserSessionSqliteStore;
 
 /// Native budgets include archived originals, while ordinary task reads keep a
@@ -83,6 +86,12 @@ pub(crate) enum Admission {
 }
 
 pub(crate) fn valid_request_id(value: &str) -> bool {
+    valid_legacy_id(value)
+        || (value.len() <= 128
+            && super::browser_task_operation_retention::generation(value).is_some())
+}
+
+pub(super) fn valid_legacy_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
         && value
@@ -141,7 +150,7 @@ pub(crate) fn begin_native(task_id: &str, command: &mut Value) -> Result<Admissi
         } else {
             login_target_request(command)?;
         }
-        return begin_inner(task_id, command, true);
+        return begin_inner(task_id, command, true, false);
     }
     let action_id = if command["action"] == "native_capture" {
         if command["classifyChallenges"] != true {
@@ -174,7 +183,7 @@ pub(crate) fn begin_native(task_id: &str, command: &mut Value) -> Result<Admissi
     }) {
         return Err("browser_native_registered_action_invalid".into());
     }
-    begin_inner(task_id, command, true)
+    begin_inner(task_id, command, true, false)
 }
 
 fn now_ms() -> Result<u64, String> {
@@ -379,13 +388,7 @@ pub(crate) fn exact_original(
     let store = BrowserSessionSqliteStore::open_read_only(
         &BrowserSessionSqliteStore::default_sqlite_path()?,
     )?;
-    let state = store.load_session_state()?;
-    Ok(state
-        .task_operations
-        .get(task)
-        .and_then(|rows| rows.get(request))
-        .cloned()
-        .or(store.archived_task_operation(task, request)?))
+    Ok(store.task_operation_snapshot(task, request)?.1)
 }
 
 fn dispatch_scope(original: &BrowserTaskOperation) -> Value {
@@ -393,7 +396,7 @@ fn dispatch_scope(original: &BrowserTaskOperation) -> Value {
         "taskId":original.task_id,"fingerprint":original.fingerprint,"context":RetainedContext::from_operation(original)})
 }
 
-const NO_EFFECT_PROOF: &str = "nativeOwnerNoEffectProof";
+pub(super) const NO_EFFECT_PROOF: &str = "nativeOwnerNoEffectProof";
 const NO_EFFECT_SIGNATURE: &str = "nativeOwnerNoEffectSignature";
 
 /// The unconstructible permit comes only from the actual Native effect boundary.
@@ -443,10 +446,11 @@ fn store_refusal(
     let request = command["id"]
         .as_str()
         .ok_or("browser_native_no_effect_scope_invalid")?;
-    BrowserSessionSqliteStore::default_sqlite()?.mutate_session_state(|state| {
-        let original = state.task_operations.get_mut(task).and_then(|rows| rows.get_mut(request))
-            .filter(|row| matches!(row.state, BrowserTaskOperationState::Pending | BrowserTaskOperationState::Uncertain))
-            .ok_or("browser_native_no_effect_original_missing")?;
+    BrowserSessionSqliteStore::default_sqlite()?.mutate_session_state_with_connection(|state, connection| {
+        investigation::with_original(state, connection,task,request, |original, connection| {
+        if !matches!(original.state,BrowserTaskOperationState::Pending | BrowserTaskOperationState::Uncertain) {
+            return Err("browser_native_no_effect_original_missing".into());
+        }
         let scope = RetainedContext::from_operation(original);
         let expected_scope: RetainedContext = serde_json::from_value(command["taskOperationExpected"]["context"].clone()).map_err(|_| "browser_native_no_effect_scope_invalid")?;
         let seal = command["taskOperationExpected"]["dispatchSeal"].as_str().and_then(|seal| hex::decode(seal).ok()).ok_or("browser_native_no_effect_scope_invalid")?;
@@ -457,13 +461,20 @@ fn store_refusal(
             "fingerprint":original.fingerprint,"callerFingerprint":original.evidence_references.get("callerCommandFingerprint"),"context":scope,"nativeTarget":target,"effectStatus":"no_effect",
             "originalResponse":{"success":false,"code":code,"error":error}});
         let encoded = serde_json::to_string(&proof).map_err(|_| "browser_native_no_effect_proof_invalid")?;
-        if let Some(prior) = original.evidence_references.get(NO_EFFECT_PROOF) {
-            return if prior == &encoded { Ok(()) } else { Err("browser_native_no_effect_proof_conflict".into()) };
+        if original.evidence_references.get(NO_EFFECT_PROOF).is_some_and(|prior| prior != &encoded) {
+            return Err("browser_native_no_effect_proof_conflict".into());
         }
         let signature = hex::encode(mac(&secret, &proof)?.finalize().into_bytes());
+        if original.evidence_references.get(NO_EFFECT_SIGNATURE) == Some(&signature)
+            && original.evidence_references.get(NO_EFFECT_PROOF) == Some(&encoded)
+            && !original.evidence_references.contains_key(investigation::EVIDENCE_ISSUE) {
+            return Ok(());
+        }
         original.evidence_references.insert(NO_EFFECT_PROOF.into(), encoded);
         original.evidence_references.insert(NO_EFFECT_SIGNATURE.into(), signature);
-        Ok(())
+        investigation::new_evidence(original);
+        super::browser_task_operation_retention::record(connection, original)
+        })
     })
 }
 
@@ -499,62 +510,28 @@ fn verified_no_effect(original: &BrowserTaskOperation, secret: &[u8; 32]) -> Res
     Ok(proof)
 }
 
-/// Explicit read-first settlement. Only durable owner proof can resolve this
-/// original; no input is dispatched and changed current scope stays refused.
+/// Exercise strict proof rejection separately from the public operator
+/// investigation, which can also report an exhausted unknown.
+#[cfg(test)]
 pub(crate) fn reconcile_native_no_effect(
     task: &str,
     request: &str,
 ) -> Result<BrowserTaskOperation, String> {
-    let secret = key(true)?;
-    let mut store = BrowserSessionSqliteStore::default_sqlite()?;
-    if let Some(row) = store.archived_task_operation(task, request)? {
-        if row.state == BrowserTaskOperationState::OwnerRefusedNoEffect {
-            verified_no_effect(&row, &secret)?;
-            return Ok(row);
-        }
-        return Err("browser_native_no_effect_original_not_eligible".into());
-    }
-    store.mutate_session_state_with_connection(|state, connection| {
-        let original = state
-            .task_operations
-            .get(task)
-            .and_then(|rows| rows.get(request))
-            .cloned()
-            .ok_or("browser_task_operation_not_found")?;
-        verified_no_effect(&original, &secret)?;
-        if original.state == BrowserTaskOperationState::OwnerRefusedNoEffect {
-            return Ok(original);
-        }
-        if original.action != "native_input"
-            || !matches!(
-                original.state,
-                BrowserTaskOperationState::Pending | BrowserTaskOperationState::Uncertain
-            )
-        {
-            return Err("browser_native_no_effect_original_not_eligible".into());
-        }
-        // Current identity/epoch may have advanced since this historical refusal.
-        // Its immutable signed original remains valid; only a NEW intent needs
-        // current context/freshness. No rollback/adoption is authorized here.
-        let row = state
-            .task_operations
-            .get_mut(task)
-            .unwrap()
-            .get_mut(request)
-            .unwrap();
-        row.state = BrowserTaskOperationState::OwnerRefusedNoEffect;
-        if row.completed_at_ms.is_none() {
-            row.completed_at_ms = Some(now_ms()?);
-        }
-        let schema: i64 = connection
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .map_err(|_| "browser_native_no_effect_publication_failed")?;
-        if schema < 7 {
-            connection
-                .pragma_update(None, "user_version", 7)
-                .map_err(|_| "browser_native_no_effect_publication_failed")?;
-        }
-        Ok(row.clone())
+    BrowserSessionSqliteStore::default_sqlite()?.mutate_session_state_with_connection(|state, c| {
+        investigation::with_original(state, c, task, request, |row, c| {
+            verified_no_effect(row, &key(true)?)?;
+            if row.state != BrowserTaskOperationState::OwnerRefusedNoEffect
+                && (row.action != "native_input"
+                    || !matches!(
+                        row.state,
+                        BrowserTaskOperationState::Pending | BrowserTaskOperationState::Uncertain
+                    ))
+            {
+                return Err("browser_native_no_effect_original_not_eligible".into());
+            }
+            investigation::check(row, c)?;
+            Ok(row.clone())
+        })
     })
 }
 
@@ -582,10 +559,24 @@ pub(crate) fn original_no_effect_failure(original: &BrowserTaskOperation) -> Opt
 
 /// Admit once against exact current logical/physical scope before daemon ensure.
 pub(crate) fn begin(task_id: &str, command: &mut Value) -> Result<Admission, String> {
-    begin_inner(task_id, command, false)
+    begin_inner(task_id, command, false, false)
 }
 
-fn begin_inner(task_id: &str, command: &mut Value, native: bool) -> Result<Admission, String> {
+pub(crate) fn begin_fresh(task_id: &str, command: &mut Value) -> Result<Admission, String> {
+    begin_inner(task_id, command, false, true)
+}
+
+fn begin_inner(
+    task_id: &str,
+    command: &mut Value,
+    native: bool,
+    allocate_id: bool,
+) -> Result<Admission, String> {
+    let path = BrowserSessionSqliteStore::default_sqlite_path()?;
+    let reader = BrowserSessionSqliteStore::open_read_only(&path)?;
+    if allocate_id {
+        command["id"] = json!(reader.new_task_request_id()?);
+    }
     let request_id = command["id"]
         .as_str()
         .filter(|id| valid_request_id(id))
@@ -596,18 +587,10 @@ fn begin_inner(task_id: &str, command: &mut Value, native: bool) -> Result<Admis
         .filter(|action| eligible_action(action) || native && eligible_native(action, command))
         .ok_or("browser_task_operation_action_invalid")?
         .to_owned();
-    let path = BrowserSessionSqliteStore::default_sqlite_path()?;
-    let reader = BrowserSessionSqliteStore::open_read_only(&path)?;
-    let state = reader.load_session_state()?;
+    let (state, original) = reader.task_operation_snapshot(task_id, &request_id)?;
     let has_history = state.task_operations.values().any(|rows| !rows.is_empty())
         || reader.has_archived_task_operations()?;
-    if let Some(original) = state
-        .task_operations
-        .get(task_id)
-        .and_then(|rows| rows.get(&request_id))
-        .cloned()
-        .or(reader.archived_task_operation(task_id, &request_id)?)
-    {
+    if let Some(original) = original {
         if original.task_id != task_id || original.request_id != request_id {
             return Err("browser_task_operation_identity_conflict".into());
         }
@@ -760,7 +743,7 @@ fn begin_inner(task_id: &str, command: &mut Value, native: bool) -> Result<Admis
     }
     let mut writer = BrowserSessionSqliteStore::default_sqlite()?;
     let admitted = writer.mutate_session_state_with_connection(|state, connection| {
-        if let Some(prior) = state
+        let prior = state
             .task_operations
             .get(task_id)
             .and_then(|rows| rows.get(&request_id))
@@ -771,8 +754,14 @@ fn begin_inner(task_id: &str, command: &mut Value, native: bool) -> Result<Admis
                     task_id,
                     &request_id,
                 )?,
-            )
-        {
+            );
+        super::browser_task_operation_retention::check(
+            connection,
+            task_id,
+            &request_id,
+            prior.is_some(),
+        )?;
+        if let Some(prior) = prior {
             same_request(&key, command, &prior)?;
             if prior.state == BrowserTaskOperationState::OwnerRefusedNoEffect {
                 verified_no_effect(&prior, &key)?;
@@ -813,6 +802,7 @@ fn begin_inner(task_id: &str, command: &mut Value, native: bool) -> Result<Admis
             connection, state, task_id,
         )?;
         let rows = state.task_operations.entry(task_id.into()).or_default();
+        super::browser_task_operation_retention::record(connection, &admitted)?;
         rows.insert(request_id.clone(), admitted.clone());
         Ok(Admission::Dispatch(admitted))
     })?;
@@ -1450,6 +1440,20 @@ fn screenshot_produced(response: &crate::connection::Response) -> bool {
         || length >= 12 && &header[..4] == b"RIFF" && &header[8..12] == b"WEBP"
 }
 
+/// A late transport reply can race a background check of a signed refusal.
+fn settled_before_completion(
+    row: &BrowserTaskOperation,
+    original: &BrowserTaskOperation,
+) -> Result<bool, String> {
+    if row.fingerprint == original.fingerprint
+        && row.state == BrowserTaskOperationState::OwnerRefusedNoEffect
+    {
+        validate_no_effect_outcome(row)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// Merge completion into the current owner document, tolerating unrelated task
 /// activity while preserving the original immutable dispatch identity.
 pub(crate) fn finish(
@@ -1465,21 +1469,20 @@ pub(crate) fn finish(
     });
     let mut references = original.evidence_references.clone();
     if original.action == "native_input" && references.contains_key("nativeObservationRequestId") {
-        let state = BrowserSessionSqliteStore::open_read_only(
+        let store = BrowserSessionSqliteStore::open_read_only(
             &BrowserSessionSqliteStore::default_sqlite_path()?,
-        )?
-        .load_session_state()?;
-        references = state
-            .task_operations
-            .get(&original.task_id)
-            .and_then(|rows| rows.get(&original.request_id))
-            .filter(|row| {
-                row.fingerprint == original.fingerprint
-                    && row.state == BrowserTaskOperationState::Pending
-            })
-            .ok_or("browser_native_original_operation_missing")?
-            .evidence_references
-            .clone();
+        )?;
+        let (_, row) = store.task_operation_snapshot(&original.task_id, &original.request_id)?;
+        let row = row.ok_or("browser_native_original_operation_missing")?;
+        if settled_before_completion(&row, original)? {
+            return Ok(row);
+        }
+        if row.fingerprint != original.fingerprint
+            || row.state != BrowserTaskOperationState::Pending
+        {
+            return Err("browser_native_original_operation_missing".into());
+        }
+        references = row.evidence_references.clone();
         if !references.contains_key("nativeSitePolicy")
             || !references.contains_key("nativeProviderId")
         {
@@ -1642,35 +1645,54 @@ pub(crate) fn finish(
         );
     }
     let completed = now_ms()?;
-    BrowserSessionSqliteStore::default_sqlite()?.mutate_session_state(|state| {
-        let current = state
-            .task_operations
-            .get_mut(&original.task_id)
-            .and_then(|rows| rows.get_mut(&original.request_id))
-            .ok_or("browser_task_operation_original_missing")?;
-        if current.fingerprint != original.fingerprint
-            || current.state != BrowserTaskOperationState::Pending
-        {
-            return Err("browser_task_operation_completion_conflict".into());
-        }
-        // Only the dispatch owner can publish this signed, exact-request refusal.
-        let arrow_blocked = !acknowledged
-            && current.evidence_references.contains_key(NO_EFFECT_PROOF)
-            && verified_no_effect(current, &key(true)?)?["originalResponse"]["code"]
-                == "automation_input_blocked";
-        current.state = if arrow_blocked {
-            BrowserTaskOperationState::OwnerRefusedNoEffect
-        } else if acknowledged {
-            BrowserTaskOperationState::OwnerAcknowledged
-        } else {
-            BrowserTaskOperationState::Uncertain
-        };
-        current.completed_at_ms = Some(completed);
-        // Runtime admission can add an owner policy binding after the pending
-        // marker was returned to MCP. Preserve that evidence on completion.
-        current.evidence_references.extend(references);
-        Ok(current.clone())
-    })
+    BrowserSessionSqliteStore::default_sqlite()?.mutate_session_state_with_connection(
+        |state, connection| {
+            let Some(current) = state
+                .task_operations
+                .get_mut(&original.task_id)
+                .and_then(|rows| rows.get_mut(&original.request_id))
+            else {
+                if let Some(archived) =
+                    super::browser_session_store::task_operation_archive::archived(
+                        connection,
+                        &original.task_id,
+                        &original.request_id,
+                    )?
+                {
+                    if settled_before_completion(&archived, original)? {
+                        return Ok(archived);
+                    }
+                }
+                return Err("browser_task_operation_original_missing".into());
+            };
+            if settled_before_completion(current, original)? {
+                return Ok(current.clone());
+            }
+            if current.fingerprint != original.fingerprint
+                || current.state != BrowserTaskOperationState::Pending
+            {
+                return Err("browser_task_operation_completion_conflict".into());
+            }
+            // Only the dispatch owner can publish this signed, exact-request refusal.
+            let arrow_blocked = !acknowledged
+                && current.evidence_references.contains_key(NO_EFFECT_PROOF)
+                && verified_no_effect(current, &key(true)?)?["originalResponse"]["code"]
+                    == "automation_input_blocked";
+            current.state = if arrow_blocked {
+                BrowserTaskOperationState::OwnerRefusedNoEffect
+            } else if acknowledged {
+                BrowserTaskOperationState::OwnerAcknowledged
+            } else {
+                BrowserTaskOperationState::Uncertain
+            };
+            current.completed_at_ms = Some(completed);
+            // Runtime admission can add an owner policy binding after the pending
+            // marker was returned to MCP. Preserve that evidence on completion.
+            current.evidence_references.extend(references);
+            super::browser_task_operation_retention::record(connection, current)?;
+            Ok(current.clone())
+        },
+    )
 }
 
 fn image_attempt_selection(command: &Value) -> Result<Vec<String>, String> {

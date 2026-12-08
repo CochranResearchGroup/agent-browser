@@ -102,7 +102,7 @@ fn cli(args: &[&str]) -> Result<Value, JsonRpcError> {
     Ok(value)
 }
 
-fn ensure_transport(session: &str, samples: &mut Vec<Value>) -> Result<(), JsonRpcError> {
+pub(super) fn ensure_transport(session: &str, samples: &mut Vec<Value>) -> Result<(), String> {
     let flags = crate::flags::parse_flags(&["--session".to_string(), session.to_string()]);
     let proxy = flags.proxy.as_deref().map(crate::parse_proxy);
     let keychain_password = std::env::var("AGENT_BROWSER_KEYCHAIN_PASSWORD").ok();
@@ -122,7 +122,7 @@ fn ensure_transport(session: &str, samples: &mut Vec<Value>) -> Result<(), JsonR
     };
     let (result, readiness) = ensure_daemon_with_latency(session, &options);
     samples.extend(readiness);
-    result.map_err(|error| issue(format!("workflow_transport_start_failed:{error}")))?;
+    result.map_err(|error| format!("workflow_transport_start_failed:{error}"))?;
     Ok(())
 }
 
@@ -137,14 +137,7 @@ pub(super) fn execute(command: Value, session: &str) -> Result<Value, JsonRpcErr
     let mut readiness = Vec::new();
     let (result, mut samples) =
         super::task_operations::transport_with_latency(command, |command| {
-            ensure_transport(&session, &mut readiness).map_err(|error| {
-                let cause = error
-                    .data
-                    .as_ref()
-                    .and_then(|data| data["message"].as_str())
-                    .unwrap_or(error.message);
-                format!("workflow_transport_start_failed:{cause}")
-            })?;
+            ensure_transport(&session, &mut readiness)?;
             send_command(command, &session)
         });
     samples.extend(readiness);
@@ -316,7 +309,8 @@ pub(super) fn inspect_briefing(task_id: &str) -> Result<Value, String> {
                 .filter(|operation| !operation.state.is_terminal())
                 .map(|operation| {
                     json!({"source":"task_operation","operationId":operation.request_id,
-                "state":operation.state,"retryAllowed":false})
+                "state":operation.state,"action":operation.action,"occurredAtMs":operation.created_at_ms,
+                "investigation":super::task_operations::investigation_summary(operation),"retryAllowed":false})
                 }),
         );
     }
@@ -1075,15 +1069,18 @@ pub(super) fn handoff(arguments: &Value, transport_session: &str) -> Result<Valu
                         .any(|scope| scope.browser.id == task.browser_id)
             })
         }) {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|_| issue("remote_view_clock_invalid"))?
-                .as_millis() as u64;
-            if let Some(link) = before.remote_view_tab_handoffs.values().find(|link| {
-                link.session_id == task.id
-                    && task.current_tab_id.as_ref() == Some(&link.tab_id)
-                    && link.check_link_at(now).is_ok()
-            }) {
+            if let Some(link) = task
+                .current_tab_id
+                .as_ref()
+                .map(|tab| {
+                    crate::native::browser_session_remote_view::reusable_tab_handoff(
+                        &before, &task.id, tab,
+                    )
+                })
+                .transpose()
+                .map_err(issue)?
+                .flatten()
+            {
                 // Rejoin the original handoff owner before the ordinary URL
                 // read. That read remains blocked until idle custody clears.
                 execute(
@@ -1203,6 +1200,7 @@ pub(super) fn handoff(arguments: &Value, transport_session: &str) -> Result<Valu
         transport_session,
         json!({}),
         json!({"taskId":task_id,"handoffId":retained.id,"handoffUrl":handoff_url.as_str(),
+            "handoffExpiresAtMs":retained.expires_at_ms,
             "operatorVisible":presentation["operatorVisible"],"interaction":{"intent":interaction,"automationInputEnabled":enabled,"automationPaused":paused,"automationStatusError":admission.err(),"cooperativeOnly":true,"state":if interaction=="interactive" {"awaiting_recipient"} else {"view"}}}),
         false,
     ))

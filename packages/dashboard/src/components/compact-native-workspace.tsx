@@ -51,7 +51,7 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
   const [librarySection, setLibrarySection] = useState<'profiles'|'guides'|'lab'>('profiles');
   const [launchProfile, setLaunchProfile] = useState<string | undefined>();
   const [handoffsOpen, setHandoffsOpen] = useState(false);
-  const [sharedLink, setSharedLink] = useState<{ url: string; label: string } | null>(null);
+  const [sharedLink, setSharedLink] = useState<{ url: string; label: string; expiresAtMs?: number | null } | null>(null);
   const [shareBusy, setShareBusy] = useState(false);
   const sharePending = useRef(false);
   const [shareError, setShareError] = useState<string | null>(null);
@@ -67,6 +67,7 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
       // order without spending this request's deadline behind an older focus.
       await queueWorkspaceFocusRequest(JSON.stringify(["native-desktop", desktopId]), async () => {
         const handoff = await requestServiceRemoteViewHandoff({
+          includeExpiry: true,
           baseUrl: window.location.origin, signal: AbortSignal.timeout(15000),
           browserId, sessionName,
           displayAllocationId: desktopId, params: { targetId },
@@ -75,7 +76,7 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
         const url = new URL(handoff.handoffUrl, window.location.origin);
         if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash
             || !/^\/remote-view\/[A-Za-z0-9_-]+$/.test(url.pathname)) throw dashboardConfirmationFailure(handoff,"invalid_handoff_url",{source:"packages/dashboard/src/components/compact-native-workspace.tsx",owningFunction:"shareTab",...{handoffId:handoff.handoffId}});
-        setSharedLink({ url: url.toString(), label: tabDescription(tab) });
+        setSharedLink({ url: url.toString(), label: tabDescription(tab), expiresAtMs: handoff.handoffExpiresAtMs });
       });
     } catch (error) {void reportDashboardComponentFailure(error,"compact-native-workspace.tsx"); setShareError("Could not prepare this link. Refresh browsers and check access before trying again."); }
     finally { sharePending.current = false; setShareBusy(false); }

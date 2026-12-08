@@ -407,8 +407,8 @@ expired record. Local unconfigured commands do not acquire these identities.
 The aggregate records optional `createdAtMs` and `expiresAtMs` for backward
 compatibility. The upgraded owner adds creation metadata once to legacy links
 without imposing an expiry or changing an existing one, then compare-and-saves
-that migration. New durable and disposable links default perpetual; persisted
-finite configuration remains configurable for newly issued links. New links accept positive
+that migration. New durable-profile links default to perpetual validity. New disposable-profile
+links expire seven days after creation. Explicitly configured lifetimes apply to newly issued links. New links accept positive
 `handoffTtlMs`; responses expose `handoffCreatedAtMs` and `handoffExpiresAtMs`.
 Opening a link or restarting the owner does not renew retention.
 

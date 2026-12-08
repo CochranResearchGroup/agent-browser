@@ -17,6 +17,7 @@ enum Mode {
 }
 struct Fixture {
     root: PathBuf,
+    _time: Option<crate::connection::stable_time::HostFixtureClock>,
 }
 impl Fixture {
     fn new() -> Self {
@@ -26,7 +27,10 @@ impl Fixture {
         Self::with_root(root, true)
     }
     fn with_root(root: PathBuf, initialize: bool) -> Self {
-        let fixture = Self { root };
+        let fixture = Self {
+            root,
+            _time: crate::connection::stable_time::HostFixtureClock::install(100),
+        };
         let store = fixture.store(initialize);
         let mut catalog = BrowserProfileCatalog::default();
         for id in ["profile-a", "profile-b"] {

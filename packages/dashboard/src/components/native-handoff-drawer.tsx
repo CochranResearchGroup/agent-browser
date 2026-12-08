@@ -42,7 +42,7 @@ function sortValue(record: ServiceManagedHandoff, column: SortColumn): string | 
  * Opening, copying and inspecting a record never issues a new handoff or selects a task. */
 export function NativeHandoffDrawer({ open, onOpenChange, busy, error, sharedLink, onReturnFocus, records, inventoryLoading, inventoryError, onRefresh, railWidth = 224 }: {
   open: boolean; onOpenChange: (open: boolean) => void; busy: boolean; error: string | null;
-  sharedLink: { url: string; label: string } | null; onReturnFocus: () => void;
+  sharedLink: { url: string; label: string; expiresAtMs?: number | null } | null; onReturnFocus: () => void;
   records?: readonly ServiceManagedHandoff[]; inventoryLoading?: boolean; inventoryError?: string | null;
   onRefresh: () => Promise<void>; railWidth?: number;
 }) {
@@ -114,6 +114,7 @@ export function NativeHandoffDrawer({ open, onOpenChange, busy, error, sharedLin
       {error && <p role="alert">{error}</p>}
       {visibleSharedLink && <section aria-label="Shared task">
         <p>{visibleSharedLink.label}</p><label>Shared handoff URL<input aria-label="Shared handoff URL" readOnly value={visibleSharedLink.url} /></label>
+        {visibleSharedLink.expiresAtMs !== undefined && <p>{visibleSharedLink.expiresAtMs === null ? "Never expires" : <>Expires {timestamp(visibleSharedLink.expiresAtMs)}</>}</p>}
         <div className="native-tab-dialog-actions"><button type="button" onClick={() => void copy('shared', visibleSharedLink.url)}>Copy link</button><a href={visibleSharedLink.url} target="_blank" rel="noopener noreferrer">Open Remote View</a></div>
       </section>}
       {deletionNotice && <p role="status">Link deleted.</p>}

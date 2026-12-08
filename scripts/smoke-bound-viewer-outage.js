@@ -30,9 +30,9 @@ function stableUpperMs(start, end) {
   return Number(utcUpper < upper ? utcUpper : upper) / 1e6;
 }
 
-async function paintAt(page, rgb) {
+async function paintAt(page, rgb, timeoutMs = 3000) {
   const started = process.hrtime.bigint();
-  while (millis(started, process.hrtime.bigint()) < 3000) {
+  while (millis(started, process.hrtime.bigint()) < timeoutMs) {
     const image = await page.screenshot({ timeout: 3000 });
     const captured = process.hrtime.bigint();
     const { data } = PNG.sync.read(image);
@@ -51,6 +51,41 @@ async function paintAt(page, rgb) {
       '/synthetic-outage-paint-failure.png',
   });
   throw Error('Native viewer did not paint receiver color ' + rgb.join(','));
+}
+
+// Measure from activating the operator link through the first identifiable desktop pixels.
+export async function measureHandoffLinkPaint(page, handoffUrl) {
+  await page.setContent('<a id="handoff">Open desktop</a>');
+  const link = page.locator('#handoff');
+  await link.evaluate((anchor, url) => { anchor.href = url; }, handoffUrl);
+  const before = await stableObservation();
+  const started = process.hrtime.bigint();
+  const stages = {};
+  const elapsed = () => millis(started, process.hrtime.bigint());
+  const documentResponse = (response) => {
+    if (response.request().resourceType() !== 'document') return;
+    if (response.status() >= 300 && response.status() < 400) stages.redirectResponseMs ??= elapsed();
+    if (response.ok()) stages.documentResponseMs ??= elapsed();
+  };
+  const domReady = () => { stages.domContentLoadedMs ??= elapsed(); };
+  const socket = () => { stages.firstWebSocketMs ??= elapsed(); };
+  page.on('response', documentResponse);
+  page.on('domcontentloaded', domReady);
+  page.on('websocket', socket);
+  try {
+    const [, {painted, after}] = await Promise.all([
+      link.click(),
+      (async () => {
+        const painted = await paintAt(page, [44, 97, 76], 30000);
+        return { painted, after: await stableObservation() };
+      })(),
+    ]);
+    return { ...stages, elapsedMs: millis(started, painted), stableUpperMs: stableUpperMs(before, after) };
+  } finally {
+    page.off('response', documentResponse);
+    page.off('domcontentloaded', domReady);
+    page.off('websocket', socket);
+  }
 }
 
 export function createBoundViewerOutageProbe() {

@@ -307,6 +307,22 @@ fn native_image_public_region_original_retains_scope_and_one_attempt() {
     native_image_public_completion_case(true, true, None, false, None);
     native_image_public_completion_case(false, true, None, false, None);
 }
+// Exercise the same independent SQLite owner pass the runtime timer invokes.
+fn maintenance_during_time_outage() {
+    use crate::native::browser_diagnostic_retention::{command, owner_pass};
+    let before = command(&[]).unwrap();
+    let _outage =
+        crate::connection::stable_time::Fixture::set(Err("stable_time_service_unavailable".into()));
+    assert_eq!(owner_pass().unwrap_err(), "stable_time_service_unavailable");
+    let after = command(&[]).unwrap();
+    assert_eq!(after["lastBatch"], before["lastBatch"]);
+    assert_eq!(
+        after["migrationGraceOriginMs"],
+        before["migrationGraceOriginMs"]
+    );
+    assert_eq!(after["lastError"], "stable_time_service_unavailable");
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn native_owner_no_effect_reconciles_failed_original_and_preserves_archive_replay() {
@@ -516,6 +532,7 @@ fn native_image_public_completion_case(
     let params = json!({"name":"browser_command","arguments":{"taskId":"task","action":"native_input","requestId":"image-attempt","params":input}});
     let mut dispatched = 0;
     let mut admission_detail = String::new();
+    let mut delayed_proof = None;
     task_operations::with_context(Some(&params), || {
         let response = task_operations::transport(input.clone(), |command| {
             dispatched += 1;
@@ -530,13 +547,17 @@ fn native_image_public_completion_case(
             ).map_err(|error| {admission_detail=format!("policy:{} clock={:?}",error.split(':').next().unwrap_or("unknown"),task_operations::completion_failure_clock(&error));error})?;
             crate::native::browser_task_operations::retain_native_site_policy(&command, &binding).map_err(|error| {admission_detail=format!("publication:{} clock={:?}",error.split(':').next().unwrap_or("unknown"),task_operations::completion_failure_clock(&error));error})?;
             if matches!(round_fault, Some("no_effect" | "no_effect_bootstrap")) {
-                struct RefusingOwner(&'static str);
-                impl crate::native::browser_native_control::NativeOwner for RefusingOwner {
+                struct RefusingOwner<'a>(&'static str, Option<&'a mut Option<(Value, crate::native::browser_native_control::PreInputRefusal)>>);
+                impl crate::native::browser_native_control::NativeOwner for RefusingOwner<'_> {
                     fn image_observation_clock(&mut self) -> Result<crate::native::browser_native_image::NativeImageClockReading, String> {
                         Err(self.0.into())
                     }
                     fn request(&mut self, _: &str, _: &Value) -> Result<Value,String> { panic!("Refused before any physical attempt") }
                     fn record_pre_input_refusal(&mut self, command: &Value, refusal: &crate::native::browser_native_control::PreInputRefusal) -> Result<(),String> {
+                        if let Some(delayed) = self.1.as_deref_mut() {
+                            *delayed = Some((command.clone(),refusal.clone()));
+                            return Ok(());
+                        }
                         crate::native::browser_task_operations::record_native_no_effect(command, refusal)
                     }
                 }
@@ -545,7 +566,7 @@ fn native_image_public_completion_case(
                 let target = agent_browser_service_model::RemoteViewApplicationTarget { assignment_id:"fixture".into(),registration_id:"fixture".into(),
                     desktop_id:"lifecycle".into(),lifecycle_generation:1,viewing_desktop_id:"viewing".into(),viewing_generation:9 };
                 let cause = if round_fault == Some("no_effect_bootstrap") { "browser_native_owner_unconfigured" } else { "browser_native_time_unavailable:cause=stable_time_client_start_failed" };
-                let error = crate::native::browser_native_control::execute(&original, &target, &command, &mut RefusingOwner(cause)).unwrap_err();
+                let error = crate::native::browser_native_control::execute(&original, &target, &command, &mut RefusingOwner(cause, (round_fault == Some("no_effect")).then_some(&mut delayed_proof))).unwrap_err();
                 return Ok(crate::connection::Response { success:false, error:Some(error), ..Default::default() });
             }
             Ok(crate::connection::Response {
@@ -568,6 +589,23 @@ fn native_image_public_completion_case(
         } else {
             "browser_native_time_unavailable:cause=stable_time_client_start_failed"
         };
+        if let Some((command, proof)) = &delayed_proof {
+            maintenance_during_time_outage();
+            assert_eq!(
+                task_operations::lookup("task", "image-attempt").unwrap()["operation"]
+                    ["investigation"]["status"],
+                "exhausted",
+                "The queued original has no further evidence; checking it needs no age measurement"
+            );
+            assert_eq!(store.investigate_task_operations(8).unwrap()["checked"], 0);
+            crate::native::browser_task_operations::record_native_no_effect(command, proof)
+                .unwrap();
+            let reopened = task_operations::lookup("task", "image-attempt").unwrap();
+            assert!(
+                reopened["operation"]["investigation"].is_null(),
+                "{reopened}"
+            );
+        }
         let signature = store.load_session_state().unwrap().task_operations["task"]
             ["image-attempt"]
             .evidence_references["nativeOwnerNoEffectSignature"]
@@ -592,6 +630,13 @@ fn native_image_public_completion_case(
             )
             .unwrap_err()
             .contains("proof_invalid")
+        );
+        assert_eq!(store.investigate_task_operations(8).unwrap()["deferred"], 1);
+        assert_eq!(store.investigate_task_operations(8).unwrap()["checked"], 0);
+        let unavailable = task_operations::lookup("task", "image-attempt").unwrap();
+        assert_eq!(
+            unavailable["operation"]["investigation"]["status"],
+            "awaiting_evidence"
         );
         store
             .mutate_session_state(|state| {
@@ -631,6 +676,10 @@ fn native_image_public_completion_case(
                 Ok(())
             })
             .unwrap();
+        if let Some((command, proof)) = &delayed_proof {
+            crate::native::browser_task_operations::record_native_no_effect(command, proof)
+                .unwrap();
+        }
         let advanced = crate::native::browser_host_control::change(
             "browser",
             "takeover",
@@ -640,6 +689,27 @@ fn native_image_public_completion_case(
             false,
         )
         .unwrap();
+        if round_fault == Some("no_effect") {
+            let original = store.load_session_state().unwrap().task_operations["task"]
+                ["image-attempt"]
+                .clone();
+            maintenance_during_time_outage();
+            assert_eq!(
+                task_operations::lookup("task", "image-attempt").unwrap()["operation"]["state"],
+                "owner_refused_no_effect",
+                "The original signed pre-input refusal is independently verifiable during the outage"
+            );
+            let late = crate::native::browser_task_operations::finish(&original, None).unwrap();
+            assert_eq!(
+                late.state,
+                agent_browser_service_model::BrowserTaskOperationState::OwnerRefusedNoEffect
+            );
+            assert_eq!(store.investigate_task_operations(8).unwrap()["checked"], 0);
+            assert_eq!(
+                dispatched, 1,
+                "Late evidence must not attempt the original input again"
+            );
+        }
         let public = task_operations::call(&json!({"taskId":"task","params":{"operation":"reconcile","requestId":"image-attempt","claim":"no_effect"}}), "fixture").unwrap();
         let settled: Value =
             serde_json::from_str(public["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -1434,4 +1504,333 @@ fn public_task_history_archives_and_originals_still_replay_after_restart() {
         Ok(Value::Null)
     })
     .unwrap();
+}
+
+#[test]
+fn retry_window_issues_stateless_ids_for_fresh_instructions() {
+    let root = std::env::temp_dir().join(format!("retry-window-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let env = crate::test_utils::EnvGuard::new(&["HOME", "AGENT_BROWSER_HOME"]);
+    env.set("HOME", root.to_str().unwrap());
+    env.set("AGENT_BROWSER_HOME", root.to_str().unwrap());
+    let store =
+        crate::native::browser_session_store::BrowserSessionSqliteStore::default_sqlite().unwrap();
+    drop(store);
+    let args = json!({"taskId":"task","params":{"operation":"new_request_id"}});
+    let issue = || {
+        let result = task_operations::call(&args, "unused").unwrap();
+        let payload: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["data"]["retryWindowMs"], 604800000_u64);
+        payload["data"]["requestId"].as_str().unwrap().to_string()
+    };
+    let first = issue();
+    assert_ne!(first, issue());
+    assert!(first.starts_with("r1~"), "{first}");
+    drop(env);
+    crate::test_utils::remove_owned_fixture_dir(&root).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn retry_window_expired_click_never_dispatches_after_restart_and_fresh_identical_click_does() {
+    use crate::native::browser_session_store::BrowserSessionSqliteStore;
+    use crate::native::browser_task_operation_retention::{
+        cleanup_expired_receipts, RETRY_WINDOW_MS,
+    };
+    use agent_browser_service_model::{BrowserSessionState, ServiceTimeOrigin};
+    use std::cell::Cell;
+    use std::process::{Child, Command};
+
+    struct OwnedChild(Child);
+    impl Drop for OwnedChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let root = std::env::temp_dir().join(format!("retry-window-click-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let env = crate::test_utils::EnvGuard::new(&[
+        "HOME",
+        "AGENT_BROWSER_HOME",
+        "AGENT_BROWSER_TEST_ALLOW_LIVE_HOME",
+    ]);
+    env.set("HOME", root.to_str().unwrap());
+    env.set("AGENT_BROWSER_HOME", root.to_str().unwrap());
+    env.set("AGENT_BROWSER_TEST_ALLOW_LIVE_HOME", "1");
+    let executable = root.join("chrome");
+    std::fs::copy("/bin/sleep", &executable).unwrap();
+    let child = OwnedChild(Command::new(&executable).arg("240").spawn().unwrap());
+    let crate::process_identity::ProcessObservation::Observed(process) =
+        crate::process_identity::observe_process(child.0.id())
+    else {
+        panic!("fixture process missing")
+    };
+    let mut state = serde_json::to_value(BrowserSessionState::default()).unwrap();
+    state["sessions"] = json!({"task":{"id":"task","name":"retention","profileId":"p","browserId":"b","createdAtMs":1,"lastActivityAtMs":1,"expiresAtMs":0,"currentTabId":"tab"}});
+    state["browsers"] = json!({"b":{"id":"b","profileId":"p","pid":child.0.id(),"cdpEndpoint":"","desktop":null,"activeSessionIds":["task"]}});
+    state["tabs"] = json!({"tab":{"id":"tab","targetId":"target","browserId":"b","sessionId":"task","createdAtMs":1,"lastActivityAtMs":1}});
+    state["sharedBrowserIds"] = json!(["b"]);
+    state["adoptedBrowserProcessIdentities"] = json!({"b":{"profileId":"p","cdpEndpoint":"","process":{"pid":process.pid,"startToken":process.start_token,"executablePath":process.executable_path,"browserFamily":process.browser_family}}});
+    let mut store = BrowserSessionSqliteStore::default_sqlite().unwrap();
+    store
+        .save_session_state(&serde_json::from_value(state).unwrap())
+        .unwrap();
+    store
+        .task_operation_capacity(
+            "task",
+            "task",
+            Some(
+                serde_json::from_value(
+                    json!({"initialCapacity":1,"extensionIncrement":1,"maximumCapacity":8}),
+                )
+                .unwrap(),
+            ),
+        )
+        .unwrap();
+    drop(store);
+
+    let calls = Cell::new(0);
+    let click = |id: Option<&str>, succeeds: bool| -> Result<Value, String> {
+        let mut args =
+            json!({"name":"browser_click","arguments":{"taskId":"task","selector":"#submit"}});
+        if let Some(id) = id {
+            args["arguments"]["requestId"] = json!(id);
+        }
+        let mut outcome = None;
+        task_operations::with_context(Some(&args), || {
+            outcome = Some(
+                task_operations::transport(
+                    json!({"id":"incoming-command", "action":"click","selector":"#submit"}),
+                    |_| {
+                        calls.set(calls.get() + 1);
+                        if succeeds {
+                            Ok(crate::connection::Response {
+                                success: true,
+                                ..Default::default()
+                            })
+                        } else {
+                            Err("transport closed".into())
+                        }
+                    },
+                )
+                .map(|r| r.data.unwrap()),
+            );
+            Ok(Value::Null)
+        })
+        .unwrap();
+        outcome.unwrap()
+    };
+    let db = BrowserSessionSqliteStore::default_sqlite_path().unwrap();
+    // Every maintenance pass uses a new connection, including after reclamation.
+    let sweep = |ms: u64| {
+        let mut conn = rusqlite::Connection::open(&db).unwrap();
+        cleanup_expired_receipts(
+            &mut conn,
+            &ServiceTimeOrigin::new("fixture".into(), ms, ms).unwrap(),
+        )
+        .unwrap();
+    };
+    let first = click(None, true).unwrap();
+    let id = first["taskOperation"]["requestId"].as_str().unwrap();
+    assert!(id.starts_with("r1~"));
+    let stale_snapshot = BrowserSessionSqliteStore::open_read_only(&db)
+        .unwrap()
+        .load_session_state()
+        .unwrap();
+    click(Some("original-legacy"), true).unwrap(); // Archive the versioned click.
+    assert!(click(Some(id), true).unwrap()["replayed"] == true);
+    assert_eq!(calls.get(), 2);
+    let start = 1_700_000_000_000;
+    sweep(start);
+    sweep(start + 60_000);
+    sweep(start + 60_000 + RETRY_WINDOW_MS - 1);
+    assert!(task_operations::lookup("task", id).is_ok());
+    // A later result stays available when the first completion epoch expires.
+    let recent = click(None, true).unwrap();
+    let recent_id = recent["taskOperation"]["requestId"].as_str().unwrap();
+    sweep(start + 60_000 + RETRY_WINDOW_MS);
+    for expired in [id, "original-legacy"] {
+        assert!(task_operations::lookup("task", expired)
+            .unwrap_err()
+            .starts_with("browser_task_operation_expired"));
+        assert!(click(Some(expired), true)
+            .unwrap_err()
+            .starts_with("browser_task_operation_expired"));
+    }
+    assert_eq!(calls.get(), 3);
+    assert!(click(Some(recent_id), true).unwrap()["replayed"] == true);
+    let fresh = click(None, true).unwrap();
+    assert_ne!(fresh["taskOperation"]["requestId"], id);
+    assert_eq!(calls.get(), 4);
+    let store = BrowserSessionSqliteStore::open_read_only(&db).unwrap();
+    assert!(store.archived_task_operation("task", id).unwrap().is_none());
+    assert!(!store.load_session_state().unwrap().task_operations["task"]
+        .contains_key("original-legacy"));
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let old_current: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(old_current, 9);
+    let receipt = crate::native::browser_task_operation_retention::stats(&conn).unwrap();
+    assert_eq!(receipt["legacyReplayMarkers"], 1);
+    assert!(
+        !conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_receipt_lifetimes WHERE request_id=?1)",
+                [id],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap(),
+        "retired versioned IDs require zero per-request tombstones"
+    );
+    drop((conn, store));
+    let migrate = |proof: &str| {
+        task_operations::call(
+            &json!({"taskId":"task","params":{"operation":"migrate_request_ids","requestId":proof}}),
+            "unused",
+        )
+    };
+    assert!(migrate("r1~1~never-executed").is_err());
+    migrate(recent_id).unwrap();
+    sweep(start + RETRY_WINDOW_MS + 120_000);
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    assert_eq!(
+        crate::native::browser_task_operation_retention::stats(&conn).unwrap()
+            ["legacyReplayMarkers"],
+        0
+    );
+    assert!(click(Some("original-legacy"), true)
+        .unwrap_err()
+        .starts_with("browser_task_operation_expired"));
+    assert!(click(Some("new-unversioned-after-migration"), true)
+        .unwrap_err()
+        .starts_with("browser_task_operation_expired"));
+    assert_eq!(calls.get(), 4);
+    assert!(click(None, true).unwrap()["dispatchAttempted"] == true);
+    assert_eq!(calls.get(), 5);
+    // A delayed aggregate publisher cannot resurrect a physically deleted receipt.
+    let mut writer = BrowserSessionSqliteStore::default_sqlite().unwrap();
+    let mut current = writer.load_session_state().unwrap();
+    current.task_operations.get_mut("task").unwrap().insert(
+        id.into(),
+        stale_snapshot.task_operations["task"][id].clone(),
+    );
+    writer.save_session_state(&current).unwrap();
+    assert!(!writer.load_session_state().unwrap().task_operations["task"].contains_key(id));
+    // The browser is still usable while a different original is unresolved.
+    let unknown = writer.new_task_request_id().unwrap();
+    assert!(click(Some(&unknown), false)
+        .unwrap_err()
+        .contains("uncertain"));
+    assert_eq!(
+        writer.investigate_task_operations(8).unwrap()["exhausted"],
+        1
+    );
+    assert_eq!(calls.get(), 6);
+    let replay = click(Some(&unknown), true).unwrap();
+    assert_eq!(replay["dispatchAttempted"], false);
+    assert_eq!(calls.get(), 6);
+    assert_eq!(click(None, true).unwrap()["dispatchAttempted"], true);
+    assert_eq!(calls.get(), 7);
+    assert_eq!(
+        task_operations::lookup("task", &unknown).unwrap()["operation"]["investigation"]["label"],
+        "Outcome unknown"
+    );
+    drop(writer);
+    drop((conn, child, env));
+    crate::test_utils::remove_owned_fixture_dir(&root).unwrap();
+}
+
+#[test]
+fn exhausted_task_investigations_stop_and_operator_can_recheck_without_input() {
+    use crate::native::{
+        browser_session_store::BrowserSessionSqliteStore, browser_task_operation_retention,
+    };
+    use agent_browser_service_model::{BrowserSessionState, BrowserTaskOperation};
+    let directory =
+        std::env::temp_dir().join(format!("task-investigation-{}", uuid::Uuid::new_v4()));
+    let guard = crate::test_utils::EnvGuard::new(&[
+        "HOME",
+        "AGENT_BROWSER_HOME",
+        "AGENT_BROWSER_TEST_ALLOW_LIVE_HOME",
+        "AGENT_BROWSER_SOCKET_DIR",
+    ]);
+    guard.set("HOME", directory.to_str().unwrap());
+    guard.set("AGENT_BROWSER_HOME", directory.to_str().unwrap());
+    guard.set("AGENT_BROWSER_TEST_ALLOW_LIVE_HOME", "1");
+    guard.set(
+        "AGENT_BROWSER_SOCKET_DIR",
+        directory.join("never-started").to_str().unwrap(),
+    );
+    let mut store = BrowserSessionSqliteStore::default_sqlite().unwrap();
+    store
+        .save_session_state(&BrowserSessionState::default())
+        .unwrap();
+    let template = json!({"requestId":"lost-click","taskId":"task","profileId":"profile","browserId":"browser",
+        "tabId":"tab","targetId":"target","processPid":42,"controlEpoch":3,"action":"click",
+        "fingerprint":"original","state":"uncertain","createdAtMs":1234,"completedAtMs":1236,
+        "evidenceReferences":{}});
+    let row: BrowserTaskOperation = serde_json::from_value(template.clone()).unwrap();
+    let mut pending = template;
+    pending["requestId"] = json!("in-flight");
+    pending["state"] = json!("pending");
+    pending["completedAtMs"] = Value::Null;
+    let pending: BrowserTaskOperation = serde_json::from_value(pending).unwrap();
+    store
+        .mutate_session_state_with_connection(|state, conn| {
+            for op in [row, pending] {
+                browser_task_operation_retention::record(conn, &op)?;
+                state
+                    .task_operations
+                    .entry("task".into())
+                    .or_default()
+                    .insert(op.request_id.clone(), op);
+            }
+            Ok(())
+        })
+        .unwrap();
+    let pass = store.investigate_task_operations(10).unwrap();
+    assert_eq!(
+        pass,
+        json!({"checked":1,"exhausted":1,"settled":0,"deferred":0})
+    );
+    let before = crate::native::browser_session_store::session_snapshot_read_count();
+    let next = store.investigate_task_operations(10).unwrap();
+    assert_eq!(next["checked"], 0);
+    assert_eq!(
+        crate::native::browser_session_store::session_snapshot_read_count(),
+        before,
+        "An empty evidence queue must not load the whole session"
+    );
+    let public = |operation: Option<&str>| {
+        let mut args =
+            json!({"taskId":"task","action":"task_operation","params":{"requestId":"lost-click"}});
+        if let Some(op) = operation {
+            args["params"]["operation"] = json!(op);
+        }
+        let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"browser_command","arguments":args}});
+        let result = handle_jsonrpc_line(&call.to_string(), "never-started").unwrap();
+        assert!(result.get("error").is_none(), "{result}");
+        serde_json::from_str::<Value>(result["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap()["data"]
+            .clone()
+    };
+    for result in [public(None), public(Some("reconcile"))] {
+        let summary = &result["operation"]["investigation"];
+        assert_eq!(summary["label"], "Outcome unknown");
+        assert_eq!(summary["occurredAtMs"], 1234);
+        assert_eq!(summary["action"], "click");
+        assert_eq!(summary["polling"], false);
+        assert_eq!(result["operation"]["retryAllowed"], false);
+        assert_eq!(
+            result["nextAction"],
+            "await_new_evidence_or_fresh_instruction"
+        );
+    }
+    assert_eq!(store.investigate_task_operations(1).unwrap()["checked"], 0);
+    assert!(!directory.join("never-started").exists());
+    drop(store);
+    crate::test_utils::remove_owned_fixture_dir(&directory).unwrap();
 }

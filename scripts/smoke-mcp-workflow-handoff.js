@@ -2,7 +2,8 @@
 /** Synthetic MCP-to-native-viewer acceptance against an explicitly prepared private provider. */
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, mkdirSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { createServer as httpServer, request as httpRequest } from 'node:http';
 import { createServer as httpsServer } from 'node:https';
@@ -13,9 +14,11 @@ import { createSmokeContext, createMcpStdioClient } from './smoke-utils.js';
 import {
   createBoundViewerOutageProbe,
   exerciseBoundViewerOutage,
+  measureHandoffLinkPaint,
 } from './smoke-bound-viewer-outage.js';
 const outage = process.env.AGENT_BROWSER_SMOKE_BOUND_VIEWER_OUTAGE === '1';
 const cdpFree = outage && process.env.AGENT_BROWSER_SMOKE_CDP_FREE === '1';
+const measureSelection = process.env.AGENT_BROWSER_SMOKE_DASHBOARD_SELECTION === '1';
 const forceHttp = process.env.AGENT_BROWSER_SMOKE_FORCE_HTTP === '1';
 const transport = { webSocketUpgrades: 0, refusedUpgrades: 0, httpTunnelWrites: 0 };
 const ownerPort = Number(process.env.AGENT_BROWSER_SMOKE_OWNER_PORT || 55445);
@@ -89,6 +92,39 @@ if (existsSync(`${root}/runtime/fixture-control.token`)) {
 mkdirSync(env.XDG_RUNTIME_DIR, { mode: 0o700 });
 context.env = env;
 const cookie = `p238_session=${randomUUID()}`;
+const dashboardCookie = `cooper_authelia_session=${randomUUID()}`;
+let inventoryBlocked = false;
+let inventoriesDuringSelection = 0;
+let maintenanceInventories = 0;
+const selectionProviderTimes = new Map();
+const providerProxy = measureSelection && httpServer(async (req, res) => {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const body = Buffer.concat(chunks);
+  const operation = inventoryBlocked && req.url === '/v1/consumer'
+    ? JSON.parse(body).request?.operation : undefined;
+  if (operation) {
+    const start = process.hrtime.bigint();
+    res.once('finish', () => {
+      if (!selectionProviderTimes.has(operation)) selectionProviderTimes.set(operation, []);
+      selectionProviderTimes.get(operation).push(Number(process.hrtime.bigint() - start) / 1e6);
+    });
+  }
+  if (operation === 'inventory') {
+    if (req.headers["x-agent-browser-operation"] === "pool-maintenance") maintenanceInventories++;
+    else inventoriesDuringSelection++;
+    res.writeHead(503).end();
+    return;
+  }
+  const upstream = httpRequest({
+    host: '127.0.0.1', port: 55444, path: req.url, method: req.method, headers: req.headers,
+  }, reply => {
+    res.writeHead(reply.statusCode, reply.headers);
+    reply.pipe(res);
+  });
+  upstream.on('error', () => res.writeHead(502).end());
+  upstream.end(body);
+});
 const secret = readFileSync(`${root}/ingress.secret`, 'utf8').trim();
 const authenticated = (h) =>
   h.cookie
@@ -96,12 +132,13 @@ const authenticated = (h) =>
     .map((x) => x.trim())
     .includes(cookie);
 const auth = httpServer((req, res) => {
-  if (!authenticated(req.headers)) {
+  if (!authenticated(req.headers) && !(measureSelection && req.headers.cookie === dashboardCookie)) {
     res.writeHead(401);
     res.end();
     return;
   }
-  res.writeHead(204, { 'Remote-User': 'p238-operator' });
+  const dashboard = measureSelection && req.headers.cookie === dashboardCookie;
+  res.writeHead(dashboard ? 200 : 204, { 'Remote-User': 'p238-operator' });
   res.end();
 });
 function headers(req, native) {
@@ -223,18 +260,34 @@ const call = async (name, args) => {
   assert.equal(v.success, true, JSON.stringify(v));
   return v.data;
 };
-try {
+workflow: try {
+  if (measureSelection) {
+    await listen(providerProxy, 0);
+    env.AGENT_BROWSER_REMOTE_VIEW_ORIGIN = 'http://127.0.0.1:' + providerProxy.address().port;
+    env.AGENT_BROWSER_DEBUG = '1';
+  }
   if (outage) {
     await listen(ownerProxy,ownerPort);
     await listen(probe.receiver,55448);
   }
   await listen(auth, 55446);
   await listen(edge, 55440);
+  if (measureSelection) {
+    const stream = await promisify(execFile)(binary, ['--json', 'stream', 'enable'], {env, timeout: 30000});
+    const port = JSON.parse(stream.stdout).data.port;
+    assert(Number.isInteger(port) && port > 0);
+    env.AGENT_BROWSER_DASHBOARD_BACKEND_PORT = String(port);
+  }
   backend = spawn(binary, [], {
     env: {
       ...env,
       AGENT_BROWSER_DASHBOARD: '1',
       AGENT_BROWSER_DASHBOARD_BACKEND_ONLY: '1',
+      ...(measureSelection && {
+        AGENT_BROWSER_DASHBOARD_INGRESS_VERIFY_URL: 'http://127.0.0.1:55446/api/authz/forward-auth',
+        AGENT_BROWSER_DASHBOARD_INGRESS_WORKSPACE_URL: 'https://browser.p238.test:55440/',
+        AGENT_BROWSER_DASHBOARD_INGRESS_USERS: '{"p238-operator":"admin"}',
+      }),
       AGENT_BROWSER_DASHBOARD_PORT: outage ? '55447' : String(ownerPort),
     },
     stdio: ['ignore', 'ignore', 'pipe'],
@@ -271,6 +324,38 @@ try {
       value: 'Bob untouched draft',
     });
     evidence.peer = peer;
+  }
+  if (measureSelection) {
+    const mode = await call('browser_command', { taskId: task.taskId, action: 'mode' });
+    assert.equal(mode.mode, 'cdp');
+    evidence.targetMode = mode.mode;
+    peer = await call('browser_open', {
+      profile: 'native-fixture', profileMode: 'persistent', taskKey: 'bob',
+      serviceName:'HumanHandoffFixture', agentName:'SourceRegression', taskName:'Bob selection',
+      url:'http://127.0.0.1:55448/',
+    });
+    assert.equal(peer.browserId, task.browserId);
+    assert.notEqual(peer.tabId, task.tabId);
+    inventoryBlocked = true;
+    const measurement = spawn('/usr/bin/python3', ['cli/tests/paired_dashboard_selection.py'], {
+      stdio: ['pipe', 'inherit', 'inherit'],
+    });
+    const done = new Promise((resolve, reject) => {
+      measurement.once('error', reject);
+      measurement.once('exit', resolve);
+    });
+    measurement.stdin.end(JSON.stringify({home: context.agentHome, cookie: dashboardCookie, tasks: [task, peer]}));
+    const status = await done;
+    inventoryBlocked = false;
+    const providerTimings = Object.fromEntries([...selectionProviderTimes].map(([name, times]) => {
+      times.sort((a, b) => a - b);
+      return [name, {count: times.length, p95Ms: times[Math.ceil(times.length * 0.95) - 1],
+        maximumMs: times[times.length - 1]}];
+    }));
+    evidence.dashboardSelection = {status, inventoriesDuringSelection, maintenanceInventories, providerTimings};
+    assert.equal(status, 0);
+    assert.equal(inventoriesDuringSelection, 0);
+    break workflow;
   }
   if (cdpFree) {
     assert.equal(task.mode, 'manual_login');
@@ -345,7 +430,11 @@ try {
   page.on('requestfailed', (r) =>
     console.error('Native request failed', new URL(r.url()).pathname, r.failure()?.errorText)
   );
-  await page.goto(handoff.handoffUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  if (outage) {
+    evidence.handoffLinkFirstVisibleFrame = await measureHandoffLinkPaint(page, handoff.handoffUrl);
+  } else {
+    await page.goto(handoff.handoffUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  }
   assert.equal(new URL(page.url()).hostname, 'native.p238.test');
   evidence.viewerUrl = page.url();
   try {
@@ -490,6 +579,8 @@ try {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
   });
+  inventoryBlocked = false;
+  if (providerProxy) await closeServer(providerProxy);
   await attempt(() => viewer?.close());
   if (outage) {
     evidence.receiverPageLoads=probe.pageLoads.length;

@@ -139,9 +139,12 @@ def main(scenario_factory=None, worker_script=__file__):
         control_token.touch(mode=0o600)
         control_token.write_text(secrets.token_hex(32))
         env['AGENT_BROWSER_REMOTE_VIEW_CONTROL_TOKEN_FILE'] = str(control_token)
+        env['AGENT_BROWSER_DASHBOARD_AUTH_DIR'] = str(root / 'dashboard-auth')
         env['AGENT_BROWSER_HOSTS_FILE'] = str(root / 'hosts.json')
         (root / 'hosts.json').write_text(json.dumps(dict(version=1, hosts={'fixture':{'origin':'https://browser.fixture.invalid','providerApplication':'agent-browser'}} if args.borrowed_source else {})))
         scenario = scenario_factory(wire, wire2) if scenario_factory else None
+        if hasattr(scenario, "configure_environment"):
+            scenario.configure_environment(root, env)
         if getattr(scenario, 'exercise_background_maintenance', False):
             env.pop('AGENT_BROWSER_HOSTS_FILE')
             env['AGENT_BROWSER_SERVICE_RECONCILE_INTERVAL_MS'] = '1500'
@@ -196,6 +199,14 @@ def main(scenario_factory=None, worker_script=__file__):
             def log_message(self, *_):
                 pass
             def do_GET(self):
+                if hasattr(scenario, "serve_page") and scenario.serve_page(self):
+                    return
+                if self.path == '/api/authz/forward-auth':
+                    ok = self.headers.get('Cookie') == 'cooper_authelia_session=synthetic'
+                    self.send_response(200 if ok else 401)
+                    if ok: self.send_header('Remote-User','admin')
+                    self.end_headers()
+                    return
                 if self.path.startswith('/v1/desktops/'):
                     assert self.headers.get('Authorization') == 'Bearer ' + control_token.read_text()
                     assignment = next(w['assignment'] for w in (wire, wire2) if self.path == '/v1/desktops/' + w['assignment']['desktopId'])
@@ -224,6 +235,24 @@ def main(scenario_factory=None, worker_script=__file__):
                     assert self.rfile.read(int(self.headers['Content-Length']))==b'proof=synthetic-proof'
                     self.send_response(303);self.send_header('Set-Cookie','ab403_session=fresh-copy; Max-Age=3600; Path=/; HttpOnly; SameSite=Lax');self.send_header('Location','/copy-auth');self.end_headers();return
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                if self.path.startswith('/v1/desktops/') and self.path.endswith('/join'):
+                    assert self.headers.get('Authorization') == 'Bearer ' + control_token.read_text()
+                    for slot, owner in enumerate((wire, wire2), start=1):
+                        target = owner['assignmentObservation']['target']
+                        if self.path != f"/v1/desktops/{target['desktopId']}/join":
+                            continue
+                        assert body == dict(expectedGeneration=target['lifecycleGeneration'])
+                        result = dict(schemaVersion=1, operation='desktop.join', desktopId=target['desktopId'],
+                                      generation=target['lifecycleGeneration'], viewingDesktopId=target['viewingDesktopId'],
+                                      viewingGeneration=target['viewingGeneration'], publicRoute=f'/{slot}',
+                                      publicUrl=f'https://native.fixture.invalid/{slot}')
+                        self.send_response(200)
+                        self.send_header('Content-Type','application/json')
+                        self.end_headers()
+                        self.wfile.write(json.dumps(result).encode())
+                        return
+                    self.send_error(404)
+                    return
                 if self.path.startswith('/v1/agent-desktop/'):
                     operation=self.path.rsplit('/',1)[1]
                     selected=wire if body['desktopId']==wire['assignmentObservation']['target']['viewingDesktopId'] else wire2
@@ -355,7 +384,7 @@ def main(scenario_factory=None, worker_script=__file__):
         dashboard = None
         dashboard_commands = []
         dashboard_mode_close_count = 0
-        def dashboard_command(command):
+        def dashboard_command(command, path="/api/command"):
             nonlocal dashboard
             if dashboard is None:
                 # This worker already proved private user/mount/network namespaces.
@@ -366,6 +395,7 @@ def main(scenario_factory=None, worker_script=__file__):
                     reserve.bind(('127.0.0.1', 0)); port = reserve.getsockname()[1]
                 auth_dir = root / 'dashboard-auth'
                 dashboard_env = dict(env, AGENT_BROWSER_DASHBOARD='1', AGENT_BROWSER_DASHBOARD_BACKEND_ONLY='1', AGENT_BROWSER_DASHBOARD_PORT=str(port), AGENT_BROWSER_DASHBOARD_BACKEND_PORT=str(backend_port), AGENT_BROWSER_DASHBOARD_AUTH_DIR=str(auth_dir))
+                dashboard_env.update(AGENT_BROWSER_DASHBOARD_INGRESS_VERIFY_URL=env['AGENT_BROWSER_REMOTE_VIEW_ORIGIN']+'/api/authz/forward-auth', AGENT_BROWSER_DASHBOARD_INGRESS_WORKSPACE_URL='https://fixture.example/', AGENT_BROWSER_DASHBOARD_INGRESS_USERS='{"admin":"admin"}')
                 server = spawn([str(Path(args.binary).resolve())], env=dashboard_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 origin = 'http://127.0.0.1:' + str(port)
                 deadline = time.monotonic() + 30
@@ -377,21 +407,21 @@ def main(scenario_factory=None, worker_script=__file__):
                     except (OSError, ValueError):
                         assert server.poll() is None and time.monotonic() < deadline, 'private dashboard readiness failed'
                         time.sleep(.02)
-                credentials = dict(line.split('=', 1) for line in (auth_dir / 'dashboard-auth.env').read_text().splitlines() if line.startswith('AGENT_BROWSER_DASHBOARD_'))
-                password = credentials['AGENT_BROWSER_DASHBOARD_ADMIN_PASSWORD'].strip('"')
-                opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-                login = urllib.request.Request(origin + '/api/dashboard-auth/login', data=json.dumps(dict(username='admin', password=password)).encode(), headers={'Content-Type':'application/json'})
-                with opener.open(login, timeout=10) as response: assert response.status == 200
+                opener = urllib.request.build_opener()
+                opener.addheaders = [('Cookie','cooper_authelia_session=synthetic')]
                 dashboard = (origin, opener)
             origin, opener = dashboard
-            request = urllib.request.Request(origin + '/api/command', data=json.dumps(command).encode(), headers={'Content-Type':'application/json'})
+            if path == "ready": return True
+            request = urllib.request.Request(origin + path, data=json.dumps(command).encode(), headers={'Content-Type':'application/json'})
             with opener.open(request, timeout=60) as response:
                 assert response.headers.get_content_type() == 'application/json', 'dashboard command returned HTML'
                 payload = json.load(response)
             assert payload['success'], payload
-            dashboard_commands.append(dict(action=command['action'], choice=command['choice']))
+            if path == '/api/command': dashboard_commands.append(dict(action=command['action'], choice=command['choice']))
             return payload['data']
         def call(name, arguments):
+            if name == 'dashboard_ready': return dashboard_command({}, 'ready')
+            if name == 'dashboard_service_request': return dashboard_command(arguments, '/api/service/request')
             if args.dashboard_commands and name == 'browser_command' and arguments['action'] in ['profile_duplicate', 'browser_build']:
                 command = dict(arguments.get('params', {}), action={'profile_duplicate':'browser_session_profile_duplicate', 'browser_build':'browser_session_build_select'}[arguments['action']])
                 return dashboard_command(command)

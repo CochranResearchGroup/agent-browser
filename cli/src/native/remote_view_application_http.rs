@@ -6,6 +6,8 @@ use agent_browser_service_model::{
 use serde_json::Value;
 use std::time::Duration;
 
+pub(crate) const AUTOMATION_INPUT_BLOCKED: &str = "automation_input_blocked: no input dispatched. The operator can enable agent input using the green arrow, or direct the agent to enable it and issue a fresh action.";
+
 const RESPONSE_LIMIT: usize = 4 * 1024 * 1024;
 
 /// Explicit local origin only. No proxy, redirects, URL credentials or replay.
@@ -18,6 +20,7 @@ pub(crate) struct RemoteViewApplicationHttp {
     timeout: Duration,
     deadline: Option<std::time::Instant>,
     allowance_diagnostics: Option<Value>,
+    pub(super) pool_maintenance: bool,
     authorization: Option<reqwest::header::HeaderValue>,
 }
 /// Public Native owner allowance, independent of image freshness or input count.
@@ -68,6 +71,7 @@ impl RemoteViewApplicationHttp {
             timeout,
             deadline: None,
             allowance_diagnostics: None,
+            pool_maintenance: false,
             authorization: control_authorization()?,
         })
     }
@@ -185,6 +189,26 @@ impl RemoteViewApplicationHttp {
         self.owner_http_request(reqwest::Method::GET, endpoint, None)
     }
 
+    /// Read the native viewer route for this exact lifecycle generation.
+    pub(crate) fn desktop_join(
+        &mut self,
+        target: &agent_browser_service_model::RemoteViewApplicationTarget,
+    ) -> Result<Value, Error> {
+        let mut endpoint = self.endpoint.clone();
+        endpoint.set_path("/v1/desktops/");
+        endpoint
+            .path_segments_mut()
+            .map_err(|_| Error::Rejected)?
+            .pop_if_empty()
+            .push(&target.desktop_id)
+            .push("join");
+        let body = serde_json::to_vec(
+            &serde_json::json!({"expectedGeneration":target.lifecycle_generation}),
+        )
+        .map_err(|_| Error::Rejected)?;
+        self.owner_http_request(reqwest::Method::POST, endpoint, Some(body))
+    }
+
     /// Existing Remote View agent-desktop API. No browser/CDP attachment or
     /// controller takeover is performed by this transport.
     pub(crate) fn native_request(&mut self, operation: &str, body: &Value) -> Result<Value, Error> {
@@ -248,7 +272,7 @@ impl RemoteViewApplicationHttp {
                         ..
                     }
                 ) {
-                    return super::browser_session_remote_view::AUTOMATION_INPUT_BLOCKED.into();
+                    return AUTOMATION_INPUT_BLOCKED.into();
                 }
                 let rejected = matches!(
                     error,
@@ -421,6 +445,7 @@ impl RemoteViewApplicationTransport for RemoteViewApplicationHttp {
             .to_owned();
         let endpoint = self.endpoint.clone();
         let timeout = self.timeout;
+        let pool_maintenance = self.pool_maintenance;
         let authorization = self.authorization.clone();
         std::thread::Builder::new()
             .name("remote-view-http".into())
@@ -444,6 +469,9 @@ impl RemoteViewApplicationTransport for RemoteViewApplicationHttp {
                         .header(reqwest::header::CONTENT_TYPE, "application/json")
                         .header(reqwest::header::CONNECTION, "close")
                         .body(body);
+                    if pool_maintenance {
+                        request = request.header("x-agent-browser-operation", "pool-maintenance");
+                    }
                     if let Some(authorization) = authorization {
                         request = request.header(reqwest::header::AUTHORIZATION, authorization);
                     }

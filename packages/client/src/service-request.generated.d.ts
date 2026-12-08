@@ -1117,6 +1117,7 @@ export interface ServiceRemoteViewRouteMutationData {
 export interface ServiceRemoteViewHandoffLink {
   handoffId: string | null;
   handoffUrl: string;
+  handoffExpiresAtMs?: number | null;
 }
 
 export interface ServiceRemoteViewHandoffResumeIntent {
@@ -2676,7 +2677,7 @@ export declare function requestServiceRemoteViewOpen(
   options: ServiceRemoteViewOpenHttpOptions,
 ): Promise<ServiceRequestResponse<ServiceRemoteViewRouteMutationData>>;
 export declare function requestServiceRemoteViewHandoff(
-  options: ServiceRemoteViewOpenHttpOptions,
+  options: ServiceRemoteViewOpenHttpOptions & { includeExpiry?: boolean },
 ): Promise<ServiceRemoteViewHandoffLink>;
 export declare function deriveServiceRemoteViewHandoffResumeIntent(
   response: unknown,

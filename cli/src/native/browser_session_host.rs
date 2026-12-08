@@ -122,7 +122,7 @@ fn matching_ordinary_session(
 /// Read retained session routing without constructing a runtime or launching.
 pub(crate) fn retained_managed_session_selected(name: &str, command: &serde_json::Value) -> bool {
     BrowserSessionSqliteStore::default_sqlite()
-        .and_then(|store| store.load_session_state())
+        .and_then(|store| store.load_focus_ownership())
         .is_ok_and(|state| matching_ordinary_session(&state, name, command))
 }
 
@@ -152,7 +152,7 @@ pub(crate) async fn shared_managed_request_selected(
             return Ok(true);
         }
         Ok(matching_ordinary_session(
-            &BrowserSessionSqliteStore::default_sqlite()?.load_session_state()?,
+            &BrowserSessionSqliteStore::default_sqlite()?.load_focus_ownership()?,
             &name,
             &command,
         ))
@@ -196,6 +196,27 @@ pub(crate) fn existing_native_task_handoff(command: &serde_json::Value) -> bool 
         })
 }
 
+/// A projection lives for one request. Preserve the ordinary owner's cached
+/// history if the request did not already reload a complete publication.
+fn restore_selection_history(
+    state: &mut BrowserSessionState,
+    old: BrowserSessionState,
+    addressed_tabs: &std::collections::BTreeSet<String>,
+) {
+    state.task_operations = old.task_operations;
+    state.task_artifact_references = old.task_artifact_references;
+    state.navigation_history = old.navigation_history;
+    state.navigation_daily_summaries = old.navigation_daily_summaries;
+    state.history_compaction_events = old.history_compaction_events;
+    state.session_history = old.session_history;
+    state.tab_history = old.tab_history;
+    state.remote_view_tab_handoffs.extend(
+        old.remote_view_tab_handoffs
+            .into_iter()
+            .filter(|(_, link)| !addressed_tabs.contains(&link.tab_id)),
+    );
+}
+
 /// Open a client-selected persistent profile through the application pool.
 /// Explicit paths are registered once; a changed ID/path binding fails closed.
 pub(crate) async fn execute_shared_remote_view_open(
@@ -210,6 +231,17 @@ pub(crate) async fn execute_shared_remote_view_open(
     command["humanHandoff"] = serde_json::json!(true);
     pending_human_retention(&command)?;
     tokio::task::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        let reads_before = super::browser_session_store::session_snapshot_read_count();
+        let measured = |mut reply: serde_json::Value, projected: bool| {
+            if std::env::var_os("AGENT_BROWSER_DEBUG").is_some() {
+                reply["browserSession"]["selectionDiagnostics"] = serde_json::json!({
+                    "projected": projected, "ownerMs": started.elapsed().as_millis(),
+                    "ownerSnapshotReads": super::browser_session_store::session_snapshot_read_count() - reads_before
+                });
+            }
+            Some(reply)
+        };
         let mut shared = shared
             .requests
             .lock()
@@ -218,6 +250,40 @@ pub(crate) async fn execute_shared_remote_view_open(
             *shared = Some(load_default_browser_session_host()?);
         }
         let host = shared.as_mut().ok_or("browser_session_host_missing")?;
+        let selection = command.get("url").is_none()
+            && command["browserId"].is_string() && command["targetId"].is_string();
+        if selection && host.state == host.persisted_state
+            && host.effects.pending_launch_intent().is_none()
+            && host.effects.pending_idle_retirement_ids().is_empty()
+            && host.effects.pending_browser_activity_ids().is_empty()
+        {
+            let (current, catalog) = host.persistence.load_selection_snapshot(
+                required_string(&command, "browserId")?, required_string(&command, "targetId")?,
+            )?;
+            current.retention_policy.validate()?;
+            let addressed_tabs = current.tabs.values()
+                .filter(|tab| command["browserId"] == tab.browser_id && command["targetId"] == tab.target_id)
+                .map(|tab| tab.id.clone()).collect::<std::collections::BTreeSet<_>>();
+            let old_baseline = std::mem::replace(&mut host.persisted_state, current.clone());
+            let old_state = std::mem::replace(&mut host.state, current);
+            host.catalog = catalog;
+            host.selection_projection = true;
+            let result = (|| {
+                super::browser_host_control::check_state(&host.state, &name, &command)?;
+                super::browser_host_reconnect::check_state(&host.state, &name, &command)?;
+                super::browser_host_policy::prepare_command(&host.state, &name, &mut command)?;
+                if command.get("openRequestId").is_some() {
+                    return Err("openRequestId addresses a browser launch. Use the existing target handoff without an Open request ID.".into());
+                }
+                host.prepare_existing_task_handoff(&name, &command).map(|reply| measured(reply, true))
+            })();
+            if host.selection_projection {
+                restore_selection_history(&mut host.state, old_state, &addressed_tabs);
+                restore_selection_history(&mut host.persisted_state, old_baseline, &addressed_tabs);
+                host.selection_projection = false;
+            }
+            return result;
+        }
         host.refresh_before_ordinary_command()?;
         super::browser_host_control::check_state(&host.state, &name, &command)?;
         super::browser_host_reconnect::check_state(&host.state, &name, &command)?;
@@ -227,7 +293,7 @@ pub(crate) async fn execute_shared_remote_view_open(
             if command.get("openRequestId").is_some() {
                 return Err("openRequestId addresses a browser launch. Use the existing target handoff without an Open request ID.".into());
             }
-            return host.prepare_existing_task_handoff(&name, &command).map(Some);
+            return host.prepare_existing_task_handoff(&name, &command).map(|reply| measured(reply, false));
         }
         validate_handoff_ttl(&command, current_unix_ms(), &agent_browser_service_model::BrowserRetentionPolicy::default())?;
         let initial_open = if let Some(request_id) = optional_string(&command, "openRequestId") {
@@ -400,7 +466,7 @@ pub(crate) async fn execute_shared_managed_command(
         if host.is_none() {
             if !super::browser_session_remote_view::remote_view_settings_present()
                 && !matching_ordinary_session(
-                    &BrowserSessionSqliteStore::default_sqlite()?.load_session_state()?,
+                    &BrowserSessionSqliteStore::default_sqlite()?.load_focus_ownership()?,
                     &name,
                     &command,
                 )
@@ -610,7 +676,7 @@ pub(crate) fn load_default_browser_session_host() -> Result<DefaultBrowserSessio
     }
     if std::env::var_os("AGENT_BROWSER_DISPOSABLE_HANDOFF_TTL_MS").is_some() {
         let ttl = configured_u64("AGENT_BROWSER_DISPOSABLE_HANDOFF_TTL_MS", 0)?;
-        policy.disposable_handoff_ttl_ms = (ttl != 0).then_some(ttl);
+        policy.disposable_handoff_ttl_ms = Some(ttl);
     }
     if std::env::var_os("AGENT_BROWSER_DISPOSABLE_INACTIVITY_MS").is_some() {
         policy.disposable_inactivity_ms =
@@ -695,6 +761,20 @@ pub(crate) trait BrowserSessionPersistence {
         self.publish_session_state(expected, state, intent)
     }
     fn load_session_state(&self) -> Result<BrowserSessionState, String>;
+    fn publish_selection_links(
+        &mut self,
+        _before: &BrowserSessionState,
+        _after: &BrowserSessionState,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn handoff_selection(&self, _id: &str) -> Result<BrowserSessionState, String> {
+        self.load_session_state()
+    }
+    fn focus_ownership(&self) -> Result<BrowserSessionState, String> {
+        self.load_session_state()
+    }
+
     fn compare_and_save_session_state(
         &mut self,
         expected: &BrowserSessionState,
@@ -724,6 +804,20 @@ pub(crate) trait BrowserSessionPersistence {
 }
 
 impl BrowserSessionPersistence for BrowserSessionSqliteStore {
+    fn publish_selection_links(
+        &mut self,
+        before: &BrowserSessionState,
+        after: &BrowserSessionState,
+    ) -> Result<bool, String> {
+        BrowserSessionSqliteStore::publish_selection_links(self, before, after)
+    }
+    fn handoff_selection(&self, id: &str) -> Result<BrowserSessionState, String> {
+        self.load_handoff_selection(id)
+    }
+    fn focus_ownership(&self) -> Result<BrowserSessionState, String> {
+        self.load_focus_ownership()
+    }
+
     fn reconnect_request_limit(&self, task: &str) -> Result<usize, String> {
         BrowserSessionSqliteStore::reconnect_request_limit(self, task)
     }
@@ -870,6 +964,7 @@ pub(crate) struct BrowserSessionHost<P, E> {
     manager_config: BrowserSessionManagerConfig,
     exact_url_history_maximum_bytes: u64,
     native_use_cursor: usize,
+    selection_projection: bool,
 }
 
 impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<P, E> {
@@ -922,6 +1017,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             },
             exact_url_history_maximum_bytes: config.exact_url_history_maximum_bytes,
             native_use_cursor: 0,
+            selection_projection: false,
         })
     }
 
@@ -1055,37 +1151,40 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         command: &serde_json::Value,
         now_ms: u64,
     ) -> Result<agent_browser_service_model::RemoteViewTabHandoff, String> {
-        let id = self
-            .state
-            .remote_view_tab_handoffs
-            .values()
-            .find(|record| record.session_id == session.id && record.tab_id == tab.id)
+        let prior = super::browser_session_remote_view::reusable_tab_handoff(
+            &self.state,
+            &session.id,
+            &tab.id,
+        )?;
+        let id = prior
             .map(|record| record.id.clone())
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let mut record = agent_browser_service_model::retain_remote_view_tab_handoff_at(
-            &mut self.state,
+        let mut record = agent_browser_service_model::RemoteViewTabHandoff::for_tab(
+            &self.state,
             &id,
             &session.id,
             &tab.id,
-            now_ms,
         )?;
-        let ttl = match command.get("handoffTtlMs") {
-            Some(value) => Some(
-                value
-                    .as_u64()
-                    .filter(|ttl| *ttl > 0)
-                    .ok_or("remote_view_handoff_ttl_invalid")?,
-            ),
-            None if self
-                .state
-                .disposable_profiles
-                .contains_key(&session.profile_id) =>
-            {
-                self.state.retention_policy.disposable_handoff_ttl_ms
+        if prior.is_none() {
+            let ttl = match command.get("handoffTtlMs") {
+                Some(value) => Some(
+                    value
+                        .as_u64()
+                        .filter(|ttl| *ttl > 0)
+                        .ok_or("remote_view_handoff_ttl_invalid")?,
+                ),
+                None => self.state.retention_policy.handoff_lifetime_ms(
+                    self.state
+                        .disposable_profiles
+                        .contains_key(&session.profile_id),
+                ),
+            };
+            if let Some(ttl) = ttl {
+                let origin = crate::connection::stable_time::authority_now()?.service_origin()?;
+                record.renew_link_lifetime(Some(origin), ttl)?;
+            } else {
+                record.initialize_profile_retention(now_ms, None)?;
             }
-            None => self.state.retention_policy.durable_handoff_ttl_ms,
-        };
-        if record.created_at_ms.is_none() {
             let enrichment_ttl = self.manager_config.session_idle_timeout_ms;
             if unattended_contacts_enrichment(command)
                 && enrichment_ttl > 0
@@ -1101,12 +1200,6 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                 self.state
                     .tab_lifetime_policy_sources
                     .insert(id.clone(), "unattended_enrichment".to_owned());
-            }
-            if let Some(ttl) = ttl {
-                let origin = crate::connection::stable_time::authority_now()?.service_origin()?;
-                record.renew_link_lifetime(Some(origin), ttl)?;
-            } else {
-                record.initialize_profile_retention(now_ms, None)?;
             }
         }
         record.resume = Some(
@@ -1303,6 +1396,27 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         Ok((target, digest))
     }
 
+    fn refresh_native_observation_target(
+        &mut self,
+        id: &str,
+        _now_ms: u64,
+        digest: &str,
+    ) -> Result<(), String> {
+        let current = self.persistence.handoff_selection(id)?;
+        let link = current
+            .remote_view_tab_handoffs
+            .get(id)
+            .ok_or("remote_view_tab_handoff_missing")?;
+        super::browser_session_remote_view::check_handoff_time(link)?;
+        let target = agent_browser_service_model::resolve_remote_view_tab_handoff(&current, id)?;
+        if Some(link) != self.state.remote_view_tab_handoffs.get(id)
+            || agent_browser_service_model::remote_view_native_target_digest(id, &target)? != digest
+        {
+            return Err("remote_view_human_use_target_changed".into());
+        }
+        Ok(())
+    }
+
     fn prepare_native_handoff_observation(
         &mut self,
         id: &str,
@@ -1312,13 +1426,10 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             RemoteViewNativeHandoffUseState, RemoteViewTabNativeObservation,
         };
         let (target, digest) = self.native_handoff_target(id, now_ms)?;
-        self.effects.begin_operation(&self.persisted_state)?;
+        self.effects
+            .begin_browser_operation(&self.persisted_state, &target.browser)?;
         let provider_target = self.effects.native_handoff_assignment_target(&target)?;
-        if self.native_handoff_target(id, now_ms)?.1 != digest
-            || self.persistence.load_session_state()? != self.persisted_state
-        {
-            return Err("remote_view_human_use_target_changed".into());
-        }
+        self.refresh_native_observation_target(id, now_ms, &digest)?;
         let previous = self
             .state
             .remote_view_tab_handoffs
@@ -1331,15 +1442,11 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             binding.target_digest == digest && binding.provider_target == provider_target
         }) {
             if let Some(observation) = &binding.observation {
-                self.effects.begin_operation(&self.persisted_state)?;
+                // The same operation and assignment remain active across this read.
                 let read = self
                     .effects
                     .observe_native_handoff_use(&target, observation)?;
-                if self.native_handoff_target(id, now_ms)?.1 != digest
-                    || self.persistence.load_session_state()? != self.persisted_state
-                {
-                    return Err("remote_view_human_use_target_changed".into());
-                }
+                self.refresh_native_observation_target(id, now_ms, &digest)?;
                 replace = read.state == RemoteViewNativeHandoffUseState::Expired;
             }
         }
@@ -1365,18 +1472,15 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         let observation = match binding.observation {
             Some(observation) => observation,
             None => {
-                self.effects.begin_operation(&self.persisted_state)?;
+                self.effects
+                    .begin_browser_operation(&self.persisted_state, &target.browser)?;
                 let observation = self.effects.register_native_handoff_observation(
                     &target,
                     &binding.provider_target,
                     &digest,
                     &binding.idempotency_key,
                 )?;
-                if self.native_handoff_target(id, now_ms)?.1 != digest
-                    || self.persistence.load_session_state()? != self.persisted_state
-                {
-                    return Err("remote_view_human_use_target_changed".into());
-                }
+                self.refresh_native_observation_target(id, now_ms, &digest)?;
                 self.state
                     .remote_view_tab_handoffs
                     .get_mut(id)
@@ -1598,17 +1702,17 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         // One handoff per pass bounds private transport work under the host
         // mutex. Refresh pending context through the owner, so a perpetual
         // public link does not depend on dashboard navigation for registration.
+        let retention_now = std::cell::OnceCell::new();
         let candidates = self
             .state
             .remote_view_tab_handoffs
             .values()
             .filter(|link| {
-                super::browser_session_remote_view::check_handoff_time(link).is_ok()
-                    && (self.state.pending_human_tabs.contains_key(&link.tab_id)
-                        || link
-                            .native_observation
-                            .as_ref()
-                            .is_some_and(|binding| binding.observation.is_some()))
+                (self.state.pending_human_tabs.contains_key(&link.tab_id)
+                    || link
+                        .native_observation
+                        .as_ref()
+                        .is_some_and(|binding| binding.observation.is_some()))
                     && self.state.tabs.contains_key(&link.tab_id)
                     && (self.state.pending_human_tabs.contains_key(&link.tab_id)
                         || self
@@ -1616,6 +1720,18 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                             .tab_metadata
                             .get(&link.tab_id)
                             .is_none_or(|metadata| metadata.first_human_use_at_ms.is_none()))
+                    && (link.expires_at_ms.is_none()
+                        || link
+                            .check_link_with_time(
+                                retention_now
+                                    .get_or_init(|| {
+                                        crate::connection::stable_time::authority_now()
+                                            .and_then(|reading| reading.service_origin())
+                                            .ok()
+                                    })
+                                    .as_ref(),
+                            )
+                            .is_ok())
             })
             .map(|link| link.id.clone())
             .collect::<Vec<_>>();
@@ -1892,7 +2008,11 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             // consequence choices before a close. It never changes human control.
             return self.profile_duplicate(command);
         }
-        if action == "service_remote_view_handoff_resolve" {
+        if action == "service_remote_view_handoff_resolve"
+            && !(self.selection_projection && command["handoffOperation"] == "prepare_human")
+        {
+            // Nested hold publication validates the already selected tab under
+            // its writer transaction. Independent handoff commands refresh here.
             // Handoff is an ordinary consumer of shared owner state too. Refresh
             // before policy checks or target selection, without replaying effects.
             self.refresh_before_ordinary_command()?;
@@ -2604,6 +2724,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         }
         current.retention_policy.validate()?;
         self.catalog = catalog;
+        self.selection_projection = false;
         self.state = current.clone();
         self.persisted_state = current;
         Ok(())
@@ -2789,6 +2910,22 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             .retain_active_tasks(&self.state.sessions.keys().cloned().collect());
         let intent = self.effects.pending_launch_intent();
         let retirement_ids = self.effects.pending_idle_retirement_ids();
+        if self.selection_projection
+            && intent.is_none()
+            && retirement_ids.is_empty()
+            && self.effects.pending_browser_activity_ids().is_empty()
+            && self
+                .persistence
+                .publish_selection_links(&self.persisted_state, &self.state)?
+        {
+            self.persisted_state.clone_from(&self.state);
+            return Ok(());
+        }
+        let activity_only = self.selection_projection
+            && intent.is_none()
+            && retirement_ids.is_empty()
+            && self.state == self.persisted_state
+            && !self.effects.pending_browser_activity_ids().is_empty();
         self.persistence.publish_session_effects(
             &self.persisted_state,
             &self.state,
@@ -2798,8 +2935,11 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         )?;
         // Publication may move completed history into the same durable archive.
         // Adopt its exact active projection so the next CAS sees the same state.
-        self.state = self.persistence.load_session_state()?;
-        self.persisted_state = self.state.clone();
+        if !activity_only {
+            self.state = self.persistence.load_session_state()?;
+            self.selection_projection = false;
+            self.persisted_state = self.state.clone();
+        }
         self.effects.acknowledge_launch_publication();
         self.effects
             .finish_idle_retirement_publication(&retirement_ids)?;
@@ -3412,10 +3552,12 @@ where
         name: &str,
         command: &serde_json::Value,
     ) -> Result<serde_json::Value, String> {
+        let started = std::time::Instant::now();
         let now_ms = current_unix_ms();
         let mut focus = command.clone();
         focus["action"] = serde_json::json!("view_focus");
         focus["operatorFocus"] = serde_json::json!(true);
+        focus["existingDesktopSelection"] = serde_json::json!(true);
         use super::service_store::{LockedServiceStateRepository, ServiceStateRepository};
         super::stream::verify_operator_focus(
             &LockedServiceStateRepository::default_json()?.load_snapshot()?,
@@ -3447,36 +3589,32 @@ where
             .get(browser_id)
             .ok_or("operator_focus_browser_missing")?
             .clone();
-        self.effects.begin_operation(&self.persisted_state)?;
+        self.effects
+            .begin_browser_operation(&self.persisted_state, &browser)?;
         self.effects
             .retain_live_browser_for_handoff(&self.persisted_state, &browser)?;
-        let id = self
-            .state
-            .remote_view_tab_handoffs
-            .values()
-            .find(|link| link.session_id == session.id && link.tab_id == tab.id)
-            .map(|link| link.id.clone())
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let mut link = agent_browser_service_model::retain_remote_view_tab_handoff_at(
-            &mut self.state,
-            &id,
-            &session.id,
-            &tab.id,
-            now_ms,
-        )?;
+        let mut link = self.retain_ordinary_task_handoff(&session, &tab, command, now_ms)?;
+        let id = link.id.clone();
         if let Some(ttl) = command
             .get("handoffTtlMs")
             .and_then(serde_json::Value::as_u64)
         {
-            if link.expires_at_ms.is_some() || link.created_at_ms.is_none() {
+            if link.expires_at_ms.is_some() {
                 let origin = crate::connection::stable_time::authority_now()?.service_origin()?;
                 link.extend_qualified_retention(origin, ttl)?;
+                self.state
+                    .remote_view_tab_handoffs
+                    .insert(id.clone(), link.clone());
             }
-            self.state
-                .remote_view_tab_handoffs
-                .insert(id.clone(), link.clone());
         }
-        self.commit_state()?;
+        // Reselecting an existing tab normally leaves its durable link unchanged.
+        if self.state != self.persisted_state
+            || self.effects.pending_launch_intent().is_some()
+            || !self.effects.pending_idle_retirement_ids().is_empty()
+            || !self.effects.pending_browser_activity_ids().is_empty()
+        {
+            self.commit_state()?;
+        }
         let unused = self
             .state
             .tab_metadata
@@ -3488,18 +3626,30 @@ where
                     "handoffId":id,"handoffOperation":"prepare_human","pendingHumanRetentionMs":ttl,"activityAtMs":now_ms}))?;
             }
         }
+        let link_prepared = started.elapsed();
         self.prepare_native_handoff_observation(&id, now_ms)?;
+        let observation_prepared = started.elapsed();
         let selected = self.execute_operator_focus(&focus)?;
         if selected["success"] != true {
             return Ok(selected);
         }
-        Ok(serde_json::json!({"id":command["id"],"success":true,
+        let mut result = serde_json::json!({"id":command["id"],"success":true,
             "data":{"handoffPrepared":true,"tabNavigation":false},
             "browserSession":{"browserId":browser_id,"profileId":session.profile_id,
                 "sessionId":session.id,"sessionName":session.name,"tabId":tab.id,"targetId":tab.target_id,
                 "handoffId":id,"handoffUrl":format!("/remote-view/{id}"),
                 "handoffCreatedAtMs":link.created_at_ms,"handoffExpiresAtMs":link.expires_at_ms},
-            "presentationState":"native_desktop","operatorVisible":{"state":"ready","proofScope":"owned_browser_window"}}))
+            "presentationState":"native_desktop","operatorVisible":{"state":"ready","proofScope":"owned_browser_window"}});
+        if std::env::var_os("AGENT_BROWSER_DEBUG").is_some() {
+            result["browserSession"]["selectionStagesMs"] = serde_json::json!({
+                "runtimeSnapshotReads":selected["runtimeSnapshotReads"],
+                "focusStages":selected["focusStagesMs"],
+                "prepareLink":link_prepared.as_millis(),
+                "prepareObservation":(observation_prepared-link_prepared).as_millis(),
+                "focus":(started.elapsed()-observation_prepared).as_millis(),
+            });
+        }
+        Ok(result)
     }
 
     /// Keep signed operator focus separate from agent child custody. The runtime
@@ -3538,23 +3688,39 @@ where
             .get(&tab.session_id)
             .ok_or("operator_focus_session_missing")?
             .clone();
+        let started = std::time::Instant::now();
+        let current = self.persistence.focus_ownership()?;
+        let ownership = started.elapsed();
         if session.name != name
             || session.browser_id != browser.id
-            || self.persistence.load_session_state()? != self.persisted_state
+            || !super::browser_session_store::same_focus_binding(&current, &self.state, &tab)
+            || current.idle_closed_browsers.contains_key(&browser.id)
         {
             return Err("operator_focus_binding_changed".into());
         }
-        self.effects.begin_operation(&self.persisted_state)?;
+        self.effects
+            .begin_browser_operation(&self.persisted_state, &browser)?;
+        let begin = started.elapsed();
         // Restart keeps the owned process but drops its in-memory CDP manager.
         // Reattach by exact recorded identity without launching a replacement.
         if !self.effects.browser_is_live(&browser)? {
             return Err("operator_focus_browser_unavailable".into());
         }
-        let response =
+        let live = started.elapsed();
+        let mut response =
             self.effects
                 .execute_command(&browser, &tab, &session.id, &session.name, command)?;
+        let executed = started.elapsed();
         if !self.effects.pending_browser_activity_ids().is_empty() {
             self.commit_state()?;
+        }
+        if std::env::var_os("AGENT_BROWSER_DEBUG").is_some() {
+            response["focusStagesMs"] = serde_json::json!({
+                "ownership":ownership.as_millis(), "beginOperation":(begin-ownership).as_millis(),
+                "browserLive":(live-begin).as_millis(), "dispatch":(executed-live).as_millis(),
+                "publishActivity":(started.elapsed()-executed).as_millis(),
+                "windowFocusUs":response["data"]["windowFocusUs"],
+            });
         }
         Ok(response)
     }
@@ -4787,6 +4953,7 @@ mod tests {
                     manager_config: host.manager_config,
                     exact_url_history_maximum_bytes: host.exact_url_history_maximum_bytes,
                     native_use_cursor: host.native_use_cursor,
+                    selection_projection: host.selection_projection,
                 },
                 Some(listener),
             )
@@ -5338,6 +5505,7 @@ mod tests {
             manager_config: BrowserSessionManagerConfig::default(),
             exact_url_history_maximum_bytes: 1024,
             native_use_cursor: 0,
+            selection_projection: false,
         };
         host.state.browsers.insert(
             launch.browser_id.clone(),
@@ -5524,6 +5692,7 @@ mod tests {
                 },
                 exact_url_history_maximum_bytes: 1024,
                 native_use_cursor: 0,
+                selection_projection: false,
             };
             let binding = BrowserHostBinding {
                 version: 1,

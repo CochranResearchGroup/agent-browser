@@ -2195,21 +2195,28 @@ export async function requestServiceRemoteViewOpen({ baseUrl, fetch = globalThis
 }
 
 /**
- * Request a route-bound browser view and return only its durable authenticated
- * handoff identity. Provider connection URLs remain on lower-level diagnostic
+ * Return the authenticated durable handoff. A sharing UI may also request its
+ * owner-reported expiry. Provider connection URLs remain on lower-level diagnostic
  * route responses and are never returned by this interface.
  *
- * @param {ServiceRemoteViewOpenHttpOptions} options
+ * @param {ServiceRemoteViewOpenHttpOptions & { includeExpiry?: boolean }} options
  * @returns {Promise<ServiceRemoteViewHandoffLink>}
  */
 export async function requestServiceRemoteViewHandoff(options) {
-  const { allowRawProviderUrl: _allowRawProviderUrl, ...handoffOptions } = options;
+  const { includeExpiry, allowRawProviderUrl: _allowRawProviderUrl, ...handoffOptions } = options;
   const response = await requestServiceRemoteViewOpen(handoffOptions);
   const data = serviceRemoteViewOpenData(response);
-  return {
+  /** @type {ServiceRemoteViewHandoffLink} */
+  const link = {
     handoffId: stringOrNull(data?.handoffId),
     handoffUrl: requireServiceRemoteViewHandoffUrl(response),
   };
+  if (includeExpiry) {
+    const expiry = data?.handoffExpiresAtMs;
+    if (expiry === null) link.handoffExpiresAtMs = null;
+    else if (typeof expiry === 'number' && Number.isSafeInteger(expiry) && expiry >= 0) link.handoffExpiresAtMs = expiry;
+  }
+  return link;
 }
 
 /**

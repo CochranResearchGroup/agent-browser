@@ -3346,6 +3346,18 @@ async function main() {
     handoffUrl: 'https://agent-browser.example.test/remote-view/handoff-route-a',
   });
 
+  for (const expiry of [null, 1_893_456_000_000]) {
+    const withExpiry = structuredClone(remoteViewOpenResponse);
+    withExpiry.data.handoffExpiresAtMs = expiry;
+    const receipt = await requestServiceRemoteViewHandoff({
+      baseUrl: 'http://127.0.0.1:4849',
+      fetch: createFetchRecorder(withExpiry).fetch,
+      displayAllocationId: 'display-a', routeId: 'route-a', url: 'https://synthetic.example/',
+      includeExpiry: true,
+    });
+    assert.deepEqual(receipt, { ...handoff, handoffExpiresAtMs: expiry });
+  }
+
   const researchGovHandle = {
     browserId: 'session:research-gov-nsf',
     sessionName: 'handoff-research-gov',

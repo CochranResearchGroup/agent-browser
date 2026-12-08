@@ -19,7 +19,7 @@ pub(crate) async fn pool_maintenance_requested() {
     POOL_MAINTENANCE.notified().await;
 }
 
-pub(crate) const AUTOMATION_INPUT_BLOCKED: &str = "automation_input_blocked: no input dispatched. The operator can enable agent input using the green arrow, or direct the agent to enable it and issue a fresh action.";
+pub(crate) use super::remote_view_application_http::AUTOMATION_INPUT_BLOCKED;
 /// Created only from Remote View's response for an exact desktop generation.
 pub(crate) struct AutomationInput {
     target: RemoteViewApplicationTarget,
@@ -141,11 +141,18 @@ pub(crate) fn remote_view_settings_present() -> bool {
 /// Runtime setup validates explicit settings without reading or mutating the
 /// provider. Capacity preparation belongs to a new browser's placement demand.
 pub(super) fn configured_remote_view() -> Result<Option<RemoteViewRuntimeContext>, String> {
+    configured_remote_view_for(false)
+}
+
+fn configured_remote_view_for(
+    pool_maintenance: bool,
+) -> Result<Option<RemoteViewRuntimeContext>, String> {
     runtime_context(
         setting("AGENT_BROWSER_REMOTE_VIEW_ORIGIN")?,
         setting("AGENT_BROWSER_REMOTE_VIEW_POOL")?,
         setting("AGENT_BROWSER_REMOTE_VIEW_APPLICATION")?,
         setting("AGENT_BROWSER_REMOTE_VIEW_DESKTOP_COUNT")?,
+        pool_maintenance,
     )
 }
 
@@ -336,11 +343,11 @@ pub(crate) fn replenish_configured_remote_view_pool() -> Result<(), String> {
     if std::env::var_os("AGENT_BROWSER_HOSTS_FILE").is_some() {
         return Ok(());
     }
-    let Some(mut context) = configured_remote_view()? else {
+    let Some(mut context) = configured_remote_view_for(true)? else {
         return Ok(());
     };
     let mut store = BrowserSessionSqliteStore::default_sqlite()?;
-    let state = store.load_session_state()?;
+    let state = store.load_mode_state()?;
     maintain_only_standalone_pool(false, &state, || {
         super::browser_session_pool_maintenance::maintain_pool(
             &mut context.adapter,
@@ -369,6 +376,7 @@ fn runtime_context(
     pool: Option<String>,
     application: Option<String>,
     count: Option<String>,
+    pool_maintenance: bool,
 ) -> Result<Option<RemoteViewRuntimeContext>, String> {
     let (origin, pool, application, count) = match (origin, pool, application, count) {
         (None, None, None, None) => return Ok(None),
@@ -384,8 +392,9 @@ fn runtime_context(
         .ok()
         .filter(|count| *count > 0)
         .ok_or_else(|| "remote_view_runtime_desktop_count_invalid".to_string())?;
-    let transport = RemoteViewApplicationHttp::new(&origin, Duration::from_secs(15))
+    let mut transport = RemoteViewApplicationHttp::new(&origin, Duration::from_secs(15))
         .map_err(|_| "remote_view_runtime_origin_invalid".to_string())?;
+    transport.pool_maintenance = pool_maintenance;
     let adapter = RemoteViewApplicationAdapter::new(
         application.unwrap_or_else(|| "agent-browser".into()),
         transport,
@@ -1263,24 +1272,34 @@ mod tests {
 
     #[test]
     fn browser_session_runtime_configuration_performs_no_provider_request() {
-        assert!(runtime_context(None, None, None, None).unwrap().is_none());
+        assert!(runtime_context(None, None, None, None, false)
+            .unwrap()
+            .is_none());
         let origin = Some("http://127.0.0.1:1".into());
         let pool = Some("main".into());
-        let context = runtime_context(origin.clone(), pool.clone(), None, None)
+        let context = runtime_context(origin.clone(), pool.clone(), None, None, false)
             .unwrap()
             .unwrap();
         assert_eq!(context.pool.desired_desktops, 1);
         assert_eq!(context.pool.name, "main");
-        assert!(runtime_context(origin.clone(), None, None, None).is_err());
-        assert!(runtime_context(None, pool.clone(), None, None).is_err());
-        assert!(runtime_context(None, None, None, Some("1".into())).is_err());
+        assert!(runtime_context(origin.clone(), None, None, None, false).is_err());
+        assert!(runtime_context(None, pool.clone(), None, None, false).is_err());
+        assert!(runtime_context(None, None, None, Some("1".into()), false).is_err());
         for count in ["0", "-1", "private-secret", "4294967296"] {
-            let error = runtime_context(origin.clone(), pool.clone(), None, Some(count.into()))
-                .err()
-                .unwrap();
+            let error = runtime_context(
+                origin.clone(),
+                pool.clone(),
+                None,
+                Some(count.into()),
+                false,
+            )
+            .err()
+            .unwrap();
             assert_eq!(error, "remote_view_runtime_desktop_count_invalid");
         }
-        assert!(runtime_context(Some("http://example.test".into()), pool, None, None).is_err());
+        assert!(
+            runtime_context(Some("http://example.test".into()), pool, None, None, false).is_err()
+        );
     }
 }
 
@@ -1338,8 +1357,8 @@ fn read_handoff_desktop_presentation(
     include_native_context: bool,
     qualify_retention: bool,
 ) -> Result<HandoffDesktopPresentation, String> {
-    let store = BrowserSessionSqliteStore::default_sqlite()?;
-    let state = store.load_session_state()?;
+    let mut store = BrowserSessionSqliteStore::default_sqlite()?;
+    let state = store.load_handoff_selection(id)?;
     if qualify_retention {
         check_handoff_time(
             state
@@ -1367,12 +1386,26 @@ fn read_handoff_desktop_presentation(
         .as_ref()
         .ok_or("remote_view_handoff_desktop_missing")?;
     let mut context = configured_remote_view()?.ok_or("remote_view_runtime_config_missing")?;
-    let inventory = context
+    let assignment = store
+        .published_presentation_assignment(&target.browser)
+        .map_err(|_| "remote_view_handoff_desktop_not_owned")?;
+    let observed = context
         .adapter
-        .inventory()
-        .map_err(|_| "remote_view_runtime_inventory_unavailable")?;
-    let (route, viewing_generation) =
-        owned_desktop_route(&inventory, &desktop.desktop_id, desktop.generation)?;
+        .observe_assignment(&assignment)
+        .map_err(|_| "remote_view_handoff_desktop_unavailable")?;
+    if observed.target.desktop_id != desktop.desktop_id
+        || observed.target.lifecycle_generation != desktop.generation
+    {
+        return Err("remote_view_handoff_desktop_not_owned".into());
+    }
+    let origin =
+        setting("AGENT_BROWSER_REMOTE_VIEW_ORIGIN")?.ok_or("remote_view_runtime_config_missing")?;
+    let mut transport = RemoteViewApplicationHttp::new(&origin, Duration::from_secs(5))
+        .map_err(|_| "remote_view_handoff_desktop_unavailable")?;
+    let joined = transport
+        .desktop_join(&observed.target)
+        .map_err(|_| "remote_view_handoff_desktop_unavailable")?;
+    let (route, viewing_generation) = joined_desktop_route(&joined, &observed.target)?;
     let binding = include_native_context
         .then(|| {
             state.remote_view_tab_handoffs[id]
@@ -1397,26 +1430,19 @@ fn read_handoff_desktop_presentation(
             {
                 return Err("remote_view_human_use_target_changed".into());
             }
-            let assignment = inventory
-                .assignments
-                .iter()
-                .find(|assignment| {
-                    binding
-                        .provider_target
-                        .validate_assignment(assignment)
-                        .is_ok()
-                })
-                .ok_or("remote_view_human_use_target_changed")?;
+            if binding.provider_target != observed.target {
+                return Err("remote_view_human_use_target_changed".into());
+            }
             let read = context
                 .adapter
-                .observe_native_handoff_use_state(assignment, observation)
+                .observe_native_handoff_use_state(&assignment, observation)
                 .map_err(|_| "remote_view_native_use_unavailable")?;
             if read.state == RemoteViewNativeHandoffUseState::Expired {
                 return Err("remote_view_native_observation_expired".into());
             }
             // Mutable activity does not fence a physical target. Rejoin only
             // its exact identity and registration after the private read.
-            let current = store.load_session_state()?;
+            let current = store.load_handoff_selection(id)?;
             let current_link = current
                 .remote_view_tab_handoffs
                 .get(id)
@@ -1450,41 +1476,26 @@ fn read_handoff_desktop_presentation(
     })
 }
 
-fn owned_desktop_route(
-    inventory: &RemoteViewApplicationInventory,
-    desktop_id: &str,
-    generation: u64,
+fn joined_desktop_route(
+    joined: &serde_json::Value,
+    target: &RemoteViewApplicationTarget,
 ) -> Result<(String, u64), String> {
-    if !inventory.assignments.iter().any(|assignment| {
-        assignment.desktop_id == desktop_id
-            && assignment.generation == generation
-            && assignment.state == RemoteViewAssignmentState::Active
-    }) {
-        return Err("remote_view_handoff_desktop_not_owned".into());
-    }
-    let desktop = inventory
-        .desktops
-        .iter()
-        .find(|desktop| desktop.desktop_id == desktop_id)
-        .ok_or("remote_view_handoff_desktop_missing")?;
-    let lifecycle = desktop
-        .lifecycle
-        .as_ref()
+    let route = joined["publicRoute"]
+        .as_str()
         .ok_or("remote_view_handoff_desktop_unavailable")?;
-    let viewing = desktop
-        .viewing
-        .as_ref()
-        .ok_or("remote_view_handoff_desktop_unavailable")?;
-    if lifecycle.generation != generation
-        || lifecycle.state != RemoteViewResourceState::Ready
-        || lifecycle.readiness_scope != RemoteViewApplicationReadinessScope::LiveResource
-        || viewing.lifecycle_generation != generation
-        || viewing.desktop_id.is_empty()
-        || viewing.generation == 0
+    if joined["schemaVersion"] != 1
+        || joined["operation"] != "desktop.join"
+        || joined["desktopId"] != target.desktop_id
+        || joined["generation"] != target.lifecycle_generation
+        || joined["viewingDesktopId"] != target.viewing_desktop_id
+        || joined["viewingGeneration"] != target.viewing_generation
+        || !route
+            .strip_prefix('/')
+            .is_some_and(|slot| !slot.is_empty() && slot.bytes().all(|byte| byte.is_ascii_digit()))
     {
         return Err("remote_view_handoff_desktop_unavailable".into());
     }
-    Ok((viewing.public_route.clone(), viewing.generation))
+    Ok((route.to_owned(), target.viewing_generation))
 }
 
 #[cfg(test)]
@@ -1754,30 +1765,25 @@ mod desktop_handoff_tests {
             "../../../docs/dev/contracts/remote-view-application-r3.v1.fixture.json"
         ))
         .unwrap();
-        let mut inventory: RemoteViewApplicationInventory =
-            serde_json::from_value(fixture["inventory"].clone()).unwrap();
-        let id = inventory.desktops[0].desktop_id.clone();
-        inventory.desktops[0].viewing = Some(RemoteViewApplicationDesktopViewing {
-            lifecycle_generation: 7,
-            desktop_id: "33333333-3333-4333-8333-333333333333".into(),
-            generation: 4,
-            public_route: "/1".into(),
-        });
-        assert_eq!(owned_desktop_route(&inventory, &id, 7).unwrap().0, "/1");
-        assert!(owned_desktop_route(&inventory, &id, 8).is_err());
-        inventory.desktops[0]
-            .viewing
-            .as_mut()
-            .unwrap()
-            .lifecycle_generation = 8;
-        assert!(owned_desktop_route(&inventory, &id, 7).is_err());
-        inventory.desktops[0]
-            .viewing
-            .as_mut()
-            .unwrap()
-            .lifecycle_generation = 7;
-        inventory.assignments.clear();
-        assert!(owned_desktop_route(&inventory, &id, 7).is_err());
+        let target: RemoteViewApplicationTarget =
+            serde_json::from_value(fixture["assignmentObservation"]["target"].clone()).unwrap();
+        let joined = serde_json::json!({"schemaVersion":1,"operation":"desktop.join",
+            "desktopId":target.desktop_id,"generation":target.lifecycle_generation,
+            "viewingDesktopId":target.viewing_desktop_id,"viewingGeneration":target.viewing_generation,"publicRoute":"/1"});
+        assert_eq!(
+            joined_desktop_route(&joined, &target).unwrap(),
+            ("/1".into(), target.viewing_generation)
+        );
+        for (key, value) in [
+            ("generation", serde_json::json!(0)),
+            ("viewingGeneration", serde_json::json!(0)),
+            ("viewingDesktopId", serde_json::json!("different")),
+            ("publicRoute", serde_json::json!("//foreign.example")),
+        ] {
+            let mut stale = joined.clone();
+            stale[key] = value;
+            assert!(joined_desktop_route(&stale, &target).is_err(), "{key}");
+        }
     }
 }
 
@@ -1846,6 +1852,39 @@ pub(crate) fn check_handoff_time(
 ) -> Result<(), String> {
     handoff_time(link).map(|_| ())
 }
+/// Find the reusable ordinary handoff for this exact tab. Expired records may
+/// still be inspectable alongside its current link. A time-source failure is
+/// reported to the caller and never used as permission to mint a duplicate.
+pub(crate) fn reusable_tab_handoff<'a>(
+    state: &'a agent_browser_service_model::BrowserSessionState,
+    session_id: &str,
+    tab_id: &str,
+) -> Result<Option<&'a agent_browser_service_model::RemoteViewTabHandoff>, String> {
+    let current = std::cell::OnceCell::new();
+    let mut timing_error = None;
+    for link in state.remote_view_tab_handoffs.values().filter(|link| {
+        link.session_id == session_id && link.tab_id == tab_id && !link.id.starts_with("human-")
+    }) {
+        if link.expires_at_ms.is_none() {
+            return Ok(Some(link));
+        }
+        let timing = current.get_or_init(|| {
+            crate::connection::stable_time::authority_now()
+                .and_then(|reading| reading.service_origin())
+        });
+        match timing
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|origin| link.check_link_with_time(Some(origin)))
+        {
+            Ok(()) => return Ok(Some(link)),
+            Err(error) if error == "remote_view_handoff_expired" => (),
+            Err(error) => timing_error = Some(error),
+        }
+    }
+    timing_error.map_or(Ok(None), Err)
+}
+
 pub(crate) fn handoff_resume_intent(
     state: &agent_browser_service_model::BrowserSessionState,
     id: &str,

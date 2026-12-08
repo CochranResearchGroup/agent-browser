@@ -1971,6 +1971,20 @@ impl BrowserManager {
         Ok(json!({ "index": index, "url": url, "title": title }))
     }
 
+    /// The manager's selected page can differ from Chrome's foreground tab after
+    /// a human switch. Always activate this exact target, even at the same index.
+    pub(crate) async fn activate_attached_view_target(
+        &mut self,
+        target_id: &str,
+    ) -> Result<(), String> {
+        let index = page_index_for_target_id(&self.pages, target_id).ok_or_else(|| {
+            format!("Target ID {target_id} was not found in the attached tab list")
+        })?;
+        self.activate_page(index).await?;
+        self.active_page_index = index;
+        Ok(())
+    }
+
     pub async fn tab_switch_target_id(&mut self, target_id: &str) -> Result<Value, String> {
         let index = page_index_for_target_id(&self.pages, target_id).ok_or_else(|| {
             format!("Target ID {target_id} was not found in the attached tab list")
@@ -2302,86 +2316,72 @@ impl BrowserManager {
         maximize: bool,
         allow_bring_to_front_failure: bool,
     ) -> Result<Value, String> {
+        let started = std::time::Instant::now();
         let bring_to_front_error = match self.bring_to_front().await {
             Ok(()) => None,
             Err(error) if allow_bring_to_front_failure => Some(error),
             Err(error) => return Err(error),
         };
+        let brought = started.elapsed();
         let native_window_focus = self.focus_native_window_for_view();
-
-        if !maximize {
-            let mut result = json!({
-                "broughtToFront": bring_to_front_error.is_none(),
-                "maximizeRequested": false,
-                "maximized": false,
+        let native = started.elapsed();
+        let mut result = json!({
+            "broughtToFront": bring_to_front_error.is_none(),
+            "maximizeRequested": maximize,
+            "maximized": false,
+        });
+        if let Some(focus) = native_window_focus {
+            result["nativeWindowFocus"] = focus;
+        }
+        if let Some(error) = bring_to_front_error {
+            result["bringToFrontError"] = json!(error);
+        }
+        let mut read_bounds = std::time::Duration::ZERO;
+        let mut set_bounds = std::time::Duration::ZERO;
+        let mut already_maximized = None;
+        if maximize {
+            let target_id = self.active_target_id()?;
+            let window_info = self
+                .client
+                .send_command(
+                    "Browser.getWindowForTarget",
+                    Some(json!({ "targetId": target_id })),
+                    None,
+                )
+                .await?;
+            let window_id = window_info
+                .get("windowId")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| "Browser.getWindowForTarget did not return windowId".to_string())?;
+            let read = started.elapsed();
+            read_bounds = read - native;
+            result["windowId"] = json!(window_id);
+            result["maximized"] = json!(true);
+            let was_maximized = window_info["bounds"]["windowState"] == "maximized";
+            already_maximized = Some(was_maximized);
+            if !was_maximized {
+                let reply = self.client.send_command(
+                    "Browser.setWindowBounds",
+                    Some(json!({ "windowId": window_id, "bounds": { "windowState": "maximized" } })),
+                    None,
+                ).await;
+                set_bounds = started.elapsed() - read;
+                if let Err(error) = reply {
+                    result["maximized"] = json!(false);
+                    result["maximizeError"] = json!(error);
+                }
+            }
+        }
+        if std::env::var_os("AGENT_BROWSER_DEBUG").is_some() {
+            result["windowFocusUs"] = json!({
+                "bringToFront": brought.as_micros(),
+                "nativeWindow": (native - brought).as_micros(),
+                "readBounds": read_bounds.as_micros(),
+                "setBounds": set_bounds.as_micros(),
+                "alreadyMaximized": already_maximized,
             });
-            if let Some(native_window_focus) = native_window_focus {
-                result["nativeWindowFocus"] = native_window_focus;
-            }
-            if let Some(error) = bring_to_front_error {
-                result["bringToFrontError"] = json!(error);
-            }
-            return Ok(result);
         }
-
-        let target_id = self.active_target_id()?;
-        let window_info = self
-            .client
-            .send_command(
-                "Browser.getWindowForTarget",
-                Some(json!({ "targetId": target_id })),
-                None,
-            )
-            .await?;
-        let window_id = window_info
-            .get("windowId")
-            .and_then(|v| v.as_i64())
-            .ok_or_else(|| "Browser.getWindowForTarget did not return windowId".to_string())?;
-
-        match self
-            .client
-            .send_command(
-                "Browser.setWindowBounds",
-                Some(json!({
-                    "windowId": window_id,
-                    "bounds": { "windowState": "maximized" },
-                })),
-                None,
-            )
-            .await
-        {
-            Ok(_) => {
-                let mut result = json!({
-                "broughtToFront": bring_to_front_error.is_none(),
-                "maximizeRequested": true,
-                "maximized": true,
-                "windowId": window_id,
-                });
-                if let Some(native_window_focus) = native_window_focus {
-                    result["nativeWindowFocus"] = native_window_focus;
-                }
-                if let Some(error) = bring_to_front_error {
-                    result["bringToFrontError"] = json!(error);
-                }
-                Ok(result)
-            }
-            Err(err) => {
-                let mut result = json!({
-                "broughtToFront": bring_to_front_error.is_none(),
-                "maximizeRequested": true,
-                "maximized": false,
-                "windowId": window_id,
-                "maximizeError": err,
-                });
-                if let Some(native_window_focus) = native_window_focus {
-                    result["nativeWindowFocus"] = native_window_focus;
-                }
-                if let Some(error) = bring_to_front_error {
-                    result["bringToFrontError"] = json!(error);
-                }
-                Ok(result)
-            }
-        }
+        Ok(result)
     }
 
     fn focus_native_window_for_view(&self) -> Option<Value> {
@@ -3867,6 +3867,68 @@ mod tests {
             .contains("synthetic-private-remote-error"));
     }
 
+    #[tokio::test]
+    async fn focusing_a_maximized_window_preserves_foreground_without_reapplying_bounds() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("ws://{}", listener.local_addr().unwrap());
+        let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let calls = recorded.clone();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let mut window_state = "normal";
+            while let Some(Ok(Message::Text(text))) = socket.next().await {
+                let request: Value = serde_json::from_str(&text).unwrap();
+                let method = request["method"].as_str().unwrap();
+                let result = match method {
+                    "Browser.getWindowForTarget" => {
+                        json!({"windowId": 7, "bounds": {"windowState": window_state}})
+                    }
+                    "Browser.setWindowBounds" => {
+                        assert_eq!(request["params"]["windowId"], 7);
+                        window_state = "maximized";
+                        json!({})
+                    }
+                    _ => json!({}),
+                };
+                if matches!(
+                    method,
+                    "Browser.getWindowForTarget" | "Browser.setWindowBounds" | "Page.bringToFront"
+                ) {
+                    calls.lock().unwrap().push(method.to_owned());
+                }
+                socket
+                    .send(Message::Text(
+                        json!({"id":request["id"],"result":result})
+                            .to_string()
+                            .into(),
+                    ))
+                    .await
+                    .unwrap();
+            }
+        });
+        let manager = BrowserManager::connect_cdp_direct(&endpoint).await.unwrap();
+        for _ in 0..2 {
+            let result = manager.focus_for_view(true).await.unwrap();
+            assert_eq!(result["broughtToFront"], true);
+            assert_eq!(result["maximized"], true);
+        }
+        server.abort();
+        assert_eq!(
+            *recorded.lock().unwrap(),
+            [
+                "Page.bringToFront",
+                "Browser.getWindowForTarget",
+                "Browser.setWindowBounds",
+                "Page.bringToFront",
+                "Browser.getWindowForTarget"
+            ]
+        );
+    }
+
     /// Opt-in physical oracle on a fresh task-owned Xvfb/Openbox desktop.
     /// The private namespace driver owns the display and process cleanup.
     #[cfg(target_os = "linux")]
@@ -3916,7 +3978,7 @@ mod tests {
                 manager.client.send_command("Runtime.evaluate",Some(json!({"expression":expression,"returnByValue":true})),Some(&session)).await.map_err(|e|format!("set synthetic title for {target}: {e}"))?;
             }
             for (target, title) in [(&alice,"P237 Alice physical"),(&bob,"P237 Bob physical"),(&alice,"P237 Alice physical")] {
-                manager.tab_switch_target_id(target).await.map_err(|e|format!("switch exact physical target {target}: {e}"))?;
+                manager.activate_attached_view_target(target).await.map_err(|e|format!("activate exact physical target {target}: {e}"))?;
                 let focused = manager.focus_for_view(true).await.map_err(|e|format!("focus exact physical target {target}: {e}"))?;
                 let window = manager.client.send_command("Browser.getWindowForTarget",Some(json!({"targetId":target})),None).await?;
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
@@ -3962,7 +4024,7 @@ mod tests {
             println!("physical-background-observation: {}",json!({"targetId":bob,"title":observed_title,"url":observed_url,"beforeWindow":foreground,"afterWindow":after,"inputWindow":input}));
             // Logical observation binding must not suppress explicit native
             // activation of that now-already-bound target.
-            manager.tab_switch_target_id(&bob).await?;
+            manager.activate_attached_view_target(&bob).await?;
             manager.focus_for_view(true).await?;
             let active = std::process::Command::new("xdotool").args(["getactivewindow"]).output().map_err(|e|e.to_string())?;
             let active = String::from_utf8_lossy(&active.stdout).trim().to_owned();

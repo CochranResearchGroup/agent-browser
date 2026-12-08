@@ -1018,7 +1018,7 @@ pub(crate) fn admit_command_at(
     check_automation_input: bool,
 ) -> Result<Option<Admission>, String> {
     let name = command["sessionName"].as_str().or(name);
-    let Some(state) = BrowserSessionSqliteStore::default_session_state_read_only()? else {
+    let Some(state) = BrowserSessionSqliteStore::dispatch_state_read_only(command)? else {
         if command.get("hostControlReopen").is_some() {
             return Err("browser_handoff_reopen_scope_invalid".into());
         }
@@ -1194,6 +1194,29 @@ mod integration_tests {
         }
         std::fs::remove_dir_all(directory).unwrap();
     }
+    #[test]
+    fn known_focus_dispatch_policy_and_control_do_not_read_the_session_document() {
+        fixture(|| {
+            BrowserSessionSqliteStore::default_sqlite().unwrap();
+            let mut command = json!({"action":"view_focus","operatorFocus":true,
+                "browserId":"browser:fixture","targetId":"fixture-tab","sessionName":"fixture-task"});
+            let before = super::super::browser_session_store::session_snapshot_read_count();
+            super::super::browser_host_policy::prepare_dispatch(
+                Some("fixture-task"),
+                None,
+                &mut command,
+            )
+            .unwrap();
+            let result =
+                guarded("browser:fixture", &command, || Ok(json!({"success":true}))).unwrap();
+            assert_eq!(result["success"], true);
+            assert_eq!(
+                super::super::browser_session_store::session_snapshot_read_count(),
+                before
+            );
+        });
+    }
+
     #[test]
     fn returned_control_requires_successful_current_epoch_page_observation() {
         fixture(|| {

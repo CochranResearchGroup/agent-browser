@@ -363,7 +363,7 @@ pub(crate) fn prepare_dispatch(
     pid: Option<u32>,
     command: &mut Value,
 ) -> Result<(), String> {
-    let Some(state) = BrowserSessionSqliteStore::default_session_state_read_only()? else {
+    let Some(state) = BrowserSessionSqliteStore::dispatch_state_read_only(command)? else {
         return Ok(());
     };
     if command["browserId"].is_null() {

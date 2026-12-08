@@ -1,6 +1,8 @@
 # Sessions
 
-### Task operation capacity
+#For an uncertain browser action, inspect its original with `agent-browser --json mcp task-operation TASK REQUEST`. After background reconciliation checks the available evidence, **Outcome unknown** includes the action and its original time. Agent Browser stops checking that action and the browser remains usable. New owner evidence or an operator's `reconcile` request checks the original again. A new attempt requires a fresh instruction and a new request ID.
+
+## Task operation capacity
 
 Inspect or update capacity through the existing task-operation interface:
 
@@ -18,6 +20,28 @@ capacity. Original operation lookup and duplicate detection include archived
 records. Pending and uncertain operations remain active. Native episode and
 attempt checks include archived history. Archival retains evidence; it does not
 delete records or reset an attempt budget.
+
+Completed operations have a seven-day retry window by default. Set the optional
+positive `retryWindowMs` on the capacity policy to change the window for newly
+settled operations. Automatic cleanup uses qualified time and preserves Native
+attempt evidence while its task needs it. Within the window, retry the same
+request ID to recover the original result. An expired retry sends no input.
+Issue a fresh ID only for a new instruction.
+
+Ordinary addressed commands obtain versioned request IDs automatically. For a
+retry across a lost response, call `task_operation` with
+`{"operation":"new_request_id"}` before dispatch and supply the returned
+`requestId` on every attempt. Older client-supplied IDs keep compact duplicate
+markers. After upgrading every client for a task, use `migrate_request_ids`
+with that task's settled versioned `requestId` to retire its legacy namespace.
+Keep legacy compatibility for tasks used by Native Saved Login or Native
+challenge SDK helpers that require their caller's original ID format.
+Future unknown legacy IDs on that task receive the expired response. Saving a
+custom retry window or running the first background pass over a populated
+receipt store migrates it to runtime schema 9. Earlier runtimes cannot open
+the migrated store. Cleanup conservatively uses
+the first qualified time bound after settlement. The retained result remains
+available while that bound or the cleanup worker is delayed.
 
 If unsettled operations fill the configured maximum, inspect and reconcile the
 originals or increase the appropriate configured capacity through this interface.

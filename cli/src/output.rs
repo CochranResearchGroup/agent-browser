@@ -6714,7 +6714,7 @@ Explicit build choices persist per profile for launch and recovery across restar
 Retained recovery reconciles unobserved claims after exact profile process absence.
 Provider read failures before launch create no new process claim.
 
-New durable-profile and disposable links default to perpetual lifetime.
+New disposable links expire after seven days. Durable links default to perpetual validity.
 Existing finite links keep their expiry. open --handoff-ttl-ms selects a new link's
 positive lifetime. inspect reports expiry; extend --ttl-ms ensures at least that
 much remaining time, including after target expiry, without recreating a tab or browser.
@@ -7454,7 +7454,7 @@ Commands:
   host-control TASK status|view reads any retained managed task; standalone return verifies the original process and freshly observes the same target before release; reconcile checks exact owned task and terminal dispatcher; takeover/override require hosted app binding.
   Task briefing processPid is retained metadata; authentication verifies current physical ownership separately.
   Task briefing reports the effective tab inactivity window, qualified deadline, and current retention holds when available.
-  task-operation TASK REQUEST [reconcile] Read original; reconcile only owner-proven no-effect refusal
+  task-operation TASK REQUEST [reconcile] Inspect original outcome, action and time. Reconcile checks new evidence without repeating input.
   failure-recovery JSON Inspect/packet/history/run/reconcile; live configure maxAttempts/maxNoProgress with actor/reason
   Retention/popup limits: live maximumRetentionClaims=4096, maximumPopupAdmissions=64; released history retained
   Popup overflow: bounded admission plus deferredEligibleTargetCount; increase policy and refresh same task
@@ -7819,7 +7819,12 @@ Usage: agent-browser runtime history [sessions|tabs] [limit] [before-sequence] -
 Reads an existing SQLite archive without launching, migrating or mutating runtime state.
 Limit defaults to 100 and must be 1 through 1000. Use data.nextCursor as the
 next before-sequence. Recent completed records remain in the active projection.
-Archive history has no automatic expiry. Live tasks and handoff targets are preserved.
+The runtime owner applies one 64 MiB diagnostic budget to active and archived
+records. Navigation details default to 7 days and completed summaries to 30 days.
+Inspect effective policy, removal reasons, protected evidence and physical bytes:
+  agent-browser runtime history retention --json
+Update selected fields in the running owner's policy:
+  agent-browser runtime history retention set '{"navigationDays":7,"summaryDays":30,"maximumBytes":67108864}' --json
 "##
         }
         "runtime" => {
@@ -7833,6 +7838,7 @@ Usage:
   agent-browser runtime login [url] [--attachable]
   agent-browser runtime attach [name]
   agent-browser runtime history [sessions|tabs] [limit] [before-sequence] --json
+  agent-browser runtime history retention [set '<policy-json>'] --json
   agent-browser runtime reset [--dry-run|--apply] [--resume <reset-id>] --json
 
 Commands:
@@ -8283,7 +8289,7 @@ Configuration:
   Pre-dispatch validation failures return the journal code, ingress_validation phase, no_effect, and a correlation ID (HTTP id or MCP error data.requestId). Correct invalid requests before resubmitting. runtimeEnvironmentId is server-owned provenance, not a client request field.
   desktop_interaction_authority_required stops before input and reports profile_access, child_admission, and no_effect. Inspect the Service trace and compare the controller viewerId with the interaction agentName before any new attempt; never change identity labels to borrow controller authority.
   Retained-browser identity rejection (runtime_handoff_orphan_browser_hint_mismatch) fails resolution with no_effect and inspect_profile_recovery_plan recourse. Preserve the handoff identity; do not blindly retry or reopen a replacement. This does not establish permanent browser loss.
-  Configure retained operation capacity with browser_command action task_operation, params.operation=capacity, scope=task|defaults, and optional policy {{initialCapacity,extensionIncrement,maximumCapacity}}. Defaults256/256/4096; omit policy to inspect. Completed operations archive before extension; uncertain records remain active. Archived original IDs still prevent redispatch. First archival requires runtime schema6; do not downgrade to an older binary that cannot read it.
+  Configure retained operation capacity with browser_command action task_operation, params.operation=capacity, scope=task|defaults, and optional policy {{initialCapacity,extensionIncrement,maximumCapacity}}. Defaults256/256/4096; omit policy to inspect. Completed operations archive before extension; uncertain records remain active. Set retryWindowMs to change the default seven-day completed-result window. Use task_operation new_request_id before retryable dispatch. An expired ID sends no input. The first background receipt migration needs schema 9. First archival requires runtime schema6; do not downgrade to an older binary that cannot read it.
   Optional capacity policy maximumLoginSteps (default32) updates the existing task immediately; settled login episodes can renew, uncertain input must reconcile first.
   Optional maximumArtifactReferences (default256) controls new artifact admission on existing tasks; inspect count/limit or raise live without restart. Completed artifact metadata is always retained; no deletion or destination permission expansion.
   Native input requires qualified StableTime capture evidence; fresh native_capture repairs legacy/expired evidence. Capture timing failures preserve readback, ordinary CDP and task inspection.
@@ -8430,7 +8436,7 @@ Environment:
   AGENT_BROWSER_REMOTE_VIEW_DESKTOP_COUNT Warm desktop minimum (default: 1; demand grows to pool limit)
                                  Replacement launches prefer vacant desktops after proven process absence, then wrap at capacity. Live reuse and explicit placement keep their desktop constraints.
   AGENT_BROWSER_DURABLE_HANDOFF_TTL_MS Durable handoff TTL; 0 means unlimited (default: 0)
-  AGENT_BROWSER_DISPOSABLE_HANDOFF_TTL_MS Disposable link TTL; 0 is perpetual (default: 0)
+  AGENT_BROWSER_DISPOSABLE_HANDOFF_TTL_MS Disposable link TTL; 0 is perpetual (default: 604800000 ms)
   AGENT_BROWSER_DISPOSABLE_INACTIVITY_MS Positive disposable inactivity retention (default: 86400000)
   Explicit retention settings persist in SQLite; omission preserves configured values.
                                  Configured Remote View admits ordinary open requests as managed sessions.

@@ -103,7 +103,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
         } });
       }
       const handoffId = specificHandoffs ? `task-link-${body.params.targetId}` : 'task-link';
-      return route.fulfill({ json: { success: true, data: { handoffId, handoffUrl: `http://127.0.0.1:${server.address().port}/remote-view/${handoffId}`, operatorVisible: { state: ready ? "ready" : "pending" } } } });
+      return route.fulfill({ json: { success: true, data: { handoffId, handoffExpiresAtMs: 1893456000000, handoffUrl: `http://127.0.0.1:${server.address().port}/remote-view/${handoffId}`, operatorVisible: { state: ready ? "ready" : "pending" } } } });
     });
     await page.route("**/remote-view/task-link*", route => route.fulfill({ contentType: "text/html",
       headers: { 'Content-Security-Policy': frameAllowed ? "frame-ancestors 'self'" : "frame-ancestors 'none'" },
@@ -777,6 +777,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     assert.equal(page.url(), selectionBeforeShare, 'sharing must not replace selected Bob');
     assert.equal(selections().length, selectionsBeforeShare, 'Share must not issue a separate task selection');
     const sharedRequest = requests.filter(request => request.action === 'remote_view_open').at(-1);
+    assert.equal(await handoffs.getByRole('region', { name: 'Shared task' }).locator('time').getAttribute('datetime'), '2030-01-01T00:00:00.000Z');
     assert.equal(sharedRequest.browserId, 'alice-browser');
     assert.equal(sharedRequest.sessionName, 'alice-session');
     assert.equal(sharedRequest.params.targetId, 'target-alice');

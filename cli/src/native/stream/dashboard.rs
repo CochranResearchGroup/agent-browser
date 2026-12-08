@@ -1768,6 +1768,7 @@ fn service_request_handoff_proxy_command_body(
     body: &str,
     authenticated_dashboard_user: &str,
 ) -> Option<Result<(String, String), crate::native::service_request::ServiceRequestRejection>> {
+    service_request_handoff_id(path, body)?;
     let state_path = JsonServiceStateStore::default_path().ok()?;
     let state = JsonServiceStateStore::new(state_path).load().ok()?;
     service_request_handoff_proxy_command_body_from_state(
@@ -1801,11 +1802,7 @@ fn service_request_handoff_proxy_command_body_from_state(
     )
 }
 
-fn service_request_handoff_target_session_name_from_state(
-    path: &str,
-    body: &str,
-    state: &ServiceState,
-) -> Option<String> {
+fn service_request_handoff_id(path: &str, body: &str) -> Option<String> {
     let (path, _) = split_path_query(path);
     if path != "/api/service/request" {
         return None;
@@ -1823,7 +1820,16 @@ fn service_request_handoff_target_session_name_from_state(
     if handoff_id.is_empty() {
         return None;
     }
-    let handoff = state.remote_view_handoffs.get(handoff_id)?;
+    Some(handoff_id.to_owned())
+}
+
+fn service_request_handoff_target_session_name_from_state(
+    path: &str,
+    body: &str,
+    state: &ServiceState,
+) -> Option<String> {
+    let handoff_id = service_request_handoff_id(path, body)?;
+    let handoff = state.remote_view_handoffs.get(&handoff_id)?;
     if let Some(session_name) = remote_view_handoff_ready_owner_session(state, handoff)
         .and_then(|session_name| normalize_service_request_session_name(&session_name))
     {

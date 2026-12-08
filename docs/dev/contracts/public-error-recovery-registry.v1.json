@@ -3235,6 +3235,43 @@
       },
       "resumeCondition": "The owner reports the current setting for this task desktop. A change to the setting requires explicit human direction.",
       "maximumAutomaticAttempts": 0
+    },
+    "expired_task_operation": {
+      "rationale": "The result retry window closed. The original may already have acted. This expired retry sent no input.",
+      "requiredActor": "caller",
+      "evidenceRequirement": "Exact task and original request ID, plus the current task state.",
+      "inspect": {
+        "tool": "browser_command",
+        "arguments": {
+          "taskId": "$taskId",
+          "action": "task_operation",
+          "params": {
+            "operation": "capacity"
+          }
+        }
+      },
+      "remediation": [
+        {
+          "instruction": "Inspect the current task to determine whether any further work is wanted. Keep the expired ID attached to the original instruction.",
+          "call": {
+            "tool": "browser_command",
+            "arguments": {
+              "taskId": "$taskId",
+              "action": "task_briefing"
+            }
+          },
+          "precondition": "Preserve the original request ID and task."
+        }
+      ],
+      "verification": {
+        "tool": "browser_command",
+        "arguments": {
+          "taskId": "$taskId",
+          "action": "task_briefing"
+        }
+      },
+      "resumeCondition": "Only a fresh instruction authorizes new input. Omit requestId for that instruction or obtain a versioned ID with task_operation new_request_id.",
+      "maximumAutomaticAttempts": 0
     }
   },
   "codes": {
@@ -5892,6 +5929,17 @@
       "evidenceFreshness": "not_observed_by_projection",
       "evidenceClass": "unavailable"
     },
+    "browser_runtime_database_inspect_failed": {
+      "recipe": "runtime_storage",
+      "owningChecks": [
+        {
+          "path": "cli/src/native/browser_session_store.rs"
+        }
+      ],
+      "policySource": "cli/src/native/browser_session_store.rs",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "unavailable"
+    },
     "browser_runtime_database_open_failed": {
       "recipe": "runtime_storage",
       "owningChecks": [
@@ -6782,6 +6830,10 @@
         {
           "path": "cli/src/mcp/task_operations.rs",
           "line": 206
+        },
+        {
+          "path": "cli/src/native/browser_task_operation_retention.rs",
+          "line": 134
         }
       ],
       "policySource": "cli/src/mcp/task_operations.rs",
@@ -10593,7 +10645,8 @@
       "recipe": "runtime_capability",
       "owningChecks": [
         {
-          "path": "cli/src/native/browser_session_host.rs"
+          "path": "cli/src/native/browser_build_selection.rs",
+          "line": 83
         }
       ],
       "policySource": "docs/dev/policies/0054-browser-product-contract.md",
@@ -16797,7 +16850,7 @@
       "recipe": "original",
       "owningChecks": [
         {
-          "path": "cli/src/native/browser_task_operations.rs"
+          "path": "cli/src/native/browser_task_investigation.rs"
         }
       ],
       "policySource": "docs/dev/policies/0054-browser-product-contract.md",
@@ -22069,6 +22122,90 @@
       "policySource": "docs/dev/policies/0054-browser-product-contract.md",
       "evidenceFreshness": "not_observed_by_projection",
       "evidenceClass": "stale"
+    },
+    "browser_task_operation_expired": {
+      "recipe": "expired_task_operation",
+      "owningChecks": [
+        {
+          "path": "cli/src/native/browser_task_operation_retention.rs",
+          "line": 15
+        }
+      ],
+      "policySource": "cli/src/native/browser_task_operation_retention.rs",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "stale"
+    },
+    "browser_task_operation_request_generation_unknown": {
+      "recipe": "invalid_request",
+      "owningChecks": [
+        {
+          "path": "cli/src/native/browser_task_operation_retention.rs",
+          "line": 109
+        }
+      ],
+      "policySource": "cli/src/native/browser_task_operation_retention.rs",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "invalid"
+    },
+    "browser_task_operation_retention_store_unavailable": {
+      "recipe": "storage",
+      "owningChecks": [
+        {
+          "path": "cli/src/native/browser_task_operation_retention.rs",
+          "line": 16
+        }
+      ],
+      "policySource": "cli/src/native/browser_task_operation_retention.rs",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "unavailable"
+    },
+    "browser_task_operation_legacy_import_pending": {
+      "recipe": "storage",
+      "owningChecks": [
+        {
+          "path": "cli/src/native/browser_task_operation_retention.rs",
+          "line": 170
+        }
+      ],
+      "policySource": "cli/src/native/browser_task_operation_retention.rs",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "coordination_paused"
+    },
+    "browser_task_operation_migration_proof_required": {
+      "recipe": "invalid_request",
+      "owningChecks": [
+        {
+          "path": "cli/src/native/browser_task_operation_retention.rs",
+          "line": 174
+        }
+      ],
+      "policySource": "cli/src/native/browser_task_operation_retention.rs",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "invalid"
+    },
+    "browser_task_operation_read_begin_failed": {
+      "recipe": "storage",
+      "owningChecks": [
+        {
+          "path": "cli/src/native/browser_session_store.rs",
+          "line": 153
+        }
+      ],
+      "policySource": "cli/src/native/browser_session_store.rs",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "unavailable"
+    },
+    "browser_task_operation_read_commit_failed": {
+      "recipe": "storage",
+      "owningChecks": [
+        {
+          "path": "cli/src/native/browser_session_store.rs",
+          "line": 181
+        }
+      ],
+      "policySource": "cli/src/native/browser_session_store.rs",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "unavailable"
     }
   },
   "enforcedProducerCodePrefixes": [
@@ -23053,6 +23190,11 @@
       "path": "cli/src/native/service_profile_recovery.rs",
       "codePattern": "(?:profile_(?:reset|recovery|acquisition)|lease_authority)_time_(?:unavailable|uncertain)",
       "beforeNamedTestModule": true
+    },
+    {
+      "path": "cli/src/native/browser_task_operation_retention.rs",
+      "codePattern": "browser_task_operation_[a-z0-9_]+",
+      "beforeTestModule": true
     }
   ],
   "cliPublicationChecks": [

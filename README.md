@@ -10,7 +10,9 @@ For MCP `browser_open`, supply an optional `requestId` when you need durable lau
 
 For Native application-pool `remote_view_open`, use the top-level `openRequestId` for an initial Open. An identical retry returns launch readback. Existing-target selection uses its existing continuation.
 
-### Task operation capacity
+#For an uncertain browser action, inspect its original with `agent-browser --json mcp task-operation TASK REQUEST`. After background reconciliation checks the available evidence, **Outcome unknown** includes the action and its original time. Agent Browser stops checking that action and the browser remains usable. New owner evidence or an operator's `reconcile` request checks the original again. A new attempt requires a fresh instruction and a new request ID.
+
+## Task operation capacity
 
 Inspect or update capacity through the existing task-operation interface:
 
@@ -28,6 +30,28 @@ capacity. Original operation lookup and duplicate detection include archived
 records. Pending and uncertain operations remain active. Native episode and
 attempt checks include archived history. Archival retains evidence; it does not
 delete records or reset an attempt budget.
+
+Completed operations have a seven-day retry window by default. Set the optional
+positive `retryWindowMs` on the capacity policy to change the window for newly
+settled operations. Automatic cleanup uses qualified time and preserves Native
+attempt evidence while its task needs it. Within the window, retry the same
+request ID to recover the original result. An expired retry sends no input.
+Issue a fresh ID only for a new instruction.
+
+Ordinary addressed commands obtain versioned request IDs automatically. For a
+retry across a lost response, call `task_operation` with
+`{"operation":"new_request_id"}` before dispatch and supply the returned
+`requestId` on every attempt. Older client-supplied IDs keep compact duplicate
+markers. After upgrading every client for a task, use `migrate_request_ids`
+with that task's settled versioned `requestId` to retire its legacy namespace.
+Keep legacy compatibility for tasks used by Native Saved Login or Native
+challenge SDK helpers that require their caller's original ID format.
+Future unknown legacy IDs on that task receive the expired response. Saving a
+custom retry window or running the first background pass over a populated
+receipt store migrates it to runtime schema 9. Earlier runtimes cannot open
+the migrated store. Cleanup conservatively uses
+the first qualified time bound after settlement. The retained result remains
+available while that bound or the cleanup worker is delayed.
 
 If unsettled operations fill the configured maximum, inspect and reconcile the
 originals or increase the appropriate configured capacity through this interface.
@@ -3109,20 +3133,30 @@ Installation captures explicit settings into the host unit. Shell changes do not
 alter a running host. Service Status reports the effective launch reserve/source
 and archive counts under `browserRuntime.storage.terminalHistory`.
 
-Older completed session/tab evidence moves atomically into an append-only archive
-in the existing SQLite runtime database, with no automatic expiry. Handoff
-references retain their evidence beyond the recent-record budget. Live tasks,
-tabs and handoff lifetimes are unchanged.
+Completed session and tab summaries move to the SQLite archive beyond the
+active count limit. The runtime owner applies one retention policy to diagnostics
+in both locations. Individual navigation events and their URL-bearing daily
+summaries default to seven days, completed tab and session summaries to thirty
+days, with a shared 64 MiB logical byte budget. Under pressure, the oldest
+eligible records expire first. Current target recovery and qualifying handoff
+evidence remain available to reopen the browser. Operation receipts have
+independent retention.
 
 ```bash
 agent-browser runtime history sessions 100 --json
 agent-browser runtime history tabs 100 --json
-# Use data.nextCursor from the previous page:
 agent-browser runtime history sessions 100 42 --json
+agent-browser runtime history retention --json
+agent-browser runtime history retention set '{"maximumBytes":33554432,"navigationDays":3}' --json
 ```
 
-Archive pages are newest-first and capped at 1000 records. The command reads an
-existing database without creating state, migrating it or launching a browser.
+Archive pages are newest-first, with up to 1000 records and a `nextCursor`.
+Retention readback includes effective policy, last cleanup, reclaimed bytes by
+reason, protected evidence, logical overage and physical database bytes (main
+file plus WAL). Reclaimed logical bytes can become reusable SQLite space. A
+policy edit retains unspecified fields and takes effect in the running owner.
+Background cleanup yields to foreground writers and limits each batch to 128
+deletions. Undated diagnostics receive one grace period from upgrade.
 
 ### Reset the production runtime
 
@@ -7571,8 +7605,9 @@ Normal client `remote-view open` and `remote-view resolve` use the native Remote
 
 With the Remote View application provider, named-session batches keep their selected runtime profile and browser build. The shared browser owner launches or restores the browser when the navigation command runs.
 
-New durable-profile and disposable-profile handoffs default to perpetual
-link lifetime. Both are separate from browser idle cleanup and
+New disposable-profile handoffs expire seven days after creation by default.
+Durable-profile handoffs default to perpetual validity. Existing links keep
+the lifetime minted for them. Link lifetime is independent of browser idle cleanup and
 Remote View authentication or viewer lifetime. `remote-view open --handoff-ttl-ms
 <milliseconds>` selects a positive lifetime for a newly issued link. JSON exposes
 `handoffCreatedAtMs` and `handoffExpiresAtMs`. `remote-view inspect <handoff-id>`
@@ -7585,6 +7620,10 @@ endpoint); opening or extending them cannot revive them. A subsequent normal
 open can issue a new opaque link to the same retained tab. An already-connected
 native viewer remains connected. Legacy links keep their recorded expiry, including no expiry, when the
 shared owner loads the upgraded state; restarts do not renew them.
+The dashboard Share dialog displays the lifetime returned with the link. Software
+that needs the same display can pass `includeExpiry: true` to
+`requestServiceRemoteViewHandoff()` to receive `handoffExpiresAtMs`. Null means
+perpetual. An omitted field means the owner did not report the lifetime.
 Service callers use `service_remote_view_handoff_resolve` with
 `params.handoffOperation` set to `inspect` or `extend`; extension also supplies
 positive `params.ttlMs`. New handoff requests can set `params.handoffTtlMs`.
@@ -7593,7 +7632,8 @@ Retention defaults are persisted in Browser Runtime SQLite. Explicit startup
 settings update that policy; omitted settings preserve it across restart.
 `AGENT_BROWSER_DURABLE_HANDOFF_TTL_MS` selects durable link retention (0 means
 no time expiry); `AGENT_BROWSER_DISPOSABLE_HANDOFF_TTL_MS` selects disposable
-link retention (0 means no time expiry). Both link defaults are 0.
+link retention (0 means no time expiry). The durable default is 0 and the disposable
+default is 604800000 ms. An explicit zero overrides the disposable default across restarts.
 `AGENT_BROWSER_DISPOSABLE_INACTIVITY_MS` selects a positive disposable
 inactivity lifetime, defaulting to 86400000 ms. Existing persisted finite policy
 values remain configured until explicitly changed; set the matching link setting

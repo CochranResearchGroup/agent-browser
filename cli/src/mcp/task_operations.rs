@@ -4,6 +4,17 @@ use crate::native::browser_session_store::BrowserSessionSqliteStore;
 use agent_browser_service_model::BrowserTaskOperation;
 use serde_json::{json, Value};
 
+pub(super) fn investigation_summary(operation: &BrowserTaskOperation) -> Option<Value> {
+    use crate::native::browser_task_operations::investigation::{exhausted, EVIDENCE_ISSUE};
+    let issue = operation.evidence_references.get(EVIDENCE_ISSUE);
+    (exhausted(operation) || issue.is_some()).then(|| json!({
+        "status":if issue.is_some() {"awaiting_evidence"} else {"exhausted"},
+        "label":"Outcome unknown","action":operation.action,"occurredAtMs":operation.created_at_ms,
+        "evidenceIssue":issue,"polling":false,
+        "nextAction":"Only a fresh instruction can start a new attempt. Reconcile this original to check new evidence."
+    }))
+}
+
 pub(super) fn projection(operation: &BrowserTaskOperation) -> Value {
     let references = operation
         .evidence_references
@@ -27,6 +38,7 @@ pub(super) fn projection(operation: &BrowserTaskOperation) -> Value {
         "action":operation.action,"state":operation.state,
         "createdAtMs":operation.created_at_ms,"completedAtMs":operation.completed_at_ms,
         "evidenceReferences":references,"retryAllowed":false,
+        "investigation":investigation_summary(operation),
         "effectStatus":if no_effect {"no_effect"} else if operation.state == agent_browser_service_model::BrowserTaskOperationState::OwnerAcknowledged {"acknowledged"} else {"uncertain"},
         "originalResponse":crate::native::browser_task_operations::original_no_effect_failure(operation).map(|error| json!({"success":false,"error":error})),
         "siteOutcome":"unverified"})
@@ -35,16 +47,14 @@ pub(super) fn projection(operation: &BrowserTaskOperation) -> Value {
 pub(super) fn lookup(task_id: &str, request_id: &str) -> Result<Value, String> {
     let path = BrowserSessionSqliteStore::default_sqlite_path()?;
     let store = BrowserSessionSqliteStore::open_read_only(&path)?;
-    let state = store.load_session_state()?;
-    let operation = state
-        .task_operations
-        .get(task_id)
-        .and_then(|rows| rows.get(request_id))
-        .cloned()
-        .or(store.archived_task_operation(task_id, request_id)?)
-        .filter(|row| row.task_id == task_id && row.request_id == request_id)
-        .ok_or("browser_task_operation_not_found")?;
+    let (state, operation) = store.task_operation_snapshot(task_id, request_id)?;
+    let operation = operation.ok_or("browser_task_operation_not_found")?;
     crate::native::browser_task_operations::validate_no_effect_outcome(&operation)?;
+    if investigation_summary(&operation).is_some() {
+        return Ok(json!({"schemaVersion":"agent-browser.task-operation.v1",
+            "operation":projection(&operation),"currentContext":"not_requested",
+            "liveObservation":"not_performed","nextAction":"await_new_evidence_or_fresh_instruction"}));
+    }
     let current = state.sessions.get(task_id);
     let unchanged = current.is_some_and(|task| {
         task.browser_id == operation.browser_id
@@ -71,11 +81,34 @@ pub(super) fn lookup(task_id: &str, request_id: &str) -> Result<Value, String> {
     )
 }
 
+fn issue_request_id() -> Result<String, String> {
+    BrowserSessionSqliteStore::open_read_only(&BrowserSessionSqliteStore::default_sqlite_path()?)?
+        .new_task_request_id()
+}
+
 pub(super) fn call(arguments: &Value, session: &str) -> Result<Value, JsonRpcError> {
     let task_id = required_string_argument(arguments, "taskId")?;
-    let data = if arguments["params"]["operation"] == "reconcile" {
+    let data = if arguments["params"]["operation"] == "new_request_id" {
+        let store = BrowserSessionSqliteStore::open_read_only(
+            &BrowserSessionSqliteStore::default_sqlite_path()
+                .map_err(|e| JsonRpcError::invalid_params(&e))?,
+        )
+        .map_err(|e| JsonRpcError::invalid_params(&e))?;
+        let request = store
+            .new_task_request_id()
+            .map_err(|e| JsonRpcError::invalid_params(&e))?;
+        let window = store
+            .request_retry_window_ms(task_id)
+            .map_err(|e| JsonRpcError::invalid_params(&e))?;
+        json!({"taskId":task_id,"requestId":request,"retryWindowMs":window})
+    } else if arguments["params"]["operation"] == "migrate_request_ids" {
+        let proof = required_string_argument(&arguments["params"], "requestId")?;
+        BrowserSessionSqliteStore::default_sqlite()
+            .and_then(|mut s| s.finish_request_id_migration(task_id, proof))
+            .map_err(|e| JsonRpcError::invalid_params(&e))?
+    } else if arguments["params"]["operation"] == "reconcile" {
         let request = required_string_argument(&arguments["params"], "requestId")?;
-        crate::native::browser_task_operations::reconcile_native_no_effect(task_id, request)
+        crate::native::browser_task_operations::investigation::requested(task_id, request)
             .map_err(|error| JsonRpcError::invalid_params(&error))?;
         lookup(task_id, request).map_err(|error| JsonRpcError::invalid_params(&error))?
     } else if arguments["params"]["operation"] == "capacity" {
@@ -426,8 +459,16 @@ pub(super) fn transport_with_latency(
             }
             return run(command);
         };
-        if let Some(request_id) = context.request_id {
-            command["id"] = json!(request_id);
+        let supplied_request = context.request_id.is_some();
+        let fresh_ordinary = context.request_id.is_none()
+            && !operations::eligible_native(
+                command["action"].as_str().unwrap_or_default(),
+                &command,
+            );
+        if let Some(id) = context.request_id {
+            command["id"] = json!(id);
+        } else if !fresh_ordinary {
+            command["id"] = json!(issue_request_id()?);
         }
         if command["action"] == "native_input"
             && operations::eligible_native("native_input", &command)
@@ -464,12 +505,28 @@ pub(super) fn transport_with_latency(
             "task identity to transport lane join",
             &mut samples,
         );
-        addressed?;
+        if let Err(error) = addressed {
+            // A closed task still knows its retired requests. Return the
+            // original retention diagnosis when the transport lane is gone.
+            if supplied_request && error.starts_with("browser_task_not_found:") {
+                let retired = command["id"]
+                    .as_str()
+                    .and_then(|id| operations::exact_original(&context.task_id, id).err());
+                if let Some(diagnosis) =
+                    retired.filter(|message| message.starts_with("browser_task_operation_expired:"))
+                {
+                    return Err(diagnosis);
+                }
+            }
+            return Err(error);
+        }
         let admitted = if operations::eligible_native(
             command["action"].as_str().unwrap_or_default(),
             &command,
         ) {
             operations::begin_native(&context.task_id, &mut command)?
+        } else if fresh_ordinary {
+            operations::begin_fresh(&context.task_id, &mut command)?
         } else {
             operations::begin(&context.task_id, &mut command)?
         };
@@ -517,6 +574,8 @@ pub(super) fn send(mut command: Value, route: &str) -> Result<crate::connection:
         route.into()
     };
     transport(command, |command| {
-        crate::connection::send_command(command, &lane)
+        crate::connection::send_addressed_page_command(command, &lane, || {
+            super::workflow::ensure_transport(&lane, &mut Vec::new())
+        })
     })
 }
