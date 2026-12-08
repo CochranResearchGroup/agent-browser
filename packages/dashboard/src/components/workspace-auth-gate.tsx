@@ -17,6 +17,7 @@ export function WorkspaceAuthGate({ children }: {
   const [failure, setFailure] = useState("Sign in through the Authelia-protected workspace URL, then retry.");
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    window.dispatchEvent(new Event("workspace-hydrated"));
     let cancelled = false;
     setChecking(true);
     void (async () => {

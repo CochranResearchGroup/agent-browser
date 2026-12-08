@@ -1,0 +1,54 @@
+import {readdir, readFile, writeFile} from 'node:fs/promises';
+
+// Install before Next's async scripts so even an immediate cached error is observable.
+function recoverWorkspaceBootstrap() {
+  let failed = false;
+  const marker = 'agentBrowserBootstrapRetry';
+  function onError(event) {
+    const script = event.target;
+    if (failed || !(script instanceof HTMLScriptElement) || !script.src) return;
+    const url = new URL(script.src);
+    if (url.origin !== location.origin || !url.pathname.startsWith('/_next/static/chunks/')) return;
+    failed = true;
+    if (!history.state?.[marker]) {
+      history.replaceState({...history.state, [marker]: true}, '');
+      location.reload();
+      return;
+    }
+    function showRecovery() {
+      const panel = document.querySelector('.dashboard-login-panel');
+      if (!panel) return;
+      panel.parentElement.setAttribute('aria-busy', 'false');
+      panel.querySelector('p').textContent = 'A dashboard file could not be loaded.';
+      const retry = document.createElement('button');
+      retry.textContent = 'Reload dashboard';
+      retry.onclick = () => location.reload();
+      panel.append(retry);
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', showRecovery, {once:true});
+    else showRecovery();
+  }
+  window.addEventListener('error', onError, true);
+  window.addEventListener('workspace-hydrated', () => {
+    window.removeEventListener('error', onError, true);
+    if (history.state?.[marker]) {
+      const state = {...history.state};
+      delete state[marker];
+      history.replaceState(state, '');
+    }
+  }, {once:true});
+}
+
+const output = new URL('../out/', import.meta.url);
+const bootstrap = '<script>(' + recoverWorkspaceBootstrap.toString() + ')()</script>';
+let workspaces = 0;
+for (const name of await readdir(output)) {
+  if (!name.endsWith('.html')) continue;
+  const file = new URL(name, output);
+  const html = await readFile(file, 'utf8');
+  if (!html.includes('class="dashboard-login-panel"')) continue;
+  if (!html.includes('<head>')) throw new Error('Dashboard export is missing its document head');
+  await writeFile(file, html.replace('<head>', () => '<head>' + bootstrap));
+  workspaces++;
+}
+if (!workspaces) throw new Error('Export contains no workspace pages');
