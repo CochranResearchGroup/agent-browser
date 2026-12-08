@@ -443,3 +443,57 @@ fn idle_cache_wakes_for_age_and_reclassifies_foreground_history_before_deleting(
         0
     );
 }
+
+#[test]
+fn pending_archive_work_survives_an_independent_receipt_failure() {
+    use crate::connection::stable_time::{fixture_stamp, Fixture};
+    use crate::test_utils::EnvGuard;
+
+    let home = std::env::temp_dir().join(format!("maintenance-pending-{}", uuid::Uuid::new_v4()));
+    let guard = EnvGuard::new(&[
+        "HOME",
+        "AGENT_BROWSER_HOME",
+        "AGENT_BROWSER_TEST_ALLOW_LIVE_HOME",
+    ]);
+    guard.set("HOME", home.to_str().unwrap());
+    guard.set("AGENT_BROWSER_HOME", home.to_str().unwrap());
+    guard.set("AGENT_BROWSER_TEST_ALLOW_LIVE_HOME", "1");
+    let _clock = Fixture::set(Ok(fixture_stamp(1800000000000)));
+    let mut store = BrowserSessionSqliteStore::default_sqlite().unwrap();
+    store.save_session_state(&Default::default()).unwrap();
+    let db = store.remote_view_mutation_connection();
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS terminal_history_archive (
+         sequence INTEGER PRIMARY KEY,kind TEXT NOT NULL,digest TEXT NOT NULL,json TEXT NOT NULL,
+         UNIQUE(kind,digest));",
+    )
+    .unwrap();
+    for n in 0..300 {
+        archive(db, &format!("ended-{n}"), 1);
+    }
+    // An unrelated failed legacy receipt import must remain observable while
+    // already committed diagnostic work continues on the backlog cadence.
+    db.execute_batch("CREATE TABLE task_receipt_clock(fault_injected INTEGER)")
+        .unwrap();
+    assert!(owner_pass().unwrap());
+    assert_eq!(
+        metadata(db, "diagnostic_retention_archive_backfill")
+            .unwrap()
+            .as_deref(),
+        Some("[128,300]")
+    );
+    assert_eq!(
+        metadata(db, LAST_ERROR).unwrap().as_deref(),
+        Some("browser_task_operation_retention_store_unavailable")
+    );
+    db.execute_batch("DROP TABLE task_receipt_clock").unwrap();
+    assert!(owner_pass().unwrap());
+    assert_eq!(
+        metadata(db, "diagnostic_retention_archive_backfill")
+            .unwrap()
+            .as_deref(),
+        Some("[256,300]")
+    );
+    drop(store);
+    std::fs::remove_dir_all(home).unwrap();
+}
