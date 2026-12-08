@@ -3,7 +3,7 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 
-import { classifyValidationSelection, isAuthCompositionSurface } from '../lib/validation-selection.js';
+import { classifyValidationSelection, isAuthCompositionSurface, isViewerInputPresentationSurface } from '../lib/validation-selection.js';
 
 const args = process.argv.slice(2);
 const baseArgIndex = args.findIndex((arg) => arg === '--base');
@@ -229,6 +229,10 @@ function selectRecommendations(files, base) {
     add('pnpm test:p47-viewer-client-separation', 'viewer-client ownership or manifest discovery fixture changed');
   }
 
+  if (files.some(isViewerInputPresentationSurface)) {
+    add('pnpm exec node --test scripts/test-viewer-input-presentation.mjs',
+      'paired viewer measurement or its display witness changed');
+  }
   if (files.some(file => [
     'scripts/run-paired-native-viewer.py',
     'scripts/smoke-bound-viewer-outage.js',

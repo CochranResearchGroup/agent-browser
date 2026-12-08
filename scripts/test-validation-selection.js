@@ -15,6 +15,10 @@ for (const [file, job] of [
   ['scripts/test-native-saved-login.js', 'serviceClient'],
   ['scripts/smoke-service-incident-summary-http.js', 'serviceClient'],
   ['scripts/measure-command-latency.mjs', 'repositoryTooling'],
+  ['scripts/lib/viewer-input-presentation.js', 'serviceClient'],
+  ['scripts/test-viewer-input-presentation.mjs', 'serviceClient'],
+  ['scripts/smoke-matched-viewer-input.js', 'serviceClient'],
+  ['scripts/viewer-x11-pixel-observer.py', 'serviceClient'],
 ]) {
   const classified = selection([file]);
   assert.deepEqual(classified.unknownFiles, [], `${file}: publication has declared coverage`);
