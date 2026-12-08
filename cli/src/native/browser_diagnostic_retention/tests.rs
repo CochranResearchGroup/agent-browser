@@ -409,3 +409,37 @@ fn successive_diagnostic_batches_classify_once_and_idle_ticks_read_no_history_pa
         "idle tick reopened historical payload"
     );
 }
+
+#[test]
+fn idle_cache_wakes_for_age_and_reclassifies_foreground_history_before_deleting() {
+    let mut db = fixture(json!({"navigationHistory":[{"url":"old","visitedAtMs":10*DAY}]}));
+    set_policy(&mut db, r#"{"navigationDays":7,"summaryDays":7}"#).unwrap();
+    let mut cache = None;
+    assert!(!run_batch_cached(&mut db, &clock(14), &mut cache).unwrap());
+    assert_eq!(doc(&db)["navigationHistory"].as_array().unwrap().len(), 1);
+
+    // The foreground writer puts a different row at the old ordinal and moves
+    // the original to ordinal one while the background worker is idle.
+    let newer = json!({"url":"new","visitedAtMs":16*DAY});
+    db.execute(
+        "UPDATE state_documents SET json=json_set(json,'$.navigationHistory',json(?1))",
+        [json!([newer,{"url":"old","visitedAtMs":10*DAY}]).to_string()],
+    )
+    .unwrap();
+    assert!(!run_batch_cached(&mut db, &clock(16), &mut cache).unwrap());
+    assert_eq!(doc(&db)["navigationHistory"].as_array().unwrap().len(), 2);
+    assert!(!run_batch_cached(&mut db, &clock(17), &mut cache).unwrap());
+    assert_eq!(doc(&db)["navigationHistory"], json!([newer]));
+
+    archive(&db, "concurrent", DAY);
+    assert!(!run_batch_cached(&mut db, &clock(40), &mut cache).unwrap());
+    assert_eq!(doc(&db)["navigationHistory"], json!([]));
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM terminal_history_archive", [], |r| r
+            .get::<_, i64>(
+            0
+        ))
+        .unwrap(),
+        0
+    );
+}
