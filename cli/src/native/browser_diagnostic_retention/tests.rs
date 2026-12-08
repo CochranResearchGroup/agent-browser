@@ -495,5 +495,5 @@ fn pending_archive_work_survives_an_independent_receipt_failure() {
         Some("[256,300]")
     );
     drop(store);
-    std::fs::remove_dir_all(home).unwrap();
+    crate::test_utils::remove_owned_fixture_dir(&home).unwrap();
 }
