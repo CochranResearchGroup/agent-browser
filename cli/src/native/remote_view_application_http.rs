@@ -6,6 +6,8 @@ use agent_browser_service_model::{
 use serde_json::Value;
 use std::time::Duration;
 
+pub(crate) const AUTOMATION_INPUT_BLOCKED: &str = "automation_input_blocked: no input dispatched. The operator can enable agent input using the green arrow, or direct the agent to enable it and issue a fresh action.";
+
 const RESPONSE_LIMIT: usize = 4 * 1024 * 1024;
 
 /// Explicit local origin only. No proxy, redirects, URL credentials or replay.
@@ -270,7 +272,7 @@ impl RemoteViewApplicationHttp {
                         ..
                     }
                 ) {
-                    return super::browser_session_remote_view::AUTOMATION_INPUT_BLOCKED.into();
+                    return AUTOMATION_INPUT_BLOCKED.into();
                 }
                 let rejected = matches!(
                     error,
