@@ -173,6 +173,22 @@ pub(super) fn scan(db: &Connection, sweep: &mut Sweep<'_>, pins: &Pins) -> Resul
                 let uncategorized=db.query_row(&format!("SELECT COUNT(*),COALESCE(SUM(logical_bytes),0) {BASE} AND {date_range}"),
                     params![kind.field(),latest_sql_ms],sum_usage).map_err(database_error)?;
                 sweep.protected_grace.add(uncategorized);
+                if uncategorized.records > 0 {
+                    sweep.wake.lower = sweep
+                        .wake
+                        .lower
+                        .min(sweep.grace_ms.saturating_add(kind.lifetime(sweep.policy)));
+                    if date_range == "recorded_ms>?2" {
+                        let next: i64 = db
+                            .query_row(
+                                &format!("SELECT MIN(recorded_ms) {BASE} AND {date_range}"),
+                                params![kind.field(), latest_sql_ms],
+                                |r| r.get(0),
+                            )
+                            .map_err(database_error)?;
+                        sweep.wake.upper = sweep.wake.upper.min(next as u64);
+                    }
+                }
                 continue;
             }
             let sql = format!(
