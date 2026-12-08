@@ -62,6 +62,9 @@ class KnownDesktop:
         elapsed = round((time.monotonic() - start) * 1000)
         assert first['handoffId'] == again['handoffId'] and again['operatorVisible']['state'] == 'ready'
         assert 'inventory' not in self.operations, (elapsed, self.operations)
+        # Queueing and taking the input fence use the already-signed scope.
+        # Their subsequent checks still observe the current native assignment.
+        assert self.operations.count('observe_assignment') <= 7, self.operations
         with sqlite3.connect(db_path) as db:
             state = json.loads(db.execute(
                 "select json from state_documents where kind='browser_session_state'"

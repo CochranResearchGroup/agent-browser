@@ -120,6 +120,7 @@ fn current_binding(
     state: &crate::native::service_model::ServiceState,
     command: &serde_json::Value,
     managed_identity: Option<String>,
+    reservation_target: Option<&agent_browser_service_model::RemoteViewApplicationTarget>,
 ) -> Result<OperatorFocusBinding, String> {
     let field = |name: &str| {
         command
@@ -156,7 +157,10 @@ fn current_binding(
             return Err("operator_focus_authority_scope_conflict".into());
         }
         OperatorFocusAuthority::NativeAssignment {
-            target: current_native_target(command)?,
+            target: match reservation_target {
+                Some(target) => target.clone(),
+                None => current_native_target(command)?,
+            },
         }
     } else {
         let route_id = field("routeId")?;
@@ -203,7 +207,7 @@ pub(crate) fn issue_operator_focus(
     }
     let (authority, managed_identity) = focus_authority(state, command)?;
     let state = authority.as_ref();
-    let binding = current_binding(state, command, managed_identity)?;
+    let binding = current_binding(state, command, managed_identity, None)?;
     let now = now_epoch_seconds();
     authorize_current(state, username, &binding, now)?;
     issue(&load_auth_store()?, username, binding, now)
@@ -226,7 +230,7 @@ pub(crate) fn issue_operator_tab_close(
     }
     let (authority, managed_identity) = focus_authority(state, command)?;
     let state = authority.as_ref();
-    let binding = current_binding(state, command, managed_identity)?;
+    let binding = current_binding(state, command, managed_identity, None)?;
     let now = now_epoch_seconds();
     authorize_current(state, username, &binding, now)?;
     issue(&load_auth_store()?, username, binding, now)
@@ -244,7 +248,7 @@ pub(crate) fn verify_operator_tab_close(
         }
         let (authority, managed_identity) = focus_authority(state, command)?;
         let state = authority.as_ref();
-        let binding = current_binding(state, command, managed_identity)?;
+        let binding = current_binding(state, command, managed_identity, None)?;
         let token = command["operatorTabCloseProofToken"]
             .as_str()
             .ok_or("operator_tab_close_authority_required")?;
@@ -266,7 +270,7 @@ pub(crate) fn verify_operator_focus(
     state: &crate::native::service_model::ServiceState,
     command: &serde_json::Value,
 ) -> Result<(), String> {
-    verify_operator_focus_scope(state, command).map(|_| ())
+    checked_focus_scope(state, command, false).map(|_| ())
 }
 
 /// A verified effect scope is derived from current server-owned authority.
@@ -279,19 +283,35 @@ pub(crate) fn verify_operator_focus_scope(
     state: &crate::native::service_model::ServiceState,
     command: &serde_json::Value,
 ) -> Result<OperatorFocusScope, String> {
+    checked_focus_scope(state, command, true)
+}
+
+fn checked_focus_scope(
+    state: &crate::native::service_model::ServiceState,
+    command: &serde_json::Value,
+    reserving: bool,
+) -> Result<OperatorFocusScope, String> {
     if command["action"] != "view_focus" {
         return Err("operator_focus_action_mismatch".into());
     }
     let (authority, managed_identity) = focus_authority(state, command)?;
     let state = authority.as_ref();
-    let binding = current_binding(state, command, managed_identity)?;
     let token = command
         .get("operatorFocusProofToken")
         .and_then(serde_json::Value::as_str)
         .ok_or("operator_focus_authority_required: authenticated operator proof missing")?;
     let now = now_epoch_seconds();
-    let username = verify(&load_auth_store()?, token, &binding, now)?;
-    authorize_current(state, &username, &binding, now)?;
+    let proof = verified_proof(&load_auth_store()?, token, now)?;
+    // Waiting for a queue or fence has no browser effect. Use the authenticated
+    // scope to choose it. After acquiring it, the caller verifies the current
+    // provider generation again before touching the target.
+    let reservation_target = match (&proof.binding.authority, reserving) {
+        (OperatorFocusAuthority::NativeAssignment { target }, true) => Some(target),
+        _ => None,
+    };
+    let binding = current_binding(state, command, managed_identity, reservation_target)?;
+    require_binding(&proof, &binding)?;
+    authorize_current(state, &proof.username, &binding, now)?;
     Ok(match binding.authority {
         OperatorFocusAuthority::ControllerRoute {
             route_id,
@@ -607,9 +627,24 @@ fn verify(
     binding: &OperatorFocusBinding,
     now: u64,
 ) -> Result<String, String> {
+    let proof = verified_proof(store, token, now)?;
+    require_binding(&proof, binding)?;
+    Ok(proof.username)
+}
+
+fn require_binding(proof: &FocusProof, binding: &OperatorFocusBinding) -> Result<(), String> {
+    if !binding.valid() || proof.binding != *binding {
+        return Err(
+            "operator_focus_authority_unproven: refresh authenticated operator focus".into(),
+        );
+    }
+    Ok(())
+}
+
+fn verified_proof(store: &DashboardAuthStore, token: &str, now: u64) -> Result<FocusProof, String> {
     let denied =
         || "operator_focus_authority_unproven: refresh authenticated operator focus".to_string();
-    if token.len() > 8192 || !binding.valid() {
+    if token.len() > 8192 {
         return Err(denied());
     }
     let (payload, signature) = token.split_once('.').ok_or_else(denied)?;
@@ -620,7 +655,7 @@ fn verify(
     }
     let proof: FocusProof = serde_json::from_slice(&payload).map_err(|_| denied())?;
     if proof.purpose != PURPOSE
-        || proof.binding != *binding
+        || !proof.binding.valid()
         || proof.issued_at > now
         || proof.expires_at <= now
         || proof.expires_at.saturating_sub(proof.issued_at) != TTL_SECONDS
@@ -628,7 +663,7 @@ fn verify(
     {
         return Err(denied());
     }
-    Ok(proof.username)
+    Ok(proof)
 }
 
 #[cfg(test)]
