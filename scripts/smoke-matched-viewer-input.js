@@ -40,12 +40,15 @@ function nativeDisplayEnv(pid, env) {
 async function findWindow(x, pid, title) {
   for (let i = 0; i < 100; i++) {
     try {
-      return x('search', '--onlyvisible', '--pid', String(pid), '--name', title).split('\n').at(-1);
+      const matches = x('search', '--all', '--onlyvisible', '--pid', String(pid), '--name',
+        '^' + title + '( - (Google Chrome|Chromium))?$').split('\n');
+      if (matches.length === 1 && x('getwindowpid', matches[0]) === String(pid)) return matches[0];
     } catch {
-      await sleep(40);
+      // The mapped window and its _NET_WM_PID property may arrive independently.
     }
+    await sleep(40);
   }
-  throw Error(`Missing visible receiver window for fixture PID ${pid}`);
+  throw Error(`Expected one visible receiver window with the exact title and fixture PID ${pid}`);
 }
 
 // The canvas precedes the screenshot of the composited viewer. Both observations
@@ -143,6 +146,7 @@ export async function measureMatchedViewerInput({ page, chrome, env, root, event
     // The mirrored order puts each window on both sides of the comparison.
     for (const source of ['managed', 'direct', 'direct', 'managed']) {
       const windowId = source === 'managed' ? managedWindow : directWindow;
+      assert.equal(x('getwindowpid', windowId), String(source === 'managed' ? target.pid : direct.pid));
       x('windowraise', windowId);
       x('windowfocus', '--sync', windowId);
       assert.equal(x('getwindowfocus'), windowId);
