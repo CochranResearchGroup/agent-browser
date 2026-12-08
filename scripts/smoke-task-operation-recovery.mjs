@@ -5,8 +5,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer as httpsServer, get } from 'node:https';
 import { get as getHttp } from 'node:http';
-import { createServer as netServer, connect } from 'node:net';
-import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, renameSync, unlinkSync, statSync, chmodSync, createReadStream } from 'node:fs';
+import { installReplyLossProxy } from './lib/fixture-reply-loss.js';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync, chmodSync, createReadStream } from 'node:fs';
 import { join, isAbsolute } from 'node:path';
 import { createSmokeContext, createMcpStdioClient, runCli } from './smoke-utils.js';
 
@@ -102,52 +102,6 @@ async function call(name,args) {
 }
 function exactOwnedPid(pid) {assert(ownedProcesses().includes(pid),`PID${pid} must belong to this exact fixture home`);return pid;}
 function runtimePid() {return Number(readFileSync(join(context.socketDir,'runtime-host.pid'),'utf8').trim());}
-async function installReplyLossProxy() {
- const canonical=join(context.socketDir,'runtime-host.sock'),original=canonical+'.origin';
- assert(existsSync(canonical),'Owned runtime socket must exist');
- const originalInode=statSync(canonical).ino;
- renameSync(canonical,original);
- const sockets=new Set();let armed=null,requests=0,drops=0,lastDroppedSuccess=null;
- const server=netServer(socket=>{
-  sockets.add(socket);socket.on('close',()=>sockets.delete(socket));socket.on('error',()=>{});
-  const upstream=connect(original);sockets.add(upstream);
-  upstream.on('close',()=>sockets.delete(upstream));
-  upstream.on('error',()=>socket.destroy());
-  let request='',response='',parsed=false,drop=false;
-  socket.on('data',chunk=>{
-   if(!parsed) {
-    request+=chunk.toString();
-    if(request.length>1048576){socket.destroy();upstream.destroy();return;}
-    if(request.includes('\n')) {
-     parsed=true;const command=JSON.parse(request.slice(0,request.indexOf('\n')));
-     requests++;
-     if(armed===command.action){drop=true;armed=null;}
-    }
-   }
-   upstream.write(chunk);
-  });
-  upstream.on('data',chunk=>{
-   if(drop) {
-    response+=chunk.toString();
-    if(response.length>8388608){socket.destroy();upstream.destroy();return;}
-    if(response.includes('\n')) {lastDroppedSuccess=JSON.parse(response.slice(0,response.indexOf('\n'))).success===true;drops++;socket.destroy();upstream.destroy();}
-   } else socket.write(chunk);
-  });
-  upstream.on('end',()=>socket.end());socket.on('end',()=>upstream.end());
- });
- await new Promise(resolve=>server.listen(canonical,resolve));
- const proxyInode=statSync(canonical).ino;
- return {
-  arm(action){assert.equal(armed,null);armed=action;},
-  get requests(){return requests;},get drops(){return drops;},get lastDroppedSuccess(){return lastDroppedSuccess;},
-  async restore() {
-   for(const socket of sockets)socket.destroy();
-   await new Promise(resolve=>server.close(resolve));
-   if(existsSync(canonical)){assert.equal(statSync(canonical).ino,proxyInode);unlinkSync(canonical);}
-   assert.equal(statSync(original).ino,originalInode);renameSync(original,canonical);
-  },
- };
-}
 async function expectOneLostEffect(task,{action,name,args,kind,requestId}) {
  proxy.arm(action);
  let response,failed=false;
@@ -192,7 +146,7 @@ try {
  assert(readFileSync(screenshot).subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])));
  const screenshotSha256=await sha256(screenshot);
  receipt.phase='inject_reply_loss';console.log('Recovery fixture: inject owned reply loss');
- proxy=await installReplyLossProxy();
+ proxy=await installReplyLossProxy(context.socketDir);
  const lostCapturePath=join(context.tempHome,'lost-capture.png');
  proxy.arm('screenshot');
  let captureUncertain=false;

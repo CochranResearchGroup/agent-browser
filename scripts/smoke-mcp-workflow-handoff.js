@@ -13,10 +13,13 @@ import { chromium } from 'playwright';
 import { createSmokeContext, createMcpStdioClient } from './smoke-utils.js';
 import {
   createBoundViewerOutageProbe,
+  paintAt,
   exerciseBoundViewerOutage,
   measureHandoffLinkPaint,
 } from './smoke-bound-viewer-outage.js';
 import { measureMatchedViewerInput } from './smoke-matched-viewer-input.js';
+import { exerciseHandoffAdmission } from './lib/fixture-handoff-admission.js';
+const measureAdmission = process.env.AGENT_BROWSER_SMOKE_HANDOFF_ADMISSION === '1';
 const outage = process.env.AGENT_BROWSER_SMOKE_BOUND_VIEWER_OUTAGE === '1';
 const cdpFree = outage && process.env.AGENT_BROWSER_SMOKE_CDP_FREE === '1';
 const measureSelection = process.env.AGENT_BROWSER_SMOKE_DASHBOARD_SELECTION === '1';
@@ -310,7 +313,7 @@ workflow: try {
   });
   evidence.task = task;
   console.log('Native browser task opened');
-  if (!outage) {
+  if (!outage || measureAdmission) {
     peer = await call('browser_open', {
       profile: 'native-fixture',
       profileMode: 'persistent',
@@ -357,6 +360,9 @@ workflow: try {
     assert.equal(status, 0);
     assert.equal(inventoriesDuringSelection, 0);
     break workflow;
+  }
+  if (measureAdmission) {
+    evidence.handoffAdmission = await exerciseHandoffAdmission({task, call, context, probe});
   }
   if (cdpFree) {
     assert.equal(task.mode, 'manual_login');
@@ -432,7 +438,7 @@ workflow: try {
   page.on('requestfailed', (r) =>
     console.error('Native request failed', new URL(r.url()).pathname, r.failure()?.errorText)
   );
-  if (outage) {
+  if (outage && !measureAdmission) {
     evidence.handoffLinkFirstVisibleFrame = await measureHandoffLinkPaint(page, handoff.handoffUrl);
   } else {
     await page.goto(handoff.handoffUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
@@ -451,6 +457,20 @@ workflow: try {
     console.error('Native viewer state', await page.locator('body').innerText());
     await page.screenshot({ path: `${root}/synthetic-viewer-failure.png` });
     throw e;
+  }
+  if (measureAdmission) {
+    await paintAt(page, [25, 135, 70], 15000);
+    const original = await call('browser_command', {taskId:task.taskId, action:'task_operation',
+      params:{requestId:evidence.handoffAdmission.originalRequest}});
+    assert.equal(original.operation.state, 'uncertain');
+    assert.equal(original.operation.retryAllowed, false);
+    assert.deepEqual(probe.events.map(event => event.type), ['click']);
+    const preservedPeer = await call('browser_snapshot', {taskId:peer.taskId});
+    assert(JSON.stringify(preservedPeer).includes('Bob untouched draft'));
+    evidence.handoffAdmission.operatorSawOriginalPage = true;
+    evidence.handoffAdmission.peerPreserved = true;
+    evidence.handoffAdmission.originalEffectCount = probe.events.length;
+    break workflow;
   }
   if (outage) {
     if (process.env.AGENT_BROWSER_SMOKE_MATCHED_INPUT === '1') {
