@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
 import test, { before, after } from 'node:test';
+import { paintAt } from './smoke-bound-viewer-outage.js';
 import { inputTimingQualified, watchPixel } from './lib/viewer-input-presentation.js';
 
 // Keep one authenticated X server open for this test process. Both the direct
@@ -79,4 +81,28 @@ test('an input that never paints fails within the observer deadline', async () =
   } finally {
     await witness.close();
   }
+});
+
+
+test('a transient redirect capture retries observation without replaying a click', async () => {
+  const require = createRequire(import.meta.url);
+  const { PNG } = createRequire(require.resolve('playwright'))('playwright-core/lib/utilsBundle');
+  const png = new PNG({ width: 80, height: 80 });
+  png.data.fill(255);
+  const image = PNG.sync.write(png);
+  let attempts = 0;
+  const page = {
+    isClosed: () => false,
+    async screenshot() {
+      if (++attempts === 1) throw Error('Unable to capture screenshot');
+      return image;
+    },
+  };
+  let retries = 0;
+  await paintAt(page, [255, 255, 255], 2000, { onNavigationCaptureRetry: () => retries++ });
+  assert.equal(retries, 1);
+  assert.equal(attempts, 2);
+  attempts = 0;
+  await assert.rejects(paintAt(page, [255, 255, 255]), /Unable to capture screenshot/);
+  assert.equal(attempts, 1);
 });
