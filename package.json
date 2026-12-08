@@ -58,6 +58,7 @@
     "build:docker": "docker build -t agent-browser-builder -f docker/Dockerfile.build .",
     "release": "pnpm run version:sync && pnpm run build:all-platforms",
     "postinstall": "node scripts/postinstall.js",
+    "test:dashboard-bootstrap-recovery": "node packages/dashboard/scripts/test-bootstrap-recovery.mjs",
     "build:dashboard": "cd packages/dashboard && pnpm build",
     "development-runtime:install": "node scripts/development-runtime.js install",
     "development-runtime:status": "node scripts/development-runtime.js status",

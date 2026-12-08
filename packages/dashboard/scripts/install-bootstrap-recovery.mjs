@@ -17,16 +17,22 @@ function recoverWorkspaceBootstrap() {
     }
     function showRecovery() {
       const panel = document.querySelector('.dashboard-login-panel');
-      if (!panel) return;
+      const message = panel?.querySelector('p');
+      if (!message) return false;
       panel.parentElement.setAttribute('aria-busy', 'false');
-      panel.querySelector('p').textContent = 'A dashboard file could not be loaded.';
+      message.textContent = 'A dashboard file could not be loaded.';
       const retry = document.createElement('button');
       retry.textContent = 'Reload dashboard';
       retry.onclick = () => location.reload();
       panel.append(retry);
+      return true;
     }
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', showRecovery, {once:true});
-    else showRecovery();
+    if (!showRecovery()) {
+      const observer = new MutationObserver(() => {
+        if (showRecovery()) observer.disconnect();
+      });
+      observer.observe(document.documentElement, { childList: true, subtree: true });
+    }
   }
   window.addEventListener('error', onError, true);
   window.addEventListener('workspace-hydrated', () => {
