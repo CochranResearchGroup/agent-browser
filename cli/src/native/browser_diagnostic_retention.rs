@@ -529,6 +529,7 @@ fn owner_pass_with_cache(cache: &mut Option<active::Active>) -> Result<bool, Str
     let Some(mut store) = BrowserSessionSqliteStore::open_existing_for_maintenance()? else {
         return Ok(false);
     };
+    let mut diagnostic_backlog = false;
     let result: Result<bool, String> = (|| {
         let retention = crate::connection::stable_time::authority_now()
             .and_then(|observation| observation.service_origin())
@@ -537,15 +538,14 @@ fn owner_pass_with_cache(cache: &mut Option<active::Active>) -> Result<bool, Str
                 let diagnostics = run_batch_cached(db, &now, cache);
                 let receipts =
                     super::browser_task_operation_retention::cleanup_expired_receipts(db, &now);
-                let pending = diagnostics?;
-                receipts?;
-                Ok(pending)
+                diagnostic_backlog = diagnostics?;
+                receipts
             });
         // Original dispatch evidence can be examined without measuring its age.
         let investigations = store.investigate_task_operations(32);
-        let pending = retention?;
+        retention?;
         investigations?;
-        Ok(pending)
+        Ok(diagnostic_backlog)
     })();
     if let Err(error) = &result {
         if error != "diagnostic_retention_yielded_to_writer" {
@@ -559,6 +559,11 @@ fn owner_pass_with_cache(cache: &mut Option<active::Active>) -> Result<bool, Str
                 LAST_ERROR,
                 &code.chars().take(96).collect::<String>(),
             );
+        }
+        // A separate receipt or investigation failure cannot undo the
+        // committed diagnostic batch or postpone its already-known backlog.
+        if diagnostic_backlog {
+            return Ok(true);
         }
     }
     result
