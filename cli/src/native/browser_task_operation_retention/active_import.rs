@@ -86,7 +86,12 @@ pub(super) fn prepare(db: &mut Connection) -> Result<bool, String> {
             "INSERT INTO task_receipt_active_snapshot VALUES(1,?1,0)",
             [snapshot.as_bytes()],
         )
-        .map_err(|_| STORE_ERROR)?;
+        .map_err(|error| match error.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+                super::super::browser_diagnostic_retention::YIELDED_TO_WRITER
+            }
+            _ => STORE_ERROR,
+        })?;
     } else {
         tx.execute(
             "UPDATE task_receipt_import SET active_done=1 WHERE id=1",

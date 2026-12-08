@@ -22,6 +22,7 @@ const POLICY: &str = "diagnostic_retention_policy";
 const LAST_BATCH: &str = "diagnostic_retention_last_batch";
 const GRACE_ORIGIN: &str = "diagnostic_retention_origin_ms";
 const LAST_RECLAMATION: &str = "diagnostic_retention_last_reclamation";
+pub(super) const YIELDED_TO_WRITER: &str = "diagnostic_retention_yielded_to_writer";
 const LAST_ERROR: &str = "diagnostic_retention_error";
 
 #[derive(Debug, Serialize, Deserialize, Copy, Clone, Eq, PartialEq)]
@@ -45,7 +46,7 @@ impl Default for Policy {
 fn database_error(error: rusqlite::Error) -> String {
     match error.sqlite_error_code() {
         Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
-            "diagnostic_retention_yielded_to_writer".into()
+            YIELDED_TO_WRITER.into()
         }
         _ => format!("diagnostic_retention_storage_error:{error}"),
     }
@@ -548,7 +549,7 @@ fn owner_pass_with_cache(cache: &mut Option<active::Active>) -> Result<bool, Str
         Ok(diagnostic_backlog)
     })();
     if let Err(error) = &result {
-        if error != "diagnostic_retention_yielded_to_writer" {
+        if error != YIELDED_TO_WRITER {
             // Keep only the bounded stage code, never provider paths or payloads.
             let code = error
                 .split(':')
@@ -589,9 +590,7 @@ pub(super) fn spawn_worker() -> tokio::task::JoinHandle<()> {
                 result
             }) {
                 Ok(Ok(true)) => std::time::Duration::from_secs(1),
-                Ok(Err(error)) if error == "diagnostic_retention_yielded_to_writer" => {
-                    std::time::Duration::from_secs(5)
-                }
+                Ok(Err(error)) if error == YIELDED_TO_WRITER => std::time::Duration::from_secs(5),
                 _ => std::time::Duration::from_secs(60),
             };
         }
