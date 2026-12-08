@@ -22,12 +22,25 @@ export function watchPixel(env, x, y, { qualify = false, timeoutMs = 5000 } = {}
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const exited = once(child, 'exit');
   async function next(phase) {
-    const { value, done } = await lines.next();
-    assert(!done, 'X11 pixel observer exited during ' + phase);
-    const reply = JSON.parse(value);
-    if (reply.error) throw Error(reply.error);
-    assert.equal(reply.phase, phase);
-    return reply;
+    let timer;
+    try {
+      const timeout = new Promise((_, reject) => {
+        // Bound an unresponsive X server as well as the independent StableTime
+        // read that follows a matched pixel. Only this witness process is owned.
+        timer = setTimeout(() => {
+          child.kill('SIGKILL');
+          reject(Error('X11 pixel observer stopped responding during ' + phase));
+        }, timeoutMs + 5000);
+      });
+      const { value, done } = await Promise.race([lines.next(), timeout]);
+      assert(!done, 'X11 pixel observer exited during ' + phase);
+      const reply = JSON.parse(value);
+      if (reply.error) throw Error(reply.error);
+      assert.equal(reply.phase, phase);
+      return reply;
+    } finally {
+      clearTimeout(timer);
+    }
   }
   return {
     async arm(rgb) {
@@ -43,6 +56,7 @@ export function watchPixel(env, x, y, { qualify = false, timeoutMs = 5000 } = {}
     },
     async close() {
       child.stdin.end();
+      if (child.exitCode === null) child.kill('SIGTERM');
       await exited;
     },
   };
