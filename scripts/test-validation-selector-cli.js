@@ -185,6 +185,17 @@ try {
     'packages/dashboard/src/lib/selected-workspace-context.ts',
     'scripts/fixtures/workspace-startup.tsx',
   ]), 'combined startup changes');
+  for (const file of [
+    'packages/dashboard/scripts/install-bootstrap-recovery.mjs',
+    'packages/dashboard/scripts/test-bootstrap-recovery.mjs',
+    'packages/dashboard/src/components/workspace-auth-gate.tsx',
+    'packages/dashboard/package.json',
+  ]) {
+    const checks = reportForChangedPaths([file]).recommendations.map(check => check.command);
+    const build = checks.indexOf('pnpm build:dashboard');
+    assert.ok(build >= 0 && checks.indexOf('pnpm test:dashboard-bootstrap-recovery') > build,
+      file + ' must exercise startup recovery after building the export');
+  }
   const unrelated = reportForChangedPaths(['packages/dashboard/src/lib/unrelated.ts']);
   const unrelatedCommands = unrelated.recommendations.map(check => check.command);
   assert.equal(unrelated.tier, 'dashboard');

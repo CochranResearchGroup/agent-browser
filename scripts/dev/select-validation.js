@@ -391,6 +391,14 @@ function selectRecommendations(files, base) {
       add('pnpm test:compact-native-workspace', 'compact dashboard workspace fixture changed');
     }
     add('pnpm build:dashboard', 'dashboard package or dashboard UI changed');
+    if (files.some(file => [
+      'packages/dashboard/scripts/install-bootstrap-recovery.mjs',
+      'packages/dashboard/scripts/test-bootstrap-recovery.mjs',
+      'packages/dashboard/src/components/workspace-auth-gate.tsx',
+      'packages/dashboard/package.json',
+    ].includes(file))) {
+      add('pnpm test:dashboard-bootstrap-recovery', 'verify startup script recovery against the built workspace pages');
+    }
     add(
       'pnpm publish:local-dashboard -- --expect-marker <changed-ui-marker>',
       'operator-visible dashboard QA must rebuild the embedded binary, restart the user dashboard service, and prove port 4848 serves the change',
