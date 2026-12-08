@@ -36,7 +36,7 @@ def wait_for(read, seconds, failure):
         if result:
             return result
         time.sleep(.1)
-    raise AssertionError(failure)
+    raise AssertionError(failure() if callable(failure) else failure)
 
 
 class DiagnosticRetention:

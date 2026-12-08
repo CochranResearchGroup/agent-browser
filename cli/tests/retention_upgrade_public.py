@@ -130,9 +130,26 @@ class PopulatedUpgrade(DisposableExpiry):
                     "FROM terminal_history_archive WHERE digest LIKE 'session-%'").fetchone()
                 return dict(origin=metadata.get('diagnostic_retention_origin_ms'), nav=nav, archive=archive,
                             undatedArchive=undated_archive,
+                            archiveCursor=json.loads(metadata.get('diagnostic_retention_archive_backfill', 'null')),
                             schema=db.execute('PRAGMA user_version').fetchone()[0],
                             error=metadata.get('diagnostic_retention_error'),
                             batch=json.loads(metadata.get('diagnostic_retention_last_batch', '{}')))
+
+        def wait_for_cleanup(read, seconds, failure):
+            def timeout_message():
+                row = snapshot()
+                batch = row['batch']
+                manifest = root / 's/runtime-host.json'
+                owner_alive = False
+                if manifest.exists():
+                    pid = json.loads(manifest.read_text())['pid']
+                    owner_alive = Path('/proc', str(pid)).exists()
+                progress = dict(fixtureTimeMs=int(self.clock.read_text()), ownerAlive=owner_alive,
+                                schema=row['schema'], originMs=row['origin'], archiveCursor=row['archiveCursor'],
+                                evaluatedAtMs=batch.get('evaluatedAtMs'), moreEligible=batch.get('moreEligible'),
+                                seededNavigation=len(row['nav']), seededArchive=row['archive'], error=row['error'])
+                return f'{failure}. Last observed retention state {json.dumps(progress, sort_keys=True)}'
+            return wait_for(read, seconds, timeout_message)
 
         def handoff(link, operation='inspect', **options):
             return call('dashboard_service_request', dict(action='service_remote_view_handoff_resolve',
@@ -163,10 +180,10 @@ class PopulatedUpgrade(DisposableExpiry):
                                  env=env, check=True, timeout=15, text=True, capture_output=True)
             return json.loads(out.stdout)['data']
         retention('set', '{"maximumBytes":4096}')
-        first = wait_for(lambda: read_batch(CREATED), 105, 'first automatic upgrade cleanup timed out')
+        first = wait_for_cleanup(lambda: read_batch(CREATED), 105, 'first automatic upgrade cleanup timed out')
         assert first['origin'] == str(CREATED)
         # Receipt import commits independently from diagnostic removal.
-        wait_for(lambda: snapshot()['schema'] == 9, 8, 'first populated receipt import did not guard schema 9')
+        wait_for_cleanup(lambda: snapshot()['schema'] == 9, 8, 'first populated receipt import did not guard schema 9')
         assert first['batch']['moreEligible'] and first['batch']['removedByAge']['records'] == 128
         assert 'https://fixture.invalid/undated' in first['nav'] and first['undatedArchive'] == 1
         self.physical_click(root, browser_pid)
@@ -184,7 +201,7 @@ class PopulatedUpgrade(DisposableExpiry):
         assert handoff(FINITE, 'open')['operatorVisible']['state'] == 'ready'
         assert call('browser_click', selector)['replayed']
         self.received(2)
-        resumed = wait_for(lambda: read_batch(sixth_day), 105, 'restarted owner did not resume migration')
+        resumed = wait_for_cleanup(lambda: read_batch(sixth_day), 105, 'restarted owner did not resume migration')
         assert resumed['origin'] == str(CREATED) and resumed['schema'] == 9
         assert 'https://fixture.invalid/undated' in resumed['nav'] and resumed['undatedArchive'] == 1
         assert len(resumed['nav']) <= before_restart
@@ -196,7 +213,7 @@ class PopulatedUpgrade(DisposableExpiry):
         def drained():
             row = read_batch(last_day)
             return row if row and not row['batch']['moreEligible'] and not row['nav'] and row['archive'] == 0 else None
-        final = wait_for(drained, 135, 'late pass did not finish grace and drain eligible rows')
+        final = wait_for_cleanup(drained, 135, 'late pass did not finish grace and drain eligible rows')
         report = retention()
         assert final['origin'] == str(CREATED) and report['lastError'] is None
         assert report['lastBatch']['remaining']['logicalBytes'] <= 4096, report['lastBatch']
