@@ -520,6 +520,15 @@ pub(crate) fn reconcile_native_no_effect(
     BrowserSessionSqliteStore::default_sqlite()?.mutate_session_state_with_connection(|state, c| {
         investigation::with_original(state, c, task, request, |row, c| {
             verified_no_effect(row, &key(true)?)?;
+            if row.state != BrowserTaskOperationState::OwnerRefusedNoEffect
+                && (row.action != "native_input"
+                    || !matches!(
+                        row.state,
+                        BrowserTaskOperationState::Pending | BrowserTaskOperationState::Uncertain
+                    ))
+            {
+                return Err("browser_native_no_effect_original_not_eligible".into());
+            }
             investigation::check(row, c)?;
             Ok(row.clone())
         })

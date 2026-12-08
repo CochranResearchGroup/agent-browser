@@ -5929,6 +5929,17 @@
       "evidenceFreshness": "not_observed_by_projection",
       "evidenceClass": "unavailable"
     },
+    "browser_runtime_database_inspect_failed": {
+      "recipe": "runtime_storage",
+      "owningChecks": [
+        {
+          "path": "cli/src/native/browser_session_store.rs"
+        }
+      ],
+      "policySource": "cli/src/native/browser_session_store.rs",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "unavailable"
+    },
     "browser_runtime_database_open_failed": {
       "recipe": "runtime_storage",
       "owningChecks": [
@@ -16839,7 +16850,7 @@
       "recipe": "original",
       "owningChecks": [
         {
-          "path": "cli/src/native/browser_task_operations.rs"
+          "path": "cli/src/native/browser_task_investigation.rs"
         }
       ],
       "policySource": "docs/dev/policies/0054-browser-product-contract.md",
