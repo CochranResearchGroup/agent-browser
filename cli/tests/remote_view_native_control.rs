@@ -722,7 +722,7 @@ fn native_image_attempt_derives_only_current_candidate_and_verify_points() {
             let selected: Vec<String> =
                 serde_json::from_value(command["imageAttempt"]["selectedCandidateIds"].clone())
                     .unwrap();
-            let now = self.evidence.current_time_ms()?;
+            let now = stable_time::native_now()?.latest_ms();
             let plan = browser_native_image::plan(
                 "task",
                 "attempt",
@@ -1381,7 +1381,7 @@ fn native_image_rounds_owner_hashes_interiors_and_vetoes_rejection_at_any_confid
         &first,
         &selected,
         &binding,
-        first.current_time_ms().unwrap(),
+        stable_time::native_now().unwrap().latest_ms(),
     )
     .unwrap();
     let (_, finished) = browser_native_image::finish_round(
@@ -1397,7 +1397,7 @@ fn native_image_rounds_owner_hashes_interiors_and_vetoes_rejection_at_any_confid
         &fresh,
         &selected,
         &binding,
-        fresh.current_time_ms().unwrap(),
+        stable_time::native_now().unwrap().latest_ms(),
         (&finished, &first),
     )
     .unwrap();

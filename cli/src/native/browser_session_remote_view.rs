@@ -19,7 +19,7 @@ pub(crate) async fn pool_maintenance_requested() {
     POOL_MAINTENANCE.notified().await;
 }
 
-pub(crate) const AUTOMATION_INPUT_BLOCKED: &str = "automation_input_blocked: no input dispatched. The operator can enable agent input using the green arrow, or direct the agent to enable it and issue a fresh action.";
+pub(crate) use super::remote_view_application_http::AUTOMATION_INPUT_BLOCKED;
 /// Created only from Remote View's response for an exact desktop generation.
 pub(crate) struct AutomationInput {
     target: RemoteViewApplicationTarget,
