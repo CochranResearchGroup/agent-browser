@@ -29,6 +29,7 @@ export async function exerciseHandoffAdmission({ task, call, context, probe }) {
   assert.equal(original.state, 'uncertain');
   assert.equal(original.retryAllowed, false);
   assert.deepEqual(probe.events.map(event => event.type), ['click']);
+  console.log('Admission fixture confirmed one original click with a lost reply');
 
   const db = context.agentHome + '/service/runtime.sqlite3';
   const store = operation => execFileSync('/usr/bin/python3', [
@@ -45,12 +46,14 @@ export async function exerciseHandoffAdmission({ task, call, context, probe }) {
     assert.equal(next.executable, true);
     assert.equal(next.tool, 'browser_reconnect');
     assert.deepEqual(next.arguments, { ...address, operation: 'status' });
+    console.log('Admission fixture received', cause, 'and is inspecting its recovery action');
     const status = await call(next.tool, next.arguments);
     assert.equal(status.taskId, task.taskId);
     assert.deepEqual((await readOriginal()).operation, original);
     const currentControl = (await control()).control;
     assert.equal(currentControl.epoch, initialControl.epoch);
     assert.equal(currentControl.owner, initialControl.owner);
+    console.log('Admission fixture verified exact-task recovery status for', cause);
     conflicts.push({
       cause: payload.message.split(':')[1],
       nextTool: next.tool,
@@ -74,11 +77,13 @@ export async function exerciseHandoffAdmission({ task, call, context, probe }) {
   } else {
     assert.equal(generations.coverage, 'installed_schema_predates_selection_projection');
   }
+  console.log('Admission fixture reconnecting the original retained task');
   const reconnect = await call('browser_reconnect', {...address, operation: 'reconnect'});
   for (const key of ['taskId', 'browserId', 'tabId', 'targetId']) {
     assert.equal(reconnect[key], before[key], key);
   }
   assert.deepEqual((await readOriginal()).operation, original);
+  console.log('Admission fixture verified the same target and original operation');
   return {
     ownerBeforeHandoff: initialControl.owner,
     originalRequest: original.requestId,
