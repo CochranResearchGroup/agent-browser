@@ -4136,10 +4136,11 @@ tab acquisition, creation, navigation, focus or command execution. Process-liven
 observation remains available. Atomic admission against a retirement starting
 concurrently with a new command remains pending source qualification.
 
-Normal close confirmation requires positive OS process absence. An unavailable
-process observation returns `browser_session_process_observation_unavailable`
-and leaves the outcome unresolved, including after a lost close reply. This
-absence check alone does not prove original process identity across PID reuse.
+After sending a close to a reattached browser, Agent Browser checks for up to
+five seconds that the original process exited. A missing process or a different
+verified start identity at the same PID confirms exit, even if the reply was lost.
+If observation remains unavailable, the service returns
+`browser_session_process_observation_unavailable` with an unresolved outcome.
 
 The launch-custody candidate retains kernel start identity captured with the
 original launched child or verified profile attachment. Restart reads the stored

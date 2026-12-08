@@ -6554,9 +6554,11 @@ navigation, focus and commands; pending custody returns
 browser_session_idle_readback_required. Process-liveness observation remains available.
 Command activity and retirement share atomic Runtime SQLite admission. Activity
 remains protected through publication; native composition acceptance is pending.
-Normal close confirmation requires positive OS process absence. Failed census
-returns browser_session_process_observation_unavailable and preserves unknown
-outcomes, including a lost close reply; PID-reuse identity proof remains separate.
+After sending a close to a reattached browser, Agent Browser checks for up to
+five seconds that the original process exited. A missing process or a different
+verified start identity at the same PID confirms exit, even if the reply was lost.
+If observation remains unavailable, the service returns
+browser_session_process_observation_unavailable with an unresolved outcome.
 Launch custody retains optional original kernel identity across restart. Replayed
 observations cannot replace it under the same PID or drop it. Legacy missing
 evidence stays missing. The first recorded identity atomically promotes the
