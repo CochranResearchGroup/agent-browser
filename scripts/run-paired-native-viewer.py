@@ -20,8 +20,10 @@ def main():
     parser.add_argument('--vnc-port', type=int, required=True)
     parser.add_argument('--subnet', required=True)
     parser.add_argument('--owner-port', type=int, default=55445)
-    parser.add_argument('--dashboard-selection', action='store_true')
-    parser.add_argument('--matched-input', action='store_true', help='Measure direct and managed windows on the same connected native viewer')
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument('--dashboard-selection', action='store_true')
+    scenario.add_argument('--handoff-admission', action='store_true', help='Verify exact-task admission recovery and retain original unknown input')
+    scenario.add_argument('--matched-input', action='store_true', help='Measure direct and managed windows on the same connected native viewer')
     args = parser.parse_args()
     if args.matched_input and args.dashboard_selection:
         parser.error('--matched-input and --dashboard-selection select separate workflows')
@@ -83,9 +85,12 @@ desktop_control = { adapter = "native_x11", fallback_to_xdotool = false }''')
                 env['AGENT_BROWSER_SMOKE_MATCHED_INPUT'] = '1'
             if args.dashboard_selection:
                 env['AGENT_BROWSER_SMOKE_DASHBOARD_SELECTION'] = '1'
+            if args.handoff_admission:
+                env['AGENT_BROWSER_SMOKE_HANDOFF_ADMISSION'] = '1'
+            single_case = args.dashboard_selection or args.handoff_admission
             failed_paint = []
-            for mode in (('cdp',) if args.dashboard_selection else ('cdp', 'cdp_free')):
-                for transport in (('websocket',) if args.dashboard_selection else ('websocket', 'http')):
+            for mode in (('cdp',) if single_case else ('cdp', 'cdp_free')):
+                for transport in (('websocket',) if single_case else ('websocket', 'http')):
                     label = f'{mode}-{transport}'
                     env['AGENT_BROWSER_SMOKE_CDP_FREE'] = '1' if mode == 'cdp_free' else '0'
                     env['AGENT_BROWSER_SMOKE_FORCE_HTTP'] = '1' if transport == 'http' else '0'
@@ -113,6 +118,10 @@ desktop_control = { adapter = "native_x11", fallback_to_xdotool = false }''')
                     observations = json.loads(receipt.read_text())
                     if args.dashboard_selection:
                         assert observations['dashboardSelection']['status'] == 0
+                    elif args.handoff_admission:
+                        assert observations['handoffAdmission']['operatorSawOriginalPage']
+                        assert observations['handoffAdmission']['peerPreserved']
+                        assert observations['handoffAdmission']['originalEffectCount'] == 1
                     elif args.matched_input and not observations['matchedViewerInput']['accepted']:
                         failed_paint.append(label)
                         print(f'{label} exceeded one second; timing rows retained', flush=True)

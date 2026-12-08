@@ -102,6 +102,12 @@ export function isViewerInputPresentationSurface(file) {
 }
 function isServiceClient(file) {
   if (isViewerInputPresentationSurface(file)) return true;
+  if ([
+    'scripts/lib/fixture-admission-store.py',
+    'scripts/lib/fixture-handoff-admission.js',
+    'scripts/lib/fixture-reply-loss.js',
+    'scripts/smoke-task-operation-recovery.mjs',
+  ].includes(file)) return true;
   if (['scripts/test-login-playbook.js', 'scripts/test-login-playbook-hosted.js', 'scripts/test-native-receiving-browser.js'].includes(file)) return true;
   if (['scripts/test-native-image-challenge.js', 'scripts/test-task-briefing-client.js', 'scripts/test-teaching-draft.js', 'scripts/test-teaching-evidence.js', 'scripts/test-teaching-review.js', 'scripts/test-workspace-siteguides.mjs'].includes(file)) return true;
   if ([

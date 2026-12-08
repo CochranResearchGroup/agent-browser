@@ -120,6 +120,8 @@ integration by itself.
 
 ## PL-BUGFIX | Current Defect Evidence
 
+- [Retained handoff after an unacknowledged input](0310-2026-12-08-retained-handoff-admission.md) verifies exact-task refusal, recovery and native viewer acceptance for #684.
+
 - [Visible browser input under load](0310-2026-12-07-viewer-input-paint.md) traces the displayed receiver pixel, screenshot delay and first frame for #848.
 
 - [Browser handoff input and reconnect acceptance](0310-2026-12-06-paired-handoff-acceptance.md) records native and visible delivery over WebSocket and HTTP for #838.
