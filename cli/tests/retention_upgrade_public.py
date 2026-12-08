@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -156,10 +157,22 @@ class PopulatedUpgrade(DisposableExpiry):
                 serviceName='fixture', agentName='fixture', taskName='Open retained bookmark',
                 params=dict(handoffId=link, handoffOperation=operation, nativeDesktop=True, **options)))
 
-        def read_batch(moment):
-            row = snapshot()
-            assert not row['error'], row['error']
-            return row if row['batch'].get('evaluatedAtMs') == moment else None
+        def read_batch(moment, *, drained=False):
+            # Ten polls per second must not decode thousands of historical rows.
+            with closing(sqlite3.connect(db_path)) as db:
+                metadata = dict(db.execute(
+                    "SELECT key,value FROM runtime_metadata WHERE key IN "
+                    "('diagnostic_retention_error','diagnostic_retention_last_batch')"))
+            error = metadata.get('diagnostic_retention_error')
+            assert not error, error
+            batch = json.loads(metadata.get('diagnostic_retention_last_batch', '{}'))
+            if batch.get('evaluatedAtMs') != moment or (drained and batch['moreEligible']):
+                return None
+            return snapshot()
+
+        def receipt_imported():
+            with closing(sqlite3.connect(db_path)) as db:
+                return db.execute('PRAGMA user_version').fetchone()[0] == 9
 
         first_owner = restart_owner(populate)
         call('dashboard_ready', {})
@@ -183,7 +196,7 @@ class PopulatedUpgrade(DisposableExpiry):
         first = wait_for_cleanup(lambda: read_batch(CREATED), 105, 'first automatic upgrade cleanup timed out')
         assert first['origin'] == str(CREATED)
         # Receipt import commits independently from diagnostic removal.
-        wait_for_cleanup(lambda: snapshot()['schema'] == 9, 8, 'first populated receipt import did not guard schema 9')
+        wait_for_cleanup(receipt_imported, 8, 'first populated receipt import did not guard schema 9')
         assert first['batch']['moreEligible'] and first['batch']['removedByAge']['records'] == 128
         assert 'https://fixture.invalid/undated' in first['nav'] and first['undatedArchive'] == 1
         self.physical_click(root, browser_pid)
@@ -211,7 +224,7 @@ class PopulatedUpgrade(DisposableExpiry):
         last_day = CREATED + 31 * DAY
         self.clock.write_text(str(last_day))
         def drained():
-            row = read_batch(last_day)
+            row = read_batch(last_day, drained=True)
             return row if row and not row['batch']['moreEligible'] and not row['nav'] and row['archive'] == 0 else None
         final = wait_for_cleanup(drained, 135, 'late pass did not finish grace and drain eligible rows')
         report = retention()
