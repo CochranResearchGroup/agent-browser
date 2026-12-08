@@ -3642,6 +3642,7 @@ where
         if std::env::var_os("AGENT_BROWSER_DEBUG").is_some() {
             result["browserSession"]["selectionStagesMs"] = serde_json::json!({
                 "runtimeSnapshotReads":selected["runtimeSnapshotReads"],
+                "focusStages":selected["focusStagesMs"],
                 "prepareLink":link_prepared.as_millis(),
                 "prepareObservation":(observation_prepared-link_prepared).as_millis(),
                 "focus":(started.elapsed()-observation_prepared).as_millis(),
@@ -3686,7 +3687,9 @@ where
             .get(&tab.session_id)
             .ok_or("operator_focus_session_missing")?
             .clone();
+        let started = std::time::Instant::now();
         let current = self.persistence.focus_ownership()?;
+        let ownership = started.elapsed();
         if session.name != name
             || session.browser_id != browser.id
             || !super::browser_session_store::same_focus_binding(&current, &self.state, &tab)
@@ -3696,16 +3699,26 @@ where
         }
         self.effects
             .begin_browser_operation(&self.persisted_state, &browser)?;
+        let begin = started.elapsed();
         // Restart keeps the owned process but drops its in-memory CDP manager.
         // Reattach by exact recorded identity without launching a replacement.
         if !self.effects.browser_is_live(&browser)? {
             return Err("operator_focus_browser_unavailable".into());
         }
-        let response =
+        let live = started.elapsed();
+        let mut response =
             self.effects
                 .execute_command(&browser, &tab, &session.id, &session.name, command)?;
+        let executed = started.elapsed();
         if !self.effects.pending_browser_activity_ids().is_empty() {
             self.commit_state()?;
+        }
+        if std::env::var_os("AGENT_BROWSER_DEBUG").is_some() {
+            response["focusStagesMs"] = serde_json::json!({
+                "ownership":ownership.as_millis(), "beginOperation":(begin-ownership).as_millis(),
+                "browserLive":(live-begin).as_millis(), "dispatch":(executed-live).as_millis(),
+                "publishActivity":(started.elapsed()-executed).as_millis(),
+            });
         }
         Ok(response)
     }
