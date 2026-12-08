@@ -3524,8 +3524,18 @@ fn remote_view_focus_requires_the_owned_active_window() {
         .unwrap();
 }
 
+fn handoff_test_clock() -> (Rc<Cell<u64>>, crate::connection::stable_time::Fixture) {
+    let clock = Rc::new(Cell::new(100));
+    let current = clock.clone();
+    let source = crate::connection::stable_time::Fixture::observe_with(move || {
+        Ok(crate::connection::stable_time::fixture_stamp(current.get()))
+    });
+    (clock, source)
+}
+
 #[test]
 fn handoff_link_retention_extension_and_expiry_do_not_change_browser_or_issue_viewer_grants() {
+    let (clock, _source) = handoff_test_clock();
     let fixture = Fixture::new();
     let provider = Rc::new(RefCell::new(Provider::default()));
     let calls = Rc::new(Cell::new(0));
@@ -3549,6 +3559,7 @@ fn handoff_link_retention_extension_and_expiry_do_not_change_browser_or_issue_vi
     let sessions = consumer.state().sessions.clone();
     let tabs = consumer.state().tabs.clone();
     let history = consumer.state().navigation_history.clone();
+    clock.set(105);
     let extended = consumer.handle_command(&serde_json::json!({
         "action":"service_remote_view_handoff_resolve","handoffId":id,
         "handoffOperation":"extend","ttlMs":20,"activityAtMs":105,
@@ -3561,6 +3572,7 @@ fn handoff_link_retention_extension_and_expiry_do_not_change_browser_or_issue_vi
         consumer.state().remote_view_tab_handoffs[&id].expires_at_ms,
         Some(125)
     );
+    clock.set(125);
     for operation in [None, Some("extend")] {
         let mut request = serde_json::json!({"action":"service_remote_view_handoff_resolve",
             "handoffId":id,"nativeDesktop":true,"activityAtMs":125,"ttlMs":20});
@@ -3581,6 +3593,7 @@ fn handoff_link_retention_extension_and_expiry_do_not_change_browser_or_issue_vi
     assert_eq!(consumer.state().navigation_history, history);
     assert!(provider.borrow().view_requests.is_empty());
     assert_eq!(calls.get(), 1);
+    clock.set(126);
     let reopened = consumer
         .execute_managed_command(
             "Alice",
@@ -3598,7 +3611,11 @@ fn handoff_link_retention_extension_and_expiry_do_not_change_browser_or_issue_vi
     );
     assert_eq!(reopened["browserSession"]["handoffExpiresAtMs"], 136);
     assert!(consumer.state().remote_view_tab_handoffs[&id]
-        .check_link_at(126)
+        .check_link_with_time(Some(
+            &crate::connection::stable_time::fixture_stamp(126)
+                .service_origin()
+                .unwrap()
+        ))
         .is_err());
 }
 
@@ -3836,7 +3853,11 @@ fn configured_durable_retention_survives_restart_and_applies_to_new_links() {
     );
     assert_eq!(
         consumer.state().remote_view_tab_handoffs[&id]
-            .check_link_at(110)
+            .check_link_with_time(Some(
+                &crate::connection::stable_time::fixture_stamp(110)
+                    .service_origin()
+                    .unwrap()
+            ))
             .unwrap_err(),
         "remote_view_handoff_expired"
     );
@@ -4842,6 +4863,7 @@ fn finite_handoff_lifetime_uses_service_origin_instead_of_guest_activity_time() 
 
 #[test]
 fn existing_link_lifetime_switches_finite_and_perpetual_without_target_effects() {
+    let (clock, _source) = handoff_test_clock();
     let fixture = Fixture::new();
     let provider = Rc::new(RefCell::new(Provider::default()));
     let calls = Rc::new(Cell::new(0));
@@ -4865,6 +4887,7 @@ fn existing_link_lifetime_switches_finite_and_perpetual_without_target_effects()
     assert_eq!(finite["data"]["expiresAtMs"], 120);
     drop(consumer);
     let mut consumer = host(&fixture, provider.clone(), calls.clone());
+    clock.set(110);
     let invalid = consumer.handle_command(&serde_json::json!({
         "action":"service_remote_view_handoff_resolve", "handoffId":id,
         "handoffOperation":"set_link_lifetime", "ttlMs":u64::MAX, "activityAtMs":110
@@ -4887,6 +4910,7 @@ fn existing_link_lifetime_switches_finite_and_perpetual_without_target_effects()
     assert!(perpetual["data"]["expiresAtMs"].is_null());
     drop(consumer);
     let mut consumer = host(&fixture, provider.clone(), calls.clone());
+    clock.set(200);
     let inspected = consumer.handle_command(&serde_json::json!({
         "action":"service_remote_view_handoff_resolve", "handoffId":id,
         "handoffOperation":"inspect", "activityAtMs":200
@@ -4900,6 +4924,7 @@ fn existing_link_lifetime_switches_finite_and_perpetual_without_target_effects()
     }));
     assert_eq!(finite_again["success"], true, "{finite_again}");
     assert_eq!(finite_again["data"]["expiresAtMs"], 210);
+    clock.set(210);
     let elapsed = consumer.handle_command(&serde_json::json!({
         "action":"service_remote_view_handoff_resolve", "handoffId":id,
         "handoffOperation":"set_link_lifetime", "ttlMs":0, "activityAtMs":210
@@ -5103,6 +5128,7 @@ fn competing_link_delete_and_policy_write_publish_one_restart_safe_outcome() {
 
 #[test]
 fn independent_handoff_policy_deadlines_and_creation_context_survive_restart() {
+    let (clock, _source) = handoff_test_clock();
     let fixture = Fixture::new();
     let provider = Rc::new(RefCell::new(Provider::default()));
     let calls = Rc::new(Cell::new(0));
@@ -5121,6 +5147,7 @@ fn independent_handoff_policy_deadlines_and_creation_context_survive_restart() {
         serde_json::json!({"handoffOperation":"set_tab_lifetime","tabInactivityMs":10000,"activityAtMs":120}),
         serde_json::json!({"handoffOperation":"prepare_human","pendingHumanRetentionMs":50,"activityAtMs":130}),
     ] {
+        clock.set(params["activityAtMs"].as_u64().unwrap());
         let mut command = serde_json::json!({"action":"service_remote_view_handoff_resolve","handoffId":id,
             "serviceName":"Later editor","agentName":"Later editor","purpose":"Do not replace origin"});
         command
@@ -5133,6 +5160,7 @@ fn independent_handoff_policy_deadlines_and_creation_context_survive_restart() {
     drop(owner);
     let mut restarted = host(&fixture, provider.clone(), calls.clone());
     for (now, retained) in [(179, true), (180, false)] {
+        clock.set(now);
         let readback = restarted.handle_command(&serde_json::json!({
             "action":"service_remote_view_handoff_resolve","handoffId":id,"handoffOperation":"inspect","activityAtMs":now
         }));
@@ -5156,6 +5184,7 @@ fn independent_handoff_policy_deadlines_and_creation_context_survive_restart() {
             "creation-request"
         );
     }
+    clock.set(1110);
     let expired = restarted.handle_command(&serde_json::json!({
         "action":"service_remote_view_handoff_resolve","handoffId":id,"activityAtMs":1110
     }));
