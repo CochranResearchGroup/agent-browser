@@ -5867,6 +5867,8 @@ Workstation installation and doctor reject missing or placeholder dashboard asse
 with dashboard_build_incomplete. Rebuild the frontend and recompile the candidate;
 pnpm build:development-candidate includes both steps. Rust-only compilation is
 still available for source development.
+If a dashboard startup script fails to load during an upgrade, the page reloads once.
+If it still fails, use Reload dashboard to retry.
 Workstation payload checks bind the installed binary and support assets to
 recorded SHA-256 provenance. Runtime-host transition checks bind each host to its PID,
 process start token, binary hash, generation, and socket identity. Real-host preflight

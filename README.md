@@ -641,6 +641,8 @@ the request; ordinary clients do not need access to the root process's
 `/proc/<pid>/exe` link.
 
 Dashboard static text assets negotiate gzip; successful hashed Next assets use immutable browser caching. HTML and dynamic APIs keep their existing freshness and authentication behavior.
+If a dashboard startup script fails to load during an upgrade, the page reloads once.
+If it still fails, use Reload dashboard to retry.
 
 The dashboard labels this runtime `Development`, and its runtime manifest
 reports `runtimeEnvironment: "development"`. The Cooper service inventory owns

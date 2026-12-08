@@ -1,5 +1,7 @@
 # Active plan index
 
+[P312 dashboard startup and human handoff](0312-2026-12-08-dashboard-and-handoff.md), issues #422 and #684. PL-BUGFIX.
+
 [P310 responsive handoffs and recoverable browser opens](0310-2026-12-05-responsive-handoffs-832.md), spec #832 closed. Seven planned tickets and the retained conversion repair merged. Issue #848 tracks intermittent visible paint. PL-BUGFIX.
 
 [P309 CDP-free private password paste](0309-2026-11-22-cdp-free-private-paste-786.md), spec786. PL-AUTH.
