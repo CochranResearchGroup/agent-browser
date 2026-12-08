@@ -1,21 +1,35 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import test from 'node:test';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
+import test, { before, after } from 'node:test';
 import { inputTimingQualified, watchPixel } from './lib/viewer-input-presentation.js';
 
-// Run the real X11 checks only against a task-owned authenticated display.
-if (process.env.AGENT_BROWSER_TEST_PRIVATE_VIEWER_DISPLAY !== '1') {
-  const result = spawnSync('xvfb-run', [
+// Keep one authenticated X server open for this test process. Both the direct
+// and node --test entry points register the same cases with their own runner.
+let privateDisplay;
+let displayExited;
+let displayEnv;
+before(async () => {
+  privateDisplay = spawn('xvfb-run', [
     '-a', '-n', '310', '-s', '-screen 0 320x200x24 -nolisten tcp -noreset',
-    process.execPath, '--test', fileURLToPath(import.meta.url),
-  ], {
-    env: { ...process.env, AGENT_BROWSER_TEST_PRIVATE_VIEWER_DISPLAY: '1' },
-    stdio: 'inherit',
-  });
-  if (result.error) throw result.error;
-  process.exit(result.status ?? 1);
-}
+    process.execPath, '-e',
+    'console.log(JSON.stringify([process.env.DISPLAY,process.env.XAUTHORITY])); process.stdin.resume()',
+  ], { stdio: ['pipe', 'pipe', 'inherit'] });
+  displayExited = once(privateDisplay, 'exit');
+  const lines = createInterface({ input: privateDisplay.stdout });
+  const [line] = await Promise.race([
+    once(lines, 'line'),
+    displayExited.then(() => { throw Error('Private test display exited before readiness'); }),
+  ]);
+  const [display, authority] = JSON.parse(line);
+  assert(display && authority);
+  displayEnv = { ...process.env, DISPLAY: display, XAUTHORITY: authority };
+}, { timeout: 10000 });
+after(async () => {
+  privateDisplay?.stdin.end();
+  await displayExited;
+});
 
 test('visible input qualifies on the independently bounded display pixel', () => {
   const base = { receiverMs: 106, paintMs: 808, stableUpperMs: 1145 };
@@ -28,11 +42,10 @@ test('visible input qualifies on the independently bounded display pixel', () =>
 });
 
 test('a changed pixel must match the requested color on the fixture display', async () => {
-  assert(process.env.AGENT_BROWSER_TEST_PRIVATE_VIEWER_DISPLAY === '1');
-  const color = (value) => execFileSync('xsetroot', ['-solid', value]);
+  const color = (value) => execFileSync('xsetroot', ['-solid', value], { env: displayEnv });
   const target = [25, 135, 70];
   color('#102030');
-  const witness = watchPixel(process.env, 20, 20, { timeoutMs: 700 });
+  const witness = watchPixel(displayEnv, 20, 20, { timeoutMs: 700 });
   try {
     await witness.arm(target);
     color('#198746');
@@ -48,9 +61,8 @@ test('a changed pixel must match the requested color on the fixture display', as
 });
 
 test('a stale matching color cannot arm an input measurement', async () => {
-  assert(process.env.AGENT_BROWSER_TEST_PRIVATE_VIEWER_DISPLAY === '1');
-  execFileSync('xsetroot', ['-solid', '#198746']);
-  const witness = watchPixel(process.env, 20, 20, { timeoutMs: 500 });
+  execFileSync('xsetroot', ['-solid', '#198746'], { env: displayEnv });
+  const witness = watchPixel(displayEnv, 20, 20, { timeoutMs: 500 });
   try {
     await assert.rejects(witness.arm([25, 135, 70]), /before input/);
   } finally {
@@ -59,9 +71,8 @@ test('a stale matching color cannot arm an input measurement', async () => {
 });
 
 test('an input that never paints fails within the observer deadline', async () => {
-  assert(process.env.AGENT_BROWSER_TEST_PRIVATE_VIEWER_DISPLAY === '1');
-  execFileSync('xsetroot', ['-solid', '#102030']);
-  const witness = watchPixel(process.env, 20, 20, { timeoutMs: 500 });
+  execFileSync('xsetroot', ['-solid', '#102030'], { env: displayEnv });
+  const witness = watchPixel(displayEnv, 20, 20, { timeoutMs: 500 });
   try {
     await witness.arm([25, 135, 70]);
     await assert.rejects(witness.read(), /expected color.*after input.*last pixel.*16, 32, 48/i);
