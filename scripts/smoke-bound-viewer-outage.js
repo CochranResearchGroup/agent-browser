@@ -3,11 +3,12 @@ import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { inputTimingQualified, watchOperatorPixel } from './lib/viewer-input-presentation.js';
 const require = createRequire(import.meta.url);
 const { PNG } = createRequire(require.resolve('playwright'))('playwright-core/lib/utilsBundle');
 const millis = (begin, end) => Number(end - begin) / 1e6;
 
-async function stableObservation() {
+export async function stableObservation() {
   const helper = process.env.AGENT_BROWSER_SMOKE_TIME_OBSERVER;
   assert(helper, 'Pin the Remote View administrator_time_observation.py helper');
   const { stdout } = await promisify(execFile)('/usr/bin/python3', [helper], { timeout: 5000 });
@@ -16,7 +17,7 @@ async function stableObservation() {
 
 // Compare the supported StableTime service's already-qualified observations.
 // One tick of outward rounding covers the counter sampling boundary.
-function stableUpperMs(start, end) {
+export function stableUpperMs(start, end) {
   for (const field of ['epoch', 'frequencyHz', 'ratePpm', 'maximumAgeNs']) {
     assert.equal(start[field], end[field]);
   }
@@ -30,12 +31,28 @@ function stableUpperMs(start, end) {
   return Number(utcUpper < upper ? utcUpper : upper) / 1e6;
 }
 
-async function paintAt(page, rgb, timeoutMs = 3000) {
+export async function paintAt(page, rgb, timeoutMs = 3000, { samples, onNavigationCaptureRetry } = {}) {
   const started = process.hrtime.bigint();
   while (millis(started, process.hrtime.bigint()) < timeoutMs) {
-    const image = await page.screenshot({ timeout: 3000 });
+    const requested = process.hrtime.bigint();
+    // A cold navigation has its own deadline. A heavily scheduled capture
+    // must not inherit the shorter timeout used by established input checks.
+    const remainingMs = Math.max(1, Math.ceil(timeoutMs - millis(started, requested)));
+    let image;
+    try {
+      image = await page.screenshot({ timeout: remainingMs });
+    } catch (error) {
+      // Switching renderer surfaces during the authenticated redirect can
+      // invalidate a capture. Continue observing the same navigation.
+      if (!onNavigationCaptureRetry || page.isClosed() ||
+          !/Unable to capture screenshot|Execution context was destroyed/.test(error.message)) throw error;
+      onNavigationCaptureRetry();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      continue;
+    }
     const captured = process.hrtime.bigint();
     const { data } = PNG.sync.read(image);
+    samples?.push({ requested, captured, decoded: process.hrtime.bigint() });
     let matching = 0;
     for (let i = 0; i < data.length; i += 32) {
       if (
@@ -58,33 +75,91 @@ export async function measureHandoffLinkPaint(page, handoffUrl) {
   await page.setContent('<a id="handoff">Open desktop</a>');
   const link = page.locator('#handoff');
   await link.evaluate((anchor, url) => { anchor.href = url; }, handoffUrl);
-  const before = await stableObservation();
-  const started = process.hrtime.bigint();
+  await page.bringToFront();
+  const viewport = page.viewportSize();
+  const witness = process.env.AGENT_BROWSER_SMOKE_OPERATOR_DISPLAY === '1'
+    ? await watchOperatorPixel(page, [viewport.width / 2, viewport.height / 2], 30000)
+    : null;
+  let started;
+  let finished = false;
+  let interior;
+  const observations = [];
   const stages = {};
+  const requestStarted = (request) => {
+    if (!witness || interior || !request.isNavigationRequest() || request.frame() !== page.mainFrame()) return;
+    // These service readings follow the trusted click's navigation request.
+    // A lower bound uses only readings completed before a subsequent X11
+    // observation of the still-unchanged viewer pixel.
+    interior = (async () => {
+      while (!finished) {
+        const stable = await stableObservation();
+        observations.push({ at: process.hrtime.bigint(), stable });
+        if (!finished) await new Promise((resolve) => setTimeout(resolve, 350));
+      }
+    })().catch(() => { stages.presentationLowerUnavailable = true; });
+  };
   const elapsed = () => millis(started, process.hrtime.bigint());
   const documentResponse = (response) => {
+    const path = new URL(response.url()).pathname;
+    if (path.startsWith('/guacamole/tunnel') && response.ok()) stages.firstHttpTunnelResponseMs ??= elapsed();
     if (response.request().resourceType() !== 'document') return;
     if (response.status() >= 300 && response.status() < 400) stages.redirectResponseMs ??= elapsed();
     if (response.ok()) stages.documentResponseMs ??= elapsed();
   };
   const domReady = () => { stages.domContentLoadedMs ??= elapsed(); };
-  const socket = () => { stages.firstWebSocketMs ??= elapsed(); };
-  page.on('response', documentResponse);
-  page.on('domcontentloaded', domReady);
-  page.on('websocket', socket);
+  const socket = (connection) => {
+    stages.firstWebSocketMs ??= elapsed();
+    if (new URL(connection.url()).pathname.includes('guacamole')) {
+      stages.firstTunnelSocketMs ??= elapsed();
+      connection.once('framereceived', () => { stages.firstTunnelMessageMs ??= elapsed(); });
+    }
+  };
   try {
-    const [, {painted, after}] = await Promise.all([
+    if (witness) await witness.arm([44, 97, 76]);
+    const before = await stableObservation();
+    started = process.hrtime.bigint();
+    page.on('request', requestStarted);
+    page.on('response', documentResponse);
+    page.on('domcontentloaded', domReady);
+    page.on('websocket', socket);
+    const [, {painted, after}, displayed] = await Promise.all([
       link.click(),
       (async () => {
-        const painted = await paintAt(page, [44, 97, 76], 30000);
+        const painted = await paintAt(page, [44, 97, 76], 30000, {
+          onNavigationCaptureRetry: () => {
+            stages.navigationCaptureRetries = (stages.navigationCaptureRetries ?? 0) + 1;
+          },
+        });
         return { painted, after: await stableObservation() };
       })(),
+      witness?.read(),
     ]);
-    return { ...stages, elapsedMs: millis(started, painted), stableUpperMs: stableUpperMs(before, after) };
+    finished = true;
+    await interior;
+    if (displayed) {
+      const within = observations.filter((item) => item.at < displayed.lastDifferent);
+      if (within.length > 1) {
+        const first = within[0].stable;
+        const last = within.at(-1).stable;
+        stableUpperMs(first, last);
+        const lower = BigInt(last.earliestUtcNs) - BigInt(first.latestUtcNs);
+        stages.presentationLowerMs = Number(lower > 0n ? lower : 0n) / 1e6;
+      }
+    }
+    return {
+      ...stages, elapsedMs: millis(started, painted), stableUpperMs: stableUpperMs(before, after),
+      ...(displayed && {
+        presentedMs: millis(started, displayed.at),
+        presentationUpperMs: stableUpperMs(before, displayed.stable),
+      }),
+    };
   } finally {
+    finished = true;
+    page.off('request', requestStarted);
     page.off('response', documentResponse);
     page.off('domcontentloaded', domReady);
     page.off('websocket', socket);
+    await witness?.close();
   }
 }
 
@@ -93,18 +168,19 @@ export function createBoundViewerOutageProbe() {
   const pageLoads = [];
   // Count trusted events at the synthetic application, independently of the viewer and Agent Browser.
   const receiver = createServer((request, response) => {
-    if (request.method === 'POST' && ['/click', '/key'].includes(request.url)) {
-      events.push({ type: request.url.slice(1), received: process.hrtime.bigint() });
+    const url = new URL(request.url, 'http://localhost');
+    if (request.method === 'POST' && ['/click', '/key'].includes(url.pathname)) {
+      events.push({ type: url.pathname.slice(1), source: url.searchParams.get('source') || 'managed', received: process.hrtime.bigint() });
       response.writeHead(204).end();
       return;
     }
     if (request.url === '/') pageLoads.push('receiver');
     response.setHeader('content-type', 'text/html');
     response.end(
-      `<title>Handoff input receiver</title><body style="background:#2c614c;height:100vh;margin:0" tabindex="0">
+      `<title>Handoff input receiver${url.searchParams.get('direct') === '1' ? ' direct' : ''}</title><body style="background:#2c614c;height:100vh;margin:0" tabindex="0">
       <script>for (const [event, path, color] of [['click','click','#198746'],['keydown','key','#7837ae']]) {
         document.addEventListener(event, e => { if (!e.isTrusted) return;
-          document.body.style.background = color; fetch('/'+path,{method:'POST'});
+          document.body.style.background = color; fetch('/'+path+(location.search==='?direct=1'?'?source=direct':''),{method:'POST'});
         });
       }</script></body>`,
     );
@@ -154,29 +230,59 @@ export async function exerciseBoundViewerOutage({ page, viewing, cut, events }) 
       await viewer.mouse.move(x, y, { steps: 100 });
       const offset = events.length;
       if (measure && offset === 0) await paintAt(viewer, [44, 97, 76]);
-      const beforeClick = measure && await stableObservation();
-      const clickStart = process.hrtime.bigint();
-      await viewer.mouse.click(x, y);
-      const clickPaint = measure && await paintAt(viewer, [25, 135, 70]);
-      const afterClick = measure && await stableObservation();
-      const keyStart = process.hrtime.bigint();
-      await viewer.keyboard.press(key);
-      if (measure) {
-        const keyPaint = await paintAt(viewer, [120, 55, 174]);
-        const afterKey = await stableObservation();
-        const [click, keyEvent] = events.slice(offset);
-        assert.equal(click?.type, 'click');
-        assert.equal(keyEvent?.type, 'key');
+      if (!measure) {
+        await viewer.mouse.click(x, y);
+        await viewer.keyboard.press(key);
+        return;
+      }
+      const witness = process.env.AGENT_BROWSER_SMOKE_OPERATOR_DISPLAY === '1'
+        ? await watchOperatorPixel(viewer, [x, y])
+        : null;
+      async function gesture(name, color, send) {
+        if (witness) await witness.arm(color);
+        const before = await stableObservation();
+        const started = process.hrtime.bigint();
+        const [{ painted, after }, presentation] = await Promise.all([
+          (async () => {
+            await send();
+            const painted = await paintAt(viewer, color);
+            return { painted, after: await stableObservation() };
+          })(),
+          witness?.read(),
+        ]);
+        const receiver = events[name === 'click' ? offset : offset + 1];
+        assert.equal(receiver?.type, name);
         const timing = {
-          clickStableUpperMs: stableUpperMs(beforeClick, afterClick),
-          keyStableUpperMs: stableUpperMs(afterClick, afterKey),
-          clickReceiverMs: millis(clickStart, click.received),
-          clickPaintMs: millis(clickStart, clickPaint),
-          keyReceiverMs: millis(keyStart, keyEvent.received),
-          keyPaintMs: millis(keyStart, keyPaint),
+          receiverMs: millis(started, receiver.received),
+          paintMs: millis(started, painted),
+          stableUpperMs: stableUpperMs(before, after),
         };
+        if (presentation) {
+          timing.presentedMs = millis(started, presentation.at);
+          timing.presentedUpperMs = stableUpperMs(before, presentation.stable);
+        }
+        return timing;
+      }
+      try {
+        const click = await gesture('click', [25, 135, 70], () => viewer.mouse.click(x, y));
+        const keyEvent = await gesture('key', [120, 55, 174], () => viewer.keyboard.press(key));
+        const timing = {
+          clickStableUpperMs: click.stableUpperMs,
+          keyStableUpperMs: keyEvent.stableUpperMs,
+          clickReceiverMs: click.receiverMs,
+          clickPaintMs: click.paintMs,
+          keyReceiverMs: keyEvent.receiverMs,
+          keyPaintMs: keyEvent.paintMs,
+        };
+        if (witness) Object.assign(timing, {
+          clickPresentedMs: click.presentedMs, clickPresentationUpperMs: click.presentedUpperMs,
+          keyPresentedMs: keyEvent.presentedMs, keyPresentationUpperMs: keyEvent.presentedUpperMs,
+        });
         measurements.push(timing);
-        assert(Object.values(timing).every((ms) => ms >= 0 && ms <= 1000), JSON.stringify(timing));
+        console.log('Bound input measurements:', JSON.stringify(timing));
+        assert(inputTimingQualified(click) && inputTimingQualified(keyEvent), JSON.stringify(timing));
+      } finally {
+        await witness?.close();
       }
     }
     for (const phase of ['first input', 'after reconnect', 'root viewer']) {
