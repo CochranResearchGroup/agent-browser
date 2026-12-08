@@ -412,7 +412,7 @@ workflow: try {
     ignoreHTTPSErrors: true,
     viewport: { width: 1400, height: 1000 },
   });
-  await viewing.addCookies([
+  const operatorCookies = [
     {
       name: 'p238_session',
       value: cookie.split('=')[1],
@@ -421,7 +421,8 @@ workflow: try {
       secure: true,
       httpOnly: true,
     },
-  ]);
+  ];
+  await viewing.addCookies(operatorCookies);
   const page = await viewing.newPage();
   page.on('pageerror', (e) => console.error('Native viewer script error:', e.message));
   page.on('response', (r) => {
@@ -466,7 +467,7 @@ workflow: try {
           ignoreHTTPSErrors: true, viewport: { width: 1400, height: 1000 },
         });
         try {
-          await fresh.addCookies(await viewing.cookies());
+          await fresh.addCookies(operatorCookies);
           evidence.matchedFirstFrames[entry] = await measureHandoffLinkPaint(
             await fresh.newPage(), entries[entry],
           );
