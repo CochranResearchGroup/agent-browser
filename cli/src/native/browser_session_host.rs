@@ -3557,6 +3557,7 @@ where
         let mut focus = command.clone();
         focus["action"] = serde_json::json!("view_focus");
         focus["operatorFocus"] = serde_json::json!(true);
+        focus["existingDesktopSelection"] = serde_json::json!(true);
         use super::service_store::{LockedServiceStateRepository, ServiceStateRepository};
         super::stream::verify_operator_focus(
             &LockedServiceStateRepository::default_json()?.load_snapshot()?,
@@ -3718,6 +3719,7 @@ where
                 "ownership":ownership.as_millis(), "beginOperation":(begin-ownership).as_millis(),
                 "browserLive":(live-begin).as_millis(), "dispatch":(executed-live).as_millis(),
                 "publishActivity":(started.elapsed()-executed).as_millis(),
+                "windowFocusUs":response["data"]["windowFocusUs"],
             });
         }
         Ok(response)
