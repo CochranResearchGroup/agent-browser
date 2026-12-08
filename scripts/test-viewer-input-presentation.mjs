@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
 import test, { before, after } from 'node:test';
-import { paintAt } from './smoke-bound-viewer-outage.js';
+import { paintAt, stableLowerInsidePresentation } from './smoke-bound-viewer-outage.js';
 import { inputTimingQualified, watchPixel } from './lib/viewer-input-presentation.js';
 
 // Keep one authenticated X server open for this test process. Both the direct
@@ -105,4 +105,17 @@ test('a transient redirect capture retries observation without replaying a click
   attempts = 0;
   await assert.rejects(paintAt(page, [255, 255, 255]), /Unable to capture screenshot/);
   assert.equal(attempts, 1);
+});
+
+test('a lower bound excludes readings completed after the last unpainted pixel', () => {
+  const reading = (at, milliseconds) => ({
+    at: BigInt(at), stable: {
+      epoch: 'fixture', frequencyHz: '1000000000', ratePpm: 0, maximumAgeNs: '10000000000',
+      counter: String(milliseconds * 1e6), acquisitionAgeNs: '0',
+      earliestUtcNs: String(milliseconds * 1e6), latestUtcNs: String((milliseconds + 10) * 1e6),
+    },
+  });
+  const records = [reading(1, 200), reading(2, 1400), reading(3, 2800)];
+  assert.equal(stableLowerInsidePresentation(records, 2n), undefined);
+  assert.equal(stableLowerInsidePresentation(records, 3n), 1190);
 });

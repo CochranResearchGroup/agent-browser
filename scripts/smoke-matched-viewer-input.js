@@ -5,7 +5,7 @@ import { appendFileSync, readFileSync, realpathSync } from 'node:fs';
 import { loadavg } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { inputTimingQualified, watchOperatorPixel, watchPixel } from './lib/viewer-input-presentation.js';
-import { paintAt, stableObservation, stableUpperMs } from './smoke-bound-viewer-outage.js';
+import { observePresentationInterior, paintAt, stableObservation, stableUpperMs } from './smoke-bound-viewer-outage.js';
 
 const now = () => process.hrtime.bigint();
 const elapsed = (a, b) => Number(b - a) / 1e6;
@@ -77,14 +77,27 @@ async function measureGesture({ page, event, rgb, events, source, clickPoint, ta
   const start = now();
   const canvas = canvasColor(page, rgb);
   const dispatch = event === 'click' ? page.mouse.click(...clickPoint) : page.keyboard.press('a');
-  const [canvasAt, screenshot, dispatched, x11At, display] = await Promise.all([
-    canvas,
-    (async () => {
-      const composited = await paintAt(page, rgb, 5000, { samples });
-      return { composited, after: await stableObservation() };
-    })(),
-    dispatch.then(now), targetPixel.read(), operatorPixel.read(),
-  ]);
+  const interior = observePresentationInterior();
+  let results;
+  let bounds;
+  try {
+    results = await Promise.all([
+      canvas,
+      (async () => {
+        const composited = await paintAt(page, rgb, 5000, { samples });
+        return { composited, after: await stableObservation() };
+      })(),
+      dispatch.then(() => { const ack = now(); interior.start(); return ack; }),
+      targetPixel.read(),
+      operatorPixel.read().then((display) => {
+        bounds = interior.finish(display.lastDifferent);
+        return display;
+      }),
+    ]);
+  } finally {
+    interior.finish();
+  }
+  const [canvasAt, screenshot, dispatched, x11At, display] = results;
   assert(x11At.at >= start && display.at >= start, 'A witness matched before the input');
   const receiver = events[offset];
   assert.equal(receiver?.source, source, 'Wrong native window received input');
@@ -99,6 +112,11 @@ async function measureGesture({ page, event, rgb, events, source, clickPoint, ta
     viewerCanvasMs: elapsed(start, canvasAt),
     operatorPixelMs: elapsed(start, display.at),
     operatorPixelStableUpperMs: stableUpperMs(before, display.stable),
+    ...(bounds.lower !== undefined && { operatorPixelStableLowerMs: bounds.lower }),
+    ...(bounds.failed && { operatorPixelLowerUnavailable: true }),
+    pixelToStableReplyMs: elapsed(display.at, display.qualifiedAt),
+    startUtcWindowMs: Number(BigInt(before.latestUtcNs) - BigInt(before.earliestUtcNs)) / 1e6,
+    endUtcWindowMs: Number(BigInt(display.stable.latestUtcNs) - BigInt(display.stable.earliestUtcNs)) / 1e6,
     compositedMs: elapsed(start, screenshot.composited),
     stableUpperMs: stableUpperMs(before, screenshot.after),
     loadAverage: loadavg(),

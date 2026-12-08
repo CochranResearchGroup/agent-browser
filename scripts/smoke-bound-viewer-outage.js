@@ -70,6 +70,49 @@ export async function paintAt(page, rgb, timeoutMs = 3000, { samples, onNavigati
   throw Error('Native viewer did not paint receiver color ' + rgb.join(','));
 }
 
+export function stableLowerInsidePresentation(observations, lastDifferent) {
+  const within = observations.filter((item) => item.at < lastDifferent);
+  if (within.length < 2) return undefined;
+  const first = within[0].stable;
+  const last = within.at(-1).stable;
+  stableUpperMs(first, last);
+  const lower = BigInt(last.earliestUtcNs) - BigInt(first.latestUtcNs);
+  return Number(lower > 0n ? lower : 0n) / 1e6;
+}
+
+// Start only after dispatch. A qualified lower bound uses service readings
+// completed before an X11 request that still found the old operator pixel.
+export function observePresentationInterior() {
+  let running = false;
+  let stopped = false;
+  let failed = false;
+  let timer;
+  const observations = [];
+  async function poll() {
+    try {
+      const stable = await stableObservation();
+      if (stopped) return;
+      observations.push({ at: process.hrtime.bigint(), stable });
+      timer = setTimeout(poll, 350);
+    } catch {
+      failed = true;
+    }
+  }
+  return {
+    start() {
+      if (running || stopped) return;
+      running = true;
+      void poll();
+    },
+    finish(lastDifferent) {
+      stopped = true;
+      clearTimeout(timer);
+      const lower = lastDifferent && stableLowerInsidePresentation(observations, lastDifferent);
+      return { lower, failed };
+    },
+  };
+}
+
 // Measure from activating the operator link through the first identifiable desktop pixels.
 export async function measureHandoffLinkPaint(page, handoffUrl) {
   await page.setContent('<a id="handoff">Open desktop</a>');
@@ -81,22 +124,10 @@ export async function measureHandoffLinkPaint(page, handoffUrl) {
     ? await watchOperatorPixel(page, [viewport.width / 2, viewport.height / 2], 30000)
     : null;
   let started;
-  let finished = false;
-  let interior;
-  const observations = [];
+  const interior = observePresentationInterior();
   const stages = {};
   const requestStarted = (request) => {
-    if (!witness || interior || !request.isNavigationRequest() || request.frame() !== page.mainFrame()) return;
-    // These service readings follow the trusted click's navigation request.
-    // A lower bound uses only readings completed before a subsequent X11
-    // observation of the still-unchanged viewer pixel.
-    interior = (async () => {
-      while (!finished) {
-        const stable = await stableObservation();
-        observations.push({ at: process.hrtime.bigint(), stable });
-        if (!finished) await new Promise((resolve) => setTimeout(resolve, 350));
-      }
-    })().catch(() => { stages.presentationLowerUnavailable = true; });
+    if (witness && request.isNavigationRequest() && request.frame() === page.mainFrame()) interior.start();
   };
   const elapsed = () => millis(started, process.hrtime.bigint());
   const documentResponse = (response) => {
@@ -134,18 +165,9 @@ export async function measureHandoffLinkPaint(page, handoffUrl) {
       })(),
       witness?.read(),
     ]);
-    finished = true;
-    await interior;
-    if (displayed) {
-      const within = observations.filter((item) => item.at < displayed.lastDifferent);
-      if (within.length > 1) {
-        const first = within[0].stable;
-        const last = within.at(-1).stable;
-        stableUpperMs(first, last);
-        const lower = BigInt(last.earliestUtcNs) - BigInt(first.latestUtcNs);
-        stages.presentationLowerMs = Number(lower > 0n ? lower : 0n) / 1e6;
-      }
-    }
+    const { lower, failed } = interior.finish(displayed?.lastDifferent);
+    if (lower !== undefined) stages.presentationLowerMs = lower;
+    if (failed) stages.presentationLowerUnavailable = true;
     return {
       ...stages, elapsedMs: millis(started, painted), stableUpperMs: stableUpperMs(before, after),
       ...(displayed && {
@@ -154,7 +176,7 @@ export async function measureHandoffLinkPaint(page, handoffUrl) {
       }),
     };
   } finally {
-    finished = true;
+    interior.finish();
     page.off('request', requestStarted);
     page.off('response', documentResponse);
     page.off('domcontentloaded', domReady);

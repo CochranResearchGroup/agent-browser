@@ -48,11 +48,11 @@ export function watchPixel(env, x, y, { qualify = false, timeoutMs = 5000 } = {}
       await next('armed');
     },
     async read() {
-      const { atNs, lastDifferentAtNs, stable } = await next('matched');
+      const { atNs, lastDifferentAtNs, qualifiedAtNs, stable } = await next('matched');
       // Both processes use the same Linux CLOCK_MONOTONIC in this fixture.
       const at = BigInt(atNs);
       assert(at <= process.hrtime.bigint(), 'X11 event was observed in a different clock domain');
-      return { at, lastDifferent: BigInt(lastDifferentAtNs), stable };
+      return { at, lastDifferent: BigInt(lastDifferentAtNs), qualifiedAt: BigInt(qualifiedAtNs), stable };
     },
     async close() {
       child.stdin.end();

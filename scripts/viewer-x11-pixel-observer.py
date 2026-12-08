@@ -68,6 +68,7 @@ if __name__ == '__main__':
                         break
                     print(json.dumps({'phase': 'matched', 'atNs': str(observed),
                                       'lastDifferentAtNs': str(last_different_request),
+                                      'qualifiedAtNs': str(time.monotonic_ns()),
                                       'stable': observation}), flush=True)
                     break
                 time.sleep(.004)
