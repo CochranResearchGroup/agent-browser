@@ -1,6 +1,7 @@
 """Time authenticated existing-desktop selections on an isolated native provider."""
 import json
 import math
+import os
 import sqlite3
 import time
 
@@ -103,6 +104,7 @@ class DashboardSelections:
             owner_timings = []
             qualified_upper_ms = []
             elapsed = []
+            load_before = os.getloadavg()[0]
             slowest_ms = 0
             slowest_events = []
             for selected in (0, 1, 0) * 7:
@@ -127,7 +129,9 @@ class DashboardSelections:
                 workload, 'history was reclaimed during selection measurements')
             results[workload] = dict(stateBytesBefore=bytes_before, stateBytesAfter=bytes_after,
                                      navigationRows=navigation_after, operationGroups=operations_after, p95Ms=p95, elapsedMs=elapsed, ownerSnapshotReads=reads,
-                                     ownerTimings=owner_timings, slowestProviderTimelineMs=slowest_events)
+                                     ownerTimings=owner_timings, slowestProviderTimelineMs=slowest_events,
+                                     hostLoad=dict(cpuCount=os.cpu_count(), oneMinuteBefore=load_before,
+                                                   oneMinuteAfter=os.getloadavg()[0]))
             if qualified_upper_ms:
                 rank = math.ceil(.95 * len(qualified_upper_ms)) - 1
                 results[workload]['stableTimeP95UpperMs'] = sorted(qualified_upper_ms)[rank]
