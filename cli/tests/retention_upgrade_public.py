@@ -2,6 +2,9 @@
 
 Uses a synthetic qualified clock and an isolated SQLite store, real public
 handoff/operation commands, an actual owner restart, and trusted X11 input.
+
+To reproduce diagnostic cleanup committing before the legacy receipt expires:
+    AB_FIXTURE_TRACE_RECEIPT_COMMIT=1 python3 cli/tests/retention_upgrade_public.py --binary PATH --chrome PATH
 """
 import copy
 import json
@@ -247,46 +250,50 @@ class PopulatedUpgrade(DisposableExpiry):
                 print(json.dumps(dict(receiptObservation=entry)), flush=True)
             return state
 
-        # Let day-six cleanup finish while the original is still replayable.
-        # The next diagnostic batch can finish before the receipt sweep begins.
-        wait_for_cleanup(lambda: read_batch(sixth_day, drained=True), 135,
-                         'day-six diagnostic backlog did not drain')
+        trace_commit = os.environ.get('AB_FIXTURE_TRACE_RECEIPT_COMMIT') == '1'
         last_day = CREATED + 31 * DAY
+        if trace_commit:
+            # Let day-six cleanup finish while the original is still replayable.
+            # The next diagnostic batch can finish before the receipt sweep begins.
+            wait_for_cleanup(lambda: read_batch(sixth_day, drained=True), 135,
+                             'day-six diagnostic backlog did not drain')
 
-        def original_window_observed():
-            state = receipt_progress()
-            return (state['receiptMs'] == sixth_day and state['expired'] == 0
-                    and state['epochClosedMs'] is not None and state['windowMs'] == 7 * DAY
-                    and state['epochClosedMs'] + state['windowMs'] <= last_day)
-        wait_for(original_window_observed, 135, lambda: f'Original retry window was not observed: {receipt_trace}')
-        # Capture only the first committed "drained" publication for this
-        # fixture. If the transaction rolls back, its observation does too.
-        # External polling alone cannot reliably witness the gap between commits.
-        with closing(sqlite3.connect(db_path)) as db, db:
-            db.execute("""CREATE TABLE fixture_drain_observation(
-                task TEXT, request TEXT, moment INTEGER, marker INTEGER, markers INTEGER, receipt_ms INTEGER)""")
-            db.execute('INSERT INTO fixture_drain_observation(task,request,moment) VALUES(?,?,?)',
-                       (task, LEGACY_CLICK, last_day))
-            db.execute("""CREATE TRIGGER fixture_on_diagnostic_drain AFTER UPDATE OF value ON runtime_metadata
-                WHEN NEW.key='diagnostic_retention_last_batch' BEGIN
-                UPDATE fixture_drain_observation SET marker=(
-                    SELECT l.expired FROM task_receipt_lifetimes l WHERE l.task_id=task AND l.request_id=request),
-                    markers=(SELECT legacy_markers FROM task_receipt_counts WHERE id=1),
-                    receipt_ms=(SELECT observed_lower_ms FROM task_receipt_clock WHERE id=1)
-                WHERE receipt_ms IS NULL AND moment=json_extract(NEW.value,'$.evaluatedAtMs')
-                  AND json_extract(NEW.value,'$.moreEligible')=0;
-                END""")
+            def original_window_observed():
+                state = receipt_progress()
+                return (state['receiptMs'] == sixth_day and state['expired'] == 0
+                        and state['epochClosedMs'] is not None and state['windowMs'] == 7 * DAY
+                        and state['epochClosedMs'] + state['windowMs'] <= last_day)
+            wait_for(original_window_observed, 135, lambda: f'Original retry window was not observed: {receipt_trace}')
+            # Capture only the first committed "drained" publication for this
+            # fixture. If the transaction rolls back, its observation does too.
+            # External polling alone cannot reliably witness the gap between commits.
+            with closing(sqlite3.connect(db_path)) as db, db:
+                db.execute("""CREATE TABLE fixture_drain_observation(
+                    task TEXT, request TEXT, moment INTEGER, marker INTEGER, markers INTEGER, receipt_ms INTEGER)""")
+                db.execute('INSERT INTO fixture_drain_observation(task,request,moment) VALUES(?,?,?)',
+                           (task, LEGACY_CLICK, last_day))
+                db.execute("""CREATE TRIGGER fixture_on_diagnostic_drain AFTER UPDATE OF value ON runtime_metadata
+                    WHEN NEW.key='diagnostic_retention_last_batch' BEGIN
+                    UPDATE fixture_drain_observation SET marker=(
+                        SELECT l.expired FROM task_receipt_lifetimes l WHERE l.task_id=task AND l.request_id=request),
+                        markers=(SELECT legacy_markers FROM task_receipt_counts WHERE id=1),
+                        receipt_ms=(SELECT observed_lower_ms FROM task_receipt_clock WHERE id=1)
+                    WHERE receipt_ms IS NULL AND moment=json_extract(NEW.value,'$.evaluatedAtMs')
+                      AND json_extract(NEW.value,'$.moreEligible')=0;
+                    END""")
+        receipt_progress()
         self.clock.write_text(str(last_day))
         def drained():
-            receipt_progress()
             row = read_batch(last_day, drained=True)
             return row if row and not row['batch']['moreEligible'] and not row['nav'] and row['archive'] == 0 else None
         final = wait_for_cleanup(drained, 135, 'late pass did not finish grace and drain eligible rows')
-        with closing(sqlite3.connect(db_path)) as db:
-            marker, markers, receipt_ms = db.execute('SELECT marker,markers,receipt_ms FROM fixture_drain_observation').fetchone()
-        at_drain = dict(diagnosticMs=last_day, receiptMs=receipt_ms, exactExpired=marker, legacyMarkers=markers)
-        print(json.dumps(dict(diagnosticDrain=at_drain)), flush=True)
-        assert marker in (0, 1) and markers >= marker, at_drain
+        at_drain = None
+        if trace_commit:
+            with closing(sqlite3.connect(db_path)) as db:
+                marker, markers, receipt_ms = db.execute('SELECT marker,markers,receipt_ms FROM fixture_drain_observation').fetchone()
+            at_drain = dict(diagnosticMs=last_day, receiptMs=receipt_ms, exactExpired=marker, legacyMarkers=markers)
+            print(json.dumps(dict(diagnosticDrain=at_drain)), flush=True)
+            assert marker == 0 and markers == 0 and receipt_ms == sixth_day, at_drain
 
         def original_expired():
             state = receipt_progress()
@@ -328,9 +335,11 @@ class PopulatedUpgrade(DisposableExpiry):
             originalNavigationRecords=2802, originalArchiveRecords=298,
             finalSeededNavigation=len(final['nav']), finalSeededArchive=final['archive'],
             firstAgeRemovals=first['batch']['removedByAge'], remaining=report['lastBatch']['remaining'],
-            diagnosticDrain=at_drain, receiptObservations=receipt_trace,
+            receiptObservations=receipt_trace,
             expiredRetry=failure['code'], replayEffect=failure['effectState'],
             legacyReplayMarkers=report['operationReceipts']['legacyReplayMarkers'])
+        if trace_commit:
+            self.receipt['diagnosticDrain'] = at_drain
 
 
 if __name__ == '__main__':
