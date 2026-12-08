@@ -50,6 +50,7 @@ run_cli_isolated() {
     XDG_DATA_HOME="$test_root/data" \
     XDG_STATE_HOME="$test_root/state" \
     XDG_CACHE_HOME="$test_root/cache" \
+    AGENT_BROWSER_CARGO_ADMISSION_DIR="${AGENT_BROWSER_CARGO_ADMISSION_DIR:-${XDG_RUNTIME_DIR:-/tmp}/agent-browser-cargo-${UID}}" \
     XDG_RUNTIME_DIR="$test_root/runtime" \
     CARGO_HOME="$cargo_home" \
     RUSTUP_HOME="$rustup_home" \

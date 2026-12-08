@@ -354,6 +354,23 @@ async function runUnavailableSystemdFixture() {
 try {
   writeMeminfo();
 
+  // Rust tests get private runtime state while every compile on the host shares admission.
+  const focusedProbe = spawnSync(join(repoRoot, 'scripts/ci/rust-tests.sh'), ['--focused', 'route'], {
+    cwd: repoRoot, encoding: 'utf8',
+    env: {
+      ...process.env,
+      XDG_RUNTIME_DIR: fixtureRoot,
+      AGENT_BROWSER_CARGO_ADMISSION_DIR: '',
+      AGENT_BROWSER_CARGO_CAPACITY_PROBE_ONLY: '1',
+      AGENT_BROWSER_CARGO_MEMINFO_FILE: meminfo,
+      AGENT_BROWSER_CARGO_CPU_COUNT: '20',
+      AGENT_BROWSER_CARGO_DISK_AVAILABLE_KIB: String(1024 * 1024 * 1024),
+    },
+  });
+  assert.equal(focusedProbe.status, 0, focusedProbe.stderr);
+  assert(readdirSync(fixtureRoot).includes(`agent-browser-cargo-${process.getuid()}`),
+    'focused Rust compilation must use the host admission directory');
+
   const first = probe({ hold: 1 });
   await waitForClaimCount(1);
   const second = probe();
