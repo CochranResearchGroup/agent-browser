@@ -12,6 +12,18 @@ const unknownRows: SubsystemHealth[] = [
   { id: "native", label: "Remote View desktops", state: "unknown", detail: "Open this drawer to check Native desktop readiness." },
 ];
 
+function selectedViewerHealth(state: string | null): Pick<SubsystemHealth, "state" | "detail"> {
+  switch (state) {
+    case "ready": return { state: "healthy", detail: "The selected Native viewer reports a connected display transport." };
+    case "viewer-stream": return { state: "failed", detail: "The selected desktop stream failed to connect or disconnected. Use Reconnect to desktop." };
+    case "viewer-access": return { state: "failed", detail: "The embedded desktop page could not be accessed. Check Remote View sign-in and reconnect." };
+    case "viewer-page": return { state: "failed", detail: "The Remote View desktop page failed to load. Use Reconnect to desktop." };
+    case "failed": return { state: "failed", detail: "The selected Native desktop failed to open. Inspect the tile for the failed stage." };
+    case "page-loaded": return { state: "unknown", detail: "The Native page loaded. Its transport status is unavailable." };
+    default: return { state: "unknown", detail: "No current Native display connection has been verified by this indicator." };
+  }
+}
+
 /** No periodic diagnostic requests: live inventory errors and selected-view state supplement explicit checks. */
 export function SubsystemHealthIndicator({ inventoryIssue, nativeIssue, loading }: {
   inventoryIssue?: string | null; nativeIssue?: string | null; loading?: boolean;
@@ -23,19 +35,17 @@ export function SubsystemHealthIndicator({ inventoryIssue, nativeIssue, loading 
   const [viewerState, setViewerState] = useState<string | null>(null);
   const flight = useRef<AbortController | null>(null);
   const cancelled = useRef(false);
-  const [connectionState, setConnectionState] = useState<string | null>(null);
   useEffect(() => {
     const read = () => {
       const viewport = document.querySelector(".native-task-viewport, .native-observed-window");
-      setViewerState(viewport?.getAttribute("data-native-task-state") ?? viewport?.getAttribute("data-native-window-state") ?? null);
-      try { setConnectionState(viewport?.querySelector("iframe")?.contentDocument?.getElementById("connection-status")?.dataset.state ?? null); }
-      catch { setConnectionState(null); }
+      const frameState = viewport?.querySelector("iframe")?.getAttribute("data-native-viewer-state");
+      // An observed window focus result cannot attest to desktop transport.
+      setViewerState(frameState ?? viewport?.getAttribute("data-native-task-state") ?? null);
     };
     const observer = new MutationObserver(read);
-    observer.observe(document.querySelector(".native-workspace-main") ?? document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-native-task-state", "data-native-window-state"] });
+    observer.observe(document.querySelector(".native-workspace-main") ?? document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-native-task-state", "data-native-viewer-state"] });
     read();
-    const timer = setInterval(read, 1000);
-    return () => { observer.disconnect(); clearInterval(timer); };
+    return () => observer.disconnect();
   }, []);
   // Expire evidence without launching another network request.
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
@@ -71,7 +81,7 @@ export function SubsystemHealthIndicator({ inventoryIssue, nativeIssue, loading 
     { id: "inventory", label: "Browser inventory", state: inventoryIssue ? "failed" : loading ? "unknown" : "healthy", detail: inventoryIssue ? "Browser inventory could not be refreshed. Refresh browsers to retry." : loading ? "Waiting for the current browser inventory." : "The workspace inventory is available; browser and viewer readiness are checked separately." },
     ...(nativeIssue ? [{ id: "native-inventory", label: "Native window census", state: "attention" as const, detail: nativeIssue }] : []),
     ...rows.map(row => currentHealth(row, now)),
-    { id: "viewer", label: "Selected Native viewer", state: viewerState === "failed" || connectionState === "error" ? "failed" : connectionState === "connected" ? "healthy" : "unknown", detail: viewerState === "failed" ? "The selected Native desktop failed to open. A successful handoff is not proof that the viewer loaded." : connectionState === "connected" ? "The selected Native viewer reports a connected display transport." : connectionState === "error" ? "The selected Native viewer reports a connection failure. Inspect its message for recovery." : viewerState === "opened" ? "The Native page has opened. Its connection status is shown inside the viewer; this indicator does not infer display readiness from an iframe." : "No current Native display connection has been verified by this indicator." },
+    { id: "viewer", label: "Selected Native viewer", ...selectedViewerHealth(viewerState) },
   ];
   const state = overallHealth(evidence.filter(row => row.id !== "viewer" || viewerState !== null));
   const Icon = icons[state];

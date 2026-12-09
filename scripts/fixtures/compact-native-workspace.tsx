@@ -117,11 +117,12 @@ function Fixture() {
   }, []);
   const selectedTab = availableTabs.find(tab => tab.id === selection.tabId);
   const selectedPresence = selectedTab?.managedTask && selectedTab.presence?.state !== "live" ? selectedTab.presence?.state ?? "unknown" : null;
+  const binding = selectedTab && !desktopUnavailable ? {
+    browserId: selection.browserId!, sessionName: selection.sessionId!, targetId: `target-${selection.tabId}`,
+    displayAllocationId: selection.browserId === "carol-browser" ? "desktop-b" : "desktop-a",
+  } : null;
   return <CompactNativeWorkspace runtimeEnvironment="development" nodes={nodes as any} handoffs={availableHandoffs as any} tabs={availableTabs} selection={selection} userLabel="Synthetic operator" onLogout={() => {}} onRefresh={refresh}>
-    <NativeTaskViewport presenceUnavailable={selectedPresence as "absent" | "unknown" | null} desktopUnavailable={desktopUnavailable} hasSelection={Boolean(selection.tabId)} loading={refreshing} onRefresh={refresh} target={selectedTab && !desktopUnavailable && !selectedPresence ? {
-      browserId: selection.browserId!, sessionName: selection.sessionId!, targetId: `target-${selection.tabId}`,
-      displayAllocationId: selection.browserId === "carol-browser" ? "desktop-b" : "desktop-a",
-    } : null} />
+    <NativeTaskViewport presenceUnavailable={selectedPresence as "absent" | "unknown" | null} desktopUnavailable={desktopUnavailable} hasSelection={Boolean(selection.tabId)} loading={refreshing} onRefresh={refresh} target={!selectedPresence ? binding : null} confirmedAbsentTarget={selectedPresence === "absent" ? binding : null} />
   </CompactNativeWorkspace>;
 }
 createRoot(document.getElementById("root")!).render(<Fixture />);

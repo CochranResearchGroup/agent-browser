@@ -43,14 +43,14 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     failNative = false; await trigger.click();
     await page.getByText('1 of 1 desktops pass Native readiness.', { exact: false }).waitFor();
     assert.equal(await trigger.getAttribute('aria-label'), 'Subsystem health: Healthy');
-    await page.evaluate(() => document.querySelector('.native-task-viewport').setAttribute('data-native-task-state', 'failed'));
-    await page.getByText('The selected Native desktop failed to open.', { exact: false }).waitFor();
+    await page.evaluate(() => document.querySelector('iframe').setAttribute('data-native-viewer-state', 'viewer-stream'));
+    await page.getByText('The selected desktop stream failed to connect', { exact: false }).waitFor();
     assert.equal(await trigger.getAttribute('aria-label'), 'Subsystem health: Unavailable');
     await page.keyboard.press('Escape'); await drawer.waitFor({ state: 'hidden' });
     const count = requests.length; await page.waitForTimeout(1200); assert.equal(requests.length, count, 'no recurring network checks');
     await page.setViewportSize({ width: 390, height: 760 }); await trigger.click(); await drawer.waitFor();
     const mobile = await drawer.boundingBox(); assert(mobile.x >= 0 && mobile.x + mobile.width <= 390, 'drawer fits mobile');
-    await page.evaluate(() => document.querySelector('.native-task-viewport').setAttribute('data-native-task-state', 'opened'));
+    await page.evaluate(() => document.querySelector('iframe').setAttribute('data-native-viewer-state', 'ready'));
     await page.clock.install(); hang = true;
     await page.getByRole('button', { name: 'Refresh health', exact: true }).click();
     await page.clock.fastForward(8100);

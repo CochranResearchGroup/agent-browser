@@ -103,6 +103,7 @@ try {
   const reconnect = page.getByRole('button', {name:'Reconnect to desktop',exact:true});
   const failure = page.locator('[data-native-viewer-failure="viewer-stream"]');
   await failure.waitFor();
+  await page.getByRole('button',{name:'Subsystem health: Unavailable',exact:true}).waitFor();
   assert.equal(await failure.getByRole('button').count(),1);
   holdViewer = true;
   const retry = page.waitForRequest(r => new URL(r.url()).pathname === '/23' && r.isNavigationRequest());
@@ -123,6 +124,8 @@ try {
   assert.equal(requests.length,before,'reconnecting a known desktop does not issue a focus or handoff request');
   assert.deepEqual([...heldPaths].sort(), ['/api/service/status','/api/v1/desktops/browser-windows']);
   assert.equal(await reconnect.count(),0);
+  await page.waitForFunction(() => document.querySelector('iframe')?.dataset.nativeViewerState === 'ready');
+  assert.equal(await page.getByRole('button',{name:'Subsystem health: Unavailable',exact:true}).count(),0);
   console.log('Stream failure, pending reconnect, page failure and first image recovery passed with both inventory reads held.');
 } finally {
   for (const release of [...heldFocus,...pendingInventory]) release();

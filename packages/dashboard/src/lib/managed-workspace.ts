@@ -38,7 +38,7 @@ export function managedWorkspaceViewport(workspace: ServiceManagedWorkspace | un
   // resolve its current route; inspector permissions still use current evidence.
   const unverifiedTarget = !current ? binding : null;
   const desktopUnavailable = Boolean(!presenceUnavailable && browser && !browser.desktop && tab?.browserId === browser.id && session?.browserId === browser.id && !selectedStreamAvailable);
-  return { target, unverifiedTarget, desktopUnavailable, presenceUnavailable: presenceUnavailable && presence !== 'live' ? presence : null, useNativeViewport: Boolean((browser && (browser.desktop || presenceUnavailable || !selectedStreamAvailable)) || (!browserId && !tabId)) };
+  return { target, unverifiedTarget, confirmedAbsentTarget: current && presence === 'absent' ? binding : null, desktopUnavailable, presenceUnavailable: presenceUnavailable && presence !== 'live' ? presence : null, useNativeViewport: Boolean((browser && (browser.desktop || presenceUnavailable || !selectedStreamAvailable)) || (!browserId && !tabId)) };
 }
 
 type DashboardManagedTab = ServiceManagedWorkspace['tabs'][string] & { lastSeenAtMs?: number };
