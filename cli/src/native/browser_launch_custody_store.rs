@@ -830,6 +830,45 @@ fn read_published_launch_record(
     connection: &Connection,
     browser: &agent_browser_service_model::ManagedBrowserInstance,
 ) -> Result<BrowserLaunchCustodyRecord, LaunchCustodyStoreError> {
+    let state = published_browser_snapshot(connection, &browser.id)?;
+    published_launch_record_in(&state, &ledger(connection)?, browser)
+}
+
+impl BrowserSessionSqliteStore {
+    /// Resolve the input switch against the current browser. Another task may
+    /// have joined since selection without changing this task or its desktop.
+    pub(super) fn automation_assignment(
+        &mut self,
+        selected: &agent_browser_service_model::ManagedBrowserInstance,
+        task_id: &str,
+    ) -> Result<agent_browser_service_model::RemoteViewAssignmentRecord, LaunchCustodyStoreError>
+    {
+        let transaction = self
+            .remote_view_mutation_connection()
+            .transaction()
+            .map_err(|_| LaunchCustodyStoreError::Unavailable)?;
+        let state = published_browser_snapshot(&transaction, &selected.id)?;
+        let current = state
+            .browsers
+            .get(&selected.id)
+            .ok_or(LaunchCustodyStoreError::Conflict)?;
+        if current.profile_id != selected.profile_id
+            || current.pid != selected.pid
+            || current.desktop != selected.desktop
+            || current.cdp_endpoint != selected.cdp_endpoint
+            || !current.active_session_ids.iter().any(|id| id == task_id)
+        {
+            return Err(LaunchCustodyStoreError::Conflict);
+        }
+        let record = published_launch_record_in(&state, &ledger(&transaction)?, current)?;
+        Ok(record.intent.assignment)
+    }
+}
+
+fn published_browser_snapshot(
+    connection: &Connection,
+    browser_id: &str,
+) -> Result<BrowserSessionState, LaunchCustodyStoreError> {
     let json: String = connection
         .query_row(
             "SELECT json_object('schemaVersion',json_extract(s.json,'$.schemaVersion'),
@@ -839,7 +878,7 @@ fn read_published_launch_record(
             rusqlite::params![
                 SESSION_STATE_DOCUMENT,
                 BROWSER_SESSION_STATE_SCHEMA_V1,
-                browser.id
+                browser_id
             ],
             |row| row.get(0),
         )
@@ -847,8 +886,7 @@ fn read_published_launch_record(
             rusqlite::Error::QueryReturnedNoRows => LaunchCustodyStoreError::Conflict,
             _ => LaunchCustodyStoreError::Unavailable,
         })?;
-    let state = serde_json::from_str(&json).map_err(|_| LaunchCustodyStoreError::InvalidRecord)?;
-    published_launch_record_in(&state, &ledger(connection)?, browser)
+    serde_json::from_str(&json).map_err(|_| LaunchCustodyStoreError::InvalidRecord)
 }
 
 fn published_launch_record_in(

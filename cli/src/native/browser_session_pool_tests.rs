@@ -1367,6 +1367,49 @@ fn host_with_persistence<P: BrowserSessionPersistence>(
 }
 
 #[test]
+fn automation_assignment_survives_a_peer_joining_the_same_browser() {
+    let fixture = Fixture::new();
+    let provider = Rc::new(RefCell::new(Provider::default()));
+    let mut consumer = host(&fixture, provider.clone(), Rc::new(Cell::new(0)));
+    let first = consumer
+        .open(OpenBrowserSession::exact_profile("Alice", "profile-a", 100))
+        .unwrap();
+    let browser = consumer.state().browsers[&first.browser_id].clone();
+    let assignment = fixture
+        .store(false)
+        .published_launch_assignment(&browser)
+        .unwrap();
+    let second = consumer
+        .open(OpenBrowserSession::exact_profile("Bob", "profile-a", 101))
+        .unwrap();
+    assert_eq!(first.browser_id, second.browser_id);
+    assert_ne!(
+        browser.active_session_ids,
+        consumer.state().browsers[&first.browser_id].active_session_ids
+    );
+    let mut store = fixture.store(false);
+    assert_eq!(
+        store.automation_assignment(&browser, &first.session_id),
+        Ok(assignment)
+    );
+    assert_eq!(
+        store.automation_assignment(&browser, "closed-task"),
+        Err(LaunchCustodyStoreError::Conflict)
+    );
+    let mut wrong_process = browser.clone();
+    wrong_process.pid += 1;
+    assert_eq!(
+        store.automation_assignment(&wrong_process, &first.session_id),
+        Err(LaunchCustodyStoreError::Conflict)
+    );
+    assert_eq!(
+        store.published_launch_assignment(&browser),
+        Err(LaunchCustodyStoreError::Conflict)
+    );
+    assert_eq!(provider.borrow().acquisitions.len(), 1);
+}
+
+#[test]
 fn pool_demand_empty_open_acquires_once_and_status_reuse_restart_do_not_allocate() {
     let fixture = Fixture::new();
     let provider = Rc::new(RefCell::new(Provider::default()));

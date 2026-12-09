@@ -1263,6 +1263,9 @@ async fn handle_connection<S>(
                 if action
                     .as_deref()
                     .is_some_and(|action| action.starts_with("browser_session_"))
+                    || (action.as_deref() == Some("launch")
+                        && (cmd.get("cdpUrl").is_some() || cmd.get("cdpPort").is_some())
+                        && cmd["runtimeAttachManaged"] != true)
                     || !super::actions::action_skips_browser_launch(
                         cmd["action"].as_str().unwrap_or(""),
                     )

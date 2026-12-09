@@ -1053,7 +1053,7 @@ pub(crate) fn admit_command_at(
     if check_automation_input {
         let input = super::browser_session_remote_view::desktop_automation_input(
             &state,
-            &task.browser_id,
+            &task.id,
             "automation_status",
         )?;
         if let Some(input) = input.filter(|input| !input.enabled()) {

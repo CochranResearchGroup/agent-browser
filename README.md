@@ -4194,6 +4194,8 @@ The `--allow-file-access` flag adds Chromium flags (`--allow-file-access-from-fi
 
 ## CDP Mode
 
+A plain `connect` with a port or URL can reuse a session name after its managed browser has ended. Historical profile records do not select a profile for the external connection.
+
 Connect to an existing browser via Chrome DevTools Protocol:
 
 ```bash

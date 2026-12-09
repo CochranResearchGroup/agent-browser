@@ -38,6 +38,40 @@ pub(crate) mod action_commands {
         let mgr = state.browser.as_ref().ok_or("Browser not launched")?;
         Ok(json!({ "pid" : mgr.browser_pid().or(state.attached_browser_pid) }))
     }
+    fn new_tab_access(cmd: &Value, state: &DaemonState) -> Result<Value, String> {
+        let supplied = profile_child_access_from_command(cmd);
+        if !supplied.is_null()
+            || state.runtime_owner_binding.is_some()
+            || state.attached_runtime_profile.is_some()
+            || !state
+                .browser
+                .as_ref()
+                .is_some_and(|browser| browser.is_cdp_connection())
+        {
+            return Ok(supplied);
+        }
+        let (Some(subject), Some(_)) = (
+            cmd["clientSubjectId"].as_str(),
+            cmd["connectionInstanceId"].as_str(),
+        ) else {
+            return Ok(supplied);
+        };
+        let snapshot = crate::native::service_store::load_default_service_state_snapshot()?;
+        if !crate::native::action_runtime::runtime::session_has_external_connection(
+            &snapshot,
+            &state.session_id,
+        ) {
+            return Ok(supplied);
+        }
+        crate::native::action_runtime::runtime::native_tab_creation_access(
+            cmd,
+            &snapshot,
+            None,
+            subject,
+            "native_external_tab_new",
+        )
+    }
+
     pub(crate) async fn handle_tab_new(
         cmd: &Value,
         state: &mut DaemonState,
@@ -49,6 +83,7 @@ pub(crate) mod action_commands {
         state: &mut DaemonState,
         cold_owned_launch: bool,
     ) -> Result<Value, String> {
+        let access = new_tab_access(cmd, state)?;
         let browser_id = service_tab_handle_browser_id(state);
         let attached_runtime_profile = state.attached_runtime_profile.clone();
         let mgr = state.browser.as_mut().ok_or("Browser not launched")?;
@@ -98,7 +133,7 @@ pub(crate) mod action_commands {
                 "profileOrigin" : "agent_browser_owned", "leaseId" : state.session_id
                 .clone(), "leaseState" : "shared", "cleanupPolicy" : "close_tabs",
                 "leaseHeartbeatExpected" : true, "ownerSessionId" : state.session_id
-                .clone(), "profileAccess" : profile_child_access_from_command(cmd),
+                .clone(), "profileAccess" : access,
                 "jobId" : Value::Null, "traceFilter" : { "browserId" :
                 browser_id, "profileId" : profile_id.clone(),
                 "sessionId" : state.session_id.clone(), "serviceName" :

@@ -926,6 +926,18 @@ fn apply_browser_session_manager_route(command: &mut serde_json::Value, flags: &
     {
         return false;
     }
+    // A tab command can address a browser connected directly to this daemon.
+    // Route it to the managed task store only when that store owns the session.
+    if matches!(action, "tab_new" | "tab_close")
+        && !flags.cli_profile
+        && !flags.cli_runtime_profile
+        && native::service_store::load_default_service_state_snapshot().is_ok_and(|state| {
+            native::action_runtime::runtime::session_has_external_connection(&state, &flags.session)
+        })
+        && !native::browser_session_host::retained_managed_session_selected(&flags.session, command)
+    {
+        return false;
+    }
     let explicit_profile = flags.cli_profile || flags.cli_runtime_profile;
     let profile_id = explicit_profile
         .then_some(flags.runtime_profile.as_deref())

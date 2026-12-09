@@ -6992,6 +6992,7 @@ Usage: agent-browser connect <port|url>
 
 Connects to a running browser instance via Chrome DevTools Protocol (CDP).
 This allows controlling browsers, Electron apps, or remote browser services.
+For a session with only historical profile data, a plain connect uses the requested endpoint.
 
 Arguments:
   <port>               Local port number (e.g., 9222)

@@ -99,6 +99,14 @@ def run_human_handoff_fixture(env, artifacts, sockets, spawn, cli, log, token):
     task = call('browser_open', {'profile':'handoff-fixture','profileMode':'persistent','taskKey':'human-help',
         'serviceName':'HumanHandoffFixture','agentName':'SourceRegression','taskName':'Manual assistance',
         'url':'data:text/html,<title>Human handoff fixture</title><input id="draft" aria-label="Draft"><button id="continue" onclick="this.textContent=String(Number(this.dataset.clicks||0)+1);this.dataset.clicks=this.textContent">Continue</button>'})
+    def arrow(operation):
+        return call('browser_control', {'taskId':task['taskId'], 'operation':operation})['automationInputEnabled']
+
+    # The first status read has no handoff observation or peer session to reuse.
+    interruption = artifacts / 'interrupt-next-assignment-read'
+    interruption.touch()
+    assert arrow('automation_status') is True
+    assert not interruption.exists()
     # Keep a peer in this same private browser and verify scoped close. The
     # outer OS-session fixture owns and tears down the entire private browser.
     peer = call('browser_open', {'profile':'handoff-fixture','profileMode':'persistent','taskKey':'peer',
@@ -106,8 +114,6 @@ def run_human_handoff_fixture(env, artifacts, sockets, spawn, cli, log, token):
         'url':'data:text/html,<title>Peer</title>Unchanged peer'})
     assert peer['browserId'] == task['browserId']
     call('browser_fill', {'taskId':task['taskId'],'selector':'#draft','value':'Original draft'})
-    def arrow(operation):
-        return call('browser_control', {'taskId':task['taskId'], 'operation':operation})['automationInputEnabled']
 
     def received_clicks():
         label = call('browser_command', {'taskId':task['taskId'], 'action':'gettext',
@@ -135,6 +141,11 @@ def run_human_handoff_fixture(env, artifacts, sockets, spawn, cli, log, token):
     assert status['success'], status
     lane = status['data']['sessions'][task['taskId']]['name']
     assert arrow('block_automation') is False
+    interruption.touch()
+    rejected = call('browser_click', click(), success=False)
+    assert not interruption.exists()
+    assert 'automation_input_blocked' in json.dumps(rejected), rejected
+    assert received_clicks() == 0
     auth_state = daemon('service_authentication_run_resume', authenticationRunId='fixture-no-such-run',
                         operationId='fixture-inspect-id')
     assert 'authentication_run_not_found' in json.dumps(auth_state), auth_state

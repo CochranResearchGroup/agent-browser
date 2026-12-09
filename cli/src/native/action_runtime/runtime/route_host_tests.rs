@@ -1222,6 +1222,43 @@ fn explicit_browser_session_precedes_shared_runtime_host_transport() {
 }
 
 #[test]
+fn explicit_cdp_connect_does_not_select_a_profile_from_stale_session_history() {
+    let session = "retained-external-connect";
+    let state = ServiceState {
+        sessions: BTreeMap::from([(
+            session.to_owned(),
+            BrowserSession {
+                id: session.to_owned(),
+                profile_id: Some("previous-profile".to_owned()),
+                ..BrowserSession::default()
+            },
+        )]),
+        ..ServiceState::default()
+    };
+    for mut command in [
+        json!({"action": "launch", "cdpUrl": "http://127.0.0.1:9222"}),
+        json!({"action": "launch", "cdpPort": 9222}),
+    ] {
+        crate::native::service_request_provenance::attribute_native_session(&mut command, session);
+        let mut options = LaunchOptions::default();
+        let planned = crate::native::action_runtime::runtime::daemon::apply_planned_launch_defaults(
+            &command,
+            &json!({}),
+            &json!({"runtimeProfile": "default", "profile": "/unrelated/profile"}),
+            &options,
+        );
+        assert!(planned.get("profile").is_none());
+        assert!(planned.get("runtimeProfile").is_none());
+        let selection = crate::native::action_runtime::runtime::daemon::apply_existing_session_profile_selection(
+            &mut options, &command, Some(session), &state,
+        ).unwrap();
+        assert_eq!(selection, None);
+        assert!(options.profile.is_none());
+        assert!(options.runtime_profile.is_none());
+    }
+}
+
+#[test]
 fn retained_dead_browser_without_current_owner_returns_typed_recovery_conflict() {
     let session_id = "retained-default";
     let browser_id = "session:retained-default";

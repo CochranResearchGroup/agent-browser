@@ -377,6 +377,17 @@ pub(crate) fn attach_public_failure(response: &mut Value, command: &Value, sourc
         "recoveryCoverage":failure["recoveryRegistry"]["coverage"],
         "operationIdSha256":command.get("operationId").or_else(||command.get("params").and_then(|params|params.get("operationId"))).and_then(Value::as_str).filter(|id|id.len()<=128).map(|id|format!("{:x}",Sha256::digest(id.as_bytes())))
     });
+    if journal_code == "browser_automation_assignment_unavailable" {
+        let stage = if error.contains("local launch assignment lookup failed (") {
+            "launch_assignment_lookup"
+        } else if error.contains("Remote View could not confirm the assigned desktop (") {
+            "remote_view_observe_assignment"
+        } else {
+            "unknown"
+        };
+        details["assignmentLookupStage"] = json!(stage);
+        failure["assignmentLookupStage"] = json!(stage);
+    }
     if provisioning_failure {
         // This registered operator read uses only a fixed visibility flag.
         // Preserve it for occurrence-only readers before an open has a task.
@@ -433,6 +444,37 @@ mod registry_projection_tests {
                 "params":{"choice":"inspect","operationId":"mode-operation"}})
             );
             assert_eq!(next["executable"], true);
+        }
+    }
+
+    #[test]
+    fn automation_assignment_journal_identifies_the_failing_lookup() {
+        for (message, stage) in [
+            (
+                "local launch assignment lookup failed (Conflict)",
+                "launch_assignment_lookup",
+            ),
+            (
+                "Remote View could not confirm the assigned desktop (Transport(Unavailable))",
+                "remote_view_observe_assignment",
+            ),
+        ] {
+            let error = format!("browser_automation_assignment_unavailable: {message}");
+            let mut response = json!({"success":false,"error":error});
+            attach_public_failure(
+                &mut response,
+                &json!({"action":"browser_control"}),
+                "fixture",
+            );
+            let failure = &response["failure"];
+            let journal = crate::native::service_failure_journal::read_failure_occurrence(
+                failure["occurrenceId"].as_str().unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                journal.records[0].details.as_ref().unwrap()["assignmentLookupStage"],
+                stage
+            );
         }
     }
 

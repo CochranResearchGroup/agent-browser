@@ -38,9 +38,14 @@ impl AutomationInput {
 /// the same desktop. A refresh resolves only the published assignment.
 pub(crate) fn desktop_automation_input(
     state: &BrowserSessionState,
-    browser_id: &str,
+    task_id: &str,
     operation: &str,
 ) -> Result<Option<AutomationInput>, String> {
+    let browser_id = &state
+        .sessions
+        .get(task_id)
+        .ok_or("browser_control_task_missing")?
+        .browser_id;
     let browser = state
         .browsers
         .get(browser_id)
@@ -56,7 +61,7 @@ pub(crate) fn desktop_automation_input(
                 && state
                     .sessions
                     .get(&link.session_id)
-                    .is_some_and(|task| task.browser_id == browser_id)
+                    .is_some_and(|task| &task.browser_id == browser_id)
         })
         .filter_map(|link| link.native_observation.as_ref())
         .map(|binding| &binding.provider_target)
@@ -74,22 +79,32 @@ pub(crate) fn desktop_automation_input(
         let Some(mut owner) = configured_remote_view()? else {
             return Ok(None);
         };
-        let path = BrowserSessionSqliteStore::default_sqlite_path()?;
-        let mut store = BrowserSessionSqliteStore::open_read_only(&path)?;
         let assignment = match state
             .app_browser_attachments
             .get(browser_id)
             .and_then(|a| a.assignment.as_ref())
         {
             Some(assignment) => assignment.clone(),
-            None => store
-                .published_launch_assignment(browser)
-                .map_err(|_| "browser_automation_assignment_unavailable: refresh the task")?,
+            None => {
+                let path = BrowserSessionSqliteStore::default_sqlite_path()?;
+                let mut store = BrowserSessionSqliteStore::open_read_only(&path)?;
+                store.automation_assignment(browser, task_id).map_err(|error| format!(
+                    "browser_automation_assignment_unavailable: local launch assignment lookup failed ({error:?})"
+                ))?
+            }
         };
         owner
             .adapter
             .observe_assignment(&assignment)
-            .map_err(|_| "browser_automation_assignment_unavailable: refresh the task")?
+            .or_else(|error| match error {
+                RemoteViewApplicationAdapterError::Transport(
+                    RemoteViewApplicationTransportError::OwnerFailure { status: 502..=504, .. },
+                ) => owner.adapter.observe_assignment(&assignment),
+                other => Err(other),
+            })
+            .map_err(|error| format!(
+                "browser_automation_assignment_unavailable: Remote View could not confirm the assigned desktop ({error:?})"
+            ))?
             .target
     };
     let origin = std::env::var("AGENT_BROWSER_REMOTE_VIEW_ORIGIN")

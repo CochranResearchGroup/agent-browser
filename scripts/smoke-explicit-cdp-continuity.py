@@ -1,0 +1,126 @@
+"""Exercise CLI connect and the next page read against a disposable Chrome."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import time
+from urllib.request import urlopen
+
+
+def await_file(path, process):
+    deadline = time.monotonic() + 30
+    while not path.exists():
+        if process.poll() is not None or time.monotonic() >= deadline:
+            raise RuntimeError(f"Fixture did not publish {path.name}")
+        time.sleep(0.05)
+
+
+def stop(process):
+    process.terminate()
+    try:
+        process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def run(cli, chrome, new_tab):
+    with tempfile.TemporaryDirectory(prefix="ab-connect-") as directory:
+        root = Path(directory)
+        sockets = root / "sockets"
+        sockets.mkdir()
+        state = root / ".agent-browser/service/state.json"
+        state.parent.mkdir(parents=True)
+        session = "external-connect-fixture"
+        state.write_text(json.dumps({
+            "sessions": {session: {"id": session, "profileId": "old-profile"}},
+            "profiles": {"old-profile": {"id": "old-profile", "accessPolicy": {
+                "profileId": "old-profile", "defaultPermissions": []
+            }}},
+        }))
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_BROWSER_")}
+        env.update(HOME=directory, XDG_CONFIG_HOME=str(root / "config"),
+                   AGENT_BROWSER_HOME=str(state.parent.parent), AGENT_BROWSER_SOCKET_DIR=str(sockets),
+                   AGENT_BROWSER_RUNTIME_HOST="1", AGENT_BROWSER_EXTERNAL_BROWSER_DISCOVERY="disabled",
+                   AGENT_BROWSER_SESSION_SUPERVISOR_ROOT=str(root / "supervisor"),
+                   AGENT_BROWSER_EXECUTABLE_PATH=chrome, AGENT_BROWSER_SERVICE_RECONCILE_INTERVAL_MS="0")
+        manifests = root / "supervisor/manifests"
+        manifests.mkdir(parents=True)
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+        with open(cli, "rb") as executable:
+            digest = hashlib.file_digest(executable, "sha256").hexdigest()
+        (manifests / (session + ".json")).write_text(json.dumps({
+            "schemaVersion": "agent-browser.session-supervisor.v1", "session": session,
+            "executablePath": cli, "executableSha256": digest, "streamPort": port,
+            "provenance": {"packageVersion": "0.28.0", "installedAt": "2026-12-08T00:00:00Z",
+                           "installedBy": "isolated external connection regression"},
+        }))
+        token = sockets / "runtime-host.token"
+        token.write_text(os.urandom(32).hex())
+        token.chmod(0o600)
+        env["AGENT_BROWSER_DAEMON_AUTH_TOKEN"] = token.read_text()
+        profile = root / "chrome"
+        with (root / "fixture.log").open("w") as log:
+            browser = subprocess.Popen([chrome, "--headless", "--disable-background-networking",
+                                        "--no-first-run", "--remote-debugging-port=0",
+                                        "--user-data-dir=" + str(profile),
+                                        "data:text/html,<title>explicit endpoint fixture</title>"],
+                                       env=env, stdout=log, stderr=log)
+            try:
+                port_file = profile / "DevToolsActivePort"
+                await_file(port_file, browser)
+                host = subprocess.Popen([cli], env=dict(env, AGENT_BROWSER_RUNTIME_HOST_PROCESS="1",
+                                                        AGENT_BROWSER_SESSION="runtime-host"),
+                                        stdout=log, stderr=log)
+                try:
+                    await_file(sockets / "runtime-host.sock", host)
+                    endpoint = "http://127.0.0.1:" + port_file.read_text().splitlines()[0]
+                    def command(*args):
+                        result = subprocess.run([cli, "--session", session, "--json", *args],
+                                                env=env, capture_output=True, text=True, timeout=45)
+                        reply = json.loads(result.stdout)
+                        if result.returncode or not reply["success"]:
+                            raise RuntimeError(f"{args[0]} failed: {reply.get('error')}")
+                        return reply["data"]
+                    def page_targets():
+                        with urlopen(endpoint + "/json/list", timeout=5) as response:
+                            return {page["id"]: page["title"] for page in json.load(response)
+                                    if page["type"] == "page"}
+
+                    original = page_targets()
+                    deadline = time.monotonic() + 10
+                    while "explicit endpoint fixture" not in original.values():
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError("Chrome did not display its initial fixture page")
+                        time.sleep(0.05)
+                        original = page_targets()
+                    command("connect", endpoint)
+                    assert page_targets() == original
+                    expected_title = "explicit endpoint fixture"
+                    if new_tab:
+                        expected_title = "new tab owned by fixture"
+                        created = command("tab", "new", f"data:text/html,<title>{expected_title}</title>")
+                        targets = page_targets()
+                        assert targets == {**original, created["targetId"]: expected_title}
+                        assert created["targetId"] not in original
+                    assert command("get", "title")["title"] == expected_title
+                finally:
+                    stop(host)
+            finally:
+                stop(browser)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cli", required=True, type=Path)
+    parser.add_argument("--chrome", required=True, type=Path)
+    parser.add_argument("--new-tab", action="store_true",
+                        help="Exercise the first new tab instead of the page present at connect")
+    args = parser.parse_args()
+    run(str(args.cli.resolve(strict=True)), str(args.chrome.resolve(strict=True)), args.new_tab)
