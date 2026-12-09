@@ -3,7 +3,7 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 
-import { classifyValidationSelection, isAuthCompositionSurface, isViewerInputPresentationSurface } from '../lib/validation-selection.js';
+import { railRegressionChecks, classifyValidationSelection, isAuthCompositionSurface, isViewerInputPresentationSurface } from '../lib/validation-selection.js';
 
 const args = process.argv.slice(2);
 const baseArgIndex = args.findIndex((arg) => arg === '--base');
@@ -303,6 +303,11 @@ function selectRecommendations(files, base) {
 
   if (files.some((file) => file.startsWith('docs/src/app/') || file.startsWith('docs/src/components/') || file === 'docs/package.json')) {
     add('pnpm --dir docs build', 'docs site changed');
+  }
+
+  for (const file of files) {
+    const check = railRegressionChecks.get(file);
+    if (check) add('pnpm ' + check, 'native rail or viewer regression fixture changed');
   }
 
   // Keep the real hook/cache seam selected even for test- or fixture-only changes.
