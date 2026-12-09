@@ -1189,6 +1189,74 @@ pub(crate) async fn try_auto_restore_state(state: &mut DaemonState) {
         }
     }
 }
+/// Bind the active page selected by an explicit CDP connection without taking another task's tab.
+fn register_external_active_tab(command: &Value, state: &DaemonState) -> Result<(), String> {
+    use crate::native::service_model::{BrowserTab, TabLifecycle};
+
+    let Some(subject) = command["clientSubjectId"].as_str() else {
+        return Ok(());
+    };
+    if state.runtime_owner_binding.is_some()
+        || state.attached_runtime_profile.is_some()
+        || command["connectionInstanceId"].as_str().is_none()
+    {
+        return Ok(());
+    }
+    let Some(target) = state
+        .browser
+        .as_ref()
+        .and_then(|browser| browser.active_target_id().ok())
+    else {
+        return Ok(());
+    };
+    let session = &state.session_id;
+    let browser_id = service_browser_id(session);
+    let tab_id = format!("target:{target}");
+    LockedServiceStateRepository::default_json()?.mutate(|snapshot| {
+        if !super::daemon::session_has_external_connection(snapshot, session)
+            || snapshot.tabs.values().any(|tab| {
+                (tab.id == tab_id || tab.target_id.as_deref() == Some(target))
+                    && (tab.id != tab_id
+                        || tab.browser_id != browser_id
+                        || tab.owner_session_id.is_some()
+                        || tab.profile_access.is_some()
+                        || tab.principal_id.is_some()
+                        || tab.work_lease_id.is_some()
+                        || tab.session_id.as_ref().is_some_and(|id| id != session))
+            })
+        {
+            return Ok(());
+        }
+        let access = super::native_acquisition::native_tab_creation_access(
+            command,
+            snapshot,
+            None,
+            subject,
+            "explicit_external_connect",
+        )?;
+        let tab = snapshot
+            .tabs
+            .entry(tab_id.clone())
+            .or_insert_with(|| BrowserTab {
+                id: tab_id.clone(),
+                browser_id: browser_id.clone(),
+                target_id: Some(target.to_owned()),
+                ..Default::default()
+            });
+        tab.lifecycle = TabLifecycle::Ready;
+        tab.owner_session_id = Some(session.clone());
+        tab.session_id = Some(session.clone());
+        tab.profile_access = serde_json::from_value(access).map_err(|error| error.to_string())?;
+        if let Some(record) = snapshot.sessions.get_mut(session) {
+            if !record.tab_ids.contains(&tab_id) {
+                record.tab_ids.push(tab_id.clone());
+            }
+        }
+        snapshot.refresh_service_tab_handles();
+        Ok(())
+    })
+}
+
 pub(crate) async fn handle_launch(cmd: &Value, state: &mut DaemonState) -> Result<Value, String> {
     let repository = LockedServiceStateRepository::default_json()?;
     let admitted =
@@ -1392,6 +1460,9 @@ pub(crate) async fn handle_launch(cmd: &Value, state: &mut DaemonState) -> Resul
             ServiceBrowserHealth::Ready,
             Some(metadata),
         )?;
+        if !runtime_attach_managed {
+            register_external_active_tab(cmd, state)?;
+        }
         return Ok(json!({ "launched" : true }));
     }
     if let Some(port) = cdp_port {
@@ -1419,6 +1490,9 @@ pub(crate) async fn handle_launch(cmd: &Value, state: &mut DaemonState) -> Resul
             ServiceBrowserHealth::Ready,
             Some(metadata),
         )?;
+        if !runtime_attach_managed {
+            register_external_active_tab(cmd, state)?;
+        }
         return Ok(json!({ "launched" : true }));
     }
     if auto_connect {

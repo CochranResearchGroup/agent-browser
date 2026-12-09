@@ -28,7 +28,7 @@ def stop(process):
         process.wait()
 
 
-def run(cli, chrome, new_tab):
+def run(cli, chrome, new_tab, foreign_tab, observed_tab):
     with tempfile.TemporaryDirectory(prefix="ab-connect-") as directory:
         root = Path(directory)
         sockets = root / "sockets"
@@ -70,7 +70,7 @@ def run(cli, chrome, new_tab):
             browser = subprocess.Popen([chrome, "--headless", "--disable-background-networking",
                                         "--no-first-run", "--remote-debugging-port=0",
                                         "--user-data-dir=" + str(profile),
-                                        "data:text/html,<title>explicit endpoint fixture</title><button>original page marker</button>"],
+                                        "data:text/html,<title>explicit endpoint fixture</title><button onclick=document.title='clicked'>original page marker</button>"],
                                        env=env, stdout=log, stderr=log)
             try:
                 port_file = profile / "DevToolsActivePort"
@@ -100,19 +100,40 @@ def run(cli, chrome, new_tab):
                             raise RuntimeError("Chrome did not display its initial fixture page")
                         time.sleep(0.05)
                         original = page_targets()
+                    if foreign_tab or observed_tab:
+                        target = next(iter(original))
+                        tab_id = "target:" + target
+                        data = json.loads(state.read_text())
+                        data["tabs"] = {tab_id: {"id": tab_id, "targetId": target,
+                            "browserId": "session:other" if foreign_tab else "session:" + session,
+                            "ownerSessionId": "other" if foreign_tab else None}}
+                        state.write_text(json.dumps(data))
                     command("connect", endpoint)
                     assert page_targets() == original
+                    if foreign_tab:
+                        try:
+                            command("click", "button")
+                        except RuntimeError as error:
+                            if "service_tab_target_unproven" not in str(error):
+                                raise
+                        else:
+                            raise AssertionError("A click reached another session's tab")
+                        assert page_targets() == original
+                        assert json.loads(state.read_text())["tabs"][tab_id]["ownerSessionId"] == "other"
+                        return
                     expected_title = "explicit endpoint fixture"
                     marker = "original page marker"
                     if new_tab:
                         expected_title = "new tab owned by fixture"
                         marker = "created page marker"
-                        created = command("tab", "new", f"data:text/html,<title>{expected_title}</title><button>{marker}</button>")
+                        created = command("tab", "new", f"data:text/html,<title>{expected_title}</title><button onclick=document.title='clicked'>{marker}</button>")
                         targets = page_targets()
                         assert targets == {**original, created["targetId"]: expected_title}
                         assert created["targetId"] not in original
                     assert marker in command("snapshot")["snapshot"]
                     assert command("get", "title")["title"] == expected_title
+                    command("click", "button")
+                    assert "clicked" in page_targets().values()
                 finally:
                     stop(host)
             finally:
@@ -123,7 +144,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", required=True, type=Path)
     parser.add_argument("--chrome", required=True, type=Path)
-    parser.add_argument("--new-tab", action="store_true",
+    cases = parser.add_mutually_exclusive_group()
+    cases.add_argument("--new-tab", action="store_true",
                         help="Exercise the first new tab instead of the page present at connect")
+    cases.add_argument("--observed-tab", action="store_true", help="Connect to a previously observed unowned tab")
+    cases.add_argument("--foreign-tab", action="store_true", help="Verify an existing owner keeps its tab")
     args = parser.parse_args()
-    run(str(args.cli.resolve(strict=True)), str(args.chrome.resolve(strict=True)), args.new_tab)
+    run(str(args.cli.resolve(strict=True)), str(args.chrome.resolve(strict=True)), args.new_tab, args.foreign_tab, args.observed_tab)
