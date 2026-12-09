@@ -24,7 +24,7 @@ import { StoragePanel } from "@/components/storage-panel";
 import { ExtensionsPanel } from "@/components/extensions-panel";
 import { NetworkPanel } from "@/components/network-panel";
 import { NativeTaskViewport } from "@/components/native-task-viewport";
-import { useKnownDesktopWindow } from "@/hooks/use-known-desktop-window";
+import { selectedRailTab } from "@/lib/native-rail";
 import { KnownDesktopViewport } from "@/components/known-desktop-viewport";
 import { NativeWindowViewport } from "@/components/native-window-viewport";
 import { nativeWindowRows } from "@/lib/native-window-inventory";
@@ -563,9 +563,15 @@ function NativeBrowserWorkspace({ user, onLogout }: {
   const nativeWindows = nativeWindowRows(native.windows, native.selectedKey, inventory, selectedWorkspace.presenceCurrent);
   const browserId = selectedWorkspace.context.selection.browserId;
   const tabId = selectedWorkspace.context.selection.tabId?.replace(/^target:/, "");
-  const viewport = managedWorkspaceViewport(inventory, browserId, tabId ?? null,
+  const tab = selectedRailTab(inventory, browserId, tabId ?? null);
+  const browser = tab ? inventory?.browsers[tab.browserId] : undefined;
+  // The pool lifecycle generation differs from the native viewing generation.
+  // Match the running browser on its assigned desktop; the native census
+  // preserves that window across partial reads and removes confirmed closures.
+  const knownWindow = browser?.desktop && native.windows.find(window =>
+    window.desktopId === browser.desktop?.desktop_id && window.pid === browser.pid);
+  const viewport = managedWorkspaceViewport(inventory, browserId, tab?.id ?? tabId ?? null,
     selectedWorkspace.projection.selected?.browser.id === browserId && selectedWorkspace.projection.selected.canView, selectedWorkspace.presenceCurrent);
-  const knownWindow = useKnownDesktopWindow(inventory, browserId, tabId ?? null, native.windows, Boolean(native.issue || native.loading));
   useStreamSync(activePort, Boolean(selectedWorkspace.context.node) && !viewport.useNativeViewport && !readWorkspaceViewportRoute());
   return <CompactNativeWorkspace runtimeEnvironment={runtimeEnvironment} nodes={selectedWorkspace.railNodes} tabs={selectedWorkspace.tabs}
     loadHandoffs={fetchWorkspaceHandoffs}

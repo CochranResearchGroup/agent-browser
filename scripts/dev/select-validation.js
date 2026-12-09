@@ -400,7 +400,7 @@ function selectRecommendations(files, base) {
       'packages/dashboard/src/app/page.tsx',
       'packages/dashboard/src/components/known-desktop-viewport.tsx',
       'packages/dashboard/src/components/native-task-viewport.tsx',
-      'packages/dashboard/src/hooks/use-known-desktop-window.ts',
+      'packages/dashboard/src/components/native-desktop-frame.tsx',
       'packages/dashboard/src/lib/native-task-focus.ts',
       'packages/dashboard/scripts/test-known-desktop.mjs',
     ].includes(file))) {
