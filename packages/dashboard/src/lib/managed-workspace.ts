@@ -20,7 +20,7 @@ function tabPresence(workspace: ServiceManagedWorkspace, tab: ServiceManagedWork
 /** Select an exact current task for authoritative handoff verification. Unknown
  * descriptive presence need not wait for another census poll: handoff preparation
  * checks live ownership and focus before returning a ready viewer. Stale, absent
- * and mismatched records cannot select a target or acquire a peer's stream. */
+ * and mismatched records cannot acquire a peer's stream. */
 export function managedWorkspaceViewport(workspace: ServiceManagedWorkspace | undefined, browserId: string | null, tabId: string | null, selectedStreamAvailable: boolean, current = currentPresence(workspace)) {
   const browser = browserId ? workspace?.browsers[browserId] : null;
   const tab = tabId ? workspace?.tabs[tabId.replace(/^target:/, '')] : null;
@@ -34,8 +34,8 @@ export function managedWorkspaceViewport(workspace: ServiceManagedWorkspace | un
     ? { browserId: browser.id, sessionName: session.name, targetId: tab.targetId, displayAllocationId: browser.desktop.desktop_id }
     : null;
   const target = current && presence !== 'absent' ? binding : null;
-  // Identity-only continuity for an already-requested Native view. A stale
-  // binding cannot request focus or acquire a viewer on first selection.
+  // Keep the exact selected identity when observation ages. The viewer may
+  // resolve its current route; inspector permissions still use current evidence.
   const unverifiedTarget = !current ? binding : null;
   const desktopUnavailable = Boolean(!presenceUnavailable && browser && !browser.desktop && tab?.browserId === browser.id && session?.browserId === browser.id && !selectedStreamAvailable);
   return { target, unverifiedTarget, desktopUnavailable, presenceUnavailable: presenceUnavailable && presence !== 'live' ? presence : null, useNativeViewport: Boolean((browser && (browser.desktop || presenceUnavailable || !selectedStreamAvailable)) || (!browserId && !tabId)) };

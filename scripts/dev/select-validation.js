@@ -392,6 +392,16 @@ function selectRecommendations(files, base) {
     }
     add('pnpm build:dashboard', 'dashboard package or dashboard UI changed');
     if (files.some(file => [
+      'packages/dashboard/src/app/page.tsx',
+      'packages/dashboard/src/components/known-desktop-viewport.tsx',
+      'packages/dashboard/src/components/native-task-viewport.tsx',
+      'packages/dashboard/src/hooks/use-known-desktop-window.ts',
+      'packages/dashboard/src/lib/native-task-focus.ts',
+      'packages/dashboard/scripts/test-known-desktop.mjs',
+    ].includes(file))) {
+      add('pnpm test:known-desktop', 'measure selection and first image with pending inventory and focus');
+    }
+    if (files.some(file => [
       'packages/dashboard/scripts/install-bootstrap-recovery.mjs',
       'packages/dashboard/scripts/test-bootstrap-recovery.mjs',
       'packages/dashboard/src/components/workspace-auth-gate.tsx',

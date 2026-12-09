@@ -8,18 +8,18 @@ import {
   ServiceOperationError, ServiceRequestHttpError,
 } from "@agent-browser/client/service-request";
 import { queueWorkspaceFocusRequest } from "@/lib/workspace-focus-request";
-import { requestNativeTaskFocus, type NativeTaskFocusTarget } from "@/lib/native-task-focus";
+import { focusConnectedDesktopTab, requestNativeTaskFocus, type NativeTaskFocusTarget } from "@/lib/native-task-focus";
 
 export type NativeTaskViewportTarget = NativeTaskFocusTarget;
 
 type ViewFailure = "handoff" | "operator-access" | "viewer-page" | "viewer-access";
-type ViewState = { identity: string; desktopIdentity: string; status: "opening" | "opened" | "failed"; url?: string; failure?: ViewFailure };
+type ViewState = { identity: string; desktopIdentity: string; status: "opening" | "opened" | "failed"; url?: string; focusFailed?: boolean; failure?: ViewFailure };
 
 /** Native Remote View supplies the viewer and its authentication. This component
  * selects the exact owned task and embeds only its ready durable handoff.
  * Same-browser, same-desktop tab focus preserves the connected viewer document.
- * Census expiry preserves only an already requested exact binding; stale metadata
- * cannot authorize a new selection. Missing or absent bindings clear the viewer.
+ * Census age does not veto selection. The authenticated service resolves an
+ * unknown route for the selected target. Confirmed absence clears the viewer.
  * Failure guidance distinguishes preparation, explicit operator policy and the
  * observable iframe boundary. An unreadable page is not proof of an expired
  * login; Remote View alone owns authentication and connection diagnostics. */
@@ -33,7 +33,7 @@ export function NativeTaskViewport({ target, unverifiedTarget = null, hasSelecti
   onRefresh?: () => Promise<void>;
 }) {
   const binding = target ?? unverifiedTarget;
-  const canRequest = target !== null;
+  const canRequest = Boolean(binding);
   const browserId = binding?.browserId;
   const sessionName = binding?.sessionName;
   const targetId = binding?.targetId;
@@ -43,6 +43,7 @@ export function NativeTaskViewport({ target, unverifiedTarget = null, hasSelecti
   const [attempt, setAttempt] = useState(0);
   const [view, setView] = useState<ViewState | null>(null);
   const generation = useRef(0);
+  const resolvedRoutes = useRef(new Map<string, string>());
   const requested = useRef<{ identity: string; attempt: number } | null>(null);
   useEffect(() => () => {
     generation.current += 1;
@@ -51,9 +52,6 @@ export function NativeTaskViewport({ target, unverifiedTarget = null, hasSelecti
 
   useEffect(() => {
     if (!canRequest || !browserId || !sessionName || !targetId || !displayAllocationId) {
-      // The rail becoming unverified does not revoke Native authority or cancel
-      // a handoff already being verified. Its exact binding must still match.
-      if (unverifiedTarget && requested.current?.identity === identity) return;
       generation.current += 1;
       requested.current = null;
       setView(null);
@@ -62,24 +60,38 @@ export function NativeTaskViewport({ target, unverifiedTarget = null, hasSelecti
     if (requested.current?.identity === identity && requested.current.attempt === attempt) return;
     const current = ++generation.current;
     requested.current = { identity, attempt };
+    const knownUrl = resolvedRoutes.current.get(identity);
     setView(previous => ({ identity, desktopIdentity, status: "opening",
-      url: previous?.desktopIdentity === desktopIdentity && previous.status !== "failed" ? previous.url : undefined,
+      url: previous?.desktopIdentity === desktopIdentity && previous.status !== "failed" ? previous.url ?? knownUrl : knownUrl,
     }));
     void queueWorkspaceFocusRequest(JSON.stringify(["native-desktop", displayAllocationId]), async () => {
       if (generation.current !== current) return;
       try {
+        if (knownUrl) {
+          await focusConnectedDesktopTab({ browserId, sessionName, targetId, displayAllocationId }, AbortSignal.timeout(15000));
+          if (generation.current === current) setView(previous => previous?.status === "opening" ? { ...previous, status: "opened" } : previous);
+          return;
+        }
         const handoff = await requestNativeTaskFocus({ browserId, sessionName, targetId, displayAllocationId }, AbortSignal.timeout(15000));
         if (generation.current !== current) return;
         const url = new URL(handoff.handoffUrl, window.location.href);
         if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
           throw dashboardConfirmationFailure(handoff,"native_handoff_url_invalid",{source:"packages/dashboard/src/components/native-task-viewport.tsx",owningFunction:"NativeTaskViewport",...{handoffId:handoff.handoffId}});
         }
+        // Remember only exact routes visited in this mounted workspace.
+        const routes = resolvedRoutes.current;
+        if (routes.size >= 32) routes.delete(routes.keys().next().value!);
+        routes.set(identity, url.toString());
         // The handoff performs exact authorized focus. Another tab on this
         // desktop does not require navigating the already connected viewer.
         setView(previous => ({ identity, desktopIdentity, status: "opened",
           url: previous?.desktopIdentity === desktopIdentity && previous.url ? previous.url : url.toString(),
         }));
       } catch (error) {void reportDashboardComponentFailure(error,"native-task-viewport.tsx");
+        if (knownUrl) {
+          if (generation.current === current) setView(previous => previous?.status === "opening" ? { ...previous, status: "opened", focusFailed: true } : previous);
+          return;
+        }
         const failure = error instanceof ServiceOperationError || error instanceof ServiceRequestHttpError
           ? error.failure : null;
         const accessCheckRequired = failure?.code === "operator_focus_profile_policy_denied"
@@ -90,9 +102,10 @@ export function NativeTaskViewport({ target, unverifiedTarget = null, hasSelecti
   }, [canRequest, browserId, sessionName, targetId, displayAllocationId, identity, desktopIdentity, attempt, unverifiedTarget]);
 
   const current = view && (view.identity === identity || (canRequest && view.desktopIdentity === desktopIdentity && view.status !== "failed")) ? view : null;
-  const hasBinding = Boolean(target || (unverifiedTarget && current));
+  const hasBinding = Boolean(binding);
   const selectionMissing = !hasBinding && hasSelection === true;
   return <section className="native-task-viewport" aria-label="Native desktop" data-native-task-failure={current?.status === "failed" ? current.failure : undefined} data-native-task-state={selectionMissing ? loading ? "refreshing" : desktopUnavailable || presenceUnavailable ? "unavailable" : "missing" : current?.status ?? "unselected"}>
+    {current?.focusFailed && <p role="status">The selected tab could not be focused.</p>}
     {!hasBinding ? selectionMissing ? <div role={loading ? "status" : "alert"} className="native-task-message">
       <p>{loading ? "Refreshing selected tab…" : presenceUnavailable === "absent"
         ? "This task is not currently available. Its retained record does not represent a live browser tab."
@@ -139,6 +152,7 @@ export function NativeTaskViewport({ target, unverifiedTarget = null, hasSelecti
               // not evidence that authentication expired or the desktop ended.
               failure = "viewer-access";
             }
+            resolvedRoutes.current.delete(identity);
             setView(previous => previous?.identity === identity && previous.url === frame.src
               ? { ...previous, status: "failed", failure } : previous);
           }}

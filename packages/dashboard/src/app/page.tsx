@@ -24,6 +24,8 @@ import { StoragePanel } from "@/components/storage-panel";
 import { ExtensionsPanel } from "@/components/extensions-panel";
 import { NetworkPanel } from "@/components/network-panel";
 import { NativeTaskViewport } from "@/components/native-task-viewport";
+import { useKnownDesktopWindow } from "@/hooks/use-known-desktop-window";
+import { KnownDesktopViewport } from "@/components/known-desktop-viewport";
 import { NativeWindowViewport } from "@/components/native-window-viewport";
 import { useNativeBrowserWindows } from "@/hooks/use-native-browser-windows";
 import { CompactNativeWorkspace } from "@/components/compact-native-workspace";
@@ -564,6 +566,7 @@ function NativeBrowserWorkspace({ user, onLogout }: {
   const tabId = selectedWorkspace.context.selection.tabId?.replace(/^target:/, "");
   const viewport = managedWorkspaceViewport(inventory, browserId, tabId ?? null,
     selectedWorkspace.projection.selected?.browser.id === browserId && selectedWorkspace.projection.selected.canView, selectedWorkspace.presenceCurrent);
+  const knownWindow = useKnownDesktopWindow(inventory, browserId, tabId ?? null, native.windows, Boolean(native.issue || native.loading));
   useStreamSync(activePort, Boolean(selectedWorkspace.context.node) && !viewport.useNativeViewport && !readWorkspaceViewportRoute());
   return <CompactNativeWorkspace runtimeEnvironment={runtimeEnvironment} nodes={selectedWorkspace.nodes} tabs={selectedWorkspace.tabs}
     handoffs={inventory?.handoffs ? Object.values(inventory.handoffs) : undefined}
@@ -571,7 +574,7 @@ function NativeBrowserWorkspace({ user, onLogout }: {
     nativeWindows={nativeWindows} nativeSelection={native.selectedKey} nativeIssue={native.issue} onSelectNativeWindow={native.select}
     onLogout={onLogout} canEndLocalSession={user.authenticationSource !== "ingress"} onRefresh={async () => { await Promise.all([selectedWorkspace.refresh(), native.refresh(true)]); }} loading={selectedWorkspace.loading || native.loading} error={selectedWorkspace.error}
     diagnosticsHref={dashboardSectionUrl("service")}>
-    {native.selectedKey ? <NativeWindowViewport target={native.windows.find(window => window.key === native.selectedKey) ?? null} loading={native.loading} /> : viewport.useNativeViewport ? <NativeTaskViewport target={viewport.target} unverifiedTarget={viewport.unverifiedTarget} desktopUnavailable={viewport.desktopUnavailable} presenceUnavailable={viewport.presenceUnavailable} hasSelection={Boolean(tabId)} loading={selectedWorkspace.loading} onRefresh={selectedWorkspace.refresh} /> : <WorkspaceRemoteViewport fallback={<Viewport />} selectedWorkspaceContext={selectedWorkspace.context}
+    {native.selectedKey ? <NativeWindowViewport target={native.windows.find(window => window.key === native.selectedKey) ?? null} loading={native.loading} /> : knownWindow ? <KnownDesktopViewport key={JSON.stringify([knownWindow.desktopId, knownWindow.generation, knownWindow.slot])} slot={knownWindow.slot} focus={viewport.target ?? viewport.unverifiedTarget} /> : viewport.useNativeViewport ? <NativeTaskViewport target={viewport.target} unverifiedTarget={viewport.unverifiedTarget} desktopUnavailable={viewport.desktopUnavailable} presenceUnavailable={viewport.presenceUnavailable} hasSelection={Boolean(tabId)} loading={selectedWorkspace.loading} onRefresh={selectedWorkspace.refresh} /> : <WorkspaceRemoteViewport fallback={<Viewport />} selectedWorkspaceContext={selectedWorkspace.context}
       projection={selectedWorkspace.projection} onRefresh={selectedWorkspace.refresh} onSelectStream={workspaceViewPreferences.write} />}
   </CompactNativeWorkspace>;
 }

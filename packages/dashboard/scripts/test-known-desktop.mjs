@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { resolve } from 'node:path';
+import { chromium } from 'playwright';
+
+const build = resolve(process.argv[2] ?? 'packages/dashboard/out');
+const slots = [23, 1];
+const titles = ['LinkedIn fixture', 'Auth Receipts fixture'];
+const browsers = {}, sessions = {}, tabs = {}, desktops = [];
+for (const [i, slot] of slots.entries()) {
+  const id = 'browser:' + slot, session = 'session-' + slot, tab = 'tab-' + slot, pid = 1000 + slot;
+  const desktopId = '11111111-1111-4111-8111-' + String(slot).padStart(12, '0');
+  browsers[id] = { id, profileId: session, pid, state: 'reported', activeSessionIds: [session], presence: { state: 'live' },
+    desktop: { desktop_id: desktopId, generation: 9, friendly_route_label: 'Fixture' } };
+  sessions[session] = { id: session, name: session, profileId: session, browserId: id, currentTabId: tab };
+  tabs[tab] = { id: tab, targetId: 'target-' + slot, browserId: id, sessionId: session, title: titles[i],
+    presence: { state: 'live' }, url: 'about:blank', createdAtMs: 1 };
+  desktops.push({ desktopId, slot, generation: 14, displayName: 'Fixture', windows: [{ id: slot, pid, class: 'Chrome', title: titles[i] }] });
+}
+const heldFocus = [], requests = [], pendingInventory = [];
+const server = createServer(async (req, res) => {
+  const path = new URL(req.url, 'http://localhost').pathname;
+  function json(value) { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(value)); }
+  if (path === '/api/dashboard-auth/status') return json({ authenticated: true, user: { username:'fixture', displayName:'Fixture', role:'operator', authenticationSource:'ingress' } });
+  if (path === '/api/service/request') {
+    let raw = ''; for await (const part of req) raw += part;
+    const command = JSON.parse(raw);
+    requests.push(command);
+    heldFocus.push(() => json({ success: true, data: {} }));
+    return;
+  }
+  if (path === '/api/service/status' || path === '/api/v1/desktops/browser-windows') {
+    if (requests.length) { pendingInventory.push(() => json({})); return; }
+    if (path.includes('browser-windows')) return json({ source:'remote-view-native-windows', schemaVersion:1, observedAtMs:Date.now(), observationAgeMs:0, unverifiedDesktopCount:0, desktops });
+    return json({ success:true, data:{ browserRuntime:{ state:'available', workspace:{ schemaVersion:'agent-browser.managed-workspace.v1', source:'managed-owner', observedAtMs:Date.now(), observationAgeMs:0, browsers, sessions, tabs } } } });
+  }
+  if (path.startsWith('/api/')) return json({});
+  if (slots.some(slot => path === '/' + slot)) {
+    res.setHeader('content-type','text/html');
+    return res.end('<body id="viewer" data-workspace="true"><canvas></canvas><script>requestAnimationFrame(()=>{document.querySelector("canvas").getContext("2d").fillRect(0,0,1,1); parent.postMessage({paint: location.pathname},location.origin)})</script>');
+  }
+  try {
+    const file = path === '/' ? 'index.html' : '.' + path;
+    const bytes = await readFile(resolve(build, file));
+    res.setHeader('content-type',path === '/' ? 'text/html' : path.endsWith('.js') ? 'application/javascript' : path.endsWith('.css') ? 'text/css' : 'application/octet-stream');
+    res.end(bytes);
+  } catch { res.writeHead(404); res.end(); }
+});
+await new Promise(done => server.listen(0,'127.0.0.1', done));
+let browser;
+try {
+  browser = await chromium.launch({ channel:'chrome' });
+  const page = await browser.newPage();
+  await page.addInitScript(() => {
+    if (window !== top) return;
+    window.samples = [];
+    document.addEventListener('click', e => { if (e.target.closest('.native-workspace-tab')) window.clickAt = performance.now(); }, true);
+    addEventListener('message', e => {
+      if (e.origin !== location.origin || e.source !== document.querySelector('iframe')?.contentWindow || !e.data.paint) return;
+      window.samples.push({ path:e.data.paint, clickAt:window.clickAt, firstImageMs:performance.now()-window.clickAt });
+    });
+  });
+  await page.goto('http://127.0.0.1:' + server.address().port);
+  for (const [i, index] of [0,1,0].entries()) {
+    const slot = slots[index], path = '/' + slot;
+    const row = page.locator('.native-workspace-tab').filter({hasText:titles[index]});
+    await row.click();
+    await page.waitForFunction(n => window.samples.length >= n, i+1);
+    const sample = await page.evaluate(path => {
+      const entry = performance.getEntriesByType('resource').filter(e=>new URL(e.name).pathname === path).at(-1);
+      const sample = window.samples.at(-1);
+      return { ...sample, connectionStartMs:entry?.startTime-sample.clickAt };
+    }, path);
+    assert.equal(sample.path,path);
+    assert.ok(sample.connectionStartMs >= 0 && sample.firstImageMs >= sample.connectionStartMs, JSON.stringify(sample));
+    console.log(JSON.stringify({ slot, connectionStartMs:sample.connectionStartMs, firstImageMs:sample.firstImageMs }));
+    if (i === 0) {
+      // The toolbar requests fresh status and native inventory; leave both pending.
+      await page.getByRole('button',{name:'Refresh browsers',exact:true}).first().click();
+      await new Promise((done,fail)=>{const deadline=Date.now()+5000; const check=()=>pendingInventory.length>=2?done():Date.now()>deadline?fail(new Error('refresh did not reach both inventory reads')):setTimeout(check,20);check();});
+    }
+  }
+  assert.ok(requests.every(r=>r.action==='view_focus' && r.params.operatorFocus===true));
+  assert.deepEqual(requests.map(r=>r.params.targetId),['target-23','target-1']);
+  const latestFocus = page.waitForRequest(r=>r.url().endsWith('/api/service/request') && r.postDataJSON()?.params.targetId==='target-23');
+  for (const release of heldFocus.splice(0)) release();
+  await latestFocus;
+  assert.equal(new URL(page.frames().find(f=>f.parentFrame())?.url()).pathname,'/23');
+} finally {
+  for (const release of [...heldFocus,...pendingInventory]) release();
+  await browser?.close();
+  server.closeAllConnections();
+  await new Promise(done=>server.close(done));
+}

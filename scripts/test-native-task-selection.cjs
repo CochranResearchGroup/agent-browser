@@ -54,14 +54,6 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     await page.getByRole('button', { name: 'Fresh census', exact: true }).click();
     assert.equal(requests.length, 1, 'freshness recovery must not repeat an already-authorized handoff');
 
-    await page.getByRole('button', { name: 'Expire census', exact: true }).click();
-    await page.getByRole('button', { name: 'Beta', exact: true }).click();
-    assert.equal(await page.locator('iframe').count(), 0, 'stale selection cannot retain another task viewer');
-    assert.equal(requests.length, 1, 'stale selection cannot authorize another handoff');
-    await page.getByRole('button', { name: 'Alpha', exact: true }).click();
-    await page.getByRole('button', { name: 'Fresh census', exact: true }).click();
-    await page.waitForFunction(() => document.querySelector('iframe')?.getAttribute('src')?.endsWith('/alpha'));
-
     hold = new Promise(resolve => { release = resolve; });
     const pending = new Promise(resolve => { accepted = resolve; });
     await page.getByRole('button', { name: 'Beta', exact: true }).click(); await pending;
@@ -74,7 +66,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     hold = null; release(); release = null;
     await latestFocus;
     await page.locator('[data-native-task-state=opened]').waitFor();
-    assert.deepEqual(requests.map(x => x.params.targetId), ['alpha', 'alpha', 'beta', 'alpha'], 'latest selection must execute after earlier in-flight native effects');
+    assert.deepEqual(requests.map(x => x.params.targetId), ['alpha', 'beta', 'alpha'], 'latest selection must execute after earlier in-flight native effects');
 
     await page.getByRole('button', { name: 'Confirm absence', exact: true }).click();
     assert.equal(await page.locator('iframe').count(), 0, 'a current confirmed absence must clear the viewer');
@@ -90,12 +82,11 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     const beforeStale = requests.length;
     const stalePage = await browser.newPage();
     await stalePage.goto(`http://127.0.0.1:${server.address().port}/?stale=1`);
-    await stalePage.locator('[data-native-task-state=unavailable]').waitFor();
-    assert.equal(requests.length, beforeStale, 'initial stale metadata cannot authorize a handoff');
-    assert.equal(await stalePage.locator('iframe').count(), 0);
+    await stalePage.frameLocator('iframe').getByText('Synthetic Native boundary').waitFor();
+    assert.equal(requests.length, beforeStale + 1, 'stale metadata must allow the selected target to resolve its current route');
+    assert.equal(requests.at(-1).params.targetId, 'alpha');
     await stalePage.getByRole('button', { name: 'Fresh census', exact: true }).click();
-    await stalePage.waitForFunction(() => document.querySelector('iframe')?.getAttribute('src')?.endsWith('/alpha'));
-    assert.equal(requests.length, beforeStale + 1);
+    assert.equal(requests.length, beforeStale + 1, 'the later census must preserve the connection');
     await stalePage.close();
     for (const [code, status] of [['operator_focus_profile_policy_denied', 400], ['operator_focus_authority_required', 200]]) {
       denyCode = code; denyStatus = status;
@@ -137,6 +128,6 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
       assert.equal(await page.locator('[data-native-task-state=failed]').count(), 0);
     }
     assert.deepEqual(errors, [], 'failure and recovery paths must not raise page errors');
-    console.log(JSON.stringify({ success: true, cases: ['single focus through handoff', 'maximize', 'same frame through census expiry', 'initial stale metadata blocked', 'changed stale selection clears viewer', 'confirmed absence clears viewer', 'latest selection after held request', 'unknown selection denied without iframe', 'readable 503 page is distinct', 'cross-origin access stays unverified', 'explicit retry and refresh', 'producer errors redacted', 'typed operator policy remains distinct'] }));
+    console.log(JSON.stringify({ success: true, cases: ['single focus through handoff', 'maximize', 'same frame through census expiry', 'stale metadata resolves only the selected target', 'confirmed absence clears viewer', 'latest selection after held request', 'unknown selection denied without iframe', 'readable 503 page is distinct', 'cross-origin access stays unverified', 'explicit retry and refresh', 'producer errors redacted', 'typed operator policy remains distinct'] }));
   } finally { release?.(); if (browser) await browser.close(); await new Promise(resolve => server.close(resolve)); await new Promise(resolve => accessServer.close(resolve)); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

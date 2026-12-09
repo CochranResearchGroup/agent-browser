@@ -92,6 +92,7 @@
     "test:native-window-inventory": "node --no-warnings --experimental-strip-types scripts/test-native-window-inventory.ts",
     "test:native-browser-windows": "node scripts/test-native-browser-windows.cjs",
     "test:native-handoff-policy-refresh": "node scripts/test-native-handoff-policy-refresh.cjs",
+    "test:known-desktop": "node packages/dashboard/scripts/test-known-desktop.mjs",
     "test:native-task-selection": "node scripts/test-native-task-selection.cjs && node scripts/test-native-tab-continuity.cjs",
     "test:native-handoff-context": "node scripts/test-native-handoff-context.cjs",
     "test:dashboard-trace": "node --no-warnings --experimental-strip-types scripts/test-dashboard-service-trace.js",
