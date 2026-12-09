@@ -114,6 +114,7 @@ function isServiceClient(file) {
     'scripts/lib/p47-viewer-client.js',
     'scripts/lib/p237_native_provider_fixture.py',
     'scripts/lib/p237_runtime_host_fixture.py',
+    'scripts/smoke-explicit-cdp-continuity.py',
     'scripts/lib/p571_human_handoff_fixture.py',
     'scripts/viewer-fixture-signals.py',
     'scripts/viewer-fixture-worker.py',
