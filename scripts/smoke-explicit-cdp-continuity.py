@@ -70,7 +70,7 @@ def run(cli, chrome, new_tab):
             browser = subprocess.Popen([chrome, "--headless", "--disable-background-networking",
                                         "--no-first-run", "--remote-debugging-port=0",
                                         "--user-data-dir=" + str(profile),
-                                        "data:text/html,<title>explicit endpoint fixture</title>"],
+                                        "data:text/html,<title>explicit endpoint fixture</title><button>original page marker</button>"],
                                        env=env, stdout=log, stderr=log)
             try:
                 port_file = profile / "DevToolsActivePort"
@@ -103,12 +103,15 @@ def run(cli, chrome, new_tab):
                     command("connect", endpoint)
                     assert page_targets() == original
                     expected_title = "explicit endpoint fixture"
+                    marker = "original page marker"
                     if new_tab:
                         expected_title = "new tab owned by fixture"
-                        created = command("tab", "new", f"data:text/html,<title>{expected_title}</title>")
+                        marker = "created page marker"
+                        created = command("tab", "new", f"data:text/html,<title>{expected_title}</title><button>{marker}</button>")
                         targets = page_targets()
                         assert targets == {**original, created["targetId"]: expected_title}
                         assert created["targetId"] not in original
+                    assert marker in command("snapshot")["snapshot"]
                     assert command("get", "title")["title"] == expected_title
                 finally:
                     stop(host)
