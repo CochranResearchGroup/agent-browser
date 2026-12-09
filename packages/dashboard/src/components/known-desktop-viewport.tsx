@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import { NativeDesktopFrame } from "./native-desktop-frame";
 import { focusConnectedDesktopTab, type NativeTaskFocusTarget } from "@/lib/native-task-focus";
 import { queueWorkspaceFocusRequest } from "@/lib/workspace-focus-request";
 import { reportDashboardComponentFailure } from "@/lib/failure-observation";
@@ -8,7 +9,6 @@ import { reportDashboardComponentFailure } from "@/lib/failure-observation";
  * of the connection and never changes the operator's input settings. */
 export function KnownDesktopViewport({ slot, focus }: { slot: number; focus: NativeTaskFocusTarget | null }) {
   const [focusFailure, setFocusFailure] = useState(false);
-  const [viewerFailed, setViewerFailed] = useState(false);
   const browserId = focus?.browserId;
   const sessionName = focus?.sessionName;
   const targetId = focus?.targetId;
@@ -30,15 +30,7 @@ export function KnownDesktopViewport({ slot, focus }: { slot: number; focus: Nat
     return () => { current = false; };
   }, [browserId, sessionName, targetId, displayAllocationId]);
   return <section className="native-task-viewport" aria-label="Native desktop">
-    {focusFailure && <p role="status">The desktop is open. The selected tab could not be focused.</p>}
-    {viewerFailed && <p role="alert">The Remote View desktop page could not be loaded.</p>}
-    <iframe title="Native Remote View desktop" src={`/${slot}?workspace=true`} allow="clipboard-read; clipboard-write; fullscreen"
-      allowFullScreen referrerPolicy="same-origin" onLoad={event => {
-        try {
-          if (event.currentTarget.contentWindow?.location.href === "about:blank") return;
-          const body = event.currentTarget.contentDocument?.body;
-          setViewerFailed(body?.id !== "viewer" || body.dataset.workspace !== "true");
-        } catch { setViewerFailed(true); }
-      }} />
+    {(focusFailure || !focus) && <p role="status">{focusFailure ? "The selected tab could not be focused." : "Exact tab focus is unavailable for this desktop."}</p>}
+    <NativeDesktopFrame key={slot} src={`/${slot}?workspace=true`} />
   </section>;
 }

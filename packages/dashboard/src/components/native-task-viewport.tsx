@@ -7,12 +7,13 @@ import { useEffect, useRef, useState } from "react";
 import {
   ServiceOperationError, ServiceRequestHttpError,
 } from "@agent-browser/client/service-request";
+import { NativeDesktopFrame } from "./native-desktop-frame";
 import { queueWorkspaceFocusRequest } from "@/lib/workspace-focus-request";
 import { focusConnectedDesktopTab, requestNativeTaskFocus, type NativeTaskFocusTarget } from "@/lib/native-task-focus";
 
 export type NativeTaskViewportTarget = NativeTaskFocusTarget;
 
-type ViewFailure = "handoff" | "operator-access" | "viewer-page" | "viewer-access";
+type ViewFailure = "handoff" | "operator-access";
 type ViewState = { identity: string; desktopIdentity: string; status: "opening" | "opened" | "failed"; url?: string; focusFailed?: boolean; failure?: ViewFailure };
 
 /** Native Remote View supplies the viewer and its authentication. This component
@@ -23,7 +24,7 @@ type ViewState = { identity: string; desktopIdentity: string; status: "opening" 
  * Failure guidance distinguishes preparation, explicit operator policy and the
  * observable iframe boundary. An unreadable page is not proof of an expired
  * login; Remote View alone owns authentication and connection diagnostics. */
-export function NativeTaskViewport({ target, unverifiedTarget = null, hasSelection, desktopUnavailable = false, presenceUnavailable = null, loading = false, onRefresh }: {
+export function NativeTaskViewport({ target, unverifiedTarget = null, hasSelection, desktopUnavailable = false, presenceUnavailable = null, loading = false }: {
   target: NativeTaskViewportTarget | null;
   unverifiedTarget?: NativeTaskViewportTarget | null;
   hasSelection?: boolean;
@@ -88,15 +89,13 @@ export function NativeTaskViewport({ target, unverifiedTarget = null, hasSelecti
           url: previous?.desktopIdentity === desktopIdentity && previous.url ? previous.url : url.toString(),
         }));
       } catch (error) {void reportDashboardComponentFailure(error,"native-task-viewport.tsx");
-        if (knownUrl) {
-          if (generation.current === current) setView(previous => previous?.status === "opening" ? { ...previous, status: "opened", focusFailed: true } : previous);
-          return;
-        }
         const failure = error instanceof ServiceOperationError || error instanceof ServiceRequestHttpError
           ? error.failure : null;
         const accessCheckRequired = failure?.code === "operator_focus_profile_policy_denied"
           || failure?.code === "operator_focus_authority_required";
-        if (generation.current === current) setView({ identity, desktopIdentity, status: "failed", failure: accessCheckRequired ? "operator-access" : "handoff" });
+        if (generation.current === current) setView(previous => previous?.identity === identity && previous.url
+          ? { ...previous, status: "opened", focusFailed: true }
+          : { identity, desktopIdentity, status: "failed", failure: accessCheckRequired ? "operator-access" : "handoff" });
       }
     });
   }, [canRequest, browserId, sessionName, targetId, displayAllocationId, identity, desktopIdentity, attempt, unverifiedTarget]);
@@ -114,48 +113,14 @@ export function NativeTaskViewport({ target, unverifiedTarget = null, hasSelecti
           : desktopUnavailable
         ? "This browser has no native desktop to display. Refresh browsers to check availability, or continue through the workflow that owns this task."
         : "The selected tab cannot be shown. Refresh browsers or select another tab."}</p>
-      {onRefresh && <button type="button" disabled={loading} onClick={() => void onRefresh()}>{loading ? "Refreshing browsers" : "Refresh browsers"}</button>}
     </div> : <p className="native-task-message">Select a tab to open its native desktop.</p>
       : current?.status === "failed" ? <div role="alert" className="native-task-message">
         <p>{current.failure === "operator-access"
           ? "Check dashboard and profile access before retrying this selection, or choose another tab."
-          : current.failure === "viewer-access"
-            ? "Check Remote View sign-in or access. The embedded page could not be inspected."
-            : current.failure === "viewer-page"
-              ? "The Remote View desktop page is unavailable. Its handoff was prepared, but a Native viewer page did not load."
-              : "Could not prepare this task's Remote View handoff. Refresh the task, then retry this selection."}</p>
-        {current.url && <>
-          <p>{current.failure === "viewer-access"
-            ? "Open Remote View to check access, then retry this selection."
-            : "Check Subsystem health or open Remote View, then retry this selection."}</p>
-          <a href={current.url} target="_blank" rel="noopener noreferrer">Open Remote View</a>
-        </>}
-        {onRefresh && <button type="button" disabled={loading} onClick={() => void onRefresh()}>{loading ? "Refreshing browsers" : "Refresh browsers"}</button>}
-        <button type="button" disabled={!canRequest} aria-label="Retry native desktop" onClick={() => setAttempt(value => value + 1)}>Retry</button>
+          : "Could not resolve this task's Remote View desktop. Reconnect to retry the selected task."}</p>
+        <button type="button" onClick={() => setAttempt(value => value + 1)}>Reconnect to desktop</button>
       </div>
-        : current?.url ? <iframe
-          title="Native Remote View desktop" src={current.url} allow="clipboard-read; clipboard-write; fullscreen"
-          allowFullScreen referrerPolicy="same-origin"
-          onLoad={event => {
-            const frame = event.currentTarget;
-            if (!frame.isConnected) return;
-            let failure: ViewFailure = "viewer-page";
-            try {
-              if (frame.contentWindow?.location.href === "about:blank") return;
-              // Native workspace embedding is same-origin. Check only its page
-              // boundary; Remote View owns connection status and frame delivery.
-              const body = frame.contentDocument?.body;
-              if (!body) failure = "viewer-access";
-              if (body?.id === "viewer" && body.dataset.workspace === "true") return;
-            } catch (error) {void reportDashboardComponentFailure(error,"native-task-viewport.tsx");
-              // Cross-origin redirects and blocked frames are unverified access,
-              // not evidence that authentication expired or the desktop ended.
-              failure = "viewer-access";
-            }
-            resolvedRoutes.current.delete(identity);
-            setView(previous => previous?.identity === identity && previous.url === frame.src
-              ? { ...previous, status: "failed", failure } : previous);
-          }}
-        /> : <p role="status" className="native-task-message">Opening native desktop…</p>}
+        : current?.url ? <NativeDesktopFrame key={desktopIdentity + current.url} src={current.url} handoffUrl={current.url} />
+        : <p role="status" className="native-task-message">Connecting…</p>}
   </section>;
 }
