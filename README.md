@@ -1303,37 +1303,22 @@ records. Unavailable inventory is distinct from an empty list.
 The drawer expands on wide screens. Sort by task name, creation time or link
 expiry using the column controls. Inactive links are amber and hidden until
 Show inactive is enabled; an expired task can still have an active link.
-Selecting a current owned task can verify its native handoff immediately while
-background presence is still unknown. The rail does not label it live until the
-census confirms it. Handoff preparation focuses and maximizes the exact task
-once, then embeds only the ready Native viewer; it never launches a replacement.
-Existing-tab operator selection talks directly to its browser owner without
-creating an HTTP launch lane or scheduler job. Signed focus, display ordering
-and current Native readiness are still checked.
-An already verified desktop stays connected when census metadata expires.
-Switching tabs within the same browser and desktop preserves the connected
-viewer while the owner focuses the selected tab.
-Stale metadata cannot open a new selection; a changed binding or confirmed
-absence clears the viewer. Remote View continues to own connection authority.
+Selecting another tab on the same browser desktop preserves the connected
+viewer while the owner focuses the tab. A failed focus is reported separately.
+Remote View owns the human viewer and its input controls.
 
 Icon controls expose hover help. A task without a native desktop uses its
 available browser stream; otherwise it reports desktop availability separately
 from a missing tab.
-The rail joins Remote View application windows with live browser process and
-exact tab observations. It also lists current native browser windows from other
-applications, including hidden groups, without inventing managed task ownership.
-These windows use Remote View’s existing connection and window controls; managed
-task actions remain available only for owned tasks. Legacy daemon history is
-confined to diagnostics rather than treated as native browser presence. Empty desktops, ended tabs and unverified managed records
-are excluded. Failed or stale observations preserve selection and retained links;
-a later successful refresh can restore the same tab without recreating it.
-The native rail reads the dedicated workspace projection and polls three seconds
-after each completed read. On startup only, wholly unknown tab presence gets up
-to three catch-up reads after delays of 250, 500 and 1000 milliseconds, ending on live, absent or failed
-evidence. Catch-up revalidates the shared response cache. Both HTTP listeners read the current owner snapshot
-directly, without the diagnostic transport, CLI fallback or one-second status cache.
-Service reconciliation and workstation diagnostics run only on diagnostic surfaces. Observation freshness expires
-independently after 30 seconds using elapsed time, even if the next read stalls.
+The browser rail lists current browsers and their tabs. Session labels arrive
+independently. A partial inventory keeps previously observed windows and shows
+their observation time. A confirmed closure removes the row. The daemon owns
+session attachment and tab expiry.
+The dashboard reads the rail projection on startup and again three seconds
+after each completed read. Opening Handoffs loads retained links separately.
+Selecting a browser with a known desktop starts its native Remote View
+connection immediately. Exact tab focus runs independently on that desktop.
+If the route is missing, the dashboard requests the selected task's handoff.
 Search matches displayed tab labels and URLs, excluding embedded document payloads.
 Native window reads refresh in one background worker. Initial reads can remain
 unverified until it completes; cached samples retain their elapsed age and failed

@@ -90,21 +90,15 @@ Show inactive is enabled; an expired task can still have an active link.
 Icon controls expose hover help. A task without a native desktop uses its
 available browser stream; otherwise it reports desktop availability separately
 from a missing tab.
-The rail joins Remote View application windows with live browser process and
-exact tab observations. It also lists current native browser windows from other
-applications, including hidden groups, without inventing managed task ownership.
-These windows use Remote View’s existing connection and window controls; managed
-task actions remain available only for owned tasks. Legacy daemon history is
-confined to diagnostics rather than treated as native browser presence. Empty desktops, ended tabs and unverified managed records
-are excluded. Failed or stale observations preserve selection and retained links;
-a later successful refresh can restore the same tab without recreating it.
-The native rail reads the dedicated workspace projection and polls three seconds
-after each completed read. On startup only, wholly unknown tab presence gets up
-to three catch-up reads after delays of 250, 500 and 1000 milliseconds, ending on live, absent or failed
-evidence. Catch-up revalidates the shared response cache. Both HTTP listeners read the current owner snapshot
-directly, without the diagnostic transport, CLI fallback or one-second status cache.
-Service reconciliation and workstation diagnostics run only on diagnostic surfaces. Observation freshness expires
-independently after 30 seconds using elapsed time, even if the next read stalls.
+The browser rail lists current browsers and their tabs. Session labels arrive
+independently. A partial inventory keeps previously observed windows and shows
+their observation time. A confirmed closure removes the row. The daemon owns
+session attachment and tab expiry.
+The dashboard reads the rail projection on startup and again three seconds
+after each completed read. Opening Handoffs loads retained links separately.
+Selecting a browser with a known desktop starts its native Remote View
+connection immediately. Exact tab focus runs independently on that desktop.
+If the route is missing, the dashboard requests the selected task's handoff.
 Search matches displayed tab labels and URLs, excluding embedded document payloads.
 
 
