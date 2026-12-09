@@ -126,6 +126,8 @@ pub fn operator_focus_failure_code(error: &str) -> Option<&str> {
         code,
         "operator_focus_authority_required"
             | "operator_focus_authority_unproven"
+            | "operator_focus_native_assignment_unproven"
+            | "operator_focus_native_assignment_changed"
             | "operator_focus_binding_required"
             | "operator_focus_binding_changed"
             | "operator_focus_profile_policy_denied"
@@ -303,6 +305,26 @@ pub fn classify_service_failure(error: &str) -> ServiceFailureRecourse {
             missing_permission: (code == "operator_tab_close_profile_policy_denied")
                 .then(|| "tab_close_any".into()),
             hard_stops: vec!["blind_retry".into(), "impersonate_profile_subject".into()],
+            ..ServiceFailureRecourse::default()
+        };
+    }
+    if let Some(
+        code @ ("operator_focus_native_assignment_unproven"
+        | "operator_focus_native_assignment_changed"),
+    ) = operator_focus_failure_code(error)
+    {
+        return ServiceFailureRecourse {
+            schema_version: SERVICE_FAILURE_RECOURSE_SCHEMA_VERSION.into(),
+            code: code.into(),
+            axis: ServiceFailureAxis::Presentation,
+            phase: ServiceFailurePhase::IngressValidation,
+            effect_state: ServiceEffectState::NoEffect,
+            recommended_action: "inspect_service_trace".into(),
+            safe_next_actions: vec!["inspect_service_trace".into()],
+            executable_next_action: Some(serde_json::json!({
+                "action": "service_trace", "executable": true, "request": {"action": "service_trace"},
+                "purpose": "Inspect the desktop assignment lookup for the selected browser"
+            })),
             ..ServiceFailureRecourse::default()
         };
     }
@@ -1459,6 +1481,16 @@ mod tests {
         assert_eq!(failure.effect_state, ServiceEffectState::EffectUncertain);
         assert_eq!(failure.subject, None);
         assert_eq!(child_access_failure_evidence(&failure), None);
+    }
+
+    #[test]
+    fn native_assignment_failure_preserves_the_focus_diagnostic() {
+        let code = "operator_focus_native_assignment_unproven";
+        assert_eq!(operator_focus_failure_code(code), Some(code));
+        assert_eq!(
+            classify_service_failure(code).axis,
+            ServiceFailureAxis::Presentation
+        );
     }
 
     #[test]

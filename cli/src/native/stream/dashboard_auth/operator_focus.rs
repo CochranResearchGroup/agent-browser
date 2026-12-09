@@ -349,9 +349,10 @@ fn current_native_target(
         .browsers
         .get(command["browserId"].as_str().unwrap_or_default())
         .ok_or("operator_focus_browser_missing")?;
-    let assignment = store
-        .published_launch_assignment(browser)
-        .map_err(|_| "operator_focus_native_assignment_unproven")?;
+    let started = std::time::Instant::now();
+    let assignment = store.published_launch_assignment(browser).map_err(|cause| {
+        format!("operator_focus_native_assignment_unproven: local assignment lookup failed ({cause:?}, {} ms)", started.elapsed().as_millis())
+    })?;
     let origin = std::env::var("AGENT_BROWSER_REMOTE_VIEW_ORIGIN")
         .map_err(|_| "operator_focus_native_provider_unconfigured")?;
     let application = std::env::var("AGENT_BROWSER_REMOTE_VIEW_APPLICATION")
@@ -363,9 +364,10 @@ fn current_native_target(
     .map_err(|_| "operator_focus_native_provider_unavailable")?;
     let mut adapter = RemoteViewApplicationAdapter::new(application, transport)
         .map_err(|_| "operator_focus_native_provider_unavailable")?;
-    let observation = adapter
-        .observe_assignment(&assignment)
-        .map_err(|_| "operator_focus_native_assignment_unproven")?;
+    let started = std::time::Instant::now();
+    let observation = adapter.observe_assignment(&assignment).map_err(|cause| {
+        format!("operator_focus_native_assignment_unproven: Remote View assignment lookup failed ({cause:?}, {} ms)", started.elapsed().as_millis())
+    })?;
     if browser.desktop.as_ref().is_none_or(|desktop| {
         desktop.desktop_id != observation.target.desktop_id
             || desktop.generation != observation.target.lifecycle_generation
@@ -635,7 +637,8 @@ fn verify(
 fn require_binding(proof: &FocusProof, binding: &OperatorFocusBinding) -> Result<(), String> {
     if !binding.valid() || proof.binding != *binding {
         return Err(
-            "operator_focus_authority_unproven: refresh authenticated operator focus".into(),
+            "operator_focus_authority_unproven: selected target binding changed before focus"
+                .into(),
         );
     }
     Ok(())
@@ -656,12 +659,18 @@ fn verified_proof(store: &DashboardAuthStore, token: &str, now: u64) -> Result<F
     let proof: FocusProof = serde_json::from_slice(&payload).map_err(|_| denied())?;
     if proof.purpose != PURPOSE
         || !proof.binding.valid()
-        || proof.issued_at > now
-        || proof.expires_at <= now
         || proof.expires_at.saturating_sub(proof.issued_at) != TTL_SECONDS
         || !operator_principal_is_valid(&proof.username)
     {
         return Err(denied());
+    }
+    if proof.issued_at > now {
+        return Err(
+            "operator_focus_authority_unproven: signed focus request is not yet valid".into(),
+        );
+    }
+    if proof.expires_at <= now {
+        return Err("operator_focus_authority_unproven: signed focus request expired".into());
     }
     Ok(proof)
 }
@@ -837,7 +846,10 @@ mod tests {
         }
         assert!(verify(&store, &format!("{token}x"), &binding, 1001).is_err());
         assert!(verify(&store, &token, &binding, 999).is_err());
-        assert!(verify(&store, &token, &binding, 1030).is_err());
+        assert_eq!(
+            verify(&store, &token, &binding, 1030).unwrap_err(),
+            "operator_focus_authority_unproven: signed focus request expired"
+        );
         for invalid in ["", " operator", "operator\n"] {
             assert!(issue(&store, invalid, binding.clone(), 1000).is_err());
         }
