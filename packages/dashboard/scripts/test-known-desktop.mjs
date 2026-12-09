@@ -20,6 +20,9 @@ for (const [i, slot] of slots.entries()) {
 }
 let holdViewer = false, releaseViewer;
 const heldFocus = [], requests = [], pendingInventory = [];
+const heldPaths = new Set();
+let currentFocusReceived;
+const currentFocus = new Promise(done => { currentFocusReceived = done; });
 const server = createServer(async (req, res) => {
   const path = new URL(req.url, 'http://localhost').pathname;
   function json(value) { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(value)); }
@@ -28,11 +31,12 @@ const server = createServer(async (req, res) => {
     let raw = ''; for await (const part of req) raw += part;
     const command = JSON.parse(raw);
     requests.push(command);
+    if (requests.length === 3) currentFocusReceived(command);
     heldFocus.push(() => json({ success: true, data: {} }));
     return;
   }
   if (path === '/api/service/status' || path === '/api/v1/desktops/browser-windows') {
-    if (requests.length) { pendingInventory.push(() => json({})); return; }
+    if (requests.length) { heldPaths.add(path); pendingInventory.push(() => json({})); return; }
     if (path.includes('browser-windows')) return json({ source:'remote-view-native-windows', schemaVersion:1, observedAtMs:Date.now(), observationAgeMs:0, unverifiedDesktopCount:0, desktops });
     return json({ success:true, data:{ browserRuntime:{ state:'available', workspace:{ schemaVersion:'agent-browser.managed-workspace.v1', source:'managed-owner', observedAtMs:Date.now(), observationAgeMs:0, browsers, sessions, tabs } } } });
   }
@@ -88,9 +92,10 @@ try {
   }
   assert.ok(requests.every(r=>r.action==='view_focus' && r.params.operatorFocus===true));
   assert.deepEqual(requests.map(r=>r.params.targetId),['target-23','target-1']);
-  const latestFocus = page.waitForRequest(r=>r.url().endsWith('/api/service/request') && r.postDataJSON()?.params.targetId==='target-23');
   for (const release of heldFocus.splice(0)) release();
-  await latestFocus;
+  const timeout = AbortSignal.timeout(5000);
+  const latest = await Promise.race([currentFocus, new Promise((_,fail) => timeout.addEventListener('abort', () => fail(timeout.reason), {once:true}))]);
+  assert.equal(latest.params.targetId, 'target-23');
   assert.equal(new URL(page.frames().find(f=>f.parentFrame())?.url()).pathname,'/23');
   const before = requests.length;
   const selected = page.frames().find(f => f.parentFrame());
@@ -116,7 +121,7 @@ try {
   await reconnect.click();
   await page.waitForFunction(n => window.samples.length>n && window.samples.at(-1)?.path==='/23',painted);
   assert.equal(requests.length,before,'reconnecting a known desktop does not issue a focus or handoff request');
-  assert.ok(pendingInventory.length>=2,'both inventory reads remained pending throughout recovery');
+  assert.deepEqual([...heldPaths].sort(), ['/api/service/status','/api/v1/desktops/browser-windows']);
   assert.equal(await reconnect.count(),0);
   console.log('Stream failure, pending reconnect, page failure and first image recovery passed with both inventory reads held.');
 } finally {
