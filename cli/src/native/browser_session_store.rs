@@ -459,14 +459,14 @@ impl BrowserSessionSqliteStore {
         primary.or_else(|| adopted.map(|identity| identity.process.clone()))
     }
 
-    fn inspect_mode(
+    fn observed_mode(
         &self,
         state: &BrowserSessionState,
         browser: &agent_browser_service_model::ManagedBrowserInstance,
     ) -> serde_json::Value {
         let attached = state.app_browser_attachments.get(&browser.id);
         let original = self.original_browser_identity(state, browser);
-        let mut result = mode_inspection::inspect(
+        mode_inspection::inspect(
             browser,
             original.as_ref(),
             if attached.is_some() {
@@ -475,7 +475,15 @@ impl BrowserSessionSqliteStore {
                 "managed"
             },
             crate::process_identity::observe_process,
-        );
+        )
+    }
+
+    fn inspect_mode(
+        &self,
+        state: &BrowserSessionState,
+        browser: &agent_browser_service_model::ManagedBrowserInstance,
+    ) -> serde_json::Value {
+        let mut result = self.observed_mode(state, browser);
         if self
             .load_mode_state()
             .ok()
@@ -494,7 +502,7 @@ impl BrowserSessionSqliteStore {
         let Some((store, state)) = Self::default_sqlite_path()
             .ok()
             .and_then(|path| Self::open_read_only(&path).ok())
-            .and_then(|store| store.load_session_state().ok().map(|state| (store, state)))
+            .and_then(|store| store.load_mode_state().ok().map(|state| (store, state)))
         else {
             return;
         };
@@ -525,24 +533,34 @@ impl BrowserSessionSqliteStore {
 
     /// Native rail projection reads one owner snapshot, without launch admission,
     /// integrity scans, backup hashing, migrations or Service State reconciliation.
-    pub(crate) async fn default_observed_workspace_status() -> Result<serde_json::Value, String> {
-        let (state, catalog) = match fs::symlink_metadata(Self::default_sqlite_path()?) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (
+    pub(crate) async fn default_observed_workspace_status(
+        rail_only: bool,
+    ) -> Result<serde_json::Value, String> {
+        let path = Self::default_sqlite_path()?;
+        let store = match fs::symlink_metadata(&path) {
+            Ok(_) => Some(Self::open_read_only(&path)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return Err("browser_workspace_inventory_unavailable".into()),
+        };
+        let (state, catalog) = match &store {
+            Some(store) if rail_only => store.load_rail_snapshot()?,
+            Some(store) => store.load_workspace_snapshot()?,
+            None => (
                 BrowserSessionState::default(),
                 BrowserProfileCatalog::default(),
             ),
-            Err(_) => return Err("browser_workspace_inventory_unavailable".into()),
-            Ok(_) => {
-                Self::open_read_only(&Self::default_sqlite_path()?)?.load_workspace_snapshot()?
-            }
         };
         let mut status = serde_json::json!({
             "schemaVersion": "agent-browser.runtime-operational-status.v1",
             "state": "available",
             "workspace": workspace_projection(&state, &catalog)?,
         });
-        workspace_observation::enrich(state, &mut status).await;
-        Self::enrich_modes(&mut status);
+        if rail_only {
+            workspace_observation::enrich_rail(state, &mut status);
+        } else {
+            workspace_observation::enrich(state, &mut status).await;
+            Self::enrich_modes(&mut status);
+        }
         Ok(status)
     }
 
@@ -1072,6 +1090,25 @@ impl BrowserSessionSqliteStore {
             .commit()
             .map_err(|error| format!("browser_session_mutation_commit_failed:{error}"))?;
         Ok(result)
+    }
+
+    /// The rail reads the transactionally maintained live index. Retained handoffs
+    /// and navigation history are available to the separate full workspace read.
+    fn load_rail_snapshot(&self) -> Result<(BrowserSessionState, BrowserProfileCatalog), String> {
+        let transaction = self
+            .connection
+            .unchecked_transaction()
+            .map_err(|_| "browser_workspace_snapshot_failed")?;
+        let state = self.load_mode_state()?;
+        let catalog = load_document(
+            &transaction,
+            PROFILE_CATALOG_DOCUMENT,
+            BROWSER_PROFILE_CATALOG_SCHEMA_V1,
+        )?;
+        transaction
+            .commit()
+            .map_err(|_| "browser_workspace_snapshot_failed")?;
+        Ok((state, catalog))
     }
 
     /// One read transaction prevents profile promotion from splitting display state.
@@ -2604,6 +2641,44 @@ mod tests {
         assert!(result
             .unwrap_err()
             .starts_with("browser_task_changed_during_observation"));
+    }
+
+    #[test]
+    fn rail_snapshot_skips_retained_history_and_keeps_sessionless_tabs() {
+        let directory = TempDirectory::new("rail-index");
+        let store = BrowserSessionSqliteStore::open_or_migrate(
+            &directory.0,
+            &directory.0.join("legacy.json"),
+        )
+        .unwrap()
+        .0;
+        let mut state = BrowserSessionState::default();
+        state.tabs.insert(
+            "live".into(),
+            ManagedBrowserTab {
+                id: "live".into(),
+                target_id: "target".into(),
+                browser_id: "browser".into(),
+                session_id: "pending-session".into(),
+                created_at_ms: 1,
+                last_activity_at_ms: 1,
+            },
+        );
+        store.save_session_state(&state).unwrap();
+        // A historical document error exercises the same caller-visible boundary
+        // as a large archive: the rail must never deserialize that collection.
+        store.connection.execute("UPDATE state_documents SET json=json_set(json,'$.navigationHistory','history-canary')
+            WHERE kind='browser_session_state'", []).unwrap();
+        let reads = session_snapshot_read_count();
+        let (compact, catalog) = store.load_rail_snapshot().unwrap();
+        let projection = workspace_projection(&compact, &catalog).unwrap();
+        assert_eq!(projection["tabs"]["live"]["targetId"], "target");
+        assert_eq!(projection["sessions"], serde_json::json!({}));
+        assert_eq!(session_snapshot_read_count(), reads);
+        assert!(
+            store.load_workspace_snapshot().is_err(),
+            "the separate historical read must exercise the canary"
+        );
     }
 
     #[test]

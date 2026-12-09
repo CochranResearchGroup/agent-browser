@@ -27,6 +27,7 @@ import { NativeTaskViewport } from "@/components/native-task-viewport";
 import { useKnownDesktopWindow } from "@/hooks/use-known-desktop-window";
 import { KnownDesktopViewport } from "@/components/known-desktop-viewport";
 import { NativeWindowViewport } from "@/components/native-window-viewport";
+import { nativeWindowRows } from "@/lib/native-window-inventory";
 import { useNativeBrowserWindows } from "@/hooks/use-native-browser-windows";
 import { CompactNativeWorkspace } from "@/components/compact-native-workspace";
 import type { DashboardSection } from "@/components/app-shell";
@@ -39,7 +40,7 @@ import {
   installDashboardFetchFailureInstrumentation,
 } from "@/lib/failure-observation";
 import { WorkspaceAuthGate } from "@/components/workspace-auth-gate";
-import { fetchSharedRuntimeHealth } from "@/lib/dashboard-api";
+import { fetchSharedRuntimeHealth, fetchWorkspaceHandoffs } from "@/lib/dashboard-api";
 import { startCompletionDrivenDashboardPoll } from "@/lib/dashboard-read-coordinator";
 import { summarizeRuntimeAccess } from "@/lib/runtime-health-summary";
 import {
@@ -559,17 +560,15 @@ function NativeBrowserWorkspace({ user, onLogout }: {
   const activePort = useAtomValue(activePortAtom);
   const inventory = selectedWorkspace.managedWorkspace;
   const native = useNativeBrowserWindows();
-  const managedPids = new Set(Object.values(inventory?.browsers ?? {})
-    .filter(browser => selectedWorkspace.presenceCurrent && browser.presence?.state === "live").map(browser => browser.pid));
-  const nativeWindows = native.windows.filter(window => window.key === native.selectedKey || window.pid === null || !managedPids.has(window.pid));
+  const nativeWindows = nativeWindowRows(native.windows, native.selectedKey, inventory, selectedWorkspace.presenceCurrent);
   const browserId = selectedWorkspace.context.selection.browserId;
   const tabId = selectedWorkspace.context.selection.tabId?.replace(/^target:/, "");
   const viewport = managedWorkspaceViewport(inventory, browserId, tabId ?? null,
     selectedWorkspace.projection.selected?.browser.id === browserId && selectedWorkspace.projection.selected.canView, selectedWorkspace.presenceCurrent);
   const knownWindow = useKnownDesktopWindow(inventory, browserId, tabId ?? null, native.windows, Boolean(native.issue || native.loading));
   useStreamSync(activePort, Boolean(selectedWorkspace.context.node) && !viewport.useNativeViewport && !readWorkspaceViewportRoute());
-  return <CompactNativeWorkspace runtimeEnvironment={runtimeEnvironment} nodes={selectedWorkspace.nodes} tabs={selectedWorkspace.tabs}
-    handoffs={inventory?.handoffs ? Object.values(inventory.handoffs) : undefined}
+  return <CompactNativeWorkspace runtimeEnvironment={runtimeEnvironment} nodes={selectedWorkspace.railNodes} tabs={selectedWorkspace.tabs}
+    loadHandoffs={fetchWorkspaceHandoffs}
     selection={native.selectedKey ? { browserId: null, tabId: null } : selectedWorkspace.context.selection} userLabel={user.displayName || user.username}
     nativeWindows={nativeWindows} nativeSelection={native.selectedKey} nativeIssue={native.issue} onSelectNativeWindow={native.select}
     onLogout={onLogout} canEndLocalSession={user.authenticationSource !== "ingress"} onRefresh={async () => { await Promise.all([selectedWorkspace.refresh(), native.refresh(true)]); }} loading={selectedWorkspace.loading || native.loading} error={selectedWorkspace.error}

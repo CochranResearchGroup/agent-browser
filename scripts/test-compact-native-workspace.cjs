@@ -910,7 +910,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     await page.getByRole('alert').filter({ hasText: 'This task is not currently available.' }).waitFor();
     await page.screenshot({ path: path.join(artifacts, 'rail-browser-absent.png') });
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-presence', { detail: 'unknown' })));
-    assert.equal(await page.getByRole('button', { name: 'Alice invoice', exact: true }).count(), 0);
+    await page.getByRole('button', { name: 'Alice invoice', exact: true }).waitFor();
     await page.getByRole('alert').filter({ hasText: 'This task could not be verified as live.' }).waitFor();
     assert.equal(requests.length, beforePresence, 'unverified or absent inventory must issue no native selection or handoff request');
     await page.screenshot({ path: path.join(artifacts, 'rail-browser-unverified.png') });

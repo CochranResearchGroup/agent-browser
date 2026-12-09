@@ -379,6 +379,21 @@
                 "additionalProperties": false
               }
             },
+            "observedTabs": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "required": ["id", "browserId", "targetId", "title", "url"],
+                "properties": {
+                  "id": { "type": "string" },
+                  "browserId": { "type": "string" },
+                  "targetId": { "type": "string" },
+                  "title": { "type": ["string", "null"] },
+                  "url": { "type": ["string", "null"] }
+                },
+                "additionalProperties": false
+              }
+            },
             "tabs": {
               "type": "object",
               "additionalProperties": {
