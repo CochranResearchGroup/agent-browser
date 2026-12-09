@@ -15,7 +15,7 @@ lanes:
     dependencies: []
     overlaps: []
     reconciled_overlaps: ["Coordinator owns viewport integration. Inventory and recovery workers own the surfaces recorded in P313."]
-    validation_status: "Known desktop selection validated. Inventory and recovery work in progress."
+    validation_status: "Inventory, direct desktop selection and reconnect integrated. Mounted dashboard tests passed."
     updated_at: 2026-12-09
   - id: MISSING-BROWSER-850
     product_lane: PL-BUGFIX
