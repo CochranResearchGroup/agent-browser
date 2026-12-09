@@ -18,6 +18,7 @@ for (const [i, slot] of slots.entries()) {
     presence: { state: 'live' }, url: 'about:blank', createdAtMs: 1 };
   desktops.push({ desktopId, slot, generation: 14, displayName: 'Fixture', windows: [{ id: slot, pid, class: 'Chrome', title: titles[i] }] });
 }
+let holdViewer = false, releaseViewer;
 const heldFocus = [], requests = [], pendingInventory = [];
 const server = createServer(async (req, res) => {
   const path = new URL(req.url, 'http://localhost').pathname;
@@ -38,7 +39,11 @@ const server = createServer(async (req, res) => {
   if (path.startsWith('/api/')) return json({});
   if (slots.some(slot => path === '/' + slot)) {
     res.setHeader('content-type','text/html');
-    return res.end('<body id="viewer" data-workspace="true"><canvas></canvas><script>requestAnimationFrame(()=>{document.querySelector("canvas").getContext("2d").fillRect(0,0,1,1); parent.postMessage({paint: location.pathname},location.origin)})</script>');
+    if (holdViewer) {
+      releaseViewer = () => { res.statusCode = 503; res.end('<p>Desktop temporarily unavailable</p>'); };
+      return;
+    }
+    return res.end('<body id="viewer" data-workspace="true"><span id="connection-status" data-state="connected"></span><canvas></canvas><script>window.RemoteViewWorkspace={isConnected:()=>document.getElementById("connection-status").dataset.state==="connected"};requestAnimationFrame(()=>{document.querySelector("canvas").getContext("2d").fillRect(0,0,1,1); parent.postMessage({paint: location.pathname},location.origin)})</script>');
   }
   try {
     const file = path === '/' ? 'index.html' : '.' + path;
@@ -87,6 +92,33 @@ try {
   for (const release of heldFocus.splice(0)) release();
   await latestFocus;
   assert.equal(new URL(page.frames().find(f=>f.parentFrame())?.url()).pathname,'/23');
+  const before = requests.length;
+  const selected = page.frames().find(f => f.parentFrame());
+  await selected.evaluate(() => { document.querySelector('#connection-status').dataset.state = 'disconnected'; });
+  const reconnect = page.getByRole('button', {name:'Reconnect to desktop',exact:true});
+  const failure = page.locator('[data-native-viewer-failure="viewer-stream"]');
+  await failure.waitFor();
+  assert.equal(await failure.getByRole('button').count(),1);
+  holdViewer = true;
+  const retry = page.waitForRequest(r => new URL(r.url()).pathname === '/23' && r.isNavigationRequest());
+  await reconnect.click();
+  await retry;
+  await page.getByText('Connecting…',{exact:true}).waitFor();
+  await new Promise((done, fail) => {
+    const deadline = Date.now()+5000;
+    const check = () => releaseViewer ? done() : Date.now()>deadline ? fail(Error('viewer retry did not arrive')) : setTimeout(check,10);
+    check();
+  });
+  releaseViewer();
+  holdViewer = false;
+  await page.locator('[data-native-viewer-failure="viewer-page"]').waitFor();
+  const painted = await page.evaluate(() => window.samples.length);
+  await reconnect.click();
+  await page.waitForFunction(n => window.samples.length>n && window.samples.at(-1)?.path==='/23',painted);
+  assert.equal(requests.length,before,'reconnecting a known desktop does not issue a focus or handoff request');
+  assert.ok(pendingInventory.length>=2,'both inventory reads remained pending throughout recovery');
+  assert.equal(await reconnect.count(),0);
+  console.log('Stream failure, pending reconnect, page failure and first image recovery passed with both inventory reads held.');
 } finally {
   for (const release of [...heldFocus,...pendingInventory]) release();
   await browser?.close();
