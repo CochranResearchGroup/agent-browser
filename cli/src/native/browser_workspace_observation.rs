@@ -82,6 +82,82 @@ async fn targets(browser: &ManagedBrowserInstance) -> Observation {
     read.await.unwrap_or_default()
 }
 
+/// Chromium publishes tab metadata over HTTP. Matching its browser-scoped
+/// debugger URL prevents a recycled port from labeling a different browser.
+async fn rail_targets(browser: &ManagedBrowserInstance, client: &reqwest::Client) -> Observation {
+    use crate::process_identity::{observe_process, ProcessObservation};
+    if browser.cdp_endpoint.is_empty() {
+        return targets(browser).await;
+    }
+    let before = observe_process(browser.pid);
+    match before {
+        ProcessObservation::Missing => return Observation::Absent,
+        ProcessObservation::Failed { .. } => return Observation::Unknown,
+        ProcessObservation::Observed(_) => {}
+    }
+    let read = async {
+        let endpoint = reqwest::Url::parse(&browser.cdp_endpoint).ok()?;
+        let scheme = match endpoint.scheme() {
+            "ws" => "http",
+            "wss" => "https",
+            _ => return None,
+        };
+        if !matches!(
+            endpoint.host_str(),
+            Some("localhost" | "127.0.0.1" | "[::1]")
+        ) || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+            || endpoint
+                .path()
+                .strip_prefix("/devtools/browser/")?
+                .is_empty()
+        {
+            return None;
+        }
+        let mut discovery = endpoint.clone();
+        discovery.set_scheme(scheme).ok()?;
+        discovery.set_query(None);
+        discovery.set_fragment(None);
+        discovery.set_path("/json/version");
+        let version: Value = client
+            .get(discovery.clone())
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        let actual = reqwest::Url::parse(version["webSocketDebuggerUrl"].as_str()?).ok()?;
+        if actual != endpoint {
+            return None;
+        }
+        discovery.set_path("/json/list");
+        let rows: Vec<Value> = client
+            .get(discovery)
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        let mut pages = Vec::new();
+        for row in rows {
+            if row["type"].as_str()? == "page" {
+                pages.push(json!({"targetId":row["id"].as_str()?, "type":"page","title":row["title"],"url":row["url"]}));
+            }
+        }
+        (observe_process(browser.pid) == before).then_some(Observation::Live {
+            targets: json!({"targetInfos":pages}),
+            processes: BTreeSet::from([browser.pid]),
+        })
+    };
+    read.await.unwrap_or_default()
+}
+
 struct RailSample {
     started: std::time::Instant,
     observed_at_ms: u64,
@@ -176,7 +252,13 @@ impl RailSample {
             .enable_all()
             .build()
             .ok()?;
-        let mut observed = runtime.block_on(collect_browsers(browsers.clone(), offset));
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .ok()?;
+        let mut observed =
+            runtime.block_on(collect_browsers(browsers.clone(), offset, Some(&client)));
         let store = super::BrowserSessionSqliteStore::default_sqlite_path()
             .ok()
             .and_then(|path| super::BrowserSessionSqliteStore::open_read_only(&path).ok());
@@ -301,7 +383,7 @@ pub(super) async fn enrich(state: BrowserSessionState, status: &mut Value) {
         super::super::browser_session_remote_view::observe_workspace_desktops(&desktops);
     static CURSOR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let offset = CURSOR.fetch_add(4, std::sync::atomic::Ordering::Relaxed);
-    let observed = collect_browsers(browsers, offset).await;
+    let observed = collect_browsers(browsers, offset, None).await;
     // Move past the completed batch, rather than advancing only four slots
     // when a healthy large inventory fits many more probes into the budget.
     CURSOR.fetch_add(
@@ -338,6 +420,7 @@ pub(super) async fn enrich(state: BrowserSessionState, status: &mut Value) {
 async fn collect_browsers(
     mut browsers: Vec<ManagedBrowserInstance>,
     offset: usize,
+    rail_client: Option<&reqwest::Client>,
 ) -> BTreeMap<String, Observation> {
     if !browsers.is_empty() {
         let count = browsers.len();
@@ -345,9 +428,14 @@ async fn collect_browsers(
     }
     let observations = stream::iter(browsers)
         .map(|browser| async move {
-            let result = tokio::time::timeout(Duration::from_millis(600), targets(&browser))
-                .await
-                .unwrap_or_default();
+            let result = tokio::time::timeout(Duration::from_millis(600), async {
+                match rail_client {
+                    Some(client) => rail_targets(&browser, client).await,
+                    None => targets(&browser).await,
+                }
+            })
+            .await
+            .unwrap_or_default();
             (browser.id, result)
         })
         .buffer_unordered(4);
@@ -569,6 +657,74 @@ mod tests {
             json!({}),
             "a reused browser ID cannot surface another process's tabs"
         );
+    }
+
+    #[tokio::test]
+    async fn rail_titles_use_http_discovery_without_attaching_a_debugger() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        for same_generation in [true, false] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!(
+                "ws://{}/devtools/browser/owner",
+                listener.local_addr().unwrap()
+            );
+            let published = if same_generation {
+                endpoint.clone()
+            } else {
+                endpoint.replace("/owner", "/replacement")
+            };
+            let server = tokio::spawn(async move {
+                let mut responses =
+                    vec![("/json/version", json!({"webSocketDebuggerUrl":published}))];
+                if same_generation {
+                    responses.push((
+                        "/json/list",
+                        json!([{"id":"manual","type":"page","title":"New tab"}]),
+                    ));
+                }
+                for (path, body) in responses {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut socket = BufReader::new(socket);
+                    let mut line = String::new();
+                    socket.read_line(&mut line).await.unwrap();
+                    assert_eq!(line, format!("GET {path} HTTP/1.1\r\n"));
+                    loop {
+                        line.clear();
+                        socket.read_line(&mut line).await.unwrap();
+                        assert!(!line.to_lowercase().starts_with("upgrade:"));
+                        if line == "\r\n" {
+                            break;
+                        }
+                    }
+                    let body = body.to_string();
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                }
+            });
+            let browser = ManagedBrowserInstance {
+                id: "browser".into(),
+                profile_id: "profile".into(),
+                pid: std::process::id(),
+                cdp_endpoint: endpoint,
+                desktop: None,
+                active_session_ids: vec![],
+            };
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let result = rail_targets(&browser, &client).await;
+            if same_generation {
+                let Observation::Live { targets, .. } = result else {
+                    panic!("matching HTTP census should be live")
+                };
+                assert_eq!(targets["targetInfos"][0]["targetId"], "manual");
+            } else {
+                assert!(matches!(result, Observation::Unknown));
+            }
+            server.await.unwrap();
+        }
     }
 
     #[tokio::test]
@@ -881,9 +1037,9 @@ mod tests {
             desktop: None,
             active_session_ids: vec![],
         });
-        let first = collect_browsers(browsers.clone(), 0).await;
+        let first = collect_browsers(browsers.clone(), 0, None).await;
         assert!(!first.contains_key("last-missing"));
-        let next = collect_browsers(browsers, 4).await;
+        let next = collect_browsers(browsers, 4, None).await;
         assert!(
             matches!(next.get("last-missing"), Some(Observation::Absent)),
             "later groups must receive a turn even when earlier CDP clients stall"
