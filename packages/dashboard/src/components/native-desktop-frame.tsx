@@ -7,7 +7,7 @@ export type NativeWorkspaceApi = {
   activateWindow: (generation: number, windowId: number) => Promise<void>;
 };
 type NativeWindow = Window & { RemoteViewWorkspace?: NativeWorkspaceApi };
-type State = "connecting" | "ready" | "viewer-page" | "viewer-access" | "viewer-stream";
+type State = "connecting" | "ready" | "page-loaded" | "viewer-page" | "viewer-access" | "viewer-stream";
 
 /** Observe the native viewer's connection status without sending input or
  * reading inventory. Reconnect reloads only the selected native route. */
@@ -38,12 +38,12 @@ export function NativeDesktopFrame({ src, onConnectionChange, handoffUrl }: {
           const status = doc.getElementById("connection-status");
           const observe = () => {
             const api = win.RemoteViewWorkspace;
-            if (api?.isConnected()) {
+            if (api?.isConnected() || (!api && status?.dataset.state === "connected")) {
               setState("ready");
-              onConnectionChange?.(api);
+              onConnectionChange?.(api ?? null);
             } else {
               onConnectionChange?.(null);
-              if (!status && !api) setState("ready"); // Older viewers expose only the page boundary.
+              if (!status && !api) setState("page-loaded"); // Older viewers expose only the page boundary.
               else if (status?.dataset.state === "error" || status?.dataset.state === "disconnected") setState("viewer-stream");
             }
           };
@@ -64,7 +64,7 @@ export function NativeDesktopFrame({ src, onConnectionChange, handoffUrl }: {
     };
   }, [loaded, attempt, src, onConnectionChange]);
 
-  const failed = state !== "connecting" && state !== "ready";
+  const failed = state !== "connecting" && state !== "ready" && state !== "page-loaded";
   return <>
     {state === "connecting" && <p role="status" className="native-viewer-connecting">Connecting…</p>}
     {failed && <div role="alert" className="native-task-message" data-native-viewer-failure={state}>
@@ -74,7 +74,7 @@ export function NativeDesktopFrame({ src, onConnectionChange, handoffUrl }: {
       {handoffUrl && state === "viewer-access" && <a href={handoffUrl} target="_blank" rel="noopener noreferrer">Open Remote View</a>}
       <button type="button" onClick={() => { setState("connecting"); setAttempt(value => value + 1); }}>Reconnect to desktop</button>
     </div>}
-    <iframe ref={frame} key={attempt} title="Native Remote View desktop" src={src} style={failed ? { display: "none" } : undefined}
+    <iframe data-native-viewer-state={state} ref={frame} key={attempt} title="Native Remote View desktop" src={src} style={failed ? { display: "none" } : undefined}
       allow="clipboard-read; clipboard-write; fullscreen" allowFullScreen referrerPolicy="same-origin"
       onLoad={event => { if (event.currentTarget === frame.current) setLoaded({ attempt }); }} />
   </>;

@@ -72,6 +72,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     assert.equal(await page.locator('iframe').count(), 0, 'a current confirmed absence must clear the viewer');
     await page.getByRole('button', { name: 'Fresh census', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('iframe')?.getAttribute('src')?.endsWith('/alpha'));
+    assert.equal(requests.at(-1).action, 'remote_view_open', 'a confirmed absence evicts only the returned target route');
     const connectedFrame = await page.locator('iframe').elementHandle();
     denyNext = true;
     await page.getByRole('button', { name: 'Beta', exact: true }).click();

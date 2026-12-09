@@ -51,9 +51,9 @@ const retained = {
   sessions: { s: { id: 's', name: 'alice', profileId: 'p', browserId: 'b' } },
   tabs: { t: { id: 't', targetId: 'exact-target', presence: { state: 'live' }, browserId: 'b', sessionId: 's' } },
 } as any;
-assert.deepEqual(managedWorkspaceViewport(retained, 'b', 't', false), { target: null, unverifiedTarget: null, desktopUnavailable: true, presenceUnavailable: null, useNativeViewport: true }, 'present retained tab without a desktop needs availability guidance, not missing-tab feedback');
-assert.deepEqual(managedWorkspaceViewport(retained, 'b', 't', true), { target: null, unverifiedTarget: null, desktopUnavailable: false, presenceUnavailable: null, useNativeViewport: false }, 'an available stream remains usable for a browser without a desktop');
-assert.deepEqual(managedWorkspaceViewport(retained, 'b', 'missing', false), { target: null, unverifiedTarget: null, desktopUnavailable: false, presenceUnavailable: null, useNativeViewport: true }, 'a missing tab without a desktop still needs missing-target guidance');
+assert.deepEqual(managedWorkspaceViewport(retained, 'b', 't', false), { target: null, unverifiedTarget: null, confirmedAbsentTarget: null, desktopUnavailable: true, presenceUnavailable: null, useNativeViewport: true }, 'present retained tab without a desktop needs availability guidance, not missing-tab feedback');
+assert.deepEqual(managedWorkspaceViewport(retained, 'b', 't', true), { target: null, unverifiedTarget: null, confirmedAbsentTarget: null, desktopUnavailable: false, presenceUnavailable: null, useNativeViewport: false }, 'an available stream remains usable for a browser without a desktop');
+assert.deepEqual(managedWorkspaceViewport(retained, 'b', 'missing', false), { target: null, unverifiedTarget: null, confirmedAbsentTarget: null, desktopUnavailable: false, presenceUnavailable: null, useNativeViewport: true }, 'a missing tab without a desktop still needs missing-target guidance');
 retained.browsers.b.desktop = { desktop_id: 'owned-desktop', generation: 1 };
 assert.deepEqual(managedWorkspaceViewport(retained, 'b', 'target:t', true).target, { browserId: 'b', sessionName: 'alice', targetId: 'exact-target', displayAllocationId: 'owned-desktop' });
 assert.equal(managedWorkspaceViewport(retained, 'b', 't', true).useNativeViewport, true, 'native desktop takes precedence over compatibility stream');
@@ -66,6 +66,7 @@ retained.browsers.b.presence.state = 'absent';
 assert.equal(managedWorkspaceSources(retained).tabs[0].presence?.state, 'absent');
 assert.equal(managedWorkspaceViewport(retained, 'b', 't', true).target, null, 'stale selection cannot open a dead browser');
 assert.equal(managedWorkspaceViewport(retained, 'b', 't', true).presenceUnavailable, 'absent');
+assert.equal(managedWorkspaceViewport(retained, 'b', 't', true).confirmedAbsentTarget?.targetId, 'exact-target');
 retained.browsers.b.presence.state = 'live';
 retained.tabs.t.presence.state = 'unknown';
 assert.equal(managedWorkspaceSources(retained).tabs[0].lifecycle, 'unknown');

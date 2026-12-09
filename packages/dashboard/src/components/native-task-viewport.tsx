@@ -24,8 +24,9 @@ type ViewState = { identity: string; desktopIdentity: string; status: "opening" 
  * Failure guidance distinguishes preparation, explicit operator policy and the
  * observable iframe boundary. An unreadable page is not proof of an expired
  * login; Remote View alone owns authentication and connection diagnostics. */
-export function NativeTaskViewport({ target, unverifiedTarget = null, hasSelection, desktopUnavailable = false, presenceUnavailable = null, loading = false }: {
+export function NativeTaskViewport({ target, confirmedAbsentTarget = null, unverifiedTarget = null, hasSelection, desktopUnavailable = false, presenceUnavailable = null, loading = false }: {
   target: NativeTaskViewportTarget | null;
+  confirmedAbsentTarget?: NativeTaskViewportTarget | null;
   unverifiedTarget?: NativeTaskViewportTarget | null;
   hasSelection?: boolean;
   desktopUnavailable?: boolean;
@@ -45,6 +46,13 @@ export function NativeTaskViewport({ target, unverifiedTarget = null, hasSelecti
   const [view, setView] = useState<ViewState | null>(null);
   const generation = useRef(0);
   const resolvedRoutes = useRef(new Map<string, string>());
+  const absentIdentity = confirmedAbsentTarget && JSON.stringify([
+    confirmedAbsentTarget.browserId, confirmedAbsentTarget.sessionName,
+    confirmedAbsentTarget.targetId, confirmedAbsentTarget.displayAllocationId,
+  ]);
+  useEffect(() => {
+    if (absentIdentity) resolvedRoutes.current.delete(absentIdentity);
+  }, [absentIdentity]);
   const requested = useRef<{ identity: string; attempt: number } | null>(null);
   useEffect(() => () => {
     generation.current += 1;

@@ -18,7 +18,7 @@ function Fixture() {
     <button onClick={() => setCensus("current")}>Fresh census</button>
     <button onClick={() => setCensus("absent")}>Confirm absence</button>
     <output aria-label="Refresh count">{refreshes}</output>
-    <NativeTaskViewport onRefresh={async () => { setRefreshes(value => value + 1); }} target={viewport.target} unverifiedTarget={viewport.unverifiedTarget} presenceUnavailable={viewport.presenceUnavailable} hasSelection />
+    <NativeTaskViewport confirmedAbsentTarget={viewport.confirmedAbsentTarget} onRefresh={async () => { setRefreshes(value => value + 1); }} target={viewport.target} unverifiedTarget={viewport.unverifiedTarget} presenceUnavailable={viewport.presenceUnavailable} hasSelection />
   </>;
 }
 createRoot(document.getElementById("root")!).render(<Fixture />);
