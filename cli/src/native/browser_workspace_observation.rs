@@ -82,6 +82,277 @@ async fn targets(browser: &ManagedBrowserInstance) -> Observation {
     read.await.unwrap_or_default()
 }
 
+/// Chromium publishes tab metadata over HTTP. Matching its browser-scoped
+/// debugger URL prevents a recycled port from labeling a different browser.
+async fn rail_targets(browser: &ManagedBrowserInstance, client: &reqwest::Client) -> Observation {
+    use crate::process_identity::{observe_process, ProcessObservation};
+    if browser.cdp_endpoint.is_empty() {
+        return targets(browser).await;
+    }
+    let before = observe_process(browser.pid);
+    match before {
+        ProcessObservation::Missing => return Observation::Absent,
+        ProcessObservation::Failed { .. } => return Observation::Unknown,
+        ProcessObservation::Observed(_) => {}
+    }
+    let read = async {
+        let endpoint = reqwest::Url::parse(&browser.cdp_endpoint).ok()?;
+        let scheme = match endpoint.scheme() {
+            "ws" => "http",
+            "wss" => "https",
+            _ => return None,
+        };
+        if !matches!(
+            endpoint.host_str(),
+            Some("localhost" | "127.0.0.1" | "[::1]")
+        ) || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+            || endpoint
+                .path()
+                .strip_prefix("/devtools/browser/")?
+                .is_empty()
+        {
+            return None;
+        }
+        let mut discovery = endpoint.clone();
+        discovery.set_scheme(scheme).ok()?;
+        discovery.set_query(None);
+        discovery.set_fragment(None);
+        discovery.set_path("/json/version");
+        let version: Value = client
+            .get(discovery.clone())
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        let actual = reqwest::Url::parse(version["webSocketDebuggerUrl"].as_str()?).ok()?;
+        if actual != endpoint {
+            return None;
+        }
+        discovery.set_path("/json/list");
+        let rows: Vec<Value> = client
+            .get(discovery)
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        let mut pages = Vec::new();
+        for row in rows {
+            if row["type"].as_str()? == "page" {
+                pages.push(json!({"targetId":row["id"].as_str()?, "type":"page","title":row["title"],"url":row["url"]}));
+            }
+        }
+        (observe_process(browser.pid) == before).then_some(Observation::Live {
+            targets: json!({"targetInfos":pages}),
+            processes: BTreeSet::from([browser.pid]),
+        })
+    };
+    read.await.unwrap_or_default()
+}
+
+struct RailSample {
+    started: std::time::Instant,
+    observed_at_ms: u64,
+    browsers: BTreeMap<String, (ManagedBrowserInstance, Observation)>,
+    managed_targets: BTreeSet<(String, String)>,
+    modes: BTreeMap<String, Value>,
+}
+
+#[derive(Default)]
+struct RailProbe {
+    sample: Option<std::sync::Arc<RailSample>>,
+    worker: Option<std::thread::JoinHandle<Option<RailSample>>>,
+    offset: usize,
+}
+
+/// Only an active dashboard requests samples. A fresh client can render the
+/// daemon's indexed rows immediately while a single worker reads live titles.
+/// A sample for a previous browser process or desktop cannot enrich its replacement.
+pub(super) fn enrich_rail(state: BrowserSessionState, status: &mut Value) {
+    let state = std::sync::Arc::new(state);
+    static PROBE: std::sync::Mutex<RailProbe> = std::sync::Mutex::new(RailProbe {
+        sample: None,
+        worker: None,
+        offset: 0,
+    });
+    let sample = PROBE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .snapshot(&state);
+    publish_rail_snapshot(&state, status, sample.as_deref());
+}
+
+impl RailProbe {
+    fn snapshot(
+        &mut self,
+        state: &std::sync::Arc<BrowserSessionState>,
+    ) -> Option<std::sync::Arc<RailSample>> {
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| worker.is_finished())
+        {
+            self.sample = self
+                .worker
+                .take()
+                .and_then(|worker| worker.join().ok().flatten())
+                .map(std::sync::Arc::new);
+        }
+        if self.worker.is_none()
+            && !state.browsers.is_empty()
+            && self
+                .sample
+                .as_ref()
+                .is_none_or(|sample| sample.started.elapsed() >= Duration::from_secs(2))
+        {
+            let state = state.clone();
+            let offset = self.offset;
+            self.offset = offset.wrapping_add(4);
+            self.worker = std::thread::Builder::new()
+                .name("rail-browser-observation".into())
+                .spawn(move || RailSample::collect(&state, offset))
+                .ok();
+        }
+        self.sample
+            .as_ref()
+            .filter(|sample| sample.started.elapsed() < Duration::from_secs(30))
+            .cloned()
+    }
+}
+
+impl RailSample {
+    fn collect(state: &BrowserSessionState, offset: usize) -> Option<Self> {
+        let started = std::time::Instant::now();
+        // This timestamp labels an observation. Process comparisons and freshness
+        // use the probe identity and elapsed duration, never a wall-clock deadline.
+        let observed_at_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|time| time.as_millis() as u64)
+            .unwrap_or_default();
+        let browsers: Vec<_> = state
+            .browsers
+            .values()
+            .filter(|browser| !state.idle_closed_browsers.contains_key(&browser.id))
+            .cloned()
+            .collect();
+        let managed_targets = state
+            .tabs
+            .values()
+            .map(|tab| (tab.browser_id.clone(), tab.target_id.clone()))
+            .collect();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()?;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .ok()?;
+        let mut observed =
+            runtime.block_on(collect_browsers(browsers.clone(), offset, Some(&client)));
+        let store = super::BrowserSessionSqliteStore::default_sqlite_path()
+            .ok()
+            .and_then(|path| super::BrowserSessionSqliteStore::open_read_only(&path).ok());
+        let mut modes = BTreeMap::new();
+        let browsers = browsers
+            .into_iter()
+            .filter_map(|browser| {
+                let observation = observed.remove(&browser.id)?;
+                if let Some(store) = &store {
+                    modes.insert(browser.id.clone(), store.observed_mode(state, &browser));
+                }
+                Some((browser.id.clone(), (browser, observation)))
+            })
+            .collect();
+        Some(Self {
+            started,
+            observed_at_ms,
+            browsers,
+            managed_targets,
+            modes,
+        })
+    }
+}
+
+fn publish_rail_snapshot(
+    state: &BrowserSessionState,
+    status: &mut Value,
+    sample: Option<&RailSample>,
+) {
+    if let Some(sample) = sample {
+        status["workspace"]["observedAtMs"] = json!(sample.observed_at_ms);
+    }
+    status["workspace"]["observationAgeMs"] =
+        json!(sample.map_or(0, |sample| sample.started.elapsed().as_millis() as u64));
+    status["workspace"]["observedTabs"] = json!({});
+    let empty = BTreeSet::new();
+    let sampled_targets = sample.map_or(&empty, |sample| &sample.managed_targets);
+    let managed_targets: BTreeSet<_> = state
+        .tabs
+        .values()
+        .map(|tab| (tab.browser_id.as_str(), tab.target_id.as_str()))
+        .collect();
+    for browser in state.browsers.values() {
+        let observed_browser = sample
+            .and_then(|sample| sample.browsers.get(&browser.id))
+            .filter(|(original, _)| {
+                original.pid == browser.pid
+                    && original.profile_id == browser.profile_id
+                    && original.desktop == browser.desktop
+                    && original.cdp_endpoint == browser.cdp_endpoint
+            });
+        if let Some(mode) = observed_browser.and_then(|_| sample?.modes.get(&browser.id)) {
+            status["workspace"]["browsers"][&browser.id]["browserMode"] = mode.clone();
+        }
+        let observation =
+            observed_browser.map_or(&Observation::Unknown, |(_, observation)| observation);
+        let presence = match observation {
+            _ if state.idle_closed_browsers.contains_key(&browser.id) => "absent",
+            Observation::Live { .. } => "live",
+            Observation::Absent => "absent",
+            Observation::Unknown => "unknown",
+        };
+        if presence == "live" {
+            if let Observation::Live { targets, .. } = observation {
+                for page in targets["targetInfos"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|target| target["type"] == "page")
+                {
+                    if let Some(target_id) = page["targetId"].as_str().filter(|id| !id.is_empty()) {
+                        if !managed_targets.contains(&(browser.id.as_str(), target_id))
+                            && !sampled_targets
+                                .contains(&(browser.id.clone(), target_id.to_owned()))
+                        {
+                            let id = format!("observed:{}:{}", browser.id, target_id);
+                            status["workspace"]["observedTabs"][&id] = json!({"id":id,"browserId":browser.id,
+                                "targetId":target_id,"title":page["title"].as_str(),"url":page["url"].as_str()});
+                        }
+                    }
+                }
+            }
+        }
+        publish(
+            state,
+            browser,
+            observation,
+            presence,
+            status,
+            Some(sampled_targets),
+        );
+    }
+}
+
 /// Publish fresh descriptive presence without changing TTL, handoffs or custody.
 /// Failure and unfinished reads stay unknown. Only a successful exact join makes
 /// a tab live; a missing process, target or native window proves display absence.
@@ -112,7 +383,7 @@ pub(super) async fn enrich(state: BrowserSessionState, status: &mut Value) {
         super::super::browser_session_remote_view::observe_workspace_desktops(&desktops);
     static CURSOR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let offset = CURSOR.fetch_add(4, std::sync::atomic::Ordering::Relaxed);
-    let observed = collect_browsers(browsers, offset).await;
+    let observed = collect_browsers(browsers, offset, None).await;
     // Move past the completed batch, rather than advancing only four slots
     // when a healthy large inventory fits many more probes into the budget.
     CURSOR.fetch_add(
@@ -142,13 +413,14 @@ pub(super) async fn enrich(state: BrowserSessionState, status: &mut Value) {
         } else {
             browser_presence(browser, observation, &native.windows)
         };
-        publish(&state, browser, observation, presence, status);
+        publish(&state, browser, observation, presence, status, None);
     }
 }
 
 async fn collect_browsers(
     mut browsers: Vec<ManagedBrowserInstance>,
     offset: usize,
+    rail_client: Option<&reqwest::Client>,
 ) -> BTreeMap<String, Observation> {
     if !browsers.is_empty() {
         let count = browsers.len();
@@ -156,9 +428,14 @@ async fn collect_browsers(
     }
     let observations = stream::iter(browsers)
         .map(|browser| async move {
-            let result = tokio::time::timeout(Duration::from_millis(600), targets(&browser))
-                .await
-                .unwrap_or_default();
+            let result = tokio::time::timeout(Duration::from_millis(600), async {
+                match rail_client {
+                    Some(client) => rail_targets(&browser, client).await,
+                    None => targets(&browser).await,
+                }
+            })
+            .await
+            .unwrap_or_default();
             (browser.id, result)
         })
         .buffer_unordered(4);
@@ -215,7 +492,9 @@ fn publish(
     observation: &Observation,
     presence: &str,
     status: &mut Value,
+    sampled_targets: Option<&BTreeSet<(String, String)>>,
 ) {
+    let rail_only = sampled_targets.is_some();
     let Some(published) = status
         .pointer_mut("/workspace/browsers")
         .and_then(|browsers| browsers.get_mut(&browser.id))
@@ -225,9 +504,13 @@ fn publish(
     if published["id"] != browser.id || published["pid"].as_u64() != Some(u64::from(browser.pid)) {
         return;
     }
-    published["presence"] = json!({"state": presence, "source":
-        if browser.cdp_endpoint.is_empty() { "remote-view-and-process" }
-        else if browser.desktop.is_some() { "remote-view-and-cdp" } else { "cdp" }});
+    published["presence"] = if rail_only {
+        json!({"state": presence})
+    } else {
+        json!({"state": presence, "source":
+            if browser.cdp_endpoint.is_empty() { "remote-view-and-process" }
+            else if browser.desktop.is_some() { "remote-view-and-cdp" } else { "cdp" }})
+    };
     if browser.cdp_endpoint.is_empty() {
         published["mode"] = json!("manual_login");
     }
@@ -240,10 +523,11 @@ fn publish(
         .values()
         .filter(|tab| tab.browser_id == browser.id)
     {
-        if state
-            .sessions
-            .get(&tab.session_id)
-            .is_none_or(|session| session.browser_id != browser.id)
+        if !rail_only
+            && state
+                .sessions
+                .get(&tab.session_id)
+                .is_none_or(|session| session.browser_id != browser.id)
         {
             continue;
         }
@@ -266,7 +550,14 @@ fn publish(
                         || (browser.cdp_endpoint.is_empty() && target["type"] == "manual_window"))
             })
         });
-        let tab_presence = if presence == "live" && target.is_none() {
+        let tab_presence = if rail_only
+            && presence == "live"
+            && target.is_none()
+            && sampled_targets.is_some_and(|targets| {
+                !targets.contains(&(browser.id.clone(), tab.target_id.clone()))
+            }) {
+            "unknown"
+        } else if presence == "live" && target.is_none() {
             "absent"
         } else {
             presence
@@ -288,6 +579,153 @@ mod tests {
     use super::*;
     use agent_browser_service_model::{ManagedBrowserSession, ManagedBrowserTab};
     use serde_json::json;
+
+    #[test]
+    fn rail_snapshot_publishes_manual_tabs_and_never_promotes_a_stale_sample() {
+        let mut state = BrowserSessionState::default();
+        let browser = ManagedBrowserInstance {
+            id: "browser".into(),
+            profile_id: "profile".into(),
+            pid: 42,
+            cdp_endpoint: "ws://127.0.0.1:1".into(),
+            desktop: None,
+            active_session_ids: vec![],
+        };
+        state.browsers.insert(browser.id.clone(), browser.clone());
+        for id in ["owned", "new"] {
+            state.tabs.insert(
+                id.into(),
+                ManagedBrowserTab {
+                    id: id.into(),
+                    target_id: id.into(),
+                    browser_id: browser.id.clone(),
+                    session_id: "pending-session".into(),
+                    created_at_ms: 1,
+                    last_activity_at_ms: 1,
+                },
+            );
+        }
+        let sample = RailSample {
+            started: std::time::Instant::now(),
+            observed_at_ms: 100,
+            browsers: BTreeMap::from([(
+                browser.id.clone(),
+                (
+                    browser.clone(),
+                    Observation::Live {
+                        targets: json!({"targetInfos":[{"targetId":"owned","type":"page","title":"Owner tab"},
+                    {"targetId":"hand-opened","type":"page","title":"Manual tab"},
+                    {"targetId":"closed","type":"page","title":"Closed"},
+                    {"targetId":"internal","type":"worker","title":"Worker"}]}),
+                        processes: BTreeSet::from([browser.pid]),
+                    },
+                ),
+            )]),
+            modes: BTreeMap::new(),
+            managed_targets: BTreeSet::from([
+                (browser.id.clone(), "owned".into()),
+                (browser.id.clone(), "closed".into()),
+            ]),
+        };
+        let baseline = super::super::workspace_projection(&state, &Default::default()).unwrap();
+        let mut status = json!({"workspace":baseline});
+        publish_rail_snapshot(&state, &mut status, None);
+        assert_eq!(
+            status["workspace"]["tabs"]["owned"]["presence"]["state"],
+            "unknown"
+        );
+        assert_eq!(status["workspace"]["observedTabs"], json!({}));
+        publish_rail_snapshot(&state, &mut status, Some(&sample));
+        assert_eq!(
+            status["workspace"]["tabs"]["owned"]["title"], "Owner tab",
+            "missing session labels cannot veto a live target"
+        );
+        assert_eq!(
+            status["workspace"]["tabs"]["new"]["presence"]["state"], "unknown",
+            "a previous sample cannot close a newly indexed target"
+        );
+        assert_eq!(
+            status["workspace"]["observedTabs"],
+            json!({"observed:browser:hand-opened":{
+            "id":"observed:browser:hand-opened","browserId":"browser","targetId":"hand-opened","title":"Manual tab","url":null}})
+        );
+        state.browsers.get_mut("browser").unwrap().pid += 1;
+        let mut replaced = json!({"workspace":super::super::workspace_projection(&state, &Default::default()).unwrap()});
+        publish_rail_snapshot(&state, &mut replaced, Some(&sample));
+        assert_eq!(
+            replaced["workspace"]["observedTabs"],
+            json!({}),
+            "a reused browser ID cannot surface another process's tabs"
+        );
+    }
+
+    #[tokio::test]
+    async fn rail_titles_use_http_discovery_without_attaching_a_debugger() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        for same_generation in [true, false] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!(
+                "ws://{}/devtools/browser/owner",
+                listener.local_addr().unwrap()
+            );
+            let published = if same_generation {
+                endpoint.clone()
+            } else {
+                endpoint.replace("/owner", "/replacement")
+            };
+            let server = tokio::spawn(async move {
+                let mut responses =
+                    vec![("/json/version", json!({"webSocketDebuggerUrl":published}))];
+                if same_generation {
+                    responses.push((
+                        "/json/list",
+                        json!([{"id":"manual","type":"page","title":"New tab"}]),
+                    ));
+                }
+                for (path, body) in responses {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut socket = BufReader::new(socket);
+                    let mut line = String::new();
+                    socket.read_line(&mut line).await.unwrap();
+                    assert_eq!(line, format!("GET {path} HTTP/1.1\r\n"));
+                    loop {
+                        line.clear();
+                        socket.read_line(&mut line).await.unwrap();
+                        assert!(!line.to_lowercase().starts_with("upgrade:"));
+                        if line == "\r\n" {
+                            break;
+                        }
+                    }
+                    let body = body.to_string();
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                }
+            });
+            let browser = ManagedBrowserInstance {
+                id: "browser".into(),
+                profile_id: "profile".into(),
+                pid: std::process::id(),
+                cdp_endpoint: endpoint,
+                desktop: None,
+                active_session_ids: vec![],
+            };
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let result = rail_targets(&browser, &client).await;
+            if same_generation {
+                let Observation::Live { targets, .. } = result else {
+                    panic!("matching HTTP census should be live")
+                };
+                assert_eq!(targets["targetInfos"][0]["targetId"], "manual");
+            } else {
+                assert!(matches!(result, Observation::Unknown));
+            }
+            server.await.unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn live_workspace_title_observation_reads_only_exact_targets() {
@@ -412,6 +850,7 @@ mod tests {
             },
             "live",
             &mut status,
+            None,
         );
         assert_eq!(
             status["workspace"]["tabs"]["tab"]["title"],
@@ -526,7 +965,7 @@ mod tests {
             targets: json!({"targetInfos":[{"targetId":"peer","type":"page"}]}),
             processes: BTreeSet::from([42]),
         };
-        publish(&state, &browser, &missing, "live", &mut status);
+        publish(&state, &browser, &missing, "live", &mut status, None);
         assert_eq!(
             status["workspace"]["browsers"]["browser"]["presence"]["state"],
             "live"
@@ -542,6 +981,7 @@ mod tests {
             &Observation::Unknown,
             "unknown",
             &mut status,
+            None,
         );
         assert_eq!(
             status["workspace"]["tabs"]["tab"]["presence"]["state"],
@@ -551,7 +991,7 @@ mod tests {
             targets: json!({"targetInfos":[{"targetId":"exact","type":"page","title":"Restored"}]}),
             processes: BTreeSet::from([42]),
         };
-        publish(&state, &browser, &restored, "live", &mut status);
+        publish(&state, &browser, &restored, "live", &mut status, None);
         assert_eq!(
             status["workspace"]["tabs"]["tab"]["presence"]["state"],
             "live"
@@ -597,9 +1037,9 @@ mod tests {
             desktop: None,
             active_session_ids: vec![],
         });
-        let first = collect_browsers(browsers.clone(), 0).await;
+        let first = collect_browsers(browsers.clone(), 0, None).await;
         assert!(!first.contains_key("last-missing"));
-        let next = collect_browsers(browsers, 4).await;
+        let next = collect_browsers(browsers, 4, None).await;
         assert!(
             matches!(next.get("last-missing"), Some(Observation::Absent)),
             "later groups must receive a turn even when earlier CDP clients stall"

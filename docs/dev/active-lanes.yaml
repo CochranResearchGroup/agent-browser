@@ -2,6 +2,21 @@
 schema_version: 1
 work_item_tracking: required
 lanes:
+  - id: LIVE-RAIL-869
+    product_lane: PL-BUGFIX
+    objective: Display live browsers and connect the selected desktop immediately
+    plan: docs/dev/plans/0313-2026-12-09-live-rail.md
+    branch: fix/869-live-rail
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#869, CochranResearchGroup/agent-browser#870, CochranResearchGroup/agent-browser#871, CochranResearchGroup/agent-browser#872]
+    plan_state: IN_PROGRESS
+    custody_state: ACTIVE_WORKTREE
+    dependencies: []
+    overlaps: []
+    reconciled_overlaps: ["Coordinator owns viewport integration. Inventory and recovery workers own the surfaces recorded in P313."]
+    validation_status: "Inventory, direct desktop selection and reconnect integrated. Mounted dashboard tests passed."
+    updated_at: 2026-12-09
   - id: MISSING-BROWSER-850
     product_lane: PL-BUGFIX
     objective: Offer explicit ChromiumQ recovery when a selected executable is missing

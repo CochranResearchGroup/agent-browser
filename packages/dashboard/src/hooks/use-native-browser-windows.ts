@@ -5,7 +5,7 @@ import {reportDashboardComponentFailure} from "@/lib/failure-observation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchCoordinatedDashboardRead, startCompletionDrivenDashboardPoll } from "@/lib/dashboard-read-coordinator";
 import { DASHBOARD_WORKSPACE_SELECTION_EVENT } from "@/lib/workspace-url-selection";
-import { nativeBrowserWindows, type NativeBrowserWindow } from "@/lib/native-window-inventory";
+import { markNativeWindowsLastKnown, mergeNativeBrowserWindows, nativeBrowserWindows, type NativeBrowserWindow } from "@/lib/native-window-inventory";
 
 /** Native discovery proceeds independently of managed-task and diagnostic reads. */
 export function useNativeBrowserWindows() {
@@ -28,18 +28,20 @@ export function useNativeBrowserWindows() {
         const result = nativeBrowserWindows(payload);
         if (!mounted.current) return;
         const firstSeen = performance.now() - result.ageMs;
+        if (observation.current.token !== -1 && observation.current.token !== result.observedAtMs
+          && firstSeen < observation.current.firstSeen) return;
         observation.current = { token: result.observedAtMs, firstSeen: observation.current.token === result.observedAtMs ? Math.min(observation.current.firstSeen, firstSeen) : firstSeen };
         const ageMs = performance.now() - observation.current.firstSeen;
         if (ageMs >= 30_000) throw dashboardLocalFailure(new Error("native_inventory_stale"),"native_inventory_stale","packages/dashboard/src/hooks/use-native-browser-windows.ts","useNativeBrowserWindows");
-        setWindows(result.windows);
+        setWindows(previous => mergeNativeBrowserWindows(previous, result));
         setIssue(result.unverified ? "Some Remote View desktops could not be checked." : null);
         if (expiry.current) clearTimeout(expiry.current);
-        expiry.current = setTimeout(() => { setWindows([]); setIssue("Remote View browser inventory is stale. Refresh browsers."); }, 30_000 - ageMs);
+        expiry.current = setTimeout(() => { setWindows(markNativeWindowsLastKnown); setIssue("Remote View browser inventory is stale. Refresh browsers."); }, 30_000 - ageMs);
       } catch (error) {
         void reportDashboardComponentFailure(error,"use-native-browser-windows.ts");
         if (!mounted.current) return;
-        setWindows([]);
-        setIssue("Remote View browser inventory is unavailable. Managed tasks remain listed separately.");
+        setWindows(markNativeWindowsLastKnown);
+        setIssue("Remote View browser inventory is unavailable. Showing the last observed windows.");
       } finally { if (mounted.current) setLoading(false); flight.current = null; }
     })();
     flight.current = request;

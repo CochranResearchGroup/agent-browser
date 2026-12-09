@@ -1,9 +1,10 @@
 "use client";
 
+import { startCompletionDrivenDashboardPoll } from "@/lib/dashboard-read-coordinator";
 import { ExternalLink, Copy, Info, Clock3, ArrowDown, ArrowUp, ArrowUpDown, Search, X } from "lucide-react";
 import { NativeHandoffDelete } from "@/components/native-handoff-delete";
 import { NativeHandoffPolicies } from "@/components/native-handoff-policies";
-import { Fragment, useRef, useState, type CSSProperties } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import type { ServiceManagedHandoff } from "@agent-browser/client/service-observability";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
@@ -40,12 +41,14 @@ function sortValue(record: ServiceManagedHandoff, column: SortColumn): string | 
 /** Transient Share output is separate from the owner's retained-record inventory.
  * Missing creator fields retain useful profile/session context without inventing identity.
  * Opening, copying and inspecting a record never issues a new handoff or selects a task. */
-export function NativeHandoffDrawer({ open, onOpenChange, busy, error, sharedLink, onReturnFocus, records, inventoryLoading, inventoryError, onRefresh, railWidth = 224 }: {
+export function NativeHandoffDrawer({ open, onOpenChange, busy, error, sharedLink, onReturnFocus, records, loadRecords, inventoryLoading, inventoryError, onRefresh, railWidth = 224 }: {
   open: boolean; onOpenChange: (open: boolean) => void; busy: boolean; error: string | null;
   sharedLink: { url: string; label: string; expiresAtMs?: number | null } | null; onReturnFocus: () => void;
+  loadRecords?: () => Promise<readonly ServiceManagedHandoff[]>;
   records?: readonly ServiceManagedHandoff[]; inventoryLoading?: boolean; inventoryError?: string | null;
   onRefresh: () => Promise<void>; railWidth?: number;
 }) {
+  const [loadedRecords, setLoadedRecords] = useState<readonly ServiceManagedHandoff[]>();
   const [deleted, setDeleted] = useState<Set<string>>(new Set());
   const [deletionNotice, setDeletionNotice] = useState(false);
   const refreshButton = useRef<HTMLButtonElement>(null);
@@ -55,7 +58,8 @@ export function NativeHandoffDrawer({ open, onOpenChange, busy, error, sharedLin
   const searchTerms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   const [sort, setSort] = useState<{ column: SortColumn; descending: boolean }>({ column: "created", descending: true });
   // Link validity is independent of whether an expired task can be recreated.
-  const retainedRecords = records?.filter(record => !deleted.has(record.handoffId));
+  const displayedRecords = loadRecords ? loadedRecords : records;
+  const retainedRecords = displayedRecords?.filter(record => !deleted.has(record.handoffId));
   const inactiveCount = retainedRecords?.filter(record => record.linkState !== "active").length ?? 0;
   const visibleRecords = retainedRecords?.filter(record => showInactive || record.linkState === "active").filter(record => {
     // Include collapsed context so people can find a link without opening every row.
@@ -75,12 +79,19 @@ export function NativeHandoffDrawer({ open, onOpenChange, busy, error, sharedLin
   const [refreshing, setRefreshing] = useState(false);
   const refreshPending = useRef(false);
   const [refreshError, setRefreshError] = useState(false);
-  const refresh = async () => {
+  const refreshInventory = loadRecords ? undefined : onRefresh;
+  const refresh = useCallback(async () => {
     if (refreshPending.current) return;
     refreshPending.current = true; setRefreshing(true); setRefreshError(false);
-    try { await onRefresh(); } catch { setRefreshError(true); }
+    try {
+      if (loadRecords) setLoadedRecords(await loadRecords());
+      else await refreshInventory?.();
+    } catch { setRefreshError(true); }
     finally { refreshPending.current = false; setRefreshing(false); }
-  };
+  }, [loadRecords, refreshInventory]);
+  useEffect(() => {
+    if (open && loadRecords) return startCompletionDrivenDashboardPoll(refresh, 3000);
+  }, [open, loadRecords, refresh]);
   const linkDeleted = (id: string) => {
     // Only an exact owner acknowledgement suppresses a stale revoked row.
     // This is transient display state, never a persistent link registry.
@@ -119,7 +130,7 @@ export function NativeHandoffDrawer({ open, onOpenChange, busy, error, sharedLin
       </section>}
       {deletionNotice && <p role="status">Link deleted.</p>}
       {copyFeedback && <p role={copyFeedback.failed ? "alert" : "status"}>{copyFeedback.failed ? "Could not copy this link. Inspect it to copy the URL manually." : "Link copied"}</p>}
-      {records === undefined && !inventoryLoading && <p role="status">Handoff inventory is unavailable. Refresh to check the current owner.</p>}
+      {displayedRecords === undefined && !inventoryLoading && !refreshing && <p role="status">Handoff inventory is unavailable. Refresh to check the current owner.</p>}
       {visibleRecords?.length === 0 && <p role="status">{searchTerms.length ? "No matching handoffs. Try another search or show inactive links." : retainedRecords?.length ? "No active handoffs. Show inactive to inspect retained links." : "No retained handoffs. Share a task to prepare a link."}</p>}
       {visibleRecords && visibleRecords.length > 0 && <div className="native-handoff-results"><table aria-label="Retained handoffs" className="native-handoff-table">
         <thead><tr>{(Object.keys(sortLabels) as SortColumn[]).map(column => {

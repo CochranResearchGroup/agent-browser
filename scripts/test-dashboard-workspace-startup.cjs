@@ -29,7 +29,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     browserServer = await chromium.launchServer({ headless: true, executablePath: process.env.AGENT_BROWSER_TEST_CHROME || '/usr/bin/google-chrome' });
     browser = await chromium.connect(browserServer.wsEndpoint());
-    for (const mode of ['ready', 'unknown', 'failed', 'empty']) {
+    for (const mode of ['ready', 'unknown', 'manual', 'failed', 'empty']) {
       const context = await browser.newContext();
       try {
         const page = await context.newPage();
@@ -40,25 +40,37 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
           reads.push(Date.now());
           revalidations.push(route.request().headers()["x-agent-browser-revalidate"] ?? null);
           if (mode === 'failed') return route.fulfill({ status: 503, json: { success: false } });
-          const state = mode === 'ready' && reads.length >= 3 ? 'live' : 'unknown';
+          const state = mode === 'manual' || (mode === 'ready' && reads.length >= 2) ? 'live' : 'unknown';
           const workspace = { schemaVersion: 'agent-browser.managed-workspace.v1', source: 'managed-owner', observedAtMs: Date.now(), observationAgeMs: 0,
             profiles: { p: { id: 'p', kind: 'disposable' } },
             browsers: { b: { id: 'b', profileId: 'p', pid: 42, presence: { state }, activeSessionIds: ['s'], state: 'reported' } },
-            sessions: { s: { id: 's', name: 'synthetic', profileId: 'p', browserId: 'b', createdAtMs: 1, lastActivityAtMs: 1, expiresAtMs: 0, currentTabId: 't' } },
-            tabs: mode === 'empty' ? {} : { t: { id: 't', targetId: 'target', browserId: 'b', sessionId: 's', createdAtMs: 1, presence: { state }, url: 'about:blank', title: 'Synthetic task' } } };
+            sessions: reads.length === 1 ? {} : { s: { id: 's', name: 'synthetic', profileId: 'p', browserId: 'b', createdAtMs: 1, lastActivityAtMs: 1, expiresAtMs: 0, currentTabId: 't' } },
+            observedTabs: mode === 'manual' && reads.length === 1 ? {'observed:b:target':{id:'observed:b:target',targetId:'target',browserId:'b',title:'Synthetic task',url:'about:blank'}} : {},
+            tabs: mode === 'empty' || (mode === 'manual' && reads.length === 1) ? {} : { t: { id: 't', targetId: 'target', browserId: 'b', sessionId: 's', createdAtMs: 1, presence: { state }, url: 'about:blank', title: 'Synthetic task' } } };
           return route.fulfill({ json: { success: true, data: { browserRuntime: { state: 'available', workspace } } } });
         });
         await page.goto(`http://127.0.0.1:${server.address().port}`);
-        if (mode === 'ready') {
-          await page.locator('.native-workspace-tab').waitFor({ timeout: 2000 });
-          assert.equal(reads.length, 3, 'catch-up must bypass the one-second shared response cache');
-          assert.deepEqual(revalidations.slice(1), ['1', '1'], 'every startup retry must explicitly revalidate, including the500ms retry');
-          assert.ok(reads[2] - reads[0] < 1500, 'live owner evidence must populate without a three-second wait');
+        if (mode === 'ready' || mode === 'unknown' || mode === 'manual') {
+          const row = page.getByRole('button', { name: 'Synthetic task', exact: true });
+          await row.waitFor({ timeout: 2000 });
+          assert.equal(reads.length, 1, 'first indexed snapshot lists the tab before session data');
+          await row.click();
+          const selected = new URL(page.url()).searchParams.get('tab');
+          assert.ok(selected, 'an unlabeled tab remains selectable');
+          await page.waitForTimeout(1800);
+          assert.equal(reads.length, 1, 'unknown metadata must not trigger rapid catch-up reads');
+          if (mode === 'manual') {
+            assert.equal(await page.getByRole('button', {name:'Teach this site'}).isDisabled(), true, 'unowned targets must not offer managed actions');
+          }
+          await page.getByRole('button', {name:'Refresh browsers'}).click();
+          await row.getByText('synthetic', {exact:true}).waitFor();
+          assert.equal(await row.getAttribute('aria-current'), 'page', 'late labels preserve the selected physical target');
+          assert.equal(await row.count(), 1);
+          assert.equal(new URL(page.url()).searchParams.get('tab'), selected);
         } else {
-          await page.waitForTimeout(mode === 'unknown' ? 2400 : 1600);
-          assert.equal(reads.length, mode === 'unknown' ? 4 : 1, 'catch-up must exhaust its bound or stop on failure/empty');
-          if (mode === 'unknown') assert.deepEqual(revalidations.slice(1), ['1', '1', '1'], 'all three retries must fetch fresh evidence before ordinary polling resumes');
-          assert.equal(await page.locator('.native-workspace-tab').count(), 0, 'unknown observations never invent live rows');
+          await page.waitForTimeout(1600);
+          assert.equal(reads.length, 1);
+          assert.equal(await page.locator('.native-workspace-tab').count(), 0);
         }
         capture();
         assert.deepEqual(errors, []);
@@ -69,13 +81,21 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     if (browserServer) capture();
     await browser?.close();
     await browserServer?.close();
-    for (const row of owned.values()) {
-      let current;
-      try { current = fs.readFileSync(`/proc/${row.pid}/stat`, 'utf8').split(') ').at(-1).split(' ')[19]; } catch {}
-      assert.notEqual(current, row.start, 'owned fixture browser generation must be absent after close');
-    }
-    console.log(JSON.stringify({ observedProcessGenerations: owned.size, retained: 0 }));
     if (server) await new Promise(resolve => server.close(resolve));
+    const remaining = () => [...owned.values()].filter(row => {
+      try {
+        const stat = fs.readFileSync(`/proc/${row.pid}/stat`, 'utf8').split(') ').at(-1).split(' ');
+        return stat[0] !== 'Z' && stat[19] === row.start;
+      } catch (error) {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+      }
+    });
+    for (let attempt = 0; attempt < 20 && remaining().length; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.deepEqual(remaining(), [], 'owned fixture browser generations must exit after close');
+    console.log(JSON.stringify({ observedProcessGenerations: owned.size, retained: 0 }));
     fs.rmSync(artifacts, { recursive: true, force: true });
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });

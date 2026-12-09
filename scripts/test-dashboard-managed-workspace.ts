@@ -51,9 +51,9 @@ const retained = {
   sessions: { s: { id: 's', name: 'alice', profileId: 'p', browserId: 'b' } },
   tabs: { t: { id: 't', targetId: 'exact-target', presence: { state: 'live' }, browserId: 'b', sessionId: 's' } },
 } as any;
-assert.deepEqual(managedWorkspaceViewport(retained, 'b', 't', false), { target: null, unverifiedTarget: null, desktopUnavailable: true, presenceUnavailable: null, useNativeViewport: true }, 'present retained tab without a desktop needs availability guidance, not missing-tab feedback');
-assert.deepEqual(managedWorkspaceViewport(retained, 'b', 't', true), { target: null, unverifiedTarget: null, desktopUnavailable: false, presenceUnavailable: null, useNativeViewport: false }, 'an available stream remains usable for a browser without a desktop');
-assert.deepEqual(managedWorkspaceViewport(retained, 'b', 'missing', false), { target: null, unverifiedTarget: null, desktopUnavailable: false, presenceUnavailable: null, useNativeViewport: true }, 'a missing tab without a desktop still needs missing-target guidance');
+assert.deepEqual(managedWorkspaceViewport(retained, 'b', 't', false), { target: null, unverifiedTarget: null, confirmedAbsentTarget: null, desktopUnavailable: true, presenceUnavailable: null, useNativeViewport: true }, 'present retained tab without a desktop needs availability guidance, not missing-tab feedback');
+assert.deepEqual(managedWorkspaceViewport(retained, 'b', 't', true), { target: null, unverifiedTarget: null, confirmedAbsentTarget: null, desktopUnavailable: false, presenceUnavailable: null, useNativeViewport: false }, 'an available stream remains usable for a browser without a desktop');
+assert.deepEqual(managedWorkspaceViewport(retained, 'b', 'missing', false), { target: null, unverifiedTarget: null, confirmedAbsentTarget: null, desktopUnavailable: false, presenceUnavailable: null, useNativeViewport: true }, 'a missing tab without a desktop still needs missing-target guidance');
 retained.browsers.b.desktop = { desktop_id: 'owned-desktop', generation: 1 };
 assert.deepEqual(managedWorkspaceViewport(retained, 'b', 'target:t', true).target, { browserId: 'b', sessionName: 'alice', targetId: 'exact-target', displayAllocationId: 'owned-desktop' });
 assert.equal(managedWorkspaceViewport(retained, 'b', 't', true).useNativeViewport, true, 'native desktop takes precedence over compatibility stream');
@@ -66,6 +66,7 @@ retained.browsers.b.presence.state = 'absent';
 assert.equal(managedWorkspaceSources(retained).tabs[0].presence?.state, 'absent');
 assert.equal(managedWorkspaceViewport(retained, 'b', 't', true).target, null, 'stale selection cannot open a dead browser');
 assert.equal(managedWorkspaceViewport(retained, 'b', 't', true).presenceUnavailable, 'absent');
+assert.equal(managedWorkspaceViewport(retained, 'b', 't', true).confirmedAbsentTarget?.targetId, 'exact-target');
 retained.browsers.b.presence.state = 'live';
 retained.tabs.t.presence.state = 'unknown';
 assert.equal(managedWorkspaceSources(retained).tabs[0].lifecycle, 'unknown');
@@ -82,7 +83,7 @@ retained.observedAtMs = Date.now();
 assert.equal(managedWorkspaceSources(retained).tabs[0].lifecycle, 'ready', 'fresh success restores exact existing target without recreation');
 assert.equal(managedWorkspaceViewport(retained, 'b', 't', true).target?.targetId, 'exact-target');
 retained.browsers.b.activeSessionIds = [];
-assert.equal(managedWorkspaceSources(retained, true).tabs[0].presence?.state, 'unknown', 'an inactive session must not revive a tab');
+assert.equal(managedWorkspaceSources(retained, true).tabs[0].presence?.state, 'live', 'session association is independent of observed tab presence');
 retained.browsers.b.activeSessionIds = ['s'];
 retained.sessions.s.profileId = 'peer-profile';
 assert.equal(managedWorkspaceViewport(retained, 'b', 't', true, true).target, null, 'a profile mismatch must not open an apparently live target');
@@ -92,3 +93,27 @@ retained.sessions.s.profileId = 'p';
 const staleBinding = managedWorkspaceViewport(retained, 'b', 't', false, false);
 assert.equal(staleBinding.target, null, 'expired metadata cannot authorize a new selection');
 assert.deepEqual(staleBinding.unverifiedTarget, { browserId: 'b', sessionName: 'alice', targetId: 'exact-target', displayAllocationId: 'owned-desktop' }, 'known stale binding permits only continuity of an existing verified view');
+
+
+// Native pages opened by a person can precede their task attachment.
+const { retainObservedTabLabels } = await import('../packages/dashboard/src/lib/managed-workspace.ts');
+const { selectedRailTab } = await import('../packages/dashboard/src/lib/native-rail.ts');
+const key = 'observed:b:hand-opened';
+const observed = retainObservedTabLabels(undefined, {
+  ...retained, tabs: {}, sessions: {}, observedAtMs: 1000,
+  observedTabs: { [key]: { id: key, browserId:'b', targetId:'hand-opened', title:'Manual tab', url:'https://example.test/' } },
+});
+assert.equal(managedWorkspaceSources(observed, true).tabs[0].managedTask, false);
+assert.equal(selectedRailTab(observed, 'b', key)?.targetId, 'hand-opened');
+assert.equal(selectedRailTab(observed, 'peer', key), null);
+const incomplete = retainObservedTabLabels(observed, {...observed,
+  browsers:{ b:{ ...observed.browsers.b, presence:{state:'unknown'} } }, observedAtMs:2000, observedTabs:{} });
+const remembered = managedWorkspaceSources(incomplete, true).tabs[0];
+assert.equal(remembered.title,'Manual tab');
+assert.equal(remembered.lastSeenAtMs,1000);
+const closed = retainObservedTabLabels(incomplete, {...observed, observedAtMs:3000, observedTabs:{} });
+assert.equal(managedWorkspaceSources(closed, true).tabs.length,0);
+const promoted = retainObservedTabLabels(incomplete, {...observed, observedTabs:{}, tabs:{
+  t:{...retained.tabs.t,targetId:'hand-opened',title:'Owned tab'} } });
+assert.equal(managedWorkspaceSources(promoted, true).tabs.length,1);
+assert.equal(selectedRailTab(promoted,'b',key)?.id,'t','selection follows the same target through delayed session assignment');

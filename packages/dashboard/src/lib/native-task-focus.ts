@@ -1,4 +1,4 @@
-import { requestServiceRemoteViewHandoff } from '@agent-browser/client/service-request';
+import { postServiceRequest, requireServiceRequestSuccess, requestServiceRemoteViewHandoff } from '@agent-browser/client/service-request';
 import type { ServiceManagedWorkspace } from '@agent-browser/client/service-observability';
 import type { DashboardWorkspaceUrlSelection } from './workspace-url-selection';
 import { managedWorkspaceViewport } from './managed-workspace';
@@ -39,4 +39,18 @@ export function requestNativeTaskFocus(target: NativeTaskFocusTarget, signal?: A
     taskName: 'Select native browser task', jobTimeoutMs: 10000,
     params: { targetId: target.targetId, maximize: true }, signal,
   });
+}
+
+/** Focus the selected managed tab independently of connecting its known desktop. */
+export async function focusConnectedDesktopTab(target: NativeTaskFocusTarget, signal: AbortSignal) {
+  const response = await postServiceRequest({
+    baseUrl: window.location.origin, signal,
+    request: {
+      action: 'view_focus', browserId: target.browserId, sessionName: target.sessionName,
+      serviceName: 'agent-browser-dashboard', agentName: 'operator', taskName: 'Focus selected desktop tab',
+      params: { targetId: target.targetId, displayAllocationId: target.displayAllocationId,
+        maximize: true, operatorFocus: true, existingDesktopSelection: true },
+    },
+  });
+  requireServiceRequestSuccess(response);
 }

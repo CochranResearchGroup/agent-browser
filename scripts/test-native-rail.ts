@@ -8,7 +8,7 @@ const closed = new Set(['t-1', 't-502']);
 function previous(query: string) {
   const search = query.trim().toLowerCase();
   return nodes.map((node: any) => {
-    const browserTabs = tabs.filter((tab: any) => (tab.managedTask !== true || tab.presence?.state === 'live') && tab.browserId === node.browserId && tab.lifecycle !== 'closed' && tab.lifecycle !== 'expired' && !closed.has(tab.id));
+    const browserTabs = tabs.filter((tab: any) => (tab.managedTask !== true || tab.presence?.state !== 'absent') && tab.browserId === node.browserId && tab.lifecycle !== 'closed' && tab.lifecycle !== 'expired' && !closed.has(tab.id));
     const browserMatches = `${node.label} ${node.profileId ?? ''}`.toLowerCase().includes(search);
     return {node,browserTabs,visibleTabs:browserTabs.filter((tab: any) => !search || browserMatches || `${tab.title ?? ''} ${tab.taskLabel ?? ''} ${tab.url ?? ''}`.toLowerCase().includes(search))};
   }).filter((group: any) => group.browserTabs.length > 0 && (!search || `${group.node.label} ${group.node.profileId}`.toLowerCase().includes(search) || group.visibleTabs.length));

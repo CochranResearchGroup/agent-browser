@@ -54,14 +54,6 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     await page.getByRole('button', { name: 'Fresh census', exact: true }).click();
     assert.equal(requests.length, 1, 'freshness recovery must not repeat an already-authorized handoff');
 
-    await page.getByRole('button', { name: 'Expire census', exact: true }).click();
-    await page.getByRole('button', { name: 'Beta', exact: true }).click();
-    assert.equal(await page.locator('iframe').count(), 0, 'stale selection cannot retain another task viewer');
-    assert.equal(requests.length, 1, 'stale selection cannot authorize another handoff');
-    await page.getByRole('button', { name: 'Alpha', exact: true }).click();
-    await page.getByRole('button', { name: 'Fresh census', exact: true }).click();
-    await page.waitForFunction(() => document.querySelector('iframe')?.getAttribute('src')?.endsWith('/alpha'));
-
     hold = new Promise(resolve => { release = resolve; });
     const pending = new Promise(resolve => { accepted = resolve; });
     await page.getByRole('button', { name: 'Beta', exact: true }).click(); await pending;
@@ -74,29 +66,44 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     hold = null; release(); release = null;
     await latestFocus;
     await page.locator('[data-native-task-state=opened]').waitFor();
-    assert.deepEqual(requests.map(x => x.params.targetId), ['alpha', 'alpha', 'beta', 'alpha'], 'latest selection must execute after earlier in-flight native effects');
+    assert.deepEqual(requests.map(x => x.params.targetId), ['alpha', 'beta', 'alpha'], 'latest selection must execute after earlier in-flight native effects');
 
     await page.getByRole('button', { name: 'Confirm absence', exact: true }).click();
     assert.equal(await page.locator('iframe').count(), 0, 'a current confirmed absence must clear the viewer');
     await page.getByRole('button', { name: 'Fresh census', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('iframe')?.getAttribute('src')?.endsWith('/alpha'));
+    assert.equal(requests.at(-1).action, 'remote_view_open', 'a confirmed absence evicts only the returned target route');
+    const connectedFrame = await page.locator('iframe').elementHandle();
     denyNext = true;
     await page.getByRole('button', { name: 'Beta', exact: true }).click();
-    await page.locator('[data-native-task-state=failed]').waitFor();
-    assert.equal(await page.locator('iframe').count(), 0, 'unknown presence cannot become a viewer after authoritative readiness fails');
-    assert.equal(await page.locator('[data-native-task-state=failed]').getAttribute('data-native-task-failure'), 'handoff');
-    assert.equal(await page.getByRole('link', { name: 'Open Remote View' }).count(), 0, 'failed preparation has no fabricated handoff');
+    await page.getByText('The selected tab could not be focused.', { exact:true }).waitFor();
+    assert.ok(await connectedFrame.evaluate(frame => frame.isConnected), 'a tab-focus failure must preserve the connected desktop');
+    assert.equal(await page.getByRole('button', { name:'Reconnect to desktop' }).count(), 0);
     assert.deepEqual(errors, []);
     const beforeStale = requests.length;
     const stalePage = await browser.newPage();
     await stalePage.goto(`http://127.0.0.1:${server.address().port}/?stale=1`);
-    await stalePage.locator('[data-native-task-state=unavailable]').waitFor();
-    assert.equal(requests.length, beforeStale, 'initial stale metadata cannot authorize a handoff');
-    assert.equal(await stalePage.locator('iframe').count(), 0);
+    await stalePage.frameLocator('iframe').getByText('Synthetic Native boundary').waitFor();
+    assert.equal(requests.length, beforeStale + 1, 'stale metadata must allow the selected target to resolve its current route');
+    assert.equal(requests.at(-1).params.targetId, 'alpha');
     await stalePage.getByRole('button', { name: 'Fresh census', exact: true }).click();
-    await stalePage.waitForFunction(() => document.querySelector('iframe')?.getAttribute('src')?.endsWith('/alpha'));
-    assert.equal(requests.length, beforeStale + 1);
+    assert.equal(requests.length, beforeStale + 1, 'the later census must preserve the connection');
     await stalePage.close();
+    denyNext = true;
+    await page.reload();
+    const unresolved = page.locator('[data-native-task-failure="handoff"]');
+    await unresolved.waitFor();
+    assert.equal(await unresolved.getByRole('button').count(), 1, 'route preparation offers one retry');
+    hold = new Promise(resolve => { release = resolve; });
+    const resolving = new Promise(resolve => { accepted = resolve; });
+    await unresolved.getByRole('button', { name: 'Reconnect to desktop' }).click();
+    await resolving;
+    await page.getByText('Connecting…', {exact:true}).waitFor();
+    assert.equal(requests.at(-1).params.targetId, 'alpha', 'retry resolves the exact selected route');
+    hold = null; release(); release = null;
+    await page.frameLocator('iframe').getByText('Synthetic Native boundary').waitFor();
+    assert.equal(await page.getByLabel('Refresh count').textContent(), '0');
+
     for (const [code, status] of [['operator_focus_profile_policy_denied', 400], ['operator_focus_authority_required', 200]]) {
       denyCode = code; denyStatus = status;
       await page.goto(`http://127.0.0.1:${server.address().port}`);
@@ -116,27 +123,24 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     ]) {
       viewerMode = mode;
       await page.goto(`http://127.0.0.1:${server.address().port}`);
-      const failure = page.locator('[data-native-task-state=failed]');
+      const failure = page.locator('[data-native-viewer-failure]');
       await failure.waitFor();
-      assert.equal(await failure.getAttribute('data-native-task-failure'), reason,
+      assert.equal(await failure.getAttribute('data-native-viewer-failure'), reason,
         'page and access failures must not collapse into a handoff failure');
       assert((await failure.innerText()).includes(message));
       assert.equal((await failure.innerText()).includes('PRIVATE-NATIVE-ERROR'), false);
-      assert.equal(await failure.getByRole('link', { name: 'Open Remote View' }).getAttribute('href'),
-        `http://127.0.0.1:${server.address().port}/remote-view/alpha`, 'retain only the opaque handoff');
+      assert.equal(await failure.getByRole('button').count(), 1);
+      if (mode === 'access') assert.equal(await failure.getByRole('link', { name: 'Open Remote View' }).getAttribute('href'),
+        `http://127.0.0.1:${server.address().port}/remote-view/alpha`, 'reuse the authenticated handoff for sign-in');
       const count = requests.length;
-      await page.waitForTimeout(100);
-      assert.equal(requests.length, count, 'failed embedding must not automatically replay focus');
-      await failure.getByRole('button', { name: 'Refresh browsers', exact: true }).click();
-      assert.equal(await page.getByLabel('Refresh count').textContent(), '1');
-      assert.equal(requests.length, count, 'inventory refresh alone must not replay focus');
       viewerMode = 'ready';
-      await failure.getByRole('button', { name: 'Retry native desktop' }).click();
+      await failure.getByRole('button', { name: 'Reconnect to desktop' }).click();
       await page.frameLocator('iframe').getByText('Synthetic Native boundary').waitFor();
-      assert.equal(requests.length, count + 1, 'one explicit retry prepares one handoff');
+      assert.equal(requests.length, count, 'reconnect reloads the known route without handoff preparation');
+      assert.equal(await page.getByLabel('Refresh count').textContent(), '0');
       assert.equal(await page.locator('[data-native-task-state=failed]').count(), 0);
     }
     assert.deepEqual(errors, [], 'failure and recovery paths must not raise page errors');
-    console.log(JSON.stringify({ success: true, cases: ['single focus through handoff', 'maximize', 'same frame through census expiry', 'initial stale metadata blocked', 'changed stale selection clears viewer', 'confirmed absence clears viewer', 'latest selection after held request', 'unknown selection denied without iframe', 'readable 503 page is distinct', 'cross-origin access stays unverified', 'explicit retry and refresh', 'producer errors redacted', 'typed operator policy remains distinct'] }));
+    console.log(JSON.stringify({ success: true, cases: ['single focus through handoff', 'maximize', 'same frame through census expiry', 'stale metadata resolves only the selected target', 'confirmed absence clears viewer', 'latest selection after held request', 'focus failure preserves connected desktop', 'readable 503 page is distinct', 'cross-origin access stays unverified', 'explicit reconnect independently of inventory', 'producer errors redacted', 'typed operator policy remains distinct'] }));
   } finally { release?.(); if (browser) await browser.close(); await new Promise(resolve => server.close(resolve)); await new Promise(resolve => accessServer.close(resolve)); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

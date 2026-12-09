@@ -4334,7 +4334,10 @@ framing; preserve native CSP and exact Host/Origin validation.
 
 Dashboard summary status omits detailed runtime resource inventories and reconciliation receipts while retaining health flags and resource totals. Its projection metadata reports omitted counts and points to complete `/api/service/status` diagnostics. Summary delivery failure is not evidence that browsers or tabs have ended.
 
-Both HTTP listeners serve `projection=workspace` directly from the current owner snapshot, without diagnostic transport, CLI fallback or the status cache. Polling normally waits three seconds after each completed read. Startup with wholly unknown candidate tabs gets at most three cache-revalidated catch-up reads 250 milliseconds apart, ending on known or failed evidence. Observation age and expiry remain independent.
+The browser rail reads the current owner projection with `projection=rail`. Background reads run three seconds after the previous read completes. Retained links load on demand through `projection=workspace` when Handoffs opens. The TTL reaper owns session and tab expiry.
+Use Reconnect to desktop on a failed tile. It retries the selected connection
+and shows Connecting while the viewer loads. Refresh browsers in the toolbar
+updates the rail inventory. A partial observation preserves last-seen browser rows while the next observation is pending.
 
 The native rail also reads Remote View's authenticated
 `/api/v1/desktops/browser-windows?include_hidden=true` projection. Current browser
