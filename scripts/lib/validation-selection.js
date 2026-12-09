@@ -69,6 +69,10 @@ function normalizeFiles(files) {
 
 export const railRegressionChecks = new Map([
   ['scripts/test-native-task-selection.cjs', 'test:native-task-selection'],
+  ['scripts/fixtures/native-task-selection.tsx', 'test:native-task-selection'],
+  ['scripts/fixtures/compact-native-workspace.tsx', 'test:compact-native-workspace'],
+  ['scripts/fixtures/subsystem-health.tsx', 'test:dashboard-subsystem-health'],
+  ['scripts/test-dashboard-subsystem-health.cjs', 'test:dashboard-subsystem-health'],
   ['scripts/test-dashboard-managed-workspace.ts', 'test:dashboard-managed-workspace'],
   ['scripts/test-native-browser-windows.cjs', 'test:native-browser-windows'],
   ['scripts/fixtures/native-browser-windows.tsx', 'test:native-browser-windows'],
