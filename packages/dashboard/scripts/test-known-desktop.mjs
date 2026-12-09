@@ -99,7 +99,12 @@ try {
   assert.equal(new URL(page.frames().find(f=>f.parentFrame())?.url()).pathname,'/23');
   const before = requests.length;
   const selected = page.frames().find(f => f.parentFrame());
-  await selected.evaluate(() => { document.querySelector('#connection-status').dataset.state = 'disconnected'; });
+  // A previously healthy stream can stall again long after initial connection.
+  await page.clock.install();
+  await page.clock.fastForward(16000);
+  await selected.evaluate(() => { document.querySelector('#connection-status').dataset.state = 'connecting'; });
+  await page.getByText('Connecting…',{exact:true}).waitFor({timeout:3000});
+  await page.clock.fastForward(16000);
   const reconnect = page.getByRole('button', {name:'Reconnect to desktop',exact:true});
   const failure = page.locator('[data-native-viewer-failure="viewer-stream"]');
   await failure.waitFor();
@@ -126,6 +131,9 @@ try {
   assert.equal(await reconnect.count(),0);
   await page.waitForFunction(() => document.querySelector('iframe')?.dataset.nativeViewerState === 'ready');
   assert.equal(await page.getByRole('button',{name:'Subsystem health: Unavailable',exact:true}).count(),0);
+  const recovered = page.frames().find(frame => frame.parentFrame());
+  await recovered.evaluate(() => { document.querySelector('#connection-status').dataset.state = 'disconnected'; });
+  await reconnect.waitFor();
   console.log('Stream failure, pending reconnect, page failure and first image recovery passed with both inventory reads held.');
 } finally {
   for (const release of [...heldFocus,...pendingInventory]) release();

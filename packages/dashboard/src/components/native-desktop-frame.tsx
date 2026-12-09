@@ -21,12 +21,16 @@ export function NativeDesktopFrame({ src, onConnectionChange, handoffUrl }: {
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<State>("connecting");
   useEffect(() => {
+    if (state !== "connecting") return;
+    const deadline = window.setTimeout(() => {
+      setState(loaded?.attempt === attempt ? "viewer-stream" : "viewer-page");
+    }, 15000);
+    return () => window.clearTimeout(deadline);
+  }, [state, loaded, attempt]);
+
+  useEffect(() => {
     const element = frame.current;
     let observer: MutationObserver | undefined;
-    let documentLoaded = false;
-    const deadline = window.setTimeout(() => {
-      setState(previous => previous === "connecting" ? documentLoaded ? "viewer-stream" : "viewer-page" : previous);
-    }, 15000);
     try {
       const win = element?.contentWindow as NativeWindow | null;
       if (loaded?.attempt === attempt && win && win.location.href !== "about:blank") {
@@ -34,7 +38,6 @@ export function NativeDesktopFrame({ src, onConnectionChange, handoffUrl }: {
         if (doc.body?.id !== "viewer" || doc.body.dataset.workspace !== "true") {
           setState("viewer-page");
         } else {
-          documentLoaded = true;
           const status = doc.getElementById("connection-status");
           const observe = () => {
             const api = win.RemoteViewWorkspace;
@@ -45,6 +48,7 @@ export function NativeDesktopFrame({ src, onConnectionChange, handoffUrl }: {
               onConnectionChange?.(null);
               if (!status && !api) setState("page-loaded"); // Older viewers expose only the page boundary.
               else if (status?.dataset.state === "error" || status?.dataset.state === "disconnected") setState("viewer-stream");
+              else setState("connecting");
             }
           };
           observe();
@@ -58,7 +62,6 @@ export function NativeDesktopFrame({ src, onConnectionChange, handoffUrl }: {
       setState("viewer-access");
     }
     return () => {
-      window.clearTimeout(deadline);
       observer?.disconnect();
       onConnectionChange?.(null);
     };
