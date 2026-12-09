@@ -66,7 +66,7 @@ export function NativeDesktopFrame({ src, onConnectionChange, handoffUrl }: {
 
   const failed = state !== "connecting" && state !== "ready";
   return <>
-    {state === "connecting" && <p role="status" className="native-task-message">Connecting…</p>}
+    {state === "connecting" && <p role="status" className="native-viewer-connecting">Connecting…</p>}
     {failed && <div role="alert" className="native-task-message" data-native-viewer-failure={state}>
       <p>{state === "viewer-access" ? "Check Remote View sign-in or access. The embedded page could not be inspected."
         : state === "viewer-page" ? "The Remote View desktop page is unavailable. Reconnect to reload it."

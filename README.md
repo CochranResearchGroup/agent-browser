@@ -1319,6 +1319,9 @@ after each completed read. Opening Handoffs loads retained links separately.
 Selecting a browser with a known desktop starts its native Remote View
 connection immediately. Exact tab focus runs independently on that desktop.
 If the route is missing, the dashboard requests the selected task's handoff.
+Use Reconnect to desktop on a failed tile. It retries the selected connection
+and shows Connecting while the viewer loads. Refresh browsers in the toolbar
+updates the rail inventory.
 Search matches displayed tab labels and URLs, excluding embedded document payloads.
 Native window reads refresh in one background worker. Initial reads can remain
 unverified until it completes; cached samples retain their elapsed age and failed
