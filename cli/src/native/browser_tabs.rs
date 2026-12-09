@@ -57,16 +57,16 @@ pub(crate) mod action_commands {
             return Ok(supplied);
         };
         let snapshot = crate::native::service_store::load_default_service_state_snapshot()?;
-        if !crate::native::action_runtime::runtime::session_has_external_connection(
+        let Some(browser) = crate::native::action_runtime::runtime::native_external_browser(
             &snapshot,
             &state.session_id,
-        ) {
+        ) else {
             return Ok(supplied);
-        }
+        };
         crate::native::action_runtime::runtime::native_tab_creation_access(
             cmd,
             &snapshot,
-            None,
+            browser.profile_id.as_deref(),
             subject,
             "native_external_tab_new",
         )

@@ -2026,7 +2026,8 @@ async fn run_worker(
                         }
                         let managed_selection = if let Some(host) = state.managed_session_host.clone() {
                             let name = super::browser_session_host::managed_command_session_name(&state.session_id, &request.command);
-                            super::browser_session_host::shared_managed_request_selected(host, name, request.command.clone()).await
+                            let attached = state.externally_attached_to_session(&name);
+                            super::browser_session_host::shared_managed_request_selected(host, name, attached, request.command.clone()).await
                         } else { Ok(false) };
                         let lease_decision = match managed_selection {
                             Ok(true) => SchedulerLeaseDecision::Ready,

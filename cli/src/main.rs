@@ -846,6 +846,18 @@ fn apply_browser_session_manager_route(command: &mut serde_json::Value, flags: &
         return false;
     };
     if flags.cli_session
+        && !flags.cli_profile
+        && !flags.cli_runtime_profile
+        && native::browser_session_host::ordinary_managed_action(action)
+        && native::service_store::load_default_service_state_snapshot().is_ok_and(|state| {
+            native::action_runtime::runtime::native_external_browser(&state, &flags.session)
+                .is_some()
+        })
+        && !native::browser_session_host::retained_managed_session_selected(&flags.session, command)
+    {
+        return false;
+    }
+    if flags.cli_session
         && crate::runtime_host::admission_enabled()
         && native::browser_session_remote_view::remote_view_settings_present()
         && (native::browser_session_host::ordinary_managed_action(action) || action == "batch")
@@ -923,18 +935,6 @@ fn apply_browser_session_manager_route(command: &mut serde_json::Value, flags: &
                 .engine
                 .as_deref()
                 .is_some_and(|engine| engine != "chrome"))
-    {
-        return false;
-    }
-    // A tab command can address a browser connected directly to this daemon.
-    // Route it to the managed task store only when that store owns the session.
-    if matches!(action, "tab_new" | "tab_close")
-        && !flags.cli_profile
-        && !flags.cli_runtime_profile
-        && native::service_store::load_default_service_state_snapshot().is_ok_and(|state| {
-            native::action_runtime::runtime::session_has_external_connection(&state, &flags.session)
-        })
-        && !native::browser_session_host::retained_managed_session_selected(&flags.session, command)
     {
         return false;
     }
@@ -3013,8 +3013,27 @@ fn main() {
             exit(1);
         }
     }
-    let selected_runtime_profile = runtime_profile_name_for_launch(&flags);
-    let live_runtime_status = if flags.cdp.is_none() && flags.provider.is_none() {
+    let external_route = !flags.cli_runtime_profile
+        && !flags.cli_profile
+        && (cmd.get("cdpUrl").is_some()
+            || cmd.get("cdpPort").is_some()
+            || (flags.cli_session
+                && native::service_store::load_default_service_state_snapshot().is_ok_and(
+                    |state| {
+                        native::action_runtime::runtime::native_external_browser(
+                            &state,
+                            &flags.session,
+                        )
+                        .is_some()
+                    },
+                )));
+    let selected_runtime_profile = if external_route {
+        None
+    } else {
+        runtime_profile_name_for_launch(&flags)
+    };
+    let live_runtime_status = if !external_route && flags.cdp.is_none() && flags.provider.is_none()
+    {
         live_runtime_status_for_flags(&flags)
     } else {
         None

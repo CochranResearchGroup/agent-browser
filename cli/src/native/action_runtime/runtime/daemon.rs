@@ -494,13 +494,20 @@ pub(crate) fn launch_command_with_effective_service_defaults(
     apply_planned_launch_defaults(command, &plan, planned_request, options)
 }
 pub(crate) fn session_has_external_connection(state: &ServiceState, session_id: &str) -> bool {
+    native_external_browser(state, session_id).is_some_and(|browser| browser.profile_id.is_none())
+}
+
+pub(crate) fn native_external_browser<'a>(
+    state: &'a ServiceState,
+    session_id: &str,
+) -> Option<&'a crate::native::service_model::BrowserProcess> {
     state
         .browsers
         .get(&format!("session:{session_id}"))
-        .is_some_and(|browser| {
+        .filter(|browser| {
             browser.host == ServiceBrowserHost::AttachedExisting
                 && browser.health == ServiceBrowserHealth::Ready
-                && browser.profile_id.is_none()
+                && browser.pid.is_none()
                 && browser
                     .cdp_endpoint
                     .as_deref()
@@ -836,7 +843,7 @@ pub(crate) fn apply_existing_session_profile_selection(
             && command["action"]
                 .as_str()
                 .is_some_and(|action| !crate::native::actions::action_skips_browser_launch(action))
-            && session_has_external_connection(state, &session_id)
+            && native_external_browser(state, &session_id).is_some()
         {
             return Ok(None);
         }

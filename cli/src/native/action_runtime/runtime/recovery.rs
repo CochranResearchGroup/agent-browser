@@ -219,6 +219,16 @@ pub(crate) struct DaemonState {
     pub(crate) tracked_origin_storage: HashMap<String, state::OriginStorage>,
 }
 impl DaemonState {
+    pub(crate) fn externally_attached_to_session(&self, name: &str) -> bool {
+        self.session_id == name
+            && self.runtime_owner_binding.is_none()
+            && self.attached_runtime_profile.is_none()
+            && self
+                .browser
+                .as_ref()
+                .is_some_and(|manager| manager.is_cdp_connection())
+    }
+
     pub(crate) fn with_managed_session_host(
         mut self,
         host: crate::native::browser_session_host::SharedBrowserSessionHost,

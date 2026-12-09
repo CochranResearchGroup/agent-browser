@@ -140,6 +140,32 @@ def run_human_handoff_fixture(env, artifacts, sockets, spawn, cli, log, token):
     status = daemon('browser_session_status')
     assert status['success'], status
     lane = status['data']['sessions'][task['taskId']]['name']
+    def external(*args, allowed=True):
+        proc = subprocess.run([cli, '--session', 'handoff-external-probe', '--json', *args],
+                              env=env, capture_output=True, text=True, timeout=45)
+        result = json.loads(proc.stdout)
+        assert result['success'] is allowed, (args[0], result.get('error'))
+        return result
+
+    endpoint = status['data']['browsers'][task['browserId']]['cdpEndpoint']
+    external('connect', endpoint)
+    connected_state = daemon('browser_session_status')['data']
+    external('tab', 'new', "data:text/html,<button onclick=this.textContent='received'>pending</button>")
+    after = daemon('browser_session_status')['data']
+    (artifacts/'attach-check.json').write_text(json.dumps({
+        'connectNewTasks':[v.get('name') for k,v in connected_state['sessions'].items() if k not in status['data']['sessions']],
+        'tabNewTasks':[v.get('name') for k,v in after['sessions'].items() if k not in connected_state['sessions']],
+        'browserCount':[len(st['browsers']) for st in [status['data'],connected_state,after]],
+    }))
+    assert set(after['sessions']) == set(status['data']['sessions']), 'explicit tab creation opened a managed task'
+    assert set(after['browsers']) == set(status['data']['browsers']), 'explicit tab creation launched another browser'
+    call('browser_handoff', {'taskId':task['taskId'], 'interaction':'interactive'})
+    assert arrow('block_automation') is False
+    assert 'automation_input_blocked' in external('click', 'button', allowed=False)['error']
+    assert 'pending' in external('snapshot')['data']['snapshot']
+    assert arrow('enable_automation') is True
+    external('click', 'button')
+    assert 'received' in external('snapshot')['data']['snapshot']
     assert arrow('block_automation') is False
     interruption.touch()
     rejected = call('browser_click', click(), success=False)

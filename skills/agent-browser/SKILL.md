@@ -86,7 +86,7 @@ Use `browser_handoff({ "taskId": "<task-id>" })` for human assistance. The eye c
 
 Reuse the same handoff after a CDP-free exit; reconcile interrupted conversions explicitly.
 
-Explicit connect can use the active tab when it has no other owner. In Remote View, the human controls automation with the green arrow independently of the eye.
+Explicit connect can use the active tab when it has no other owner. Connecting the same session to a different external browser leaves the first browser open. In Remote View, the human controls automation with the green arrow independently of the eye.
 When the user supplies an external CDP endpoint, a plain `connect` can use a session name with historical profile records. The external connection does not require recovery of that old profile.
 A confirmed mode change restarts the same profile, retains its tabs and session names, and updates every attached task to the replacement process. After exit, the old PID and desktop assignment are historical records, not reasons to refuse the replacement. Use Stock Google Chrome or configured Chromium StealthCDP. If a retained executable points to Chrome for Testing, select an approved build before relaunch and check profile compatibility.
 Retained handoff recovery: [guide](references/cli-and-service.md#retained-handoff-recovery).

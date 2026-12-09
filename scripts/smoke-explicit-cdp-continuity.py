@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import subprocess
 import tempfile
@@ -20,15 +21,20 @@ def await_file(path, process):
 
 
 def stop(process):
-    process.terminate()
+    if process.poll() is None:
+        os.killpg(process.pid, signal.SIGTERM)
     try:
         process.wait(timeout=10)
     except subprocess.TimeoutExpired:
-        process.kill()
+        os.killpg(process.pid, signal.SIGKILL)
         process.wait()
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
 
 
-def run(cli, chrome, new_tab, foreign_tab, observed_tab):
+def run(cli, chrome, new_tab, foreign_tab, observed_tab, switch_endpoint):
     with tempfile.TemporaryDirectory(prefix="ab-connect-") as directory:
         root = Path(directory)
         sockets = root / "sockets"
@@ -71,13 +77,13 @@ def run(cli, chrome, new_tab, foreign_tab, observed_tab):
                                         "--no-first-run", "--remote-debugging-port=0",
                                         "--user-data-dir=" + str(profile),
                                         "data:text/html,<title>explicit endpoint fixture</title><button onclick=document.title='clicked'>original page marker</button>"],
-                                       env=env, stdout=log, stderr=log)
+                                       env=env, stdout=log, stderr=log, start_new_session=True)
             try:
                 port_file = profile / "DevToolsActivePort"
                 await_file(port_file, browser)
                 host = subprocess.Popen([cli], env=dict(env, AGENT_BROWSER_RUNTIME_HOST_PROCESS="1",
                                                         AGENT_BROWSER_SESSION="runtime-host"),
-                                        stdout=log, stderr=log)
+                                        stdout=log, stderr=log, start_new_session=True)
                 try:
                     await_file(sockets / "runtime-host.sock", host)
                     endpoint = "http://127.0.0.1:" + port_file.read_text().splitlines()[0]
@@ -110,6 +116,21 @@ def run(cli, chrome, new_tab, foreign_tab, observed_tab):
                         state.write_text(json.dumps(data))
                     command("connect", endpoint)
                     assert page_targets() == original
+                    if switch_endpoint:
+                        second_profile = root / "second-chrome"
+                        second = subprocess.Popen([chrome, "--headless", "--no-first-run",
+                            "--remote-debugging-port=0", "--user-data-dir=" + str(second_profile),
+                            "data:text/html,<title>second browser</title><button>second marker</button>"],
+                            env=env, stdout=log, stderr=log, start_new_session=True)
+                        try:
+                            port_file = second_profile / "DevToolsActivePort"
+                            await_file(port_file, second)
+                            command("connect", port_file.read_text().splitlines()[0])
+                            assert "second marker" in command("snapshot")["snapshot"], "still attached to first browser"
+                            assert page_targets() == original, "first browser changed during switch"
+                        finally:
+                            stop(second)
+                        return
                     if foreign_tab:
                         try:
                             command("click", "button")
@@ -149,5 +170,6 @@ if __name__ == "__main__":
                         help="Exercise the first new tab instead of the page present at connect")
     cases.add_argument("--observed-tab", action="store_true", help="Connect to a previously observed unowned tab")
     cases.add_argument("--foreign-tab", action="store_true", help="Verify an existing owner keeps its tab")
+    cases.add_argument("--switch-endpoint", action="store_true", help="Switch to a second browser in the same session")
     args = parser.parse_args()
-    run(str(args.cli.resolve(strict=True)), str(args.chrome.resolve(strict=True)), args.new_tab, args.foreign_tab, args.observed_tab)
+    run(str(args.cli.resolve(strict=True)), str(args.chrome.resolve(strict=True)), args.new_tab, args.foreign_tab, args.observed_tab, args.switch_endpoint)

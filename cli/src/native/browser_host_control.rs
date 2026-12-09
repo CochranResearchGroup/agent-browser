@@ -919,7 +919,7 @@ pub(crate) fn guarded(
 ) -> Result<Value, String> {
     let mut addressed = command.clone();
     addressed["browserId"] = json!(browser_id);
-    let admission = admit_command_at(None, None, &addressed, false, cdp_input(&addressed))?;
+    let admission = admit_command_at(None, None, None, &addressed, false, cdp_input(&addressed))?;
     let result = run();
     if let Some(admission) = admission {
         if result
@@ -1006,13 +1006,14 @@ pub(crate) fn admit_command(
     command: &Value,
     check_only: bool,
 ) -> Result<Option<Admission>, String> {
-    admit_command_at(name, pid, command, check_only, false)
+    admit_command_at(name, pid, None, command, check_only, false)
 }
 
 /// The physical CDP route observes the switch once immediately before its input.
 pub(crate) fn admit_command_at(
     name: Option<&str>,
     pid: Option<u32>,
+    connected_endpoint: Option<&str>,
     command: &Value,
     check_only: bool,
     check_automation_input: bool,
@@ -1047,6 +1048,25 @@ pub(crate) fn admit_command_at(
                 .get(&task.browser_id)
                 .is_some_and(|browser| Some(browser.pid) == pid)
     });
+    // Resolve the physical browser from the daemon's live connection. Session
+    // names can differ when a native client explicitly attaches to a managed desktop.
+    let physical_browser = connected_endpoint.and_then(|endpoint| {
+        state
+            .browsers
+            .values()
+            .find(|record| record.cdp_endpoint == endpoint)
+    });
+    let browser = match physical_browser {
+        Some(record) => browser
+            .filter(|task| task.browser_id == record.id)
+            .or_else(|| {
+                state
+                    .sessions
+                    .values()
+                    .find(|task| task.browser_id == record.id)
+            }),
+        None => browser,
+    };
     let Some(task) = browser else {
         return Ok(None);
     };

@@ -768,6 +768,15 @@ impl RuntimeHostRouter {
         session_name: &str,
         command: Value,
     ) -> Option<Value> {
+        if self.lanes.get(session_name).is_some()
+            && super::service_store::load_default_service_state_snapshot().is_ok_and(|snapshot| {
+                super::action_runtime::runtime::native_external_browser(&snapshot, session_name)
+                    .is_some()
+            })
+        {
+            // Let the lane owning the live connection select its actual target.
+            return None;
+        }
         match super::browser_session_host::execute_shared_managed_command(
             self.browser_sessions.clone(),
             session_name.to_string(),

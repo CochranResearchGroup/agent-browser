@@ -878,6 +878,11 @@ fn require_browser_input(command: &Value, daemon: &DaemonState) -> Result<(), St
             .browser
             .as_ref()
             .and_then(|manager| manager.browser_pid()),
+        daemon
+            .browser
+            .as_ref()
+            .filter(|manager| manager.is_cdp_connection())
+            .map(|manager| manager.get_cdp_url()),
         command,
         true,
         true,
