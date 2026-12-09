@@ -81,13 +81,21 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     if (browserServer) capture();
     await browser?.close();
     await browserServer?.close();
-    for (const row of owned.values()) {
-      let current;
-      try { current = fs.readFileSync(`/proc/${row.pid}/stat`, 'utf8').split(') ').at(-1).split(' ')[19]; } catch {}
-      assert.notEqual(current, row.start, 'owned fixture browser generation must be absent after close');
-    }
-    console.log(JSON.stringify({ observedProcessGenerations: owned.size, retained: 0 }));
     if (server) await new Promise(resolve => server.close(resolve));
+    const remaining = () => [...owned.values()].filter(row => {
+      try {
+        const stat = fs.readFileSync(`/proc/${row.pid}/stat`, 'utf8').split(') ').at(-1).split(' ');
+        return stat[0] !== 'Z' && stat[19] === row.start;
+      } catch (error) {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+      }
+    });
+    for (let attempt = 0; attempt < 20 && remaining().length; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.deepEqual(remaining(), [], 'owned fixture browser generations must exit after close');
+    console.log(JSON.stringify({ observedProcessGenerations: owned.size, retained: 0 }));
     fs.rmSync(artifacts, { recursive: true, force: true });
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });
