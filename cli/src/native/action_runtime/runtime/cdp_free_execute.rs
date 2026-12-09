@@ -731,24 +731,37 @@ fn authorize_profile_child_access_in_state(
     // its current connection and cannot be stolen by matching labels.
     let reconnect = child.connection_state
         == crate::native::service_profile_access_policy::ProfileConnectionState::Disconnected;
-    let profile_id = tab
+    let session_id = tab
         .owner_session_id
         .as_deref()
-        .or(tab.session_id.as_deref())
-        .and_then(|session_id| service_state.sessions.get(session_id))
-        .and_then(|session| session.profile_id.as_deref())
-        .or_else(|| {
-            service_state
-                .browsers
-                .get(&tab.browser_id)
-                .and_then(|browser| browser.profile_id.as_deref())
-        })
-        .unwrap_or("unselected");
-    let policy = service_state
-        .profiles
-        .get(profile_id)
+        .or(tab.session_id.as_deref());
+    let external = session_id.is_some_and(|id| {
+        tab.browser_id == format!("session:{id}")
+            && crate::native::action_runtime::runtime::session_has_external_connection(
+                service_state,
+                id,
+            )
+    });
+    let profile_id = if external {
+        None
+    } else {
+        session_id
+            .and_then(|id| service_state.sessions.get(id))
+            .and_then(|session| session.profile_id.as_deref())
+            .or_else(|| {
+                service_state
+                    .browsers
+                    .get(&tab.browser_id)?
+                    .profile_id
+                    .as_deref()
+            })
+    };
+    let policy = profile_id
+        .and_then(|id| service_state.profiles.get(id))
         .and_then(|profile| profile.access_policy.clone())
-        .unwrap_or_else(|| ServiceProfileAccessPolicy::shared_local_default(profile_id));
+        .unwrap_or_else(|| {
+            ServiceProfileAccessPolicy::shared_local_default(profile_id.unwrap_or("unselected"))
+        });
     let result = evaluate_profile_child_access(ProfileChildAccessRequest {
         child: &child,
         current_policy: &policy,

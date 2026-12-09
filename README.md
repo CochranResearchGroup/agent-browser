@@ -4194,6 +4194,9 @@ The `--allow-file-access` flag adds Chromium flags (`--allow-file-access-from-fi
 
 ## CDP Mode
 
+A plain `connect` with a port or URL can reuse a session name after its managed browser has ended. Historical profile records do not select a profile for the external connection.
+
+Explicit connect can use the active tab when it has no other owner. Connecting the same session to a different external browser leaves the first browser open. In Remote View, the human controls automation with the green arrow independently of the eye.
 Connect to an existing browser via Chrome DevTools Protocol:
 
 ```bash

@@ -33,6 +33,16 @@ def run_runtime_host_fixture(spawn, env, root, artifacts, cli, chrome, workflow_
                 'AGENT_BROWSER_EXECUTABLE_PATH': chrome,
                 'AGENT_BROWSER_ARGS': '--no-sandbox,--no-proxy-server,--disable-background-networking',
                 'AGENT_BROWSER_EXTERNAL_BROWSER_DISCOVERY': 'disabled'})
+    if human_handoff:
+        # The isolated namespace cannot reach the workstation time service.
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'cli/tests'))
+        from disposable_handoff_expiry_public import CLOCK_CLIENT, CREATED
+        (root / 'fixture-utc').write_text(str(CREATED))
+        clock = root / 'fixture-time-client'
+        clock.write_text(CLOCK_CLIENT)
+        clock.chmod(0o700)
+        env['AGENT_BROWSER_STABLE_TIME_BINARY'] = str(clock)
     managed_provider = None
     if managed_session:
         env['AGENT_BROWSER_SESSION_DISPLAY'] = env['DISPLAY']

@@ -99,6 +99,14 @@ def run_human_handoff_fixture(env, artifacts, sockets, spawn, cli, log, token):
     task = call('browser_open', {'profile':'handoff-fixture','profileMode':'persistent','taskKey':'human-help',
         'serviceName':'HumanHandoffFixture','agentName':'SourceRegression','taskName':'Manual assistance',
         'url':'data:text/html,<title>Human handoff fixture</title><input id="draft" aria-label="Draft"><button id="continue" onclick="this.textContent=String(Number(this.dataset.clicks||0)+1);this.dataset.clicks=this.textContent">Continue</button>'})
+    def arrow(operation):
+        return call('browser_control', {'taskId':task['taskId'], 'operation':operation})['automationInputEnabled']
+
+    # The first status read has no handoff observation or peer session to reuse.
+    interruption = artifacts / 'interrupt-next-assignment-read'
+    interruption.touch()
+    assert arrow('automation_status') is True
+    assert not interruption.exists()
     # Keep a peer in this same private browser and verify scoped close. The
     # outer OS-session fixture owns and tears down the entire private browser.
     peer = call('browser_open', {'profile':'handoff-fixture','profileMode':'persistent','taskKey':'peer',
@@ -106,8 +114,6 @@ def run_human_handoff_fixture(env, artifacts, sockets, spawn, cli, log, token):
         'url':'data:text/html,<title>Peer</title>Unchanged peer'})
     assert peer['browserId'] == task['browserId']
     call('browser_fill', {'taskId':task['taskId'],'selector':'#draft','value':'Original draft'})
-    def arrow(operation):
-        return call('browser_control', {'taskId':task['taskId'], 'operation':operation})['automationInputEnabled']
 
     def received_clicks():
         label = call('browser_command', {'taskId':task['taskId'], 'action':'gettext',
@@ -134,7 +140,38 @@ def run_human_handoff_fixture(env, artifacts, sockets, spawn, cli, log, token):
     status = daemon('browser_session_status')
     assert status['success'], status
     lane = status['data']['sessions'][task['taskId']]['name']
+    def external(*args, allowed=True):
+        proc = subprocess.run([cli, '--session', 'handoff-external-probe', '--json', *args],
+                              env=env, capture_output=True, text=True, timeout=45)
+        result = json.loads(proc.stdout)
+        assert result['success'] is allowed, (args[0], result.get('error'))
+        return result
+
+    endpoint = status['data']['browsers'][task['browserId']]['cdpEndpoint']
+    external('connect', endpoint)
+    connected_state = daemon('browser_session_status')['data']
+    external('tab', 'new', "data:text/html,<button onclick=this.textContent='received'>pending</button>")
+    after = daemon('browser_session_status')['data']
+    (artifacts/'attach-check.json').write_text(json.dumps({
+        'connectNewTasks':[v.get('name') for k,v in connected_state['sessions'].items() if k not in status['data']['sessions']],
+        'tabNewTasks':[v.get('name') for k,v in after['sessions'].items() if k not in connected_state['sessions']],
+        'browserCount':[len(st['browsers']) for st in [status['data'],connected_state,after]],
+    }))
+    assert set(after['sessions']) == set(status['data']['sessions']), 'explicit tab creation opened a managed task'
+    assert set(after['browsers']) == set(status['data']['browsers']), 'explicit tab creation launched another browser'
+    call('browser_handoff', {'taskId':task['taskId'], 'interaction':'interactive'})
     assert arrow('block_automation') is False
+    assert 'automation_input_blocked' in external('click', 'button', allowed=False)['error']
+    assert 'pending' in external('snapshot')['data']['snapshot']
+    assert arrow('enable_automation') is True
+    external('click', 'button')
+    assert 'received' in external('snapshot')['data']['snapshot']
+    assert arrow('block_automation') is False
+    interruption.touch()
+    rejected = call('browser_click', click(), success=False)
+    assert not interruption.exists()
+    assert 'automation_input_blocked' in json.dumps(rejected), rejected
+    assert received_clicks() == 0
     auth_state = daemon('service_authentication_run_resume', authenticationRunId='fixture-no-such-run',
                         operationId='fixture-inspect-id')
     assert 'authentication_run_not_found' in json.dumps(auth_state), auth_state

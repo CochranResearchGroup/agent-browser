@@ -1189,6 +1189,75 @@ pub(crate) async fn try_auto_restore_state(state: &mut DaemonState) {
         }
     }
 }
+/// Bind the active page selected by an explicit CDP connection without taking another task's tab.
+fn register_external_active_tab(command: &Value, state: &DaemonState) -> Result<(), String> {
+    use crate::native::service_model::{BrowserTab, TabLifecycle};
+
+    let Some(subject) = command["clientSubjectId"].as_str() else {
+        return Ok(());
+    };
+    if state.runtime_owner_binding.is_some()
+        || state.attached_runtime_profile.is_some()
+        || command["connectionInstanceId"].as_str().is_none()
+    {
+        return Ok(());
+    }
+    let Some(target) = state
+        .browser
+        .as_ref()
+        .and_then(|browser| browser.active_target_id().ok())
+    else {
+        return Ok(());
+    };
+    let session = &state.session_id;
+    let browser_id = service_browser_id(session);
+    let tab_id = format!("target:{target}");
+    LockedServiceStateRepository::default_json()?.mutate(|snapshot| {
+        let Some(browser) = super::daemon::native_external_browser(snapshot, session) else {
+            return Ok(());
+        };
+        if snapshot.tabs.values().any(|tab| {
+            (tab.id == tab_id || tab.target_id.as_deref() == Some(target))
+                && (tab.id != tab_id
+                    || tab.browser_id != browser_id
+                    || tab.owner_session_id.is_some()
+                    || tab.profile_access.is_some()
+                    || tab.principal_id.is_some()
+                    || tab.work_lease_id.is_some()
+                    || tab.session_id.as_ref().is_some_and(|id| id != session))
+        }) {
+            return Ok(());
+        }
+        let access = super::native_acquisition::native_tab_creation_access(
+            command,
+            snapshot,
+            browser.profile_id.as_deref(),
+            subject,
+            "explicit_external_connect",
+        )?;
+        let tab = snapshot
+            .tabs
+            .entry(tab_id.clone())
+            .or_insert_with(|| BrowserTab {
+                id: tab_id.clone(),
+                browser_id: browser_id.clone(),
+                target_id: Some(target.to_owned()),
+                ..Default::default()
+            });
+        tab.lifecycle = TabLifecycle::Ready;
+        tab.owner_session_id = Some(session.clone());
+        tab.session_id = Some(session.clone());
+        tab.profile_access = serde_json::from_value(access).map_err(|error| error.to_string())?;
+        if let Some(record) = snapshot.sessions.get_mut(session) {
+            if !record.tab_ids.contains(&tab_id) {
+                record.tab_ids.push(tab_id.clone());
+            }
+        }
+        snapshot.refresh_service_tab_handles();
+        Ok(())
+    })
+}
+
 pub(crate) async fn handle_launch(cmd: &Value, state: &mut DaemonState) -> Result<Value, String> {
     let repository = LockedServiceStateRepository::default_json()?;
     let admitted =
@@ -1327,6 +1396,26 @@ pub(crate) async fn handle_launch(cmd: &Value, state: &mut DaemonState) -> Resul
         launch_options.allow_file_access,
         launch_options.executable_path.as_deref(),
     )?;
+    // Verify the destination before detaching a working external connection.
+    let mut replacement = None;
+    if !runtime_attach_managed
+        && state.runtime_owner_binding.is_none()
+        && state.attached_runtime_profile.is_none()
+    {
+        if let Some(manager) = state
+            .browser
+            .as_ref()
+            .filter(|manager| manager.is_cdp_connection())
+        {
+            let port = cdp_port.map(|port| port.to_string());
+            if let Some(requested) = cdp_url.or(port.as_deref()) {
+                let destination = crate::native::browser::resolve_cdp_url(requested).await?;
+                if destination != manager.get_cdp_url() {
+                    replacement = Some(BrowserManager::connect_cdp(&destination).await?);
+                }
+            }
+        }
+    }
     let needs_relaunch = if let Some(ref mut mgr) = state.browser {
         let is_external = cdp_url.is_some() || cdp_port.is_some() || auto_connect;
         let was_external = mgr.is_cdp_connection();
@@ -1344,7 +1433,8 @@ pub(crate) async fn handle_launch(cmd: &Value, state: &mut DaemonState) -> Resul
             false
         } else {
             let hash_changed = !is_external && state.launch_hash != Some(new_hash);
-            is_external != was_external
+            replacement.is_some()
+                || is_external != was_external
                 || hash_changed
                 || mgr.has_process_exited()
                 || !mgr.is_connection_alive().await
@@ -1381,7 +1471,10 @@ pub(crate) async fn handle_launch(cmd: &Value, state: &mut DaemonState) -> Resul
         };
         state.close_behavior =
             close_behavior_for_attached_browser(runtime_attach_managed, leave_open);
-        state.browser = Some(BrowserManager::connect_cdp(url).await?);
+        state.browser = Some(match replacement.take() {
+            Some(manager) => manager,
+            None => BrowserManager::connect_cdp(url).await?,
+        });
         state.subscribe_to_browser_events();
         state.start_fetch_handler();
         state.start_dialog_handler();
@@ -1392,6 +1485,9 @@ pub(crate) async fn handle_launch(cmd: &Value, state: &mut DaemonState) -> Resul
             ServiceBrowserHealth::Ready,
             Some(metadata),
         )?;
+        if !runtime_attach_managed {
+            register_external_active_tab(cmd, state)?;
+        }
         return Ok(json!({ "launched" : true }));
     }
     if let Some(port) = cdp_port {
@@ -1408,7 +1504,10 @@ pub(crate) async fn handle_launch(cmd: &Value, state: &mut DaemonState) -> Resul
         };
         state.close_behavior =
             close_behavior_for_attached_browser(runtime_attach_managed, leave_open);
-        state.browser = Some(BrowserManager::connect_cdp(&port.to_string()).await?);
+        state.browser = Some(match replacement.take() {
+            Some(manager) => manager,
+            None => BrowserManager::connect_cdp(&port.to_string()).await?,
+        });
         state.subscribe_to_browser_events();
         state.start_fetch_handler();
         state.start_dialog_handler();
@@ -1419,6 +1518,9 @@ pub(crate) async fn handle_launch(cmd: &Value, state: &mut DaemonState) -> Resul
             ServiceBrowserHealth::Ready,
             Some(metadata),
         )?;
+        if !runtime_attach_managed {
+            register_external_active_tab(cmd, state)?;
+        }
         return Ok(json!({ "launched" : true }));
     }
     if auto_connect {

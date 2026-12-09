@@ -25,5 +25,6 @@ pub(crate) use launch::*;
 mod cdp_free_execute;
 mod native_acquisition;
 pub(crate) use cdp_free_execute::*;
+pub(crate) use native_acquisition::native_tab_creation_access;
 mod navigation;
 pub(crate) use navigation::*;

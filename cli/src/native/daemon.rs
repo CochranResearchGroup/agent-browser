@@ -768,6 +768,15 @@ impl RuntimeHostRouter {
         session_name: &str,
         command: Value,
     ) -> Option<Value> {
+        if self.lanes.get(session_name).is_some()
+            && super::service_store::load_default_service_state_snapshot().is_ok_and(|snapshot| {
+                super::action_runtime::runtime::native_external_browser(&snapshot, session_name)
+                    .is_some()
+            })
+        {
+            // Let the lane owning the live connection select its actual target.
+            return None;
+        }
         match super::browser_session_host::execute_shared_managed_command(
             self.browser_sessions.clone(),
             session_name.to_string(),
@@ -1263,6 +1272,9 @@ async fn handle_connection<S>(
                 if action
                     .as_deref()
                     .is_some_and(|action| action.starts_with("browser_session_"))
+                    || (action.as_deref() == Some("launch")
+                        && (cmd.get("cdpUrl").is_some() || cmd.get("cdpPort").is_some())
+                        && cmd["runtimeAttachManaged"] != true)
                     || !super::actions::action_skips_browser_launch(
                         cmd["action"].as_str().unwrap_or(""),
                     )

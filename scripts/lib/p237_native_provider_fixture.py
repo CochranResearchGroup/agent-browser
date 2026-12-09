@@ -38,6 +38,23 @@ def start_native_provider_fixture(env, artifacts):
 
         def do_POST(self):
             envelope = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            target = wire['assignmentObservation']['target']
+            if self.path == f"/v1/desktops/{target['desktopId']}/join":
+                if envelope.get('expectedGeneration') != target['lifecycleGeneration']:
+                    self.send_error(409, 'Desktop generation changed')
+                    return
+                body = json.dumps({
+                    'schemaVersion': 1, 'operation': 'desktop.join',
+                    'desktopId': target['desktopId'], 'generation': target['lifecycleGeneration'],
+                    'viewingDesktopId': target['viewingDesktopId'],
+                    'viewingGeneration': current_viewing_generation(), 'publicRoute': '/1',
+                }).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if self.path == '/v1/agent-desktop/control':
                 generation = current_viewing_generation()
                 desktop = wire['assignmentObservation']['target']['viewingDesktopId']
@@ -77,6 +94,11 @@ def start_native_provider_fixture(env, artifacts):
                     'generation': current_generation, 'publicRoute': '/1',
                 }
             elif operation == 'observe_assignment':
+                interruption = artifacts / 'interrupt-next-assignment-read'
+                if interruption.exists():
+                    interruption.unlink()
+                    self.send_error(503, 'Temporary fixture interruption')
+                    return
                 result = copy.deepcopy(wire['assignmentObservation'])
                 generation_override = artifacts / 'managed-provider-viewing-generation.json'
                 if generation_override.exists():

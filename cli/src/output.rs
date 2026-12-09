@@ -6992,6 +6992,8 @@ Usage: agent-browser connect <port|url>
 
 Connects to a running browser instance via Chrome DevTools Protocol (CDP).
 This allows controlling browsers, Electron apps, or remote browser services.
+Explicit connect can use the active tab when it has no other owner. Connecting the same session to a different external browser leaves the first browser open. In Remote View, the human controls automation with the green arrow independently of the eye.
+For a session with only historical profile data, a plain connect uses the requested endpoint.
 
 Arguments:
   <port>               Local port number (e.g., 9222)

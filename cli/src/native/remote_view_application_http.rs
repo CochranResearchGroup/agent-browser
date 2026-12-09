@@ -480,6 +480,14 @@ impl RemoteViewApplicationTransport for RemoteViewApplicationHttp {
                     if matches!(status.as_u16(), 401 | 403) {
                         return Err(owner_failure(response).await);
                     }
+                    if envelope_operation == "observe_assignment"
+                        && matches!(status.as_u16(), 502..=504)
+                    {
+                        return Err(Error::OwnerFailure {
+                            status: status.as_u16(),
+                            cause: "provider_unavailable",
+                        });
+                    }
                     let invalid_response = || {
                         if envelope_operation == "launch_environment"
                             && status != reqwest::StatusCode::OK

@@ -81,24 +81,50 @@ pub(super) fn admit_cold_navigation(
     {
         return Ok(None);
     }
+    let child = native_tab_creation_access(
+        command,
+        snapshot,
+        Some(profile_id),
+        subject,
+        "native_cold_navigation",
+    )?;
+    // Pin the identity evaluated above so launch cannot select another profile
+    // from ambient defaults. Keep the original explicit lane unchanged.
+    admitted["runtimeProfile"] = json!(profile_id);
+    if let Some(path) = metadata.user_data_dir {
+        admitted["profile"] = json!(path);
+    }
+    admitted["identityAssurance"] = json!("self-declared");
+    admitted["profileChildAccess"] = child;
+    Ok(Some(admitted))
+}
+
+pub(crate) fn native_tab_creation_access(
+    command: &Value,
+    snapshot: &ServiceState,
+    profile_id: Option<&str>,
+    subject: &str,
+    operation: &str,
+) -> Result<Value, String> {
     let connection = command["connectionInstanceId"].as_str().map(str::to_string);
-    let profile = snapshot.profiles.get(profile_id);
+    let profile = profile_id.and_then(|id| snapshot.profiles.get(id));
     let mut child = None;
     for permission in [ProfilePermission::ProfileUse, ProfilePermission::TabCreate] {
         let (policy, decision) = evaluate_profile_access(ProfileAccessEvaluation {
-            profile_id,
+            profile_id: profile_id.unwrap_or("unselected"),
             explicit_policy: profile.and_then(|profile| profile.access_policy.as_ref()),
             subject_id: Some(subject.to_string()),
             // Native labels never establish registered-capability authority.
             assurance: ProfileIdentityAssurance::SelfDeclared,
             connection_instance_id: connection.clone(),
             permission,
-            operation: "native_cold_navigation",
+            operation,
             incompatible_occupancy: Vec::new(),
         });
         if !decision.allowed {
             return Err(format!(
-                "profile_access_denied: native cold navigation; decision={}",
+                "profile_access_denied: {}; decision={}",
+                operation.replace('_', " "),
                 serde_json::to_string(&decision).map_err(|error| error.to_string())?
             ));
         }
@@ -108,14 +134,5 @@ pub(super) fn admit_cold_navigation(
             connection.clone(),
         ));
     }
-    // Pin the identity evaluated above so launch cannot select another profile
-    // from ambient defaults. Keep the original explicit lane unchanged.
-    admitted["runtimeProfile"] = json!(profile_id);
-    if let Some(path) = metadata.user_data_dir {
-        admitted["profile"] = json!(path);
-    }
-    admitted["identityAssurance"] = json!("self-declared");
-    admitted["profileChildAccess"] =
-        serde_json::to_value(child).map_err(|error| error.to_string())?;
-    Ok(Some(admitted))
+    serde_json::to_value(child).map_err(|error| error.to_string())
 }

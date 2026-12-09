@@ -22056,7 +22056,11 @@
       "owningChecks": [
         {
           "path": "cli/src/native/browser_session_remote_view.rs",
-          "sourceEvidence": "\"browser_automation_assignment_unavailable: refresh the task\""
+          "sourceEvidence": "\"browser_automation_assignment_unavailable: local launch assignment lookup failed ({error:?})\""
+        },
+        {
+          "path": "cli/src/native/browser_session_remote_view.rs",
+          "sourceEvidence": "\"browser_automation_assignment_unavailable: Remote View could not confirm the assigned desktop ({error:?})\""
         }
       ],
       "policySource": "docs/dev/policies/0054-browser-product-contract.md",

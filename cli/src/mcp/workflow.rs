@@ -1181,7 +1181,7 @@ pub(super) fn handoff(arguments: &Value, transport_session: &str) -> Result<Valu
     let admission = current.and_then(|current| {
         crate::native::browser_session_remote_view::desktop_automation_input(
             &current,
-            browser_id,
+            task_id,
             "automation_status",
         )
     });

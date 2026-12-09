@@ -130,6 +130,7 @@ pub(crate) fn retained_managed_session_selected(name: &str, command: &serde_json
 pub(crate) async fn shared_managed_request_selected(
     shared: SharedBrowserSessionHost,
     name: String,
+    externally_attached: bool,
     command: serde_json::Value,
 ) -> Result<bool, String> {
     let action = command
@@ -144,6 +145,12 @@ pub(crate) async fn shared_managed_request_selected(
             .requests
             .lock()
             .map_err(|_| "browser_session_host_lock_poisoned")?;
+        if externally_attached {
+            return Ok(match host.as_ref() {
+                Some(host) => matching_ordinary_session(host.state(), &name, &command),
+                None => retained_managed_session_selected(&name, &command),
+            });
+        }
         if let Some(host) = host.as_ref() {
             return Ok(host.effects.admits_ordinary_sessions()
                 || matching_ordinary_session(host.state(), &name, &command));

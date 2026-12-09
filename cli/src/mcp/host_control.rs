@@ -31,9 +31,7 @@ pub(super) fn call(arguments: &Value, transport: &str) -> Result<Value, JsonRpcE
         "automation_status" | "enable_automation" | "block_automation"
     ) {
         let enabled = crate::native::browser_session_remote_view::desktop_automation_input(
-            &state,
-            &task.browser_id,
-            operation,
+            &state, task_id, operation,
         )
         .map_err(issue)?
         .ok_or_else(|| issue("browser_automation_desktop_unavailable"))?;
@@ -205,7 +203,7 @@ pub(super) fn call(arguments: &Value, transport: &str) -> Result<Value, JsonRpcE
     if matches!(operation, "view" | "status") {
         let enabled = crate::native::browser_session_remote_view::desktop_automation_input(
             &state,
-            &browser_id,
+            task_id,
             "automation_status",
         );
         metadata["automationInputEnabled"] = json!(enabled

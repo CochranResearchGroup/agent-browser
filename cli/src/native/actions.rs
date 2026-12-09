@@ -622,6 +622,11 @@ async fn execute_command_with_target_custody_inner(
             .browser
             .as_ref()
             .and_then(|browser| browser.browser_pid()),
+        state
+            .browser
+            .as_ref()
+            .filter(|manager| manager.is_cdp_connection())
+            .map(|manager| manager.get_cdp_url()),
         cmd,
         state.browser_session_manager_owned
             || state.managed_session_host.is_some()
@@ -711,6 +716,7 @@ async fn execute_command_after_navigation_admission(
             match super::browser_session_host::shared_managed_request_selected(
                 host,
                 managed_session_name.clone(),
+                state.externally_attached_to_session(&managed_session_name),
                 cmd.clone(),
             )
             .await

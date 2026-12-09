@@ -493,6 +493,46 @@ pub(crate) fn launch_command_with_effective_service_defaults(
     };
     apply_planned_launch_defaults(command, &plan, planned_request, options)
 }
+pub(crate) fn session_has_external_connection(state: &ServiceState, session_id: &str) -> bool {
+    native_external_browser(state, session_id).is_some_and(|browser| browser.profile_id.is_none())
+}
+
+pub(crate) fn native_external_browser<'a>(
+    state: &'a ServiceState,
+    session_id: &str,
+) -> Option<&'a crate::native::service_model::BrowserProcess> {
+    state
+        .browsers
+        .get(&format!("session:{session_id}"))
+        .filter(|browser| {
+            browser.host == ServiceBrowserHost::AttachedExisting
+                && browser.health == ServiceBrowserHealth::Ready
+                && browser.pid.is_none()
+                && browser
+                    .cdp_endpoint
+                    .as_deref()
+                    .is_some_and(|endpoint| !endpoint.is_empty())
+                && browser.active_session_ids.iter().any(|id| id == session_id)
+        })
+}
+
+fn external_connect_without_profile(command: &Value, options: &LaunchOptions) -> bool {
+    command.get("action").and_then(Value::as_str) == Some("launch")
+        && (command.get("cdpUrl").and_then(Value::as_str).is_some()
+            || command.get("cdpPort").and_then(Value::as_u64).is_some())
+        && command.get("runtimeAttachManaged").and_then(Value::as_bool) != Some(true)
+        && matches!(
+            optional_command_or_params_string(command, "serviceName").as_deref(),
+            None | Some("agent-browser-cli")
+        )
+        && command.get("serviceProfileRouteAuthorization").is_none()
+        && optional_command_or_params_string(command, "profileId").is_none()
+        && options.profile.is_none()
+        && options.runtime_profile.is_none()
+        && optional_command_or_params_string(command, "runtimeProfile").is_none()
+        && optional_command_or_params_string(command, "profile").is_none()
+}
+
 pub(crate) fn apply_planned_launch_defaults(
     command: &Value,
     plan: &Value,
@@ -501,20 +541,15 @@ pub(crate) fn apply_planned_launch_defaults(
 ) -> Value {
     let mut object = command.as_object().cloned().unwrap_or_default();
     insert_planned_string_if_missing(&mut object, command, planned_request, "browserBuild");
-    if options.runtime_profile.is_none()
+    let inherit_planned_profile = !external_connect_without_profile(command, options);
+    if inherit_planned_profile
+        && options.runtime_profile.is_none()
         && options.profile.is_none()
         && command.get("profile").is_none()
         && command.get("runtimeProfile").is_none()
         && command.get("profileId").is_none()
     {
         insert_planned_string_if_missing(&mut object, command, planned_request, "runtimeProfile");
-    }
-    if options.profile.is_none()
-        && options.runtime_profile.is_none()
-        && command.get("profile").is_none()
-        && command.get("profileId").is_none()
-        && command.get("runtimeProfile").is_none()
-    {
         insert_planned_string_if_missing(&mut object, command, planned_request, "profile");
     }
     if command.get("profileLeasePolicy").is_none() {
@@ -648,7 +683,7 @@ pub(crate) fn apply_service_profile_selection(
     {
         return Ok(Some(selection));
     }
-    if options.profile.is_some() {
+    if options.profile.is_some() || external_connect_without_profile(cmd, options) {
         return Ok(None);
     }
     let service_owned_launch = cmd.get("action").and_then(Value::as_str) == Some("launch")
@@ -794,6 +829,24 @@ pub(crate) fn apply_existing_session_profile_selection(
                 .any(|id| id == &session_id)
         });
     let Some(binding) = binding else {
+        // An explicit external connection has its own endpoint and does not
+        // inherit the profile of an earlier browser in this daemon session.
+        if external_connect_without_profile(command, options) {
+            return Ok(None);
+        }
+        // Commands on the attached browser do not acquire its predecessor's profile.
+        // The daemon checks the live connection when it executes the command.
+        if options.runtime_profile.is_none()
+            && options.profile.is_none()
+            && command.get("serviceProfileRouteAuthorization").is_none()
+            && command.get("profileId").is_none()
+            && command["action"]
+                .as_str()
+                .is_some_and(|action| !crate::native::actions::action_skips_browser_launch(action))
+            && native_external_browser(state, &session_id).is_some()
+        {
+            return Ok(None);
+        }
         if apply_registered_session_profile_continuity(options, command, &session_id, state)? {
             return Ok(Some(ProfileSelectionReason::ExistingOwner));
         }
