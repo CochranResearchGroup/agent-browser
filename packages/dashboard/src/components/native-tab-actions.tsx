@@ -29,7 +29,7 @@ const createdTime = (value: unknown): string => {
  * Close captures an exact identity and requires an owner-confirmed close receipt
  * before releasing the row or its selected native frame. Mode menu actions
  * open the existing whole-browser conversion review without relaunching. */
-export function NativeTabActions({ node, tab, children, onClosed, onProfileChanged, onShare, shareBusy }: { node: WorkspaceNode; tab: WorkspaceServiceTab; children: ReactNode; onClosed?: () => Promise<void>; onProfileChanged?: () => Promise<void>; onShare?: (opener: HTMLElement | null) => void; shareBusy?: boolean }) {
+export function NativeTabActions({ node, tab, children, onClosed, onProfileChanged, onShare, shareBusy }: { node: Pick<WorkspaceNode, "profileId">; tab: WorkspaceServiceTab; children: ReactNode; onClosed?: () => Promise<void>; onProfileChanged?: () => Promise<void>; onShare?: (opener: HTMLElement | null) => void; shareBusy?: boolean }) {
   const [conversion, setConversion] = useState<"cdp" | "cdp_free" | null>(null);
   const canConvert = tab.managedTask === true && Boolean(tab.sessionId && tab.ownerSessionId && tab.browserId);
   const [propertiesOpen, setPropertiesOpen] = useState(false);

@@ -7,9 +7,10 @@ import { useAtomValue } from "jotai/react";
 import { sessionsAtom } from "@/store/sessions";
 import { engineForPortAtom, tabsForPortAtom } from "@/store/tabs";
 import { fetchSharedServiceResources, fetchSharedServiceStatus, fetchSharedWorkspaceStatus } from "@/lib/dashboard-api";
-import { createWorkspacePollInterval, startCompletionDrivenDashboardPoll } from "@/lib/dashboard-read-coordinator";
+import { startCompletionDrivenDashboardPoll } from "@/lib/dashboard-read-coordinator";
 import {
   DASHBOARD_WORKSPACE_SELECTION_EVENT,
+  dashboardWorkspaceSelectionHasValue,
   readDashboardWorkspaceUrlSelection,
 } from "@/lib/workspace-url-selection";
 import {
@@ -40,11 +41,12 @@ import type {
   WorkspaceServiceSession,
   WorkspaceServiceTab,
   WorkspaceNode,
+  NativeRailBrowser,
 } from "@/lib/service-workspaces";
-import { deriveWorkspaceNodes, deriveWorkspaceViewAuthorityLedger } from "@/lib/service-workspaces";
+import { nativeRailBrowsers, deriveWorkspaceNodes, deriveWorkspaceViewAuthorityLedger } from "@/lib/service-workspaces";
 
 import type { ServiceBrowserRuntimeOperationalStatus, ServiceManagedWorkspace } from "@agent-browser/client/service-observability";
-import { managedWorkspaceSources } from "@/lib/managed-workspace";
+import { managedWorkspaceSources, retainObservedTabLabels } from "@/lib/managed-workspace";
 
 type ServiceStatusData = {
   browserRuntime?: ServiceBrowserRuntimeOperationalStatus;
@@ -75,6 +77,7 @@ type ApiResponse<T> = {
 export type UseSelectedWorkspaceContextResult = {
   managedWorkspace?: ServiceManagedWorkspace;
   nodes: readonly WorkspaceNode[];
+  railNodes: readonly NativeRailBrowser[];
   tabs: readonly WorkspaceServiceTab[];
   context: SelectedWorkspaceContext;
   projection: WorkspaceViewProjection;
@@ -101,8 +104,6 @@ export function useSelectedWorkspaceContext(
   const [refreshedAt, setRefreshedAt] = useState(() => Date.now());
   const refreshInFlightRef = useRef<Promise<void> | null>(null);
   const resourcesGeneration = useRef(0);
-  const startupInterval = useRef(createWorkspacePollInterval());
-  const nextPollInterval = useRef(3000);
   const observation = useRef<{ token: number | null; firstSeen: number }>({ token: null, firstSeen: 0 });
   const [, expireObservation] = useState(0);
   const presenceCurrent = observation.current.token !== null && performance.now() - observation.current.firstSeen < 30_000;
@@ -132,8 +133,6 @@ export function useSelectedWorkspaceContext(
         if (!statusResponse.ok) throw dashboardResponseFailureError(await statusResponse.clone().json().catch(()=>({success:false})),"dashboard_service_owner_failure",{source:"packages/dashboard/src/hooks/use-selected-workspace-context.ts",owningFunction:"useSelectedWorkspaceContext"});
         const json = (await statusResponse.json()) as ApiResponse<ServiceStatusData>;
         if (!json.success || responseFailureMetadata(json)) throw dashboardResponseFailureError(json,"dashboard_service_owner_failure",{source:"packages/dashboard/src/hooks/use-selected-workspace-context.ts",owningFunction:"useSelectedWorkspaceContext"});
-        nextPollInterval.current = inventoryOnly
-          ? startupInterval.current(json.data?.browserRuntime?.workspace) : 3000;
         const token = json.data?.browserRuntime?.workspace?.observedAtMs;
         const age = json.data?.browserRuntime?.workspace?.observationAgeMs ?? 0;
         if (typeof token !== "number" || !Number.isFinite(token) || token < 0
@@ -143,12 +142,19 @@ export function useSelectedWorkspaceContext(
           if (token !== observation.current.token) observation.current = { token, firstSeen };
           else observation.current.firstSeen = Math.min(observation.current.firstSeen, firstSeen);
         }
-        setServiceStatus(json.data ?? null);
+        const data = json.data;
+        const workspace = data?.browserRuntime?.workspace;
+        if (inventoryOnly && data?.browserRuntime && workspace) {
+          const runtime = data.browserRuntime;
+          setServiceStatus(previous => ({ ...data, browserRuntime: { ...runtime, workspace:
+            retainObservedTabLabels(previous?.browserRuntime?.workspace, workspace) } }));
+        } else {
+          setServiceStatus(data ?? null);
+        }
         setError(null);
         setRefreshedAt(Date.now());
       } catch (err) {
         void reportDashboardComponentFailure(err,"use-selected-workspace-context.ts");
-        nextPollInterval.current = startupInterval.current();
         setError(err instanceof Error ? err.message : "Service status unavailable");
         setServiceResources(null);
         setRefreshedAt(Date.now());
@@ -181,13 +187,7 @@ export function useSelectedWorkspaceContext(
 
   useEffect(() => {
     if (!enabled) return;
-    startupInterval.current = createWorkspacePollInterval();
-    nextPollInterval.current = 3000;
-    return startCompletionDrivenDashboardPoll(
-      // Every startup retry must bypass the shared response cache.
-      () => load(nextPollInterval.current < 3000),
-      () => nextPollInterval.current,
-    );
+    return startCompletionDrivenDashboardPoll(() => load(), 3000);
   }, [enabled, load]);
 
   const daemonTabsByPort = useMemo(() => {
@@ -206,18 +206,24 @@ export function useSelectedWorkspaceContext(
     return engineByPort;
   }, [daemonSessions, getEngineForPort]);
 
-  const { context, projection, nodes, tabs } = useMemo(() => {
+  const { context, projection, nodes, railNodes, tabs } = useMemo(() => {
     const managed = managedWorkspaceSources(serviceStatus?.browserRuntime?.workspace, presenceCurrent);
     const mergeById = <T extends { id: string }>(legacy: T[], owned: T[]): T[] =>
       [...new Map([...legacy, ...owned].map(record => [record.id, record])).values()];
-    const serviceBrowsers = mergeById(Object.values(serviceStatus?.service_state?.browsers ?? {}), managed.browsers);
-    const serviceTabs = mergeById(Object.values(serviceStatus?.service_state?.tabs ?? {}), managed.tabs);
+    const allBrowsers = mergeById(Object.values(serviceStatus?.service_state?.browsers ?? {}), managed.browsers);
+    const allTabs = mergeById(Object.values(serviceStatus?.service_state?.tabs ?? {}), managed.tabs);
+    const allSessions = mergeById(Object.values(serviceStatus?.service_state?.sessions ?? {}), managed.sessions);
+    // Legacy workspace URLs can identify a target by profile or session alone.
+    // Ordinary native selections only need detailed view decisions for their own browser.
+    const narrow = inventoryOnly && (Boolean(selection.browserId) || !dashboardWorkspaceSelectionHasValue(selection));
+    const serviceBrowsers = narrow ? allBrowsers.filter(row => row.id === selection.browserId) : allBrowsers;
+    const serviceTabs = narrow ? allTabs.filter(row => row.browserId === selection.browserId) : allTabs;
     const nodeInput = {
       daemonSessions: inventoryOnly ? [] : daemonSessions,
       daemonTabsByPort,
       daemonEngineByPort,
       serviceBrowsers,
-      serviceSessions: mergeById(Object.values(serviceStatus?.service_state?.sessions ?? {}), managed.sessions),
+      serviceSessions: narrow ? allSessions.filter(row => selection.browserId && row.browserIds?.includes(selection.browserId)) : allSessions,
       serviceTabs,
       profileAllocations: serviceStatus?.profileAllocations ?? [],
       manualBrowsers: serviceStatus?.manualBrowsers ?? [],
@@ -272,7 +278,8 @@ export function useSelectedWorkspaceContext(
     });
     return {
       nodes,
-      tabs: serviceTabs,
+      railNodes: inventoryOnly ? nativeRailBrowsers(allBrowsers, allTabs, allSessions) : nodes,
+      tabs: allTabs,
       projection,
       context: {
         ...baseContext,
@@ -298,7 +305,7 @@ export function useSelectedWorkspaceContext(
     inventoryOnly,
   ]);
 
-  return { context, projection, nodes, tabs, presenceCurrent, managedWorkspace: serviceStatus?.browserRuntime?.workspace, sourceSnapshotIdentity: refreshedAt, loading, error, refresh };
+  return { context, projection, nodes, railNodes, tabs, presenceCurrent, managedWorkspace: serviceStatus?.browserRuntime?.workspace, sourceSnapshotIdentity: refreshedAt, loading, error, refresh };
 }
 
 function workspaceProjectionBrowser(browser: WorkspaceServiceBrowser): WorkspaceViewBrowserSource {

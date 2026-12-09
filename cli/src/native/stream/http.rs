@@ -2039,11 +2039,8 @@ where
     F: FnOnce(String, Value) -> Fut,
     Fut: std::future::Future<Output = Result<String, String>>,
 {
-    if query_params(query)
-        .iter()
-        .any(|(key, value)| key == "projection" && value == "workspace")
-    {
-        return workspace_status_response()
+    if let Some(rail_only) = workspace_projection_query(query) {
+        return workspace_status_response(rail_only)
             .await
             .map(|response| response.to_string());
     }
@@ -2054,10 +2051,24 @@ where
     .await
 }
 
+/// Both the legacy full workspace and the live-only rail bypass diagnostic relay.
+pub(super) fn workspace_projection_query(query: Option<&str>) -> Option<bool> {
+    query_params(query).into_iter().find_map(|(key, value)| {
+        if key != "projection" {
+            return None;
+        }
+        match value.as_str() {
+            "rail" => Some(true),
+            "workspace" => Some(false),
+            _ => None,
+        }
+    })
+}
+
 /// Read the owner workspace directly for both HTTP listeners. Inventory must
 /// not enter diagnostic transport discovery or a full Service CLI fallback.
-pub(super) async fn workspace_status_response() -> Result<Value, String> {
-    let browser_runtime = crate::native::browser_session_store::BrowserSessionSqliteStore::default_observed_workspace_status().await?;
+pub(super) async fn workspace_status_response(rail_only: bool) -> Result<Value, String> {
+    let browser_runtime = crate::native::browser_session_store::BrowserSessionSqliteStore::default_observed_workspace_status(rail_only).await?;
     Ok(json!({"success": true, "data": {"browserRuntime": browser_runtime}}))
 }
 
@@ -5092,17 +5103,18 @@ mod tests {
 
     #[tokio::test]
     async fn workspace_status_does_not_wait_for_service_reconciliation() {
-        let response = service_status_http_with_relay(
-            "workspace-test",
-            Some("projection=workspace"),
-            |_, _| async { panic!("live inventory entered the diagnostic service pipeline") },
-        )
-        .await
-        .unwrap();
-        let response: Value = serde_json::from_str(&response).unwrap();
-        assert_eq!(response["success"], true);
-        assert!(response["data"]["browserRuntime"]["schemaVersion"].is_string());
-        assert!(response["data"].get("runtimeLifecycle").is_none());
+        for query in ["projection=workspace", "projection=rail"] {
+            let response =
+                service_status_http_with_relay("workspace-test", Some(query), |_, _| async {
+                    panic!("live inventory entered the diagnostic service pipeline")
+                })
+                .await
+                .unwrap();
+            let response: Value = serde_json::from_str(&response).unwrap();
+            assert_eq!(response["success"], true);
+            assert!(response["data"]["browserRuntime"]["schemaVersion"].is_string());
+            assert!(response["data"].get("runtimeLifecycle").is_none());
+        }
     }
 
     #[tokio::test]

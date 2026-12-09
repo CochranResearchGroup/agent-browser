@@ -5,8 +5,8 @@ import { CompactNativeWorkspace } from '@/components/compact-native-workspace';
 
 function Fixture() {
   const workspace = useSelectedWorkspaceContext(true, undefined, true);
-  return <CompactNativeWorkspace nodes={workspace.nodes} tabs={workspace.tabs}
-    selection={{ browserId: null, tabId: null }} userLabel="Synthetic operator"
+  return <CompactNativeWorkspace nodes={workspace.railNodes} tabs={workspace.tabs}
+    selection={workspace.context.selection} userLabel="Synthetic operator"
     onLogout={() => {}} onRefresh={workspace.refresh} loading={workspace.loading} error={workspace.error}>
     <p>Synthetic startup observation</p>
   </CompactNativeWorkspace>;

@@ -1,5 +1,7 @@
 "use client";
 
+import type { ServiceManagedWorkspace } from "@agent-browser/client/service-observability";
+import { dashboardResponseFailureError, responseFailureMetadata } from "@/lib/response-failure";
 import {
   fetchCoordinatedDashboardRead,
   invalidateCoordinatedDashboardReadGroup,
@@ -34,11 +36,22 @@ export async function fetchSharedServiceStatus(revalidate = false): Promise<Resp
 }
 
 /** Live native inventory bypasses workstation diagnostics and service reconciliation. */
-export function fetchSharedWorkspaceStatus(revalidate = false): Promise<Response> {
-  return fetchCoordinatedDashboardRead(`${SERVICE_API_BASE}/status?projection=workspace`, {
+export function fetchSharedWorkspaceStatus(revalidate = false, projection: "rail" | "workspace" = "rail"): Promise<Response> {
+  return fetchCoordinatedDashboardRead(`${SERVICE_API_BASE}/status?projection=${projection}`, {
     freshForMs: 1000,
     revalidate,
   });
+}
+
+/** Retained links are read only while their drawer is open. */
+export async function fetchWorkspaceHandoffs() {
+  const response = await fetchSharedWorkspaceStatus(true, "workspace");
+  const payload = await response.json();
+  const records: ServiceManagedWorkspace["handoffs"] = payload?.data?.browserRuntime?.workspace?.handoffs;
+  if (!response.ok || !payload?.success || responseFailureMetadata(payload) || !records) {
+    throw dashboardResponseFailureError(payload, "dashboard_service_owner_failure", { source: "packages/dashboard/src/lib/dashboard-api.ts", owningFunction: "fetchWorkspaceHandoffs" });
+  }
+  return Object.values(records);
 }
 
 export function fetchSharedServiceResources(revalidate = false): Promise<Response> {

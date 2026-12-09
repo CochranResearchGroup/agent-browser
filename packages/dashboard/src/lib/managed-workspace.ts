@@ -41,15 +41,58 @@ export function managedWorkspaceViewport(workspace: ServiceManagedWorkspace | un
   return { target, unverifiedTarget, desktopUnavailable, presenceUnavailable: presenceUnavailable && presence !== 'live' ? presence : null, useNativeViewport: Boolean((browser && (browser.desktop || presenceUnavailable || !selectedStreamAvailable)) || (!browserId && !tabId)) };
 }
 
+type DashboardManagedTab = ServiceManagedWorkspace['tabs'][string] & { lastSeenAtMs?: number };
+type ObservedTab = NonNullable<ServiceManagedWorkspace['observedTabs']>[string] & { lastSeenAtMs?: number };
+type DashboardManagedWorkspace = Omit<ServiceManagedWorkspace, 'tabs' | 'observedTabs'> & {
+  tabs: Record<string, DashboardManagedTab>; observedTabs?: Record<string, ObservedTab>;
+};
+
+/** Keep the last display observation for exactly the same target and process.
+ * Each owner snapshot still decides which tab records exist. */
+export function retainObservedTabLabels(previous: DashboardManagedWorkspace | undefined, current: DashboardManagedWorkspace): DashboardManagedWorkspace {
+  const tabs: Record<string, DashboardManagedTab> = {};
+  for (const [id, tab] of Object.entries(current.tabs)) {
+    const previousTab = previous?.tabs[id];
+    const browser = current.browsers[tab.browserId];
+    const previousBrowser = previous?.browsers[tab.browserId];
+    if (tab.presence?.state === 'live' && browser?.presence?.state === 'live') {
+      tabs[id] = { ...tab, lastSeenAtMs: current.observedAtMs };
+    } else if (tab.presence?.state !== 'absent' && browser?.presence?.state !== 'absent' && previousTab
+      && previousTab.targetId === tab.targetId && previousTab.browserId === tab.browserId
+      && browser && previousBrowser?.pid === browser.pid && previousBrowser.profileId === browser.profileId
+      && previousBrowser.desktop?.desktop_id === browser.desktop?.desktop_id
+      && previousBrowser.desktop?.generation === browser.desktop?.generation) {
+      tabs[id] = { ...tab, title: tab.title ?? previousTab.title, url: tab.url ?? previousTab.url,
+        lastSeenAtMs: previousTab.lastSeenAtMs,
+        presence: previousTab.presence?.state === 'absent' ? previousTab.presence : tab.presence };
+    } else {
+      tabs[id] = tab;
+    }
+  }
+  const observedTabs: Record<string, ObservedTab> = {};
+  for (const [id, tab] of Object.entries(current.observedTabs ?? {})) {
+    observedTabs[id] = { ...tab, lastSeenAtMs: current.observedAtMs };
+  }
+  const managedTargets = new Set(Object.values(tabs).map(tab => `observed:${tab.browserId}:${tab.targetId}`));
+  for (const [id, tab] of Object.entries(previous?.observedTabs ?? {})) {
+    const browser = current.browsers[tab.browserId];
+    const previousBrowser = previous?.browsers[tab.browserId];
+    if (!observedTabs[id] && !managedTargets.has(id) && browser && browser.state !== 'sleeping'
+      && browser.presence?.state === 'unknown' && browser.pid === previousBrowser?.pid
+      && browser.profileId === previousBrowser.profileId && browser.desktop?.desktop_id === previousBrowser.desktop?.desktop_id
+      && browser.desktop?.generation === previousBrowser.desktop?.generation) observedTabs[id] = tab;
+  }
+  return { ...current, tabs, observedTabs };
+}
+
 /** Adapt the public owner snapshot without inventing viewer or child authority. */
-export function managedWorkspaceSources(workspace?: ServiceManagedWorkspace, current = currentPresence(workspace)): {
+export function managedWorkspaceSources(workspace?: DashboardManagedWorkspace, current = currentPresence(workspace)): {
   browsers: WorkspaceServiceBrowser[]; sessions: WorkspaceServiceSession[]; tabs: WorkspaceServiceTab[];
 } {
   if (!workspace || workspace.schemaVersion !== 'agent-browser.managed-workspace.v1' || workspace.source !== 'managed-owner') {
     return { browsers: [], sessions: [], tabs: [] };
   }
   const text = (value: unknown): string | null => typeof value === 'string' && value.trim() ? value : null;
-  const activeIds = new Map(Object.values(workspace.browsers).map(browser => [browser.id, new Set(browser.activeSessionIds)]));
   const tabsBySession = new Map<string, ServiceManagedWorkspace['tabs'][string][]>();
   for (const tab of Object.values(workspace.tabs)) {
     const group = tabsBySession.get(tab.sessionId) ?? [];
@@ -76,13 +119,18 @@ export function managedWorkspaceSources(workspace?: ServiceManagedWorkspace, cur
         serviceName: text(metadata?.serviceName), agentName: text(metadata?.agentName), taskName: text(metadata?.taskName),
       };
     }),
-    tabs: Object.values(workspace.tabs).map(tab => {
-      const presence = tabPresence(workspace, tab, current, activeIds.get(tab.browserId));
+    tabs: [...Object.values(workspace.tabs).map((tab): WorkspaceServiceTab => {
+      // A session adds a label to this owner-published tab. Missing session
+      // metadata cannot veto its presence or reverse a reported closure.
+      const browser = workspace.browsers[tab.browserId];
+      const presence = browser?.state === 'sleeping' || browser?.presence?.state === 'absent' || tab.presence?.state === 'absent'
+        ? 'absent' : current && browser?.presence?.state === 'live' && tab.presence?.state === 'live' ? 'live' : 'unknown';
       return {
         managedTask: true,
         id: tab.id, browserId: tab.browserId, targetId: tab.targetId,
         sessionId: tab.sessionId, ownerSessionId: workspace.sessions[tab.sessionId]?.name ?? null,
         presence: { state: presence },
+        lastSeenAtMs: presence === 'unknown' ? tab.lastSeenAtMs : undefined,
         lifecycle: presence === 'live' ? 'ready' : presence === 'absent' ? 'expired' : 'unknown', url: tab.url, title: text(tab.title), taskLabel: text(tab.taskMetadata?.taskName),
         taskMetadata: tab.taskMetadata,
         createdAtMs: tab.createdAtMs,
@@ -91,6 +139,10 @@ export function managedWorkspaceSources(workspace?: ServiceManagedWorkspace, cur
         desktopId: workspace.browsers[tab.browserId]?.desktop?.desktop_id ?? null,
         inventoryState: workspace.browsers[tab.browserId]?.state ?? null,
       };
-    }),
+    }), ...Object.values(workspace.observedTabs ?? {}).map((tab): WorkspaceServiceTab => ({
+      managedTask: false, id: tab.id, browserId: tab.browserId, targetId: tab.targetId, title: tab.title, url: tab.url,
+      profileId: workspace.browsers[tab.browserId]?.profileId, desktopId: workspace.browsers[tab.browserId]?.desktop?.desktop_id,
+      lastSeenAtMs: !current || workspace.browsers[tab.browserId]?.presence?.state !== 'live' ? tab.lastSeenAtMs : undefined,
+    }))],
   };
 }
