@@ -10,12 +10,12 @@ lanes:
     target: main
     accountable_owner: ecochran76
     work_items: [CochranResearchGroup/agent-browser#869, CochranResearchGroup/agent-browser#870, CochranResearchGroup/agent-browser#871, CochranResearchGroup/agent-browser#872]
-    plan_state: IN_PROGRESS
-    custody_state: ACTIVE_WORKTREE
+    plan_state: CLOSED
+    custody_state: MERGED_RETAINED
     dependencies: []
     overlaps: []
     reconciled_overlaps: ["Coordinator owns viewport integration. Inventory and recovery workers own the surfaces recorded in P313."]
-    validation_status: "Inventory, direct desktop selection and reconnect integrated. Mounted dashboard tests passed."
+    validation_status: "PR 873 merged. GitHub confirmed closure of spec 869 and tickets 870 through 872. See P313 for the post-merge recovery regression."
     updated_at: 2026-12-09
   - id: MISSING-BROWSER-850
     product_lane: PL-BUGFIX
