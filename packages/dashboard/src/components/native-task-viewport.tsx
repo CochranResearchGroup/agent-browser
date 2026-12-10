@@ -17,15 +17,16 @@ type ViewFailure = "handoff" | "operator-access";
 type ViewState = { identity: string; desktopIdentity: string; status: "opening" | "opened" | "failed"; url?: string; focusFailed?: boolean; failure?: ViewFailure };
 
 /** Native Remote View supplies the viewer and its authentication. This component
- * selects the exact owned task and embeds only its ready durable handoff.
+ * opens an observed desktop immediately and resolves unknown routes by handoff.
  * Same-browser, same-desktop tab focus preserves the connected viewer document.
  * Census age does not veto selection. The authenticated service resolves an
  * unknown route for the selected target. Confirmed absence clears the viewer.
  * Failure guidance distinguishes preparation, explicit operator policy and the
  * observable iframe boundary. An unreadable page is not proof of an expired
  * login; Remote View alone owns authentication and connection diagnostics. */
-export function NativeTaskViewport({ target, confirmedAbsentTarget = null, unverifiedTarget = null, hasSelection, desktopUnavailable = false, presenceUnavailable = null, loading = false }: {
+export function NativeTaskViewport({ target, knownWindow, confirmedAbsentTarget = null, unverifiedTarget = null, hasSelection, desktopUnavailable = false, presenceUnavailable = null, loading = false }: {
   target: NativeTaskViewportTarget | null;
+  knownWindow?: { slot: number; generation: number; desktopId: string } | null;
   confirmedAbsentTarget?: NativeTaskViewportTarget | null;
   unverifiedTarget?: NativeTaskViewportTarget | null;
   hasSelection?: boolean;
@@ -42,6 +43,7 @@ export function NativeTaskViewport({ target, confirmedAbsentTarget = null, unver
   const displayAllocationId = binding?.displayAllocationId;
   const identity = JSON.stringify([browserId, sessionName, targetId, displayAllocationId]);
   const desktopIdentity = JSON.stringify([browserId, displayAllocationId]);
+  const nativeRoute = knownWindow ? JSON.stringify([knownWindow.desktopId, knownWindow.generation, knownWindow.slot]) : null;
   const [attempt, setAttempt] = useState(0);
   const [view, setView] = useState<ViewState | null>(null);
   const generation = useRef(0);
@@ -53,7 +55,7 @@ export function NativeTaskViewport({ target, confirmedAbsentTarget = null, unver
   useEffect(() => {
     if (absentIdentity) resolvedRoutes.current.delete(absentIdentity);
   }, [absentIdentity]);
-  const requested = useRef<{ identity: string; attempt: number } | null>(null);
+  const requested = useRef<{ identity: string; attempt: number; nativeRoute: string | null } | null>(null);
   useEffect(() => () => {
     generation.current += 1;
     requested.current = null;
@@ -66,9 +68,18 @@ export function NativeTaskViewport({ target, confirmedAbsentTarget = null, unver
       setView(null);
       return;
     }
-    if (requested.current?.identity === identity && requested.current.attempt === attempt) return;
+    // Discovery can reveal the viewer URL while a handoff is focusing this tab.
+    // Render that URL immediately and let the original selection finish.
+    const previous = requested.current;
+    if (previous?.identity === identity && previous.attempt === attempt) {
+      if (!previous.nativeRoute || previous.nativeRoute === nativeRoute) {
+        previous.nativeRoute = nativeRoute;
+        return;
+      }
+      resolvedRoutes.current.delete(identity);
+    }
     const current = ++generation.current;
-    requested.current = { identity, attempt };
+    requested.current = { identity, attempt, nativeRoute };
     const knownUrl = resolvedRoutes.current.get(identity);
     setView(previous => ({ identity, desktopIdentity, status: "opening",
       url: previous?.desktopIdentity === desktopIdentity && previous.status !== "failed" ? previous.url ?? knownUrl : knownUrl,
@@ -76,7 +87,7 @@ export function NativeTaskViewport({ target, confirmedAbsentTarget = null, unver
     void queueWorkspaceFocusRequest(JSON.stringify(["native-desktop", displayAllocationId]), async () => {
       if (generation.current !== current) return;
       try {
-        if (knownUrl) {
+        if (nativeRoute || knownUrl) {
           await focusConnectedDesktopTab({ browserId, sessionName, targetId, displayAllocationId }, AbortSignal.timeout(15000), () => generation.current === current);
           if (generation.current === current) setView(previous => previous?.status === "opening" ? { ...previous, status: "opened" } : previous);
           return;
@@ -106,14 +117,16 @@ export function NativeTaskViewport({ target, confirmedAbsentTarget = null, unver
           : { identity, desktopIdentity, status: "failed", failure: accessCheckRequired ? "operator-access" : "handoff" });
       }
     });
-  }, [canRequest, browserId, sessionName, targetId, displayAllocationId, identity, desktopIdentity, attempt, unverifiedTarget]);
+  }, [canRequest, browserId, sessionName, targetId, displayAllocationId, identity, desktopIdentity, attempt, unverifiedTarget, nativeRoute]);
 
   const current = view && (view.identity === identity || (canRequest && view.desktopIdentity === desktopIdentity && view.status !== "failed")) ? view : null;
   const hasBinding = Boolean(binding);
   const selectionMissing = !hasBinding && hasSelection === true;
   return <section className="native-task-viewport" aria-label="Native desktop" data-native-task-failure={current?.status === "failed" ? current.failure : undefined} data-native-task-state={selectionMissing ? loading ? "refreshing" : desktopUnavailable || presenceUnavailable ? "unavailable" : "missing" : current?.status ?? "unselected"}>
-    {current?.focusFailed && <p role="status">The selected tab could not be focused.</p>}
-    {!hasBinding ? selectionMissing ? <div role={loading ? "status" : "alert"} className="native-task-message">
+    {knownWindow && !hasBinding && <p role="status">Exact tab focus is unavailable for this desktop.</p>}
+    {(current?.focusFailed || (knownWindow && current?.status === "failed")) && <p role="status">The selected tab could not be focused.</p>}
+    {knownWindow ? <NativeDesktopFrame key={nativeRoute} src={`/${knownWindow.slot}?workspace=true`} />
+      : !hasBinding ? selectionMissing ? <div role={loading ? "status" : "alert"} className="native-task-message">
       <p>{loading ? "Refreshing selected tab…" : presenceUnavailable === "absent"
         ? "This task is not currently available. Its retained record does not represent a live browser tab."
         : presenceUnavailable === "unknown"

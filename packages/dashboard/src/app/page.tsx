@@ -25,7 +25,6 @@ import { ExtensionsPanel } from "@/components/extensions-panel";
 import { NetworkPanel } from "@/components/network-panel";
 import { NativeTaskViewport } from "@/components/native-task-viewport";
 import { selectedRailTab } from "@/lib/native-rail";
-import { KnownDesktopViewport } from "@/components/known-desktop-viewport";
 import { NativeWindowViewport } from "@/components/native-window-viewport";
 import { nativeWindowRows } from "@/lib/native-window-inventory";
 import { useNativeBrowserWindows } from "@/hooks/use-native-browser-windows";
@@ -578,7 +577,7 @@ function NativeBrowserWorkspace({ user, onLogout }: {
     nativeWindows={nativeWindows} nativeSelection={native.selectedKey} nativeIssue={native.issue} onSelectNativeWindow={native.select}
     onLogout={onLogout} canEndLocalSession={user.authenticationSource !== "ingress"} onRefresh={async () => { await Promise.all([selectedWorkspace.refresh(), native.refresh(true)]); }} loading={selectedWorkspace.loading || native.loading} error={selectedWorkspace.error}
     diagnosticsHref={dashboardSectionUrl("service")}>
-    {native.selectedKey ? <NativeWindowViewport target={native.windows.find(window => window.key === native.selectedKey) ?? null} loading={native.loading} /> : knownWindow ? <KnownDesktopViewport key={JSON.stringify([knownWindow.desktopId, knownWindow.generation, knownWindow.slot])} slot={knownWindow.slot} focus={viewport.target ?? viewport.unverifiedTarget} /> : viewport.useNativeViewport ? <NativeTaskViewport confirmedAbsentTarget={viewport.confirmedAbsentTarget} target={viewport.target} unverifiedTarget={viewport.unverifiedTarget} desktopUnavailable={viewport.desktopUnavailable} presenceUnavailable={viewport.presenceUnavailable} hasSelection={Boolean(tabId)} loading={selectedWorkspace.loading} onRefresh={selectedWorkspace.refresh} /> : <WorkspaceRemoteViewport fallback={<Viewport />} selectedWorkspaceContext={selectedWorkspace.context}
+    {native.selectedKey ? <NativeWindowViewport target={native.windows.find(window => window.key === native.selectedKey) ?? null} loading={native.loading} /> : knownWindow || viewport.useNativeViewport ? <NativeTaskViewport knownWindow={knownWindow} confirmedAbsentTarget={viewport.confirmedAbsentTarget} target={viewport.target} unverifiedTarget={viewport.unverifiedTarget} desktopUnavailable={viewport.desktopUnavailable} presenceUnavailable={viewport.presenceUnavailable} hasSelection={Boolean(tabId)} loading={selectedWorkspace.loading} onRefresh={selectedWorkspace.refresh} /> : <WorkspaceRemoteViewport fallback={<Viewport />} selectedWorkspaceContext={selectedWorkspace.context}
       projection={selectedWorkspace.projection} onRefresh={selectedWorkspace.refresh} onSelectStream={workspaceViewPreferences.write} />}
   </CompactNativeWorkspace>;
 }

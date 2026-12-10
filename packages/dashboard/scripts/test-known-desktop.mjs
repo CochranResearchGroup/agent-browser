@@ -19,6 +19,8 @@ for (const [i, slot] of slots.entries()) {
   desktops.push({ desktopId, slot, generation: 14, displayName: 'Fixture', windows: [{ id: slot, pid, class: 'Chrome', title: titles[i] }] });
 }
 let holdViewer = false, releaseViewer;
+let arrivalTest = false, releaseDiscovery;
+const arrivalRequests = [];
 const heldFocus = [], requests = [], pendingInventory = [];
 const heldPaths = new Set();
 let currentFocusReceived;
@@ -33,6 +35,14 @@ const server = createServer(async (req, res) => {
   if (path === '/api/service/request') {
     let raw = ''; for await (const part of req) raw += part;
     const command = JSON.parse(raw);
+    if (arrivalTest) {
+      arrivalRequests.push(command.action);
+      if (command.action === 'remote_view_open') {
+        heldFocus.push(() => json({success:true,data:{handoffId:'fixture',handoffUrl:'/remote-view/fixture'}}));
+        return;
+      }
+      return json({success:true,data:{}});
+    }
     requests.push(command);
     if (requests.length === 4) {
       renewalReceived(command);
@@ -43,7 +53,10 @@ const server = createServer(async (req, res) => {
     return;
   }
   if (path === '/api/service/status' || path === '/api/v1/desktops/browser-windows') {
-    if (requests.length) { heldPaths.add(path); pendingInventory.push(() => json({})); return; }
+    if (arrivalTest && path.includes('browser-windows')) {
+      await new Promise(done => { releaseDiscovery = done; });
+    }
+    if (!arrivalTest && requests.length) { heldPaths.add(path); pendingInventory.push(() => json({})); return; }
     if (path.includes('browser-windows')) return json({ source:'remote-view-native-windows', schemaVersion:1, observedAtMs:Date.now(), observationAgeMs:0, unverifiedDesktopCount:0, desktops });
     return json({ success:true, data:{ browserRuntime:{ state:'available', workspace:{ schemaVersion:'agent-browser.managed-workspace.v1', source:'managed-owner', observedAtMs:Date.now(), observationAgeMs:0, browsers, sessions, tabs } } } });
   }
@@ -149,6 +162,21 @@ try {
   await recovered.evaluate(() => { document.querySelector('#connection-status').dataset.state = 'disconnected'; });
   await reconnect.waitFor();
   console.log('Stream failure, pending reconnect, page failure and first image recovery passed with both inventory reads held.');
+  arrivalTest = true;
+  const cold = await browser.newPage();
+  await cold.goto('http://127.0.0.1:' + server.address().port);
+  const opening = cold.waitForRequest(r => r.postDataJSON()?.action === 'remote_view_open');
+  await cold.locator('.native-workspace-tab').filter({hasText:titles[0]}).click();
+  await opening;
+  releaseDiscovery();
+  await cold.waitForFunction(() => document.querySelector('iframe')?.dataset.nativeViewerState === 'ready');
+  const finished = cold.waitForResponse(r => r.request().postDataJSON()?.action === 'remote_view_open');
+  heldFocus.pop()();
+  await finished;
+  await cold.waitForTimeout(250);
+  assert.deepEqual(arrivalRequests,['remote_view_open'],'late inventory connects the viewer without focusing the same selection twice');
+  await cold.close();
+
 } finally {
   for (const release of [...heldFocus,...pendingInventory]) release();
   await browser?.close();
