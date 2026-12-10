@@ -2846,6 +2846,32 @@ mod tests {
     }
 
     #[test]
+    fn focus_assignment_rejection_reports_the_lookup_failure() {
+        let message = "operator_focus_native_assignment_unproven: Remote View assignment lookup failed (Transport(Unavailable), 12 ms)";
+        let issue =
+            ServiceRequestIssue::new(ServiceRequestIssueKind::OperatorFocusAuthority, message);
+        let response = ServiceRequestRejection::record(
+            "http_service_request",
+            Some("remote_view_open"),
+            "focus-request",
+            "fixture",
+            issue,
+        )
+        .response();
+        assert_eq!(response["error"], message);
+        assert_eq!(response["id"], "focus-request");
+        assert_eq!(
+            response["failure"]["code"],
+            "operator_focus_native_assignment_unproven"
+        );
+        assert_eq!(response["failure"]["axis"], "presentation");
+        assert_eq!(
+            response["failure"]["executableNextAction"]["request"]["action"],
+            "service_trace"
+        );
+    }
+
+    #[test]
     fn browser_build_request_accepts_alias_and_rejects_conflicting_declarations() {
         let request = |top, nested| {
             json!({

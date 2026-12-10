@@ -33,6 +33,8 @@ def run_runtime_host_fixture(spawn, env, root, artifacts, cli, chrome, workflow_
                 'AGENT_BROWSER_EXECUTABLE_PATH': chrome,
                 'AGENT_BROWSER_ARGS': '--no-sandbox,--no-proxy-server,--disable-background-networking',
                 'AGENT_BROWSER_EXTERNAL_BROWSER_DISCOVERY': 'disabled'})
+    if managed_operator:
+        env.pop('AGENT_BROWSER_DEBUG', None)
     managed_provider = None
     if managed_session:
         env['AGENT_BROWSER_SESSION_DISPLAY'] = env['DISPLAY']
@@ -91,11 +93,15 @@ def run_runtime_host_fixture(spawn, env, root, artifacts, cli, chrome, workflow_
     env.pop('AGENT_BROWSER_DAEMON_AUTH_TOKEN',None)
     manifest_path = sockets / 'runtime-host.json'
     deadline = time.monotonic() + 45
-    while not manifest_path.exists():
+    while True:
+        try:
+            manifest = json.loads(manifest_path.read_text())
+            break
+        except (FileNotFoundError, json.JSONDecodeError):
+            pass
         assert Path(f'/proc/{daemon_pid}').exists(), 'source runtime-host exited before publication'
         assert time.monotonic() < deadline, 'source runtime-host publication deadline'
         time.sleep(0.025)
-    manifest = json.loads(manifest_path.read_text())
     assert manifest['pid'] == daemon_pid, 'runtime-host publication belongs to a different process'
     assert manifest['executableGeneration'] == hashlib.sha256(Path(cli).read_bytes()).hexdigest(), 'runtime-host executable generation differs from the reviewed pin'
     (artifacts / 'runtime-host-observation.json').write_text(json.dumps(manifest, indent=2) + '\n')

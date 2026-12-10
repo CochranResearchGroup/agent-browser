@@ -1346,7 +1346,15 @@ async fn handle_service_api_request(
         }
 
         if path == "/api/service/request" {
-            let state = load_service_state();
+            let started = std::time::Instant::now();
+            let profile_context = dashboard_focus_state(body);
+            let state_source = if profile_context.is_some() {
+                "profilePolicy"
+            } else {
+                "serviceState"
+            };
+            let state = profile_context.unwrap_or_else(load_service_state);
+            let state_loaded = started.elapsed();
             let command = match service_request_command_with_dashboard_generation(
                 body,
                 Some(&state),
@@ -1367,14 +1375,14 @@ async fn handle_service_api_request(
             if service_request_requires_daemon_relay(&command) {
                 // The shared runtime already owns an existing tab. A missing
                 // legacy HTTP lane is not evidence that its owner needs launch.
-                let preparation =
-                    if crate::native::browser_session_host::existing_native_task_handoff(&command)
-                        && crate::connection::daemon_ready(&session_name)
-                    {
-                        Ok(())
-                    } else {
-                        ensure_service_daemon_session(&session_name, Some(&command)).await
-                    };
+                let normalized = started.elapsed();
+                let preparation = if existing_native_owner_request(&command)
+                    && crate::connection::daemon_ready(&session_name)
+                {
+                    Ok(())
+                } else {
+                    ensure_service_daemon_session(&session_name, Some(&command)).await
+                };
                 if let Err(err) = preparation {
                     record_durable_handoff_gateway_failure(
                         &command,
@@ -1392,6 +1400,7 @@ async fn handle_service_api_request(
                     .await;
                     return;
                 }
+                let owner_ready = started.elapsed();
                 let command_body = command.to_string();
                 match timeout(
                     DASHBOARD_REMOTE_VIEW_HANDOFF_PROXY_TIMEOUT,
@@ -1400,7 +1409,18 @@ async fn handle_service_api_request(
                 .await
                 {
                     Ok(Ok(response)) => match serde_json::from_str::<Value>(&response) {
-                        Ok(response) => write_json_value(stream, "200 OK", response).await,
+                        Ok(mut response) => {
+                            if command["focusTiming"] == true && response.is_object() {
+                                response["dashboardStateSource"] = json!(state_source);
+                                response["dashboardStagesMs"] = json!({
+                                    "loadServiceState": state_loaded.as_millis(),
+                                    "normalizeAndSign": (normalized - state_loaded).as_millis(),
+                                    "prepareOwner": (owner_ready - normalized).as_millis(),
+                                    "relay": (started.elapsed() - owner_ready).as_millis(),
+                                });
+                            }
+                            write_json_value(stream, "200 OK", response).await;
+                        }
                         Err(err) => {
                             record_durable_handoff_gateway_failure(
                                 &command,
@@ -1600,9 +1620,63 @@ async fn handle_service_api_request(
     .await;
 }
 
+/// Exact native selections use the managed owner for browser and tab identity.
+/// Route selection, explicit leases, and legacy requests use the full state.
+fn dashboard_focus_state(body: &str) -> Option<ServiceState> {
+    use crate::native::service_lease_mode::{profile_lease_mode_from_env, ProfileLeaseMode};
+    use crate::native::service_store::LockedServiceStateRepository;
+
+    let request: Value = serde_json::from_str(body).ok()?;
+    let params = &request["params"];
+    let action = request["action"].as_str()?;
+    let browser = request["browserId"].as_str()?;
+    let session = request["sessionName"].as_str()?;
+    if !matches!(action, "view_focus" | "remote_view_open")
+        || !browser.starts_with("browser:")
+        || session.trim().is_empty()
+        || params["operatorFocus"] != true
+        || params["existingDesktopSelection"] != true
+        || params["targetId"]
+            .as_str()
+            .is_none_or(|id| id.trim().is_empty())
+        || params.get("browserId").is_some_and(|id| id != browser)
+        || params
+            .get("sessionName")
+            .is_some_and(|name| name != session)
+        || ["url", "routeId", "controllerLeaseId", "args"]
+            .iter()
+            .any(|key| request.get(*key).is_some() || params.get(*key).is_some())
+        || (action == "remote_view_open"
+            && profile_lease_mode_from_env().ok()? == ProfileLeaseMode::UnsafeClaimAny)
+    {
+        return None;
+    }
+    LockedServiceStateRepository::default_json()
+        .ok()?
+        .load_operator_focus_context(&json!({"browserId": browser, "operatorFocus": true}))
+        .ok()
+}
+
 fn service_request_requires_daemon_relay(command: &Value) -> bool {
     command.get("action").and_then(Value::as_str) == Some("service_remote_view_handoff_resolve")
-        || crate::native::browser_session_host::existing_native_task_handoff(command)
+        || existing_native_owner_request(command)
+}
+
+/// Existing managed tabs are addressed over the shared host socket. Logical
+/// sessions need no separately enabled HTTP stream to focus their owned tab.
+fn existing_native_owner_request(command: &Value) -> bool {
+    crate::native::browser_session_host::existing_native_task_handoff(command)
+        || (command["action"] == "view_focus"
+            && command["operatorFocus"] == true
+            && command["dryRun"] != true
+            && command["browserId"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("browser:"))
+            && ["sessionName", "targetId"].iter().all(|key| {
+                command[*key]
+                    .as_str()
+                    .is_some_and(|value| !value.trim().is_empty())
+            }))
 }
 
 fn record_durable_handoff_gateway_failure(
@@ -7421,6 +7495,19 @@ mod tests {
         assert_eq!(projected["failure"]["effectState"], "effect_uncertain");
         drop(guard);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn managed_focus_uses_existing_owner_without_enabling_an_http_stream() {
+        let command = json!({
+            "action": "view_focus",
+            "operatorFocus": true,
+            "browserId": "browser:owned",
+            "sessionName": "managed-session",
+            "targetId": "selected-tab",
+            "existingDesktopSelection": true
+        });
+        assert!(service_request_requires_daemon_relay(&command));
     }
 
     #[test]

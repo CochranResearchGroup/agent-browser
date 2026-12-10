@@ -7,10 +7,12 @@ import copy
 import http.server
 import http.client
 import json
+import os
 import subprocess
 import ssl
 import secrets
 import threading
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -18,7 +20,9 @@ from urllib.parse import parse_qs, urlsplit
 def start_native_provider_fixture(env, artifacts):
     wire_path = Path(__file__).resolve().parents[2] / 'docs/dev/contracts/remote-view-application-r3.v1.fixture.json'
     wire = json.loads(wire_path.read_text())
+    assignment_delay_ms = int(os.environ.get('P237_FIXTURE_ASSIGNMENT_DELAY_MS', '0'))
     operations = []
+    operation_lock = threading.Lock()
     observations = {}
     automation = {}
     authority = artifacts / 'synthetic-xauthority'
@@ -32,7 +36,20 @@ def start_native_provider_fixture(env, artifacts):
         path = artifacts / 'managed-provider-viewing-generation.json'
         return json.loads(path.read_text()) if path.exists() else 19
 
+    ingress_cookie = 'cooper_authelia_session=' + secrets.token_hex(24)
+
     class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != '/api/authz/forward-auth':
+                self.send_error(404)
+                return
+            authenticated = self.headers.get('Cookie') == ingress_cookie
+            self.send_response(200 if authenticated else 401)
+            if authenticated:
+                self.send_header('Remote-User', 'admin')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+
         def log_message(self, *_args):
             pass
 
@@ -59,10 +76,34 @@ def start_native_provider_fixture(env, artifacts):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            target = wire['assignmentObservation']['target']
+            if self.path == f"/v1/desktops/{target['desktopId']}/join":
+                if envelope.get('expectedGeneration') != target['lifecycleGeneration']:
+                    self.send_error(409, 'Desktop generation changed')
+                    return
+                body = json.dumps({
+                    'schemaVersion': 1, 'operation': 'desktop.join',
+                    'desktopId': target['desktopId'], 'generation': target['lifecycleGeneration'],
+                    'viewingDesktopId': target['viewingDesktopId'],
+                    'viewingGeneration': current_viewing_generation(),
+                    'publicRoute': '/1', 'publicUrl': f'{public_origin}/1',
+                }).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path != '/v1/consumer' or 'request' not in envelope:
+                self.send_error(404)
+                return
             request = envelope['request']
             operation = request['operation']
-            operations.append(operation)
-            (artifacts / 'managed-provider-operations.json').write_text(json.dumps(operations) + '\n')
+            with operation_lock:
+                operations.append(operation)
+                pending = artifacts / 'managed-provider-operations.tmp'
+                pending.write_text(json.dumps(operations) + '\n')
+                pending.replace(artifacts / 'managed-provider-operations.json')
             if self.path != '/v1/consumer' or envelope['application'] != 'agent-browser':
                 self.send_error(400)
                 return
@@ -77,6 +118,8 @@ def start_native_provider_fixture(env, artifacts):
                     'generation': current_generation, 'publicRoute': '/1',
                 }
             elif operation == 'observe_assignment':
+                if assignment_delay_ms:
+                    time.sleep(assignment_delay_ms / 1000)
                 result = copy.deepcopy(wire['assignmentObservation'])
                 generation_override = artifacts / 'managed-provider-viewing-generation.json'
                 if generation_override.exists():
@@ -136,6 +179,28 @@ def start_native_provider_fixture(env, artifacts):
             pass
 
         def do_GET(self):
+            if urlsplit(self.path).path == '/api/v1/desktops/browser-windows':
+                found = subprocess.run(['xdotool', 'search', '--onlyvisible', '--class', 'Google-chrome'],
+                                       env=env, capture_output=True, text=True)
+                windows = []
+                for window in found.stdout.split():
+                    pid = subprocess.run(['xdotool', 'getwindowpid', window], env=env, capture_output=True, text=True)
+                    title = subprocess.run(['xdotool', 'getwindowname', window], env=env, capture_output=True, text=True)
+                    if pid.returncode == 0 and title.returncode == 0:
+                        windows.append(dict(id=int(window), pid=int(pid.stdout), title=title.stdout.strip(), **{'class': 'Google-chrome'}))
+                target = wire['assignmentObservation']['target']
+                body = json.dumps({'schemaVersion': 1, 'source': 'remote-view-native-windows',
+                                   'observedAtMs': time.time_ns() // 1_000_000, 'observationAgeMs': 0,
+                                   'unverifiedDesktopCount': 0, 'desktops': [{
+                                       'desktopId': target['desktopId'], 'generation': current_viewing_generation(),
+                                       'displayName': 'Private fixture desktop', 'slot': 1,
+                                       'application': 'agent-browser', 'windows': windows}]}).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if self.path.split('?')[0] != '/1':
                 return self.proxy_dashboard()
             workspace = parse_qs(urlsplit(self.path).query).get('workspace') == ['true']
@@ -187,7 +252,10 @@ def start_native_provider_fixture(env, artifacts):
     server.viewer_fixture = viewer
     public_origin = f'https://p237-native-viewer.invalid:{viewer.server_port}'
     (artifacts / 'managed-provider-origin.json').write_text(json.dumps({'origin': f'http://127.0.0.1:{server.server_port}', 'chrome': env['AGENT_BROWSER_EXECUTABLE_PATH'], 'publicOrigin': public_origin}) + '\n')
-    env.update({'AGENT_BROWSER_REMOTE_VIEW_ORIGIN': f'http://127.0.0.1:{server.server_port}',
+    env.update({'P237_SYNTHETIC_INGRESS_COOKIE': ingress_cookie,
+                'AGENT_BROWSER_DASHBOARD_INGRESS_VERIFY_URL': f'http://127.0.0.1:{server.server_port}/api/authz/forward-auth',
+                'AGENT_BROWSER_DASHBOARD_INGRESS_WORKSPACE_URL': public_origin,
+                'AGENT_BROWSER_REMOTE_VIEW_ORIGIN': f'http://127.0.0.1:{server.server_port}',
                 'AGENT_BROWSER_REMOTE_VIEW_POOL': 'main',
                 'AGENT_BROWSER_REMOTE_VIEW_PUBLIC_ORIGIN': public_origin,
                 'AGENT_BROWSER_REMOTE_VIEW_APPLICATION': 'agent-browser',

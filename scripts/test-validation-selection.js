@@ -16,6 +16,8 @@ for (const [file, job] of [
   ['scripts/smoke-service-incident-summary-http.js', 'serviceClient'],
   ['scripts/measure-command-latency.mjs', 'repositoryTooling'],
   ['scripts/lib/viewer-input-presentation.js', 'serviceClient'],
+  ['scripts/lib/p237_managed_operator_fixture.py', 'serviceClient'],
+  ['scripts/test-p237-compact-live.cjs', 'serviceClient'],
   ['scripts/lib/fixture-admission-store.py', 'serviceClient'],
   ['scripts/lib/fixture-handoff-admission.js', 'serviceClient'],
   ['scripts/lib/fixture-reply-loss.js', 'serviceClient'],

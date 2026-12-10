@@ -23,6 +23,9 @@ const heldFocus = [], requests = [], pendingInventory = [];
 const heldPaths = new Set();
 let currentFocusReceived;
 const currentFocus = new Promise(done => { currentFocusReceived = done; });
+let renewalReceived;
+const renewal = new Promise(done => { renewalReceived = done; });
+const expiredFocus = {success:false, error:'operator_focus_authority_unproven: signed focus request expired'};
 const server = createServer(async (req, res) => {
   const path = new URL(req.url, 'http://localhost').pathname;
   function json(value) { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(value)); }
@@ -31,8 +34,12 @@ const server = createServer(async (req, res) => {
     let raw = ''; for await (const part of req) raw += part;
     const command = JSON.parse(raw);
     requests.push(command);
+    if (requests.length === 4) {
+      renewalReceived(command);
+      return json(expiredFocus);
+    }
     if (requests.length === 3) currentFocusReceived(command);
-    heldFocus.push(() => json({ success: true, data: {} }));
+    heldFocus.push((result = { success: true, data: {} }) => json(result));
     return;
   }
   if (path === '/api/service/status' || path === '/api/v1/desktops/browser-windows') {
@@ -92,11 +99,18 @@ try {
   }
   assert.ok(requests.every(r=>r.action==='view_focus' && r.params.operatorFocus===true));
   assert.deepEqual(requests.map(r=>r.params.targetId),['target-23','target-1']);
-  for (const release of heldFocus.splice(0)) release();
+  for (const release of heldFocus.splice(0)) release(expiredFocus);
   const timeout = AbortSignal.timeout(5000);
   const latest = await Promise.race([currentFocus, new Promise((_,fail) => timeout.addEventListener('abort', () => fail(timeout.reason), {once:true}))]);
   assert.equal(latest.params.targetId, 'target-23');
   assert.equal(new URL(page.frames().find(f=>f.parentFrame())?.url()).pathname,'/23');
+  heldFocus.shift()(expiredFocus);
+  const renewalDeadline = AbortSignal.timeout(3000);
+  const renewed = await Promise.race([renewal, new Promise((_, fail) => renewalDeadline.addEventListener('abort', () => fail(Error('current focus request was never renewed')), {once:true}))]);
+  assert.deepEqual(renewed, latest, 'renew only the current exact selection');
+  await page.getByText('The selected tab could not be focused.', {exact:true}).waitFor();
+  assert.equal(requests.length, 4, 'a second expiry ends the single renewal');
+  await page.waitForFunction(() => document.querySelector('iframe')?.dataset.nativeViewerState === 'ready');
   const before = requests.length;
   const selected = page.frames().find(f => f.parentFrame());
   // A previously healthy stream can stall again long after initial connection.

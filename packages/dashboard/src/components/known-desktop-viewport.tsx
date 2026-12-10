@@ -20,7 +20,7 @@ export function KnownDesktopViewport({ slot, focus }: { slot: number; focus: Nat
       void queueWorkspaceFocusRequest(JSON.stringify(["native-desktop", displayAllocationId]), async () => {
         if (!current) return;
         try {
-          await focusConnectedDesktopTab({ browserId, sessionName, targetId, displayAllocationId }, AbortSignal.timeout(15000));
+          await focusConnectedDesktopTab({ browserId, sessionName, targetId, displayAllocationId }, AbortSignal.timeout(15000), () => current);
         } catch (error) {
           void reportDashboardComponentFailure(error, "known-desktop-viewport.tsx");
           if (current) setFocusFailure(true);
