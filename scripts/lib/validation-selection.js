@@ -150,6 +150,7 @@ function isServiceClient(file) {
   return file.startsWith('packages/client/') || file.startsWith('examples/service-client/') || file.startsWith('scripts/generate-service-') || file.startsWith('scripts/test-service-') || file.startsWith('docs/dev/contracts/') || file === 'cli/src/native/service_contracts.rs' || file === 'cli/src/native/service_request.rs' || file === 'cli/src/native/service_model.rs' || file.startsWith('cli/src/native/mcp');
 }
 function isRepositoryTooling(file) {
+  if (['scripts/lib/development-runtime.js', 'scripts/test-development-runtime.js'].includes(file)) return true;
   if (['scripts/postinstall.js', 'scripts/test-route-confusion-gates.js',
     'scripts/ci/rust-tests.sh', 'scripts/test-cargo-safe-capacity.js'].includes(file)) return true;
   if (file === 'scripts/measure-command-latency.mjs') return true;
