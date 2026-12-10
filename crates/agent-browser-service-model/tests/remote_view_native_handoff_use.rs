@@ -201,7 +201,6 @@ fn native_use_read_requires_exact_provider_context_and_never_retries_lost_reply(
             "agent-browser".into(),
             Transport {
                 replies: VecDeque::from([
-                    Ok(fixture["assignmentObservation"].clone()),
                     Ok(json!({"schemaVersion":1,"state":"used","observation":record})),
                     Ok(fixture["assignmentObservation"].clone()),
                 ]),
@@ -212,7 +211,7 @@ fn native_use_read_requires_exact_provider_context_and_never_retries_lost_reply(
         let result = adapter.observe_native_handoff_use(&assignment, &registered);
         assert_eq!(result.is_ok(), path.is_empty(), "{path}");
         assert_eq!(
-            requests.borrow()[1]["request"],
+            requests.borrow()[0]["request"],
             json!({
                 "operation":"observe_native_handoff_use", "correlation_id":"a".repeat(64),
                 "target_digest":"synthetic-target"
@@ -225,7 +224,6 @@ fn native_use_read_requires_exact_provider_context_and_never_retries_lost_reply(
             "agent-browser".into(),
             Transport {
                 replies: VecDeque::from([
-                    Ok(fixture["assignmentObservation"].clone()),
                     Ok(json!({"schemaVersion":1,"state":state,"observation":registration()})),
                     Ok(fixture["assignmentObservation"].clone()),
                 ]),
@@ -244,7 +242,6 @@ fn native_use_read_requires_exact_provider_context_and_never_retries_lost_reply(
         "agent-browser".into(),
         Transport {
             replies: VecDeque::from([
-                Ok(fixture["assignmentObservation"].clone()),
                 Err(RemoteViewApplicationTransportError::OutcomeUnknown),
             ]),
             requests: requests.clone(),
@@ -254,7 +251,7 @@ fn native_use_read_requires_exact_provider_context_and_never_retries_lost_reply(
     assert!(adapter
         .observe_native_handoff_use(&assignment, &registered)
         .is_err());
-    assert_eq!(requests.borrow().len(), 2);
+    assert_eq!(requests.borrow().len(), 1);
 }
 
 #[test]
@@ -283,7 +280,6 @@ fn native_use_replay_preserves_first_record_and_rejects_post_read_generation_cha
             "agent-browser".into(),
             Transport {
                 replies: VecDeque::from([
-                    Ok(fixture["assignmentObservation"].clone()),
                     Ok(json!({"schemaVersion":1,"state":state,"observation":record})),
                     Ok(after),
                 ]),
@@ -342,7 +338,6 @@ fn missing_native_context_refreshes_only_after_exact_assignment_readback() {
             "agent-browser".into(),
             Transport {
                 replies: VecDeque::from([
-                    Ok(fixture["assignmentObservation"].clone()),
                     Err(RemoteViewApplicationTransportError::NativeObservationMissing),
                     Ok(after),
                 ]),
@@ -359,6 +354,6 @@ fn missing_native_context_refreshes_only_after_exact_assignment_readback() {
             assert_eq!(read.observation, registered);
             assert!(read.observation.used.is_none());
         }
-        assert_eq!(requests.borrow().len(), 3);
+        assert_eq!(requests.borrow().len(), 2);
     }
 }

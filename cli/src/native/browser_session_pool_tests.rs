@@ -6688,8 +6688,8 @@ fn native_use_owner_reconciles_registration_restart_generation_and_publication_c
             .iter()
             .filter(|op| **op == "observe_assignment")
             .count(),
-        2,
-        "a warm handoff reads the assignment around the use observation"
+        1,
+        "a warm handoff rechecks the assignment after the provider validates the observation"
     );
     assert_eq!(
         observe(&mut consumer, 112)["data"]["status"],
