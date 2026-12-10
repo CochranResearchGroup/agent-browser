@@ -1428,28 +1428,59 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         let (target, digest) = self.native_handoff_target(id, now_ms)?;
         self.effects
             .begin_browser_operation(&self.persisted_state, &target.browser)?;
-        let provider_target = self.effects.native_handoff_assignment_target(&target)?;
-        self.refresh_native_observation_target(id, now_ms, &digest)?;
         let previous = self
             .state
             .remote_view_tab_handoffs
             .get(id)
             .and_then(|link| link.native_observation.clone());
-        let mut replace = previous.as_ref().is_none_or(|binding| {
-            binding.target_digest != digest || binding.provider_target != provider_target
-        });
-        if let Some(binding) = previous.as_ref().filter(|binding| {
-            binding.target_digest == digest && binding.provider_target == provider_target
-        }) {
-            if let Some(observation) = &binding.observation {
-                // The same operation and assignment remain active across this read.
-                let read = self
-                    .effects
-                    .observe_native_handoff_use(&target, observation)?;
-                self.refresh_native_observation_target(id, now_ms, &digest)?;
-                replace = read.state == RemoteViewNativeHandoffUseState::Expired;
+        // The retained-use read already compares the current generation before
+        // and after the provider request. Reuse that proof on a warm selection.
+        let mut read_error = None;
+        let mut expired = false;
+        if let Some((binding, observation)) = previous
+            .as_ref()
+            .and_then(|binding| {
+                binding
+                    .observation
+                    .as_ref()
+                    .map(|observation| (binding, observation))
+            })
+            .filter(|(binding, observation)| {
+                binding.target_digest == digest && binding.provider_target == observation.target
+            })
+        {
+            match self
+                .effects
+                .observe_native_handoff_use(&target, observation)
+            {
+                Ok(read) => {
+                    self.refresh_native_observation_target(id, now_ms, &digest)?;
+                    if read.state != RemoteViewNativeHandoffUseState::Expired {
+                        return Ok(serde_json::json!({"handoffId":id,"tabId":target.tab.id,
+                            "targetId":target.tab.target_id,"correlationId":observation.correlation_id,
+                            "status":"native_use_pending"}));
+                    }
+                    expired = true;
+                }
+                Err(error) => read_error = Some((binding.provider_target.clone(), error)),
             }
         }
+        let provider_target = self.effects.native_handoff_assignment_target(&target)?;
+        self.refresh_native_observation_target(id, now_ms, &digest)?;
+        if let Some((_, error)) =
+            read_error.filter(|(old_target, _)| old_target == &provider_target)
+        {
+            return Err(error);
+        }
+        let replace = expired
+            || previous.as_ref().is_none_or(|binding| {
+                binding.target_digest != digest
+                    || binding.provider_target != provider_target
+                    || binding
+                        .observation
+                        .as_ref()
+                        .is_some_and(|observation| observation.target != provider_target)
+            });
         if replace {
             self.state
                 .remote_view_tab_handoffs

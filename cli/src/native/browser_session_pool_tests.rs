@@ -6678,6 +6678,19 @@ fn native_use_owner_reconciles_registration_restart_generation_and_publication_c
         1,
         "lost reply must replay the exact registration"
     );
+    provider.borrow_mut().operations.clear();
+    let repeated = prepare(&mut consumer, 112);
+    assert_eq!(repeated["success"], true, "{repeated}");
+    assert_eq!(
+        provider
+            .borrow()
+            .operations
+            .iter()
+            .filter(|op| **op == "observe_assignment")
+            .count(),
+        2,
+        "a warm handoff reads the assignment around the use observation"
+    );
     assert_eq!(
         observe(&mut consumer, 112)["data"]["status"],
         "native_use_pending"
