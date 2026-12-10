@@ -196,6 +196,7 @@ def run_managed_operator_fixture(root, artifacts, sockets, browser, pages, foreg
             'addedHandoffs': 1289, 'before': small, 'after': large}) + '\n')
         assert large['handoffs'] == 0 and large['bytes'] < small['bytes'] + 8192, 'rail included historical handoffs'
         dashboard_stages = handoff.get('dashboardStagesMs') or {}
+        assert handoff.get('dashboardStateSource') == 'profilePolicy', 'addressed handoff loaded full service history'
         for stage in ('loadServiceState', 'normalizeAndSign', 'prepareOwner', 'relay'):
             assert isinstance(dashboard_stages.get(stage), int), f'missing dashboard timing for {stage}'
         for stage in ('prepareLink', 'prepareObservation', 'focus'):

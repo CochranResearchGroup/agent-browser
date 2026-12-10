@@ -1347,7 +1347,13 @@ async fn handle_service_api_request(
 
         if path == "/api/service/request" {
             let started = std::time::Instant::now();
-            let state = load_service_state();
+            let profile_context = dashboard_focus_state(body);
+            let state_source = if profile_context.is_some() {
+                "profilePolicy"
+            } else {
+                "serviceState"
+            };
+            let state = profile_context.unwrap_or_else(load_service_state);
             let state_loaded = started.elapsed();
             let command = match service_request_command_with_dashboard_generation(
                 body,
@@ -1405,6 +1411,7 @@ async fn handle_service_api_request(
                     Ok(Ok(response)) => match serde_json::from_str::<Value>(&response) {
                         Ok(mut response) => {
                             if command["focusTiming"] == true && response.is_object() {
+                                response["dashboardStateSource"] = json!(state_source);
                                 response["dashboardStagesMs"] = json!({
                                     "loadServiceState": state_loaded.as_millis(),
                                     "normalizeAndSign": (normalized - state_loaded).as_millis(),
@@ -1611,6 +1618,43 @@ async fn handle_service_api_request(
         "No agent-browser session is available to handle service API requests",
     )
     .await;
+}
+
+/// Exact native selections use the managed owner for browser and tab identity.
+/// Route selection, explicit leases, and legacy requests use the full state.
+fn dashboard_focus_state(body: &str) -> Option<ServiceState> {
+    use crate::native::service_lease_mode::{profile_lease_mode_from_env, ProfileLeaseMode};
+    use crate::native::service_store::LockedServiceStateRepository;
+
+    let request: Value = serde_json::from_str(body).ok()?;
+    let params = &request["params"];
+    let action = request["action"].as_str()?;
+    let browser = request["browserId"].as_str()?;
+    let session = request["sessionName"].as_str()?;
+    if !matches!(action, "view_focus" | "remote_view_open")
+        || !browser.starts_with("browser:")
+        || session.trim().is_empty()
+        || params["operatorFocus"] != true
+        || params["existingDesktopSelection"] != true
+        || params["targetId"]
+            .as_str()
+            .is_none_or(|id| id.trim().is_empty())
+        || params.get("browserId").is_some_and(|id| id != browser)
+        || params
+            .get("sessionName")
+            .is_some_and(|name| name != session)
+        || ["url", "routeId", "controllerLeaseId", "args"]
+            .iter()
+            .any(|key| request.get(*key).is_some() || params.get(*key).is_some())
+        || (action == "remote_view_open"
+            && profile_lease_mode_from_env().ok()? == ProfileLeaseMode::UnsafeClaimAny)
+    {
+        return None;
+    }
+    LockedServiceStateRepository::default_json()
+        .ok()?
+        .load_operator_focus_context(&json!({"browserId": browser, "operatorFocus": true}))
+        .ok()
 }
 
 fn service_request_requires_daemon_relay(command: &Value) -> bool {
