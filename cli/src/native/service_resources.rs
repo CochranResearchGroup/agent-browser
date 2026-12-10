@@ -1401,28 +1401,27 @@ pub(crate) fn managed_browser_idle_retention_holds(
     browser: &agent_browser_service_model::ManagedBrowserInstance,
     now: &str,
 ) -> Result<Vec<agent_browser_service_model::BrowserRetentionHold>, String> {
-    let mut observed = state.clone();
-    if let Some(existing) = observed.browsers.get(&browser.id) {
+    let observed;
+    let process = if let Some(existing) = state.browsers.get(&browser.id) {
         if existing.pid != Some(browser.pid)
             || existing.cdp_endpoint.as_deref() != Some(browser.cdp_endpoint.as_str())
             || existing.profile_id.as_deref() != Some(browser.profile_id.as_str())
         {
             return Err("browser_session_idle_activity_identity_conflict".into());
         }
+        existing
     } else {
-        observed.browsers.insert(
-            browser.id.clone(),
-            super::service_model::BrowserProcess {
-                id: browser.id.clone(),
-                pid: Some(browser.pid),
-                cdp_endpoint: Some(browser.cdp_endpoint.clone()),
-                profile_id: Some(browser.profile_id.clone()),
-                active_session_ids: browser.active_session_ids.clone(),
-                ..Default::default()
-            },
-        );
-    }
-    Ok(resource_lane_activity_at(&observed, &browser.id, now)
+        observed = super::service_model::BrowserProcess {
+            id: browser.id.clone(),
+            pid: Some(browser.pid),
+            cdp_endpoint: Some(browser.cdp_endpoint.clone()),
+            profile_id: Some(browser.profile_id.clone()),
+            active_session_ids: browser.active_session_ids.clone(),
+            ..Default::default()
+        };
+        &observed
+    };
+    Ok(browser_resource_lane_activity(state, &browser.id, process, now)
         .reasons
         .into_iter()
         .map(|reason| {
@@ -1542,7 +1541,6 @@ fn resource_lane_activity_at(
     browser_id: &str,
     now: &str,
 ) -> ResourceLaneActivity {
-    let mut reasons = BTreeSet::new();
     let Some(browser) = state.browsers.get(browser_id) else {
         return ResourceLaneActivity {
             active: true,
@@ -1551,6 +1549,16 @@ fn resource_lane_activity_at(
             ..ResourceLaneActivity::default()
         };
     };
+    browser_resource_lane_activity(state, browser_id, browser, now)
+}
+
+fn browser_resource_lane_activity(
+    state: &ServiceState,
+    browser_id: &str,
+    browser: &super::service_model::BrowserProcess,
+    now: &str,
+) -> ResourceLaneActivity {
+    let mut reasons = BTreeSet::new();
     let session_ids = state
         .sessions
         .iter()

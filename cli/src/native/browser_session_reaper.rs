@@ -3,7 +3,9 @@ pub(super) mod timing;
 use agent_browser_service_model::ReapBrowserSessionsResult;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::{cell::RefCell, path::Path, rc::Rc};
+
+use super::service_model::ServiceState;
 
 pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -130,6 +132,37 @@ fn scoped_observation(
     (!holds.is_empty()).then(|| json!({"receiptCompletedAtMs":completed_at_ms,"holds":holds}))
 }
 
+// Candidate selection may reuse one point-in-time service snapshot. The
+// separate retirement guards always fetch current state before an effect.
+#[derive(Default)]
+enum IdleCandidateSnapshot {
+    #[default]
+    OutsidePass,
+    Pending,
+    Loaded(Rc<ServiceState>),
+}
+
+thread_local! {
+    static IDLE_CANDIDATES: RefCell<IdleCandidateSnapshot> =
+        const { RefCell::new(IdleCandidateSnapshot::OutsidePass) };
+}
+
+pub(super) fn idle_candidate_snapshot() -> Result<Rc<ServiceState>, String> {
+    IDLE_CANDIDATES.with_borrow_mut(|scope| {
+        if let IdleCandidateSnapshot::Loaded(state) = scope {
+            return Ok(Rc::clone(state));
+        }
+        let state = Rc::new(timing::measure(
+            "loadIdleServiceState",
+            super::service_store::load_default_service_state_snapshot,
+        )?);
+        if matches!(scope, IdleCandidateSnapshot::Pending) {
+            *scope = IdleCandidateSnapshot::Loaded(Rc::clone(&state));
+        }
+        Ok(state)
+    })
+}
+
 /// Run the owner pass once. A receipt failure is observable but never retries
 /// or vetoes the maintenance operation. Only bounded codes cross this boundary.
 pub(super) fn run_pass(
@@ -142,7 +175,17 @@ pub(super) fn run_pass(
     // A running receipt makes an interrupted or blocked pass distinguishable
     // from an old successful pass. Diagnostics must not prevent cleanup itself.
     let _ = super::browser_session_store::write_private_json_atomic(path, &receipt);
-    let (result, stages) = timing::record(maintenance);
+    struct CandidateScope;
+    impl Drop for CandidateScope {
+        fn drop(&mut self) {
+            IDLE_CANDIDATES.take();
+        }
+    }
+    let (result, stages) = timing::record(|| {
+        IDLE_CANDIDATES.set(IdleCandidateSnapshot::Pending);
+        let _scope = CandidateScope;
+        maintenance()
+    });
     receipt["stages"] = json!(stages);
     receipt["completedAtMs"] = json!(now_ms());
     match &result {

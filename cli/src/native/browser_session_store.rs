@@ -45,7 +45,7 @@ pub(crate) use runtime_reset::{
 
 const BROWSER_SESSION_STATE_FILENAME: &str = "browser-session-state.json";
 #[path = "browser_selection_index.rs"]
-mod selection_index;
+pub(super) mod selection_index;
 const BROWSER_PROFILE_CATALOG_FILENAME: &str = "browser-profile-catalog.json";
 const BROWSER_RUNTIME_DATABASE_FILENAME: &str = "runtime.sqlite3";
 include!("browser_runtime_schema.rs");
