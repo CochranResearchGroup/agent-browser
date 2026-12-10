@@ -797,6 +797,26 @@ impl BrowserSessionSqliteStore {
         )
     }
 
+    pub(crate) fn default_has_focus_browser(browser_id: &str) -> Result<bool, String> {
+        let path = Self::default_sqlite_path()?;
+        let store = match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::default_sqlite()?,
+            _ => Self::open_read_only(&path)?,
+        };
+        store.has_focus_browser(browser_id)
+    }
+
+    pub(crate) fn has_focus_browser(&self, browser_id: &str) -> Result<bool, String> {
+        self.connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM selection_live AS s, json_each(s.json,'$.browsers') AS b
+                 WHERE s.kind=?1 AND s.schema_version=?2 AND b.key=?3)",
+                params![SESSION_STATE_DOCUMENT, BROWSER_SESSION_STATE_SCHEMA_V1, browser_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| format!("browser_focus_owner_lookup_failed:{error}"))
+    }
+
     /// The signed operator command joins only live ownership records. Keep historical
     /// actions, links and navigation outside this read even when cleanup has never run.
     pub(crate) fn load_focus_ownership(&self) -> Result<BrowserSessionState, String> {
@@ -2352,6 +2372,33 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn cold_focus_routing_uses_only_the_addressed_live_browser() {
+        let directory = TempDirectory::new("cold-focus-routing");
+        let connection = Connection::open(directory.0.join("runtime.sqlite3")).unwrap();
+        initialize_runtime_schema(&connection).unwrap();
+        selection_index::ensure(&connection).unwrap();
+        let store = BrowserSessionSqliteStore { connection };
+        let mut state = BrowserSessionState::default();
+        let id = "browser:fixture";
+        state.browsers.insert(
+            id.into(),
+            ManagedBrowserInstance {
+                id: id.into(),
+                profile_id: "fixture".into(),
+                pid: 42,
+                cdp_endpoint: String::new(),
+                desktop: None,
+                active_session_ids: Vec::new(),
+            },
+        );
+        store.save_session_state(&state).unwrap();
+        // An unrelated historical record must never be decoded to route a click.
+        store.connection.execute("UPDATE state_documents SET json=json_set(json,'$.taskOperations',42) WHERE kind=?1", [SESSION_STATE_DOCUMENT]).unwrap();
+        assert!(store.has_focus_browser(id).unwrap());
+        assert!(!store.has_focus_browser("legacy:absent").unwrap());
     }
 
     #[test]
