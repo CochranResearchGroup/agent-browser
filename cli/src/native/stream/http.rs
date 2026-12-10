@@ -6401,8 +6401,10 @@ mod tests {
         assert!(command["dashboardSignerStagesMs"].get("forged").is_none());
         {
             let _expired_time = Fixture::set(Ok(fixture_stamp(1_031_000)));
-            assert_eq!(dashboard_auth::verify_operator_focus(&state, &command).unwrap_err(),
-                "operator_focus_authority_unproven: signed focus request expired");
+            assert_eq!(
+                dashboard_auth::verify_operator_focus(&state, &command).unwrap_err(),
+                "operator_focus_authority_unproven: signed focus request expired"
+            );
         }
         dashboard_auth::verify_operator_focus(&state, &command).unwrap();
         assert_eq!(serde_json::to_value(&state).unwrap(), original);
