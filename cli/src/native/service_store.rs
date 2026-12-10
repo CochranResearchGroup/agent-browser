@@ -778,24 +778,29 @@ where
             .state_path()
             .ok_or("service_state_effect_guard_requires_durable_path")?;
         let deadline = Instant::now() + self.lock_timeout.max(Duration::from_millis(1));
-        let mut effect_fence = acquire_service_state_file_lock_until(
-            &service_state_retirement_fence_path(path),
-            ServiceStateFileLockMode::Exclusive,
-            deadline,
-            "retirement_effect",
-        )?;
+        use super::browser_session_reaper::timing::measure;
+        let mut effect_fence = measure("retirementFenceWait", || {
+            acquire_service_state_file_lock_until(
+                &service_state_retirement_fence_path(path),
+                ServiceStateFileLockMode::Exclusive,
+                deadline,
+                "retirement_effect",
+            )
+        })?;
         loop {
             if Instant::now() >= deadline {
                 return Err("service_state_lock_timeout: retirement snapshot recovery; recovery_command=agent-browser service jobs --json; recovery_action=inspect_before_retry".into());
             }
-            let guard = acquire_service_state_file_lock_until(
-                path,
-                ServiceStateFileLockMode::Shared,
-                deadline,
-                "retirement_effect_snapshot",
-            )?;
+            let guard = measure("retirementStateLockWait", || {
+                acquire_service_state_file_lock_until(
+                    path,
+                    ServiceStateFileLockMode::Shared,
+                    deadline,
+                    "retirement_effect_snapshot",
+                )
+            })?;
             if !self.store.recovery_required() {
-                let state = self.store.load_without_recovery()?;
+                let state = measure("retirementStateLoad", || self.store.load_without_recovery())?;
                 effect_fence.set_state_summary(&state, None);
                 effect_fence.set_phase("retirement_effect");
                 return Ok(ServiceStateEffectSnapshot {
