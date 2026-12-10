@@ -37,7 +37,7 @@ export function requestNativeTaskFocus(target: NativeTaskFocusTarget, signal?: A
     displayAllocationId: target.displayAllocationId, baseUrl: window.location.origin,
     serviceName: 'agent-browser-dashboard', agentName: 'operator',
     taskName: 'Select native browser task', jobTimeoutMs: 10000,
-    params: { targetId: target.targetId, maximize: true }, signal,
+    params: { targetId: target.targetId, maximize: true, operatorFocus: true, existingDesktopSelection: true }, signal,
   });
 }
 

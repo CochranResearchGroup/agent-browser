@@ -102,6 +102,7 @@ class DashboardSelections:
                                      sessionName=name, serviceName='agent-browser-dashboard',
                                      agentName='operator', taskName='Select native browser task',
                                      jobTimeoutMs=10000, params=dict(targetId=target, maximize=True,
+                                     operatorFocus=True, existingDesktopSelection=True,
                                      displayAllocationId=self.desktop, browserId=task['browserId'],
                                      sessionName=name)))
             owner_timings = []
@@ -121,6 +122,8 @@ class DashboardSelections:
                     after = observe_time()
                     qualified_upper_ms.append(bound_ms(before, after))
                 owner_timings.append({**response.get('selectionDiagnostics', {}),
+                                      'dashboardStagesMs': response.get('dashboardStagesMs'),
+                                      'dashboardSignerStagesMs': response.get('dashboardSignerStagesMs'),
                                       'stagesMs': response.get('selectionStagesMs')})
                 if elapsed[-1] > slowest_ms:
                     slowest_ms, slowest_events = elapsed[-1], self.provider_events

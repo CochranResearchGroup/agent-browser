@@ -1655,7 +1655,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             manager.use_qualified_expiry();
         }
         let outcome = manager.reap_exact_task_tabs(now_ms, protected);
-        self.commit_state()?;
+        self.commit_reap_changes()?;
         Ok(outcome)
     }
 
@@ -1683,7 +1683,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             }
         });
         match result.and_then(|result| {
-            self.commit_state()?;
+            self.commit_reap_changes()?;
             Ok(result)
         }) {
             Ok(result) => Ok(result),
@@ -2942,15 +2942,34 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
     }
 
     fn commit_state(&mut self) -> Result<(), String> {
+        self.publish_state(false)
+    }
+
+    fn commit_reap_changes(&mut self) -> Result<(), String> {
+        self.publish_state(true)
+    }
+
+    fn publish_state(&mut self, skip_empty_reap: bool) -> Result<(), String> {
         self.state
             .host_policies
             .retain_active_tasks(&self.state.sessions.keys().cloned().collect());
         let intent = self.effects.pending_launch_intent();
         let retirement_ids = self.effects.pending_idle_retirement_ids();
+        let activity_ids = self.effects.pending_browser_activity_ids();
+        let no_lifecycle_effects = intent.is_none() && retirement_ids.is_empty();
+        // Each maintenance phase reads the current owner state before it runs.
+        // With neither a logical change nor an effect to settle, there is no
+        // publication. A later phase refreshes independently of this result.
+        if skip_empty_reap
+            && no_lifecycle_effects
+            && activity_ids.is_empty()
+            && self.state == self.persisted_state
+        {
+            return Ok(());
+        }
         if self.selection_projection
-            && intent.is_none()
-            && retirement_ids.is_empty()
-            && self.effects.pending_browser_activity_ids().is_empty()
+            && no_lifecycle_effects
+            && activity_ids.is_empty()
             && self
                 .persistence
                 .publish_selection_links(&self.persisted_state, &self.state)?
@@ -2960,16 +2979,14 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         }
         // Activity publication updates its separate custody document. With no
         // session or lifecycle change, the in-memory baseline stays valid.
-        let activity_only = intent.is_none()
-            && retirement_ids.is_empty()
-            && self.state == self.persisted_state
-            && !self.effects.pending_browser_activity_ids().is_empty();
+        let activity_only =
+            no_lifecycle_effects && self.state == self.persisted_state && !activity_ids.is_empty();
         self.persistence.publish_session_effects(
             &self.persisted_state,
             &self.state,
             intent.as_ref(),
             &retirement_ids,
-            &self.effects.pending_browser_activity_ids(),
+            &activity_ids,
         )?;
         // Publication may move completed history into the same durable archive.
         // Adopt its exact active projection so the next CAS sees the same state.
@@ -5949,6 +5966,20 @@ mod tests {
             .map(Some)
         })
         .unwrap();
+        // A second pass at the same instant has no expiry or publication to do.
+        let owner = restarted.as_mut().unwrap();
+        let db = rusqlite::Connection::open(owner.persistence.database_path().unwrap()).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_idle_reaper_rewrite BEFORE UPDATE ON state_documents
+            WHEN NEW.kind='browser_session_state' AND NEW.json=OLD.json
+            BEGIN SELECT RAISE(ABORT,'idle reaper rewrote unchanged session state'); END;",
+        )
+        .unwrap();
+        owner
+            .reap_current()
+            .expect("an idle pass must preserve unchanged history");
+        db.execute_batch("DROP TRIGGER reject_idle_reaper_rewrite")
+            .unwrap();
         let host = restarted
             .as_ref()
             .expect("restart reaping must load retained ownership without a client request");
