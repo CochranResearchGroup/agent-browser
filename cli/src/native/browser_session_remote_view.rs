@@ -541,6 +541,17 @@ impl BrowserSessionEffects for RuntimeSessionEffects {
             ),
         }
     }
+    fn read_retained_native_handoff_use(
+        &mut self,
+        expected: &BrowserSessionState,
+        target: &RemoteViewTabHandoffTarget,
+        registered: &RemoteViewNativeHandoffObservation,
+    ) -> Result<RemoteViewNativeHandoffUseRead, String> {
+        match self {
+            Self::Local(e) => e.read_retained_native_handoff_use(expected, target, registered),
+            Self::Remote(e) => e.read_retained_native_handoff_use(expected, target, registered),
+        }
+    }
     fn observe_native_handoff_use(
         &mut self,
         target: &RemoteViewTabHandoffTarget,

@@ -6679,8 +6679,14 @@ fn native_use_owner_reconciles_registration_restart_generation_and_publication_c
         "lost reply must replay the exact registration"
     );
     provider.borrow_mut().operations.clear();
+    // A pending-use query reads its retained assignment. Unrelated
+    // retirement history may be unavailable while the operator uses the link.
+    let db = rusqlite::Connection::open(fixture.root.join("runtime.sqlite3")).unwrap();
+    db.execute_batch("CREATE TEMP TABLE original_retirement AS SELECT * FROM state_documents WHERE kind='browser_idle_retirement_custody'").unwrap();
+    db.execute("INSERT INTO state_documents(kind,schema_version,json) VALUES ('browser_idle_retirement_custody','synthetic','{}') ON CONFLICT(kind) DO UPDATE SET schema_version='synthetic'", []).unwrap();
     let repeated = prepare(&mut consumer, 112);
     assert_eq!(repeated["success"], true, "{repeated}");
+
     assert_eq!(
         provider
             .borrow()
@@ -6691,10 +6697,9 @@ fn native_use_owner_reconciles_registration_restart_generation_and_publication_c
         1,
         "a warm handoff rechecks the assignment after the provider validates the observation"
     );
-    assert_eq!(
-        observe(&mut consumer, 112)["data"]["status"],
-        "native_use_pending"
-    );
+    let pending = observe(&mut consumer, 112);
+    assert_eq!(pending["data"]["status"], "native_use_pending", "{pending}");
+    db.execute_batch("DELETE FROM state_documents WHERE kind='browser_idle_retirement_custody'; INSERT INTO state_documents SELECT * FROM original_retirement").unwrap();
     assert!(consumer.state().pending_human_tabs.contains_key(tab));
     provider.borrow_mut().operations.clear();
     consumer.reap(112).unwrap();

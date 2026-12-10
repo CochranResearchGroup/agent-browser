@@ -117,6 +117,16 @@ pub trait BrowserSessionEffects {
 
     /// Read private provider evidence joined to published launch custody.
     /// Public command evidence must never substitute this owner read.
+    fn read_retained_native_handoff_use(
+        &mut self,
+        expected: &BrowserSessionState,
+        target: &crate::RemoteViewTabHandoffTarget,
+        registered: &crate::RemoteViewNativeHandoffObservation,
+    ) -> Result<crate::RemoteViewNativeHandoffUseRead, String> {
+        self.begin_browser_operation(expected, &target.browser)?;
+        self.observe_native_handoff_use(target, registered)
+    }
+
     fn observe_native_handoff_use(
         &mut self,
         _target: &crate::RemoteViewTabHandoffTarget,
