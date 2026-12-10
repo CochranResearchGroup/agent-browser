@@ -221,6 +221,14 @@ fn current_binding(
     })
 }
 
+/// Use the issuing lower bound and the verifying upper bound so clock
+/// uncertainty cannot extend the lifetime of an authenticated focus request.
+fn focus_time() -> Result<crate::connection::stable_time::Stamp, String> {
+    crate::connection::stable_time::authority_now().map_err(|cause| {
+        format!("operator_focus_time_unavailable: {cause}; restore the StableTime observation and retry focus")
+    })
+}
+
 /// Called only after HTTP has verified the shared Authelia session. The public
 /// normalizer removes caller-supplied proof tokens before this issuance step.
 pub(crate) fn issue_operator_focus(
@@ -237,12 +245,12 @@ pub(crate) fn issue_operator_focus(
     let owned = started.elapsed();
     let binding = current_binding(state, command, managed_identity, None)?;
     let bound = started.elapsed();
-    let now = now_epoch_seconds();
-    authorize_current(state, username, &binding, now)?;
+    let now = focus_time()?;
+    authorize_current(state, username, &binding, now.latest_ms() / 1000)?;
     let authorized = started.elapsed();
     let store = load_auth_store()?;
     let loaded = started.elapsed();
-    let proof = issue(&store, username, binding, now)?;
+    let proof = issue(&store, username, binding, now.earliest_ms() / 1000)?;
     let timing = (command["focusTiming"] == true).then(|| {
         json!({
             "ownerIdentity": owned.as_millis(),
@@ -342,7 +350,7 @@ fn checked_focus_scope(
         .get("operatorFocusProofToken")
         .and_then(serde_json::Value::as_str)
         .ok_or("operator_focus_authority_required: authenticated operator proof missing")?;
-    let now = now_epoch_seconds();
+    let now = focus_time()?.latest_ms() / 1000;
     let proof = verified_proof(&load_auth_store()?, token, now)?;
     // Waiting for a queue or fence has no browser effect. Use the authenticated
     // scope to choose it. After acquiring it, the caller verifies the current
