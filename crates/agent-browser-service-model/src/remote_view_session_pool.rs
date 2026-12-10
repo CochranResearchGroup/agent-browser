@@ -17,7 +17,7 @@ const ACQUISITION_READBACK_REQUIRED: &str = "remote_view_pool_acquisition_readba
 
 pub const POOL_PROVISIONING_FAILURE: &str = "remote_view_pool_provisioning_failed: Remote View failed to provision the initial desktop and its replacement (desktop_provisioning_failed). Inspect the failed reservations in Remote View. After provisioning is available, submit a fresh browser open for the same task (use a new requestId if supplied).";
 
-const POOL_PHYSICAL_CAPACITY_EXHAUSTED: &str = "remote_view_pool_capacity_exhausted: Remote View has no free desktop capacity. Release a desktop or retry when capacity becomes available.";
+pub(crate) const POOL_PHYSICAL_CAPACITY_EXHAUSTED: &str = "remote_view_pool_capacity_exhausted: Remote View has no free desktop capacity. Release a desktop or retry when capacity becomes available.";
 
 fn acquisition_failure(error: RemoteViewApplicationAdapterError) -> &'static str {
     match error {

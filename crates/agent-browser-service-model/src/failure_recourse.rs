@@ -145,6 +145,20 @@ pub fn operator_focus_failure_code(error: &str) -> Option<&str> {
 
 /// Classify current operation failures. Installer history has no admission role.
 pub fn classify_service_failure(error: &str) -> ServiceFailureRecourse {
+    if error == crate::remote_view_session_pool::POOL_PHYSICAL_CAPACITY_EXHAUSTED {
+        return ServiceFailureRecourse {
+            schema_version: SERVICE_FAILURE_RECOURSE_SCHEMA_VERSION.into(),
+            code: "remote_view_pool_capacity_exhausted".into(),
+            axis: ServiceFailureAxis::Presentation,
+            phase: ServiceFailurePhase::LaunchAdmission,
+            // Earlier steps in this open may already have acquired an assignment.
+            effect_state: ServiceEffectState::EffectUncertain,
+            retry_disposition: ServiceRetryDisposition::InspectBeforeRetry,
+            recommended_action: "inspect_remote_view_pool_capacity".into(),
+            safe_next_actions: vec!["inspect_remote_view_pool_capacity".into()],
+            ..ServiceFailureRecourse::default()
+        };
+    }
     if error.split(':').next() == Some("automation_input_blocked") {
         return ServiceFailureRecourse {
             code: "automation_input_blocked".into(),
@@ -1281,6 +1295,19 @@ mod tests {
             );
             assert!(!failure.reuse_allowed);
         }
+    }
+
+    #[test]
+    fn physical_pool_capacity_reports_placement_and_preserves_prior_effects() {
+        let failure = classify_service_failure("remote_view_pool_capacity_exhausted: Remote View has no free desktop capacity. Release a desktop or retry when capacity becomes available.");
+        assert_eq!(failure.axis, ServiceFailureAxis::Presentation);
+        assert_eq!(failure.phase, ServiceFailurePhase::LaunchAdmission);
+        assert_eq!(failure.effect_state, ServiceEffectState::EffectUncertain);
+        assert!(failure.hard_stops.is_empty());
+        assert_eq!(
+            failure.recommended_action,
+            "inspect_remote_view_pool_capacity"
+        );
     }
 
     #[test]
