@@ -45,6 +45,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     await page.waitForFunction(() => document.querySelector('[data-native-task-state="opened"]'));
     assert(await page.evaluate(() => window.originalViewer === document.querySelector('iframe') && window.originalDocument === window.originalViewer.contentDocument),
       'switching tabs on the same desktop must preserve the connected viewer node and document');
+    assert.deepEqual(requests.map(request => request.action), ['remote_view_open', 'view_focus'], 'switching tabs in the mounted viewer only needs exact tab focus');
     assert.equal(viewerLoads, 1, 'same-desktop tab switch must not navigate or reload Remote View');
     assert.equal(requests.at(-1).params.targetId, 'beta', 'retaining the viewer must still focus the selected tab');
     console.log(JSON.stringify({ success: true, viewerLoads, focusedTarget: requests.at(-1).params.targetId }));

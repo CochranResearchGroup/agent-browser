@@ -46,6 +46,7 @@ export function NativeTaskViewport({ target, knownWindow, confirmedAbsentTarget 
   const nativeRoute = knownWindow ? JSON.stringify([knownWindow.desktopId, knownWindow.generation, knownWindow.slot]) : null;
   const [attempt, setAttempt] = useState(0);
   const [view, setView] = useState<ViewState | null>(null);
+  const mountedUrl = view?.desktopIdentity === desktopIdentity && view.status !== "failed" ? view.url : undefined;
   const generation = useRef(0);
   const resolvedRoutes = useRef(new Map<string, string>());
   const absentIdentity = confirmedAbsentTarget && JSON.stringify([
@@ -87,7 +88,7 @@ export function NativeTaskViewport({ target, knownWindow, confirmedAbsentTarget 
     void queueWorkspaceFocusRequest(JSON.stringify(["native-desktop", displayAllocationId]), async () => {
       if (generation.current !== current) return;
       try {
-        if (nativeRoute || knownUrl) {
+        if (nativeRoute || knownUrl || mountedUrl) {
           await focusConnectedDesktopTab({ browserId, sessionName, targetId, displayAllocationId }, AbortSignal.timeout(15000), () => generation.current === current);
           if (generation.current === current) setView(previous => previous?.status === "opening" ? { ...previous, status: "opened" } : previous);
           return;
@@ -117,7 +118,7 @@ export function NativeTaskViewport({ target, knownWindow, confirmedAbsentTarget 
           : { identity, desktopIdentity, status: "failed", failure: accessCheckRequired ? "operator-access" : "handoff" });
       }
     });
-  }, [canRequest, browserId, sessionName, targetId, displayAllocationId, identity, desktopIdentity, attempt, unverifiedTarget, nativeRoute]);
+  }, [canRequest, browserId, sessionName, targetId, displayAllocationId, identity, desktopIdentity, attempt, unverifiedTarget, nativeRoute, mountedUrl]);
 
   const current = view && (view.identity === identity || (canRequest && view.desktopIdentity === desktopIdentity && view.status !== "failed")) ? view : null;
   const hasBinding = Boolean(binding);
