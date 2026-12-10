@@ -2846,6 +2846,41 @@ mod tests {
     }
 
     #[test]
+    fn focus_time_rejection_returns_the_clock_cause_and_supported_trace_call() {
+        let message = "operator_focus_time_unavailable: stable_time_client_response_invalid";
+        let issue =
+            ServiceRequestIssue::new(ServiceRequestIssueKind::OperatorFocusAuthority, message);
+        let response = ServiceRequestRejection::record(
+            "http_service_request",
+            Some("remote_view_open"),
+            "focus-time-fixture",
+            "fixture",
+            issue,
+        )
+        .response();
+        let failure = &response["failure"];
+        assert_eq!(response["error"], message);
+        assert_eq!(failure["code"], "operator_focus_time_unavailable");
+        assert_eq!(failure["effectState"], "no_effect");
+        assert_eq!(failure["axis"], "service_state");
+        let next = &failure["executableNextAction"];
+        assert_eq!(next["interface"], "cli");
+        assert_eq!(next["command"], "agent-browser");
+        assert_eq!(
+            next["arguments"],
+            json!([
+                "--json",
+                "service",
+                "trace",
+                "--service-name",
+                "agent-browser-dashboard",
+                "--limit",
+                "1"
+            ])
+        );
+    }
+
+    #[test]
     fn focus_assignment_rejection_reports_the_lookup_failure() {
         let message = "operator_focus_native_assignment_unproven: Remote View assignment lookup failed (Transport(Unavailable), 12 ms)";
         let issue =

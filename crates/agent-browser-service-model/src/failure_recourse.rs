@@ -126,6 +126,7 @@ pub fn operator_focus_failure_code(error: &str) -> Option<&str> {
         code,
         "operator_focus_authority_required"
             | "operator_focus_authority_unproven"
+            | "operator_focus_time_unavailable"
             | "operator_focus_native_assignment_unproven"
             | "operator_focus_native_assignment_changed"
             | "operator_focus_binding_required"
@@ -338,6 +339,25 @@ pub fn classify_service_failure(error: &str) -> ServiceFailureRecourse {
             executable_next_action: Some(serde_json::json!({
                 "action": "service_trace", "executable": true, "request": {"action": "service_trace"},
                 "purpose": "Inspect the desktop assignment lookup for the selected browser"
+            })),
+            ..ServiceFailureRecourse::default()
+        };
+    }
+    if operator_focus_failure_code(error) == Some("operator_focus_time_unavailable") {
+        return ServiceFailureRecourse {
+            schema_version: SERVICE_FAILURE_RECOURSE_SCHEMA_VERSION.into(),
+            code: "operator_focus_time_unavailable".into(),
+            axis: ServiceFailureAxis::ServiceState,
+            phase: ServiceFailurePhase::IngressValidation,
+            // The final focus check can follow durable handoff preparation.
+            effect_state: ServiceEffectState::EffectUncertain,
+            retry_disposition: ServiceRetryDisposition::InspectBeforeRetry,
+            recommended_action: "inspect_service_trace".into(),
+            safe_next_actions: vec!["inspect_service_trace".into()],
+            executable_next_action: Some(serde_json::json!({
+                "action": "service_trace", "executable": true, "interface": "cli", "command": "agent-browser",
+                "arguments": ["--json", "service", "trace", "--service-name", "agent-browser-dashboard", "--limit", "1"],
+                "purpose": "Inspect the StableTime observation failure, restore the time source or client, and retry focus"
             })),
             ..ServiceFailureRecourse::default()
         };
@@ -1517,6 +1537,22 @@ mod tests {
         assert_eq!(
             classify_service_failure(code).axis,
             ServiceFailureAxis::Presentation
+        );
+    }
+
+    #[test]
+    fn focus_time_failure_preserves_clock_diagnosis_and_trace() {
+        let error = "operator_focus_time_unavailable: stable_time_client_response_invalid";
+        assert_eq!(
+            operator_focus_failure_code(error),
+            Some("operator_focus_time_unavailable")
+        );
+        let result = classify_service_failure(error);
+        assert_eq!(result.axis, ServiceFailureAxis::ServiceState);
+        assert_eq!(result.code, "operator_focus_time_unavailable");
+        assert_eq!(
+            result.executable_next_action.unwrap()["command"],
+            "agent-browser"
         );
     }
 

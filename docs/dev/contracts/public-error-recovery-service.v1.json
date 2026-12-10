@@ -3477,6 +3477,17 @@
       "evidenceFreshness": "not_observed_by_projection",
       "evidenceClass": "denied"
     },
+    "operator_focus_time_unavailable": {
+      "recipe": "clock",
+      "owningChecks": [
+        {
+          "path": "cli/src/native/stream/dashboard_auth/operator_focus.rs"
+        }
+      ],
+      "policySource": "cli/src/native/stream/dashboard_auth/operator_focus.rs",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "unavailable"
+    },
     "operator_focus_native_assignment_changed": {
       "recipe": "service_profile_authority",
       "owningChecks": [
