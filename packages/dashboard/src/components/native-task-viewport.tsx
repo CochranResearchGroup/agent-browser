@@ -77,7 +77,7 @@ export function NativeTaskViewport({ target, confirmedAbsentTarget = null, unver
       if (generation.current !== current) return;
       try {
         if (knownUrl) {
-          await focusConnectedDesktopTab({ browserId, sessionName, targetId, displayAllocationId }, AbortSignal.timeout(15000));
+          await focusConnectedDesktopTab({ browserId, sessionName, targetId, displayAllocationId }, AbortSignal.timeout(15000), () => generation.current === current);
           if (generation.current === current) setView(previous => previous?.status === "opening" ? { ...previous, status: "opened" } : previous);
           return;
         }

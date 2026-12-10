@@ -1318,6 +1318,7 @@ The dashboard reads the rail projection on startup and again three seconds
 after each completed read. Opening Handoffs loads retained links separately.
 Selecting a browser with a known desktop starts its native Remote View
 connection immediately. Exact tab focus runs independently on that desktop.
+If its signed request expires, the dashboard retries once while the same tab is selected.
 If the route is missing, the dashboard requests the selected task's handoff.
 Use Reconnect to desktop on a failed tile. It retries the selected connection
 and shows Connecting while the viewer loads. Refresh browsers in the toolbar
