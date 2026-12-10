@@ -126,6 +126,8 @@ function isServiceClient(file) {
   if (['scripts/test-native-image-challenge.js', 'scripts/test-task-briefing-client.js', 'scripts/test-teaching-draft.js', 'scripts/test-teaching-evidence.js', 'scripts/test-teaching-review.js', 'scripts/test-workspace-siteguides.mjs'].includes(file)) return true;
   if ([
     'scripts/lib/p47-viewer-client.js',
+    'scripts/lib/p237_managed_operator_fixture.py',
+    'scripts/test-p237-compact-live.cjs',
     'scripts/lib/p237_native_provider_fixture.py',
     'scripts/lib/p237_runtime_host_fixture.py',
     'scripts/lib/p571_human_handoff_fixture.py',
