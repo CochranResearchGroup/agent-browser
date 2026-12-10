@@ -6696,6 +6696,18 @@ fn native_use_owner_reconciles_registration_restart_generation_and_publication_c
         "native_use_pending"
     );
     assert!(consumer.state().pending_human_tabs.contains_key(tab));
+    provider.borrow_mut().operations.clear();
+    consumer.reap(112).unwrap();
+    assert_eq!(
+        provider
+            .borrow()
+            .operations
+            .iter()
+            .filter(|op| **op == "observe_native_handoff_use")
+            .count(),
+        1,
+        "a pending handoff needs only one provider observation per maintenance pass"
+    );
     // Producer retention can remove the context entirely. The owner must
     // recreate only that short context, preserving the exact task and hold.
     let link_before_missing = consumer.state().remote_view_tab_handoffs[id].clone();
