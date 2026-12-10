@@ -38,9 +38,7 @@ pub(crate) fn maintain_pool<T: RemoteViewApplicationTransport>(
             _ => failure = Some("remote_view_release_readback_required".to_string()),
         }
     }
-    let inventory = adapter
-        .inventory()
-        .map_err(|_| "remote_view_runtime_inventory_unavailable")?;
+    let inventory = adapter.pool_inventory()?;
     let configured = inventory
         .pools
         .iter()

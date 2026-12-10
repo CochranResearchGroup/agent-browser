@@ -30,6 +30,26 @@ fn acquisition_failure(error: RemoteViewApplicationAdapterError) -> &'static str
     }
 }
 
+impl<T: RemoteViewApplicationTransport> RemoteViewApplicationAdapter<T> {
+    /// Read pool capacity while preserving the bounded transport or validation
+    /// error. Inventory contains no acquisition or release effect to reconcile.
+    pub fn pool_inventory(&mut self) -> Result<RemoteViewApplicationInventory, String> {
+        self.inventory().map_err(|error| {
+            let recovery = match error {
+                RemoteViewApplicationAdapterError::Response(_) => {
+                    "Check the Remote View inventory response against the consumer contract."
+                }
+                RemoteViewApplicationAdapterError::Transport(
+                    RemoteViewApplicationTransportError::OwnerAccessDenied
+                    | RemoteViewApplicationTransportError::OwnerAuthenticationRequired,
+                ) => "Check the application credentials and access in Remote View.",
+                _ => "Check the Remote View consumer endpoint and retry the same browser task.",
+            };
+            format!("remote_view_runtime_inventory_unavailable: {error:?}. {recovery}")
+        })
+    }
+}
+
 /// Background maintenance for an already-used pool. An unused environment
 /// does not acquire desktops merely because its daemon is running.
 pub fn replenish_remote_view_session_pool<
@@ -40,9 +60,7 @@ pub fn replenish_remote_view_session_pool<
     store: &mut S,
     pool: &RemoteViewSessionPool,
 ) -> Result<Option<RemoteViewPreparedSessionPool>, String> {
-    let inventory = adapter
-        .inventory()
-        .map_err(|_| "remote_view_runtime_inventory_unavailable".to_string())?;
+    let inventory = adapter.pool_inventory()?;
     let used = inventory
         .pools
         .iter()
@@ -139,9 +157,7 @@ fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore
     } else {
         Vec::new()
     };
-    let mut inventory = adapter
-        .inventory()
-        .map_err(|_| "remote_view_runtime_inventory_unavailable".to_string())?;
+    let mut inventory = adapter.pool_inventory()?;
     let pool_id = inventory
         .pools
         .iter()
@@ -303,9 +319,7 @@ fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore
         let acquired = adapter
             .acquire(pool.name.clone(), key, store)
             .map_err(acquisition_failure)?;
-        inventory = adapter
-            .inventory()
-            .map_err(|_| "remote_view_runtime_inventory_unavailable".to_string())?;
+        inventory = adapter.pool_inventory()?;
         let refreshed = active(&inventory);
         if !refreshed.contains(&acquired) {
             return Err("remote_view_pool_acquisition_readback_required".into());
@@ -316,5 +330,58 @@ fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore
             .insert((acquired.desktop_id, acquired.generation))
             || acquired_targets.len() >= maximum as usize;
         assignments = refreshed;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct InventoryReply(Result<serde_json::Value, RemoteViewApplicationTransportError>);
+
+    impl RemoteViewApplicationTransport for InventoryReply {
+        fn request(
+            &mut self,
+            envelope: &RemoteViewApplicationEnvelope,
+        ) -> Result<serde_json::Value, RemoteViewApplicationTransportError> {
+            assert!(matches!(
+                envelope.request,
+                RemoteViewApplicationRequest::Inventory {}
+            ));
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn pool_inventory_distinguishes_provider_failure_from_invalid_response() {
+        for (reply, cause, recovery) in [
+            (
+                Err(RemoteViewApplicationTransportError::OwnerFailure {
+                    status: 503,
+                    cause: "service_unavailable",
+                }),
+                "503",
+                "retry the same browser task",
+            ),
+            (
+                Ok(serde_json::json!({"privateField":"fixture-private-value"})),
+                "InvalidShape",
+                "consumer contract",
+            ),
+        ] {
+            let mut adapter =
+                RemoteViewApplicationAdapter::new("agent-browser".into(), InventoryReply(reply))
+                    .unwrap();
+            let failure = adapter
+                .pool_inventory()
+                .err()
+                .expect("inventory should fail");
+            assert!(failure.starts_with("remote_view_runtime_inventory_unavailable:"));
+            assert!(
+                failure.contains(cause) && failure.contains(recovery),
+                "{failure}"
+            );
+            assert!(!failure.contains("fixture-private-value"));
+        }
     }
 }
