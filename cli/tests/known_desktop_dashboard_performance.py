@@ -13,16 +13,19 @@ def add_history(state):
     navigation = state.setdefault('navigationHistory', [])
     operations = state.setdefault('taskOperations', {})
     links = state.setdefault('remoteViewTabHandoffs', {})
+    # Keep the size comparison stable while the real TTL worker runs. Use the
+    # current fixture session's origin so seeded rows have a realistic age.
+    origin_ms = max(session['createdAtMs'] for session in state['sessions'].values())
     for sequence in range(1200):
         session = f'closed-session-{sequence}'
         tab = f'closed-tab-{sequence}'
         links[f'closed-link-{sequence}'] = dict(
             id=f'closed-link-{sequence}', sessionId=session, tabId=tab,
-            targetExpired=True, createdAtMs=1, resume=dict(sessionName=session,
+            targetExpired=True, createdAtMs=origin_ms, resume=dict(sessionName=session,
             profileId='fixture', url='https://fixture.invalid/' + 'a' * 512))
         for visit in range(3):
             navigation.append(dict(profileId='fixture', sessionId=session, browserId='closed',
-                                   tabId=tab, targetId=tab, visitedAtMs=visit,
+                                   tabId=tab, targetId=tab, visitedAtMs=origin_ms - visit,
                                    url='https://fixture.invalid/' + 'b' * 335))
         receipts = {}
         for index in range(12):
@@ -30,7 +33,7 @@ def add_history(state):
             receipts[key] = dict(requestId=key, taskId=session, profileId='fixture',
                                  browserId='closed', tabId=tab, targetId=tab, processPid=1,
                                  controlEpoch=1, action='click', fingerprint='a' * 64,
-                                 state='owner_acknowledged', createdAtMs=1, completedAtMs=2,
+                                 state='owner_acknowledged', createdAtMs=origin_ms - 1, completedAtMs=origin_ms,
                                  evidenceReferences=dict(receipt='c' * 128))
         operations[session] = receipts
 
