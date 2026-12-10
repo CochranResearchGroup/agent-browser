@@ -11,6 +11,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
   await buildWorkspaceViewportFixture(root, path.join(root, 'scripts/fixtures/native-browser-windows.tsx'), artifacts);
   let generation = 7;
   let unavailable = false;
+  let inventoryAge = 45_000;
   let partial = false;
   let omitSelected = false;
   let releaseOwner;
@@ -39,7 +40,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     if (url.pathname === '/api/v1/desktops/browser-windows') {
       res.setHeader('Content-Type', 'application/json');
       if (unavailable) { res.statusCode = 503; return res.end('{}'); }
-      return res.end(JSON.stringify({ schemaVersion: 1, source: 'remote-view-native-windows', observedAtMs: Date.now(), observationAgeMs: 0, unverifiedDesktopCount: partial ? 1 : 0,
+      return res.end(JSON.stringify({ schemaVersion: 1, source: 'remote-view-native-windows', observedAtMs: Date.now() - inventoryAge, observationAgeMs: inventoryAge, unverifiedDesktopCount: partial ? 1 : 0,
         desktops: [...(omitSelected ? [] : [{ desktopId: '11111111-1111-4111-8111-111111111111', slot: 2, generation, displayName: 'Research', application: 'research',
           windows: [{ id: 31, pid: 500, title: 'Alpha browser', class: 'Chromium' }, { id: 32, pid: 501, title: 'Beta browser', class: 'Firefox' }] }]),
         { desktopId: '22222222-2222-4222-8222-222222222222', slot: 3, generation: 1, displayName: 'Empty desktop', windows: [] }] }));
@@ -64,7 +65,10 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
   try {
     const page = await browser.newPage();
     await page.goto(`http://127.0.0.1:${server.address().port}`, { waitUntil: 'domcontentloaded' });
-    await page.getByRole('button', { name: 'Alpha browser', exact: true }).waitFor();
+    const alpha = page.getByRole('button', { name: 'Alpha browser', exact: true });
+    await alpha.waitFor({ timeout: 4500 });
+    await alpha.getByText(/last seen/i).waitFor({ timeout: 1500 });
+    inventoryAge = 0;
     assert.equal(await page.getByText('Empty desktop', { exact: true }).count(), 0);
     assert.equal(await page.locator('.native-workspace-browser').count(), 1);
     await page.getByRole('button', { name: 'Alpha browser', exact: true }).click();
