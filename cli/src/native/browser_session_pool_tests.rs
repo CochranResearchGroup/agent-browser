@@ -582,6 +582,7 @@ struct Provider {
     terminal_view_key: Option<String>,
     all_views_terminal: bool,
     unavailable_assignment: Option<String>,
+    overdue_observations: usize,
     denied_assignment: Option<String>,
     empty_desktop: Option<String>,
     occupied_desktops: std::collections::BTreeSet<String>,
@@ -1028,6 +1029,13 @@ impl RemoteViewApplicationTransport for PoolTransport {
                 expected_generation,
             } => {
                 provider.operations.push("observe_assignment");
+                if provider.overdue_observations > 0 {
+                    provider.overdue_observations -= 1;
+                    return Err(RemoteViewApplicationTransportError::OwnerFailure {
+                        status: 400,
+                        cause: "verification_overdue",
+                    });
+                }
                 if provider.denied_assignment.as_ref() == Some(assignment_id) {
                     return Err(RemoteViewApplicationTransportError::OwnerAccessDenied);
                 }
@@ -1371,6 +1379,37 @@ fn host_with_persistence<P: BrowserSessionPersistence>(
         },
     )
     .unwrap()
+}
+
+#[test]
+fn operator_focus_activity_does_not_reload_session_history() {
+    let fixture = Fixture::new();
+    let provider = Rc::new(RefCell::new(Provider::default()));
+    let mut consumer = host(&fixture, provider, Rc::new(Cell::new(0)));
+    let opened = consumer
+        .open(OpenBrowserSession::exact_profile("Alice", "profile-a", 100))
+        .unwrap();
+    consumer
+        .tab_for_navigation(&opened.session_id, 101)
+        .unwrap();
+    let tab_id = consumer.state().sessions[&opened.session_id]
+        .current_tab_id
+        .as_ref()
+        .unwrap();
+    let target = consumer.state().tabs[tab_id].target_id.clone();
+    let reads = super::super::browser_session_store::session_snapshot_read_count();
+    let result = consumer
+        .execute_operator_focus(&serde_json::json!({
+            "action":"view_focus", "operatorFocus":true, "focusTiming":true,
+            "browserId":opened.browser_id, "sessionName":"Alice", "targetId":target
+        }))
+        .unwrap();
+    assert_eq!(result["success"], true, "{result}");
+    assert_eq!(
+        super::super::browser_session_store::session_snapshot_read_count(),
+        reads,
+        "activity only changes its receipt"
+    );
 }
 
 #[test]
@@ -1826,6 +1865,25 @@ fn pool_uses_observed_desktop_when_physical_growth_is_exhausted() {
         .pending_pool_acquisitions("agent-browser", "main")
         .unwrap()
         .is_empty());
+}
+
+#[test]
+fn cold_open_waits_for_first_observation_without_acquiring_a_second_desktop() {
+    let fixture = Fixture::new();
+    let provider = Rc::new(RefCell::new(Provider {
+        pool_maximum: Some(1),
+        overdue_observations: 2,
+        ..Provider::default()
+    }));
+    let mut adapter = adapter(&fixture, provider.clone());
+    let mut store = fixture.store(false);
+    let pool = RemoteViewSessionPool {
+        name: "main".into(),
+        desired_desktops: 1,
+    };
+    let ready = prepare_remote_view_session_pool(&mut adapter, &mut store, &pool).unwrap();
+    assert_eq!(ready.desktops.len(), 1);
+    assert_eq!(provider.borrow().acquisitions.len(), 1);
 }
 
 #[test]
@@ -6619,6 +6677,19 @@ fn native_use_owner_reconciles_registration_restart_generation_and_publication_c
         provider.borrow().native_observations.len(),
         1,
         "lost reply must replay the exact registration"
+    );
+    provider.borrow_mut().operations.clear();
+    let repeated = prepare(&mut consumer, 112);
+    assert_eq!(repeated["success"], true, "{repeated}");
+    assert_eq!(
+        provider
+            .borrow()
+            .operations
+            .iter()
+            .filter(|op| **op == "observe_assignment")
+            .count(),
+        2,
+        "a warm handoff reads the assignment around the use observation"
     );
     assert_eq!(
         observe(&mut consumer, 112)["data"]["status"],

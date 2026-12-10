@@ -227,16 +227,32 @@ pub(crate) fn issue_operator_focus(
     state: &crate::native::service_model::ServiceState,
     command: &serde_json::Value,
     username: &str,
-) -> Result<String, String> {
+) -> Result<(String, Option<serde_json::Value>), String> {
     if command["action"] != "view_focus" {
         return Err("operator_focus_action_mismatch".into());
     }
+    let started = std::time::Instant::now();
     let (authority, managed_identity) = focus_authority(state, command)?;
     let state = authority.as_ref();
+    let owned = started.elapsed();
     let binding = current_binding(state, command, managed_identity, None)?;
+    let bound = started.elapsed();
     let now = now_epoch_seconds();
     authorize_current(state, username, &binding, now)?;
-    issue(&load_auth_store()?, username, binding, now)
+    let authorized = started.elapsed();
+    let store = load_auth_store()?;
+    let loaded = started.elapsed();
+    let proof = issue(&store, username, binding, now)?;
+    let timing = (command["focusTiming"] == true).then(|| {
+        json!({
+            "ownerIdentity": owned.as_millis(),
+            "currentBinding": (bound - owned).as_millis(),
+            "authorize": (authorized - bound).as_millis(),
+            "loadSigner": (loaded - authorized).as_millis(),
+            "issueProof": (started.elapsed() - loaded).as_millis(),
+        })
+    });
+    Ok((proof, timing))
 }
 
 /// Close authority needs no viewer or native presentation route. The same

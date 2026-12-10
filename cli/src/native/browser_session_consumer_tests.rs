@@ -1094,6 +1094,10 @@ impl ManagedBrowserCommandEffects for Process {
         assert!(tab.target_id.starts_with(&format!("target:{}", browser.id)));
         assert!(!session_id.is_empty());
         assert!(matches!(session_name, "Alice" | "Bob"));
+        if command["action"] == "view_focus" {
+            assert_eq!(command["targetId"], tab.target_id);
+            return Ok(serde_json::json!({"success":true,"data":{"targetId":tab.target_id}}));
+        }
         if command["action"] == "navigate" {
             return Ok(
                 serde_json::json!({"id": command["id"], "success": command["url"] != "https://synthetic.example/failure", "data": {"url": command["url"], "headers": command["headers"], "waitUntil": command["waitUntil"]}}),
