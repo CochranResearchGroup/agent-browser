@@ -2921,8 +2921,9 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             self.persisted_state.clone_from(&self.state);
             return Ok(());
         }
-        let activity_only = self.selection_projection
-            && intent.is_none()
+        // Activity publication updates its separate custody document. With no
+        // session or lifecycle change, the in-memory baseline stays valid.
+        let activity_only = intent.is_none()
             && retirement_ids.is_empty()
             && self.state == self.persisted_state
             && !self.effects.pending_browser_activity_ids().is_empty();

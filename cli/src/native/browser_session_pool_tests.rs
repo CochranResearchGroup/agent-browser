@@ -1374,6 +1374,24 @@ fn host_with_persistence<P: BrowserSessionPersistence>(
 }
 
 #[test]
+fn operator_focus_activity_does_not_reload_session_history() {
+    let fixture = Fixture::new();
+    let provider = Rc::new(RefCell::new(Provider::default()));
+    let mut consumer = host(&fixture, provider, Rc::new(Cell::new(0)));
+    let opened = consumer.open(OpenBrowserSession::exact_profile("Alice", "profile-a", 100)).unwrap();
+    consumer.tab_for_navigation(&opened.session_id, 101).unwrap();
+    let tab_id = consumer.state().sessions[&opened.session_id].current_tab_id.as_ref().unwrap();
+    let target = consumer.state().tabs[tab_id].target_id.clone();
+    let reads = super::super::browser_session_store::session_snapshot_read_count();
+    let result = consumer.execute_operator_focus(&serde_json::json!({
+        "action":"view_focus", "operatorFocus":true, "focusTiming":true,
+        "browserId":opened.browser_id, "sessionName":"Alice", "targetId":target
+    })).unwrap();
+    assert_eq!(result["success"], true, "{result}");
+    assert_eq!(super::super::browser_session_store::session_snapshot_read_count(), reads, "activity only changes its receipt");
+}
+
+#[test]
 fn pool_demand_empty_open_acquires_once_and_status_reuse_restart_do_not_allocate() {
     let fixture = Fixture::new();
     let provider = Rc::new(RefCell::new(Provider::default()));
