@@ -135,6 +135,10 @@ try {
     }).reasons,
     ['socket_path_not_unix_socket'],
   );
+  const clockDir = join(env.AGENT_BROWSER_DEV_USER_HOME, '.local/bin');
+  mkdirSync(clockDir, { recursive: true });
+  const clockBinary = join(clockDir, 'stable-time');
+  writeFileSync(clockBinary, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   const descriptor = developmentRuntimeDescriptor(env);
   const hostEvidence = {
     unit: { activeState: 'active', mainPid: 4242, executable: '/candidate/agent-browser' },
@@ -248,6 +252,13 @@ try {
   assert.equal(developmentRuntimeDescriptor({ ...env, AGENT_BROWSER_EXTERNAL_BROWSER_DISCOVERY: 'enabled' })
     .externalBrowserDiscovery, 'disabled');
   const units = renderDevelopmentUnits(descriptor, '/candidate/bin/agent-browser');
+  const clockConfig = join(env.AGENT_BROWSER_DEV_USER_HOME, '.local/share/stable-time/client.json');
+  for (const unit of Object.values(units)) {
+    assert.ok(unit.includes(clockBinary), 'Development units must resolve the user-installed clock executable');
+    assert.ok(unit.includes(clockConfig), 'Development units must use the installed clock client configuration');
+  }
+  assert.ok(renderDevelopmentLauncher(descriptor, '/candidate/bin/agent-browser').includes(clockConfig));
+
   assert.match(units[descriptor.unitNames.runtimeHost], /^MemoryHigh=25%$/m);
   assert.match(units[descriptor.unitNames.runtimeHost], /^MemoryMax=infinity$/m);
   const budgeted = renderDevelopmentUnits(descriptor, '/candidate/bin/agent-browser', {

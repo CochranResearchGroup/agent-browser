@@ -290,6 +290,10 @@ function selectRecommendations(files, base) {
     add('pnpm test:service-client', 'service client package, examples, or generated helpers changed');
   }
 
+  if (files.some(file => ['scripts/lib/development-runtime.js', 'scripts/test-development-runtime.js'].includes(file))) {
+    add('pnpm test:development-runtime', 'development service installation or its fixture changed');
+  }
+
   if (files.some(isRepositoryToolingSurface)) {
     add('pnpm test:repository-tooling', 'candidate, worktree closeout or local validation tooling changed');
   }
