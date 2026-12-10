@@ -241,9 +241,7 @@ fn native_use_read_requires_exact_provider_context_and_never_retries_lost_reply(
     let mut adapter = RemoteViewApplicationAdapter::new(
         "agent-browser".into(),
         Transport {
-            replies: VecDeque::from([
-                Err(RemoteViewApplicationTransportError::OutcomeUnknown),
-            ]),
+            replies: VecDeque::from([Err(RemoteViewApplicationTransportError::OutcomeUnknown)]),
             requests: requests.clone(),
         },
     )
