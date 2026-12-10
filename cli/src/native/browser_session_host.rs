@@ -3650,6 +3650,7 @@ where
             &LockedServiceStateRepository::default_json()?.load_operator_focus_context(&focus)?,
             &focus,
         )?;
+        let proof_checked = started.elapsed();
         let browser_id = required_string(command, "browserId")?;
         let target_id = required_string(command, "targetId")?;
         let tab = self
@@ -3678,8 +3679,10 @@ where
             .clone();
         self.effects
             .begin_browser_operation(&self.persisted_state, &browser)?;
+        let operation_begun = started.elapsed();
         self.effects
             .retain_live_browser_for_handoff(&self.persisted_state, &browser)?;
+        let browser_retained = started.elapsed();
         let mut link = self.retain_ordinary_task_handoff(&session, &tab, command, now_ms)?;
         let id = link.id.clone();
         if let Some(ttl) = command
@@ -3694,6 +3697,7 @@ where
                     .insert(id.clone(), link.clone());
             }
         }
+        let link_retained = started.elapsed();
         // Reselecting an existing tab normally leaves its durable link unchanged.
         if self.state != self.persisted_state
             || self.effects.pending_launch_intent().is_some()
@@ -3702,6 +3706,7 @@ where
         {
             self.commit_state()?;
         }
+        let changes_committed = started.elapsed();
         let unused = self
             .state
             .tab_metadata
@@ -3731,6 +3736,14 @@ where
             result["browserSession"]["selectionStagesMs"] = serde_json::json!({
                 "runtimeSnapshotReads":selected["runtimeSnapshotReads"],
                 "focusStages":selected["focusStagesMs"],
+                "prepareLinkStagesMs":{
+                    "verifyProof":proof_checked.as_millis(),
+                    "resolveAndBegin":(operation_begun-proof_checked).as_millis(),
+                    "retainBrowser":(browser_retained-operation_begun).as_millis(),
+                    "retainLink":(link_retained-browser_retained).as_millis(),
+                    "commitIfChanged":(changes_committed-link_retained).as_millis(),
+                    "prepareHumanIfNeeded":(link_prepared-changes_committed).as_millis(),
+                },
                 "prepareLink":link_prepared.as_millis(),
                 "prepareObservation":(observation_prepared-link_prepared).as_millis(),
                 "focus":(started.elapsed()-observation_prepared).as_millis(),

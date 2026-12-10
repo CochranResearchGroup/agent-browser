@@ -147,6 +147,7 @@ fn current_binding(
     command: &serde_json::Value,
     managed_identity: Option<String>,
     reservation_target: Option<&agent_browser_service_model::RemoteViewApplicationTarget>,
+    timing: Option<&mut serde_json::Value>,
 ) -> Result<OperatorFocusBinding, String> {
     let field = |name: &str| {
         command
@@ -185,7 +186,7 @@ fn current_binding(
         OperatorFocusAuthority::NativeAssignment {
             target: match reservation_target {
                 Some(target) => target.clone(),
-                None => current_native_target(command)?,
+                None => current_native_target(command, timing)?,
             },
         }
     } else {
@@ -243,7 +244,14 @@ pub(crate) fn issue_operator_focus(
     let (authority, managed_identity) = focus_authority(state, command)?;
     let state = authority.as_ref();
     let owned = started.elapsed();
-    let binding = current_binding(state, command, managed_identity, None)?;
+    let mut target_timing = serde_json::Value::Null;
+    let binding = current_binding(
+        state,
+        command,
+        managed_identity,
+        None,
+        (command["focusTiming"] == true).then_some(&mut target_timing),
+    )?;
     let bound = started.elapsed();
     let now = focus_time()?;
     authorize_current(state, username, &binding, now.latest_ms() / 1000)?;
@@ -255,6 +263,7 @@ pub(crate) fn issue_operator_focus(
         json!({
             "ownerIdentity": owned.as_millis(),
             "currentBinding": (bound - owned).as_millis(),
+            "nativeTargetStagesMs": target_timing,
             "authorize": (authorized - bound).as_millis(),
             "loadSigner": (loaded - authorized).as_millis(),
             "issueProof": (started.elapsed() - loaded).as_millis(),
@@ -280,7 +289,7 @@ pub(crate) fn issue_operator_tab_close(
     }
     let (authority, managed_identity) = focus_authority(state, command)?;
     let state = authority.as_ref();
-    let binding = current_binding(state, command, managed_identity, None)?;
+    let binding = current_binding(state, command, managed_identity, None, None)?;
     let now = now_epoch_seconds();
     authorize_current(state, username, &binding, now)?;
     issue(&load_auth_store()?, username, binding, now)
@@ -298,7 +307,7 @@ pub(crate) fn verify_operator_tab_close(
         }
         let (authority, managed_identity) = focus_authority(state, command)?;
         let state = authority.as_ref();
-        let binding = current_binding(state, command, managed_identity, None)?;
+        let binding = current_binding(state, command, managed_identity, None, None)?;
         let token = command["operatorTabCloseProofToken"]
             .as_str()
             .ok_or("operator_tab_close_authority_required")?;
@@ -359,7 +368,7 @@ fn checked_focus_scope(
         (OperatorFocusAuthority::NativeAssignment { target }, true) => Some(target),
         _ => None,
     };
-    let binding = current_binding(state, command, managed_identity, reservation_target)?;
+    let binding = current_binding(state, command, managed_identity, reservation_target, None)?;
     require_binding(&proof, &binding)?;
     authorize_current(state, &proof.username, &binding, now)?;
     Ok(match binding.authority {
@@ -388,9 +397,11 @@ fn checked_focus_scope(
 /// existing native consumer API. This creates no route or viewer grant.
 fn current_native_target(
     command: &serde_json::Value,
+    timing: Option<&mut serde_json::Value>,
 ) -> Result<agent_browser_service_model::RemoteViewApplicationTarget, String> {
     use crate::native::browser_session_store::BrowserSessionSqliteStore;
     use agent_browser_service_model::{BrowserLaunchCustodyStore, RemoteViewApplicationAdapter};
+    let lookup_started = std::time::Instant::now();
     let mut store = BrowserSessionSqliteStore::open_read_only(
         &BrowserSessionSqliteStore::default_sqlite_path()?,
     )?;
@@ -403,6 +414,7 @@ fn current_native_target(
     let assignment = store.published_launch_assignment(browser).map_err(|cause| {
         format!("operator_focus_native_assignment_unproven: local assignment lookup failed ({cause:?}, {} ms)", started.elapsed().as_millis())
     })?;
+    let assignment_loaded = lookup_started.elapsed();
     let origin = std::env::var("AGENT_BROWSER_REMOTE_VIEW_ORIGIN")
         .map_err(|_| "operator_focus_native_provider_unconfigured")?;
     let application = std::env::var("AGENT_BROWSER_REMOTE_VIEW_APPLICATION")
@@ -423,6 +435,13 @@ fn current_native_target(
             || desktop.generation != observation.target.lifecycle_generation
     }) {
         return Err("operator_focus_native_assignment_changed".into());
+    }
+    if let Some(timing) = timing {
+        *timing = json!({
+            "localLookup": assignment_loaded.as_millis(),
+            "prepareTransport": (started.duration_since(lookup_started) - assignment_loaded).as_millis(),
+            "observeAssignment": started.elapsed().as_millis(),
+        });
     }
     Ok(observation.target)
 }
