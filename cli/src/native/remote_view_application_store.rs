@@ -23,7 +23,9 @@ pub(super) fn matching_kind(
         (&envelope.request, outcome),
         (
             Request::Acquire { .. },
-            Outcome::Acquire(_) | Outcome::AcquireProvisioningFailed
+            Outcome::Acquire(_)
+                | Outcome::AcquireProvisioningFailed
+                | Outcome::AcquireCapacityExhausted
         ) | (Request::Activate { .. }, Outcome::Activate(_))
             | (
                 Request::IssueView { .. },

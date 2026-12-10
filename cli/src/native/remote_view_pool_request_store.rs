@@ -169,7 +169,10 @@ impl RemoteViewPoolRequestStore for BrowserSessionSqliteStore {
                                 return Err(Error::Conflict);
                             }
                         }
-                        Some(RemoteViewApplicationMutationOutcome::AcquireProvisioningFailed) => {
+                        Some(
+                            RemoteViewApplicationMutationOutcome::AcquireProvisioningFailed
+                            | RemoteViewApplicationMutationOutcome::AcquireCapacityExhausted,
+                        ) => {
                             if !allow_new_after_provisioning_failure {
                                 transaction.commit().map_err(|_| Error::Unavailable)?;
                                 return Ok(head.idempotency_key);

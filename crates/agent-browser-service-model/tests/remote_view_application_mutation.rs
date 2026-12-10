@@ -436,53 +436,58 @@ fn interrupted_acquisition_records_exact_provider_released_outcome() {
 #[test]
 fn pending_pool_provisioning_failure_completes_only_on_exact_durable_owner_reply() {
     let f = fixture();
-    for fail_complete in [false, true] {
-        let envelope: RemoteViewApplicationEnvelope =
-            serde_json::from_value(f["requests"][1].clone()).unwrap();
-        let record = RemoteViewApplicationMutationRecord {
-            schema_version: 1,
-            envelope: envelope.clone(),
-            outcome: None,
-        };
-        let key = envelope.mutation_key().unwrap();
-        let records: Records = Rc::default();
-        records.borrow_mut().insert(key.clone(), record.clone());
-        let (mut adapter, mut store, steps) = setup(
-            vec![(
-                f["requests"][1].clone(),
-                Err(RemoteViewApplicationTransportError::OwnerFailure {
-                    status: 400,
-                    cause: "desktop_provisioning_failed",
-                }),
-            )],
-            records.clone(),
-        );
-        store.fail_complete = fail_complete;
-        let err = adapter
-            .reconcile_acquisition(&record, &mut store)
-            .unwrap_err();
-        if fail_complete {
-            assert!(matches!(
-                err,
-                RemoteViewApplicationAdapterError::MutationStore(_)
-            ));
-            assert!(records.borrow()[&key].outcome.is_none());
-        } else {
-            assert!(matches!(
-                err,
-                RemoteViewApplicationAdapterError::Transport(
-                    RemoteViewApplicationTransportError::OwnerFailure {
-                        cause: "desktop_provisioning_failed",
-                        ..
-                    }
-                )
-            ));
-            assert_eq!(
-                records.borrow()[&key].outcome,
-                Some(RemoteViewApplicationMutationOutcome::AcquireProvisioningFailed)
+    for (cause, expected) in [
+        (
+            "desktop_provisioning_failed",
+            RemoteViewApplicationMutationOutcome::AcquireProvisioningFailed,
+        ),
+        (
+            "capacity_exhausted",
+            RemoteViewApplicationMutationOutcome::AcquireCapacityExhausted,
+        ),
+    ] {
+        for fail_complete in [false, true] {
+            let envelope: RemoteViewApplicationEnvelope =
+                serde_json::from_value(f["requests"][1].clone()).unwrap();
+            let record = RemoteViewApplicationMutationRecord {
+                schema_version: 1,
+                envelope: envelope.clone(),
+                outcome: None,
+            };
+            let key = envelope.mutation_key().unwrap();
+            let records: Records = Rc::default();
+            records.borrow_mut().insert(key.clone(), record.clone());
+            let (mut adapter, mut store, steps) = setup(
+                vec![(
+                    f["requests"][1].clone(),
+                    Err(RemoteViewApplicationTransportError::OwnerFailure { status: 400, cause }),
+                )],
+                records.clone(),
             );
+            store.fail_complete = fail_complete;
+            let err = adapter
+                .reconcile_acquisition(&record, &mut store)
+                .unwrap_err();
+            if fail_complete {
+                assert!(matches!(
+                    err,
+                    RemoteViewApplicationAdapterError::MutationStore(_)
+                ));
+                assert!(records.borrow()[&key].outcome.is_none());
+            } else {
+                assert!(matches!(
+                    err,
+                    RemoteViewApplicationAdapterError::Transport(
+                        RemoteViewApplicationTransportError::OwnerFailure {
+                            cause: reported,
+                            ..
+                        }
+                    ) if reported == cause
+                ));
+                assert_eq!(records.borrow()[&key].outcome, Some(expected.clone()));
+            }
+            assert!(steps.borrow().is_empty());
         }
-        assert!(steps.borrow().is_empty());
     }
 }
 

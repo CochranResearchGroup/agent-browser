@@ -573,6 +573,7 @@ struct Provider {
     operations: Vec<&'static str>,
     lose_reply: bool,
     failed_reservation: bool,
+    physical_capacity_exhausted: bool,
     view_requests: Vec<String>,
     lose_view_reply: bool,
     competing_view_publication: bool,
@@ -986,6 +987,12 @@ impl RemoteViewApplicationTransport for PoolTransport {
                 assert_eq!(pending.len(), 1);
                 assert_eq!(pending[0].envelope, *envelope);
                 provider.operations.push("acquire");
+                if provider.physical_capacity_exhausted {
+                    return Err(RemoteViewApplicationTransportError::OwnerFailure {
+                        status: 400,
+                        cause: "capacity_exhausted",
+                    });
+                }
                 if provider.failed_reservation {
                     return Err(RemoteViewApplicationTransportError::OwnerFailure {
                         status: 400,
@@ -1775,6 +1782,50 @@ fn pool_request_advances_after_exact_completed_retirement_and_preserves_history(
     assert!(
         matches!(restarted.claim(&envelope).unwrap(), RemoteViewApplicationMutationClaim::Existing(record) if record.outcome.is_some())
     );
+}
+
+#[test]
+fn pool_uses_observed_desktop_when_physical_growth_is_exhausted() {
+    let fixture = Fixture::new();
+    let provider = Rc::new(RefCell::new(Provider {
+        pool_maximum: Some(3),
+        physical_capacity_exhausted: true,
+        ..Provider::default()
+    }));
+    let mut adapter = adapter(&fixture, provider.clone());
+    let mut store = fixture.store(false);
+    let pool = RemoteViewSessionPool {
+        name: "main".into(),
+        desired_desktops: 1,
+    };
+    let error = prepare_remote_view_session_pool(&mut adapter, &mut store, &pool)
+        .err()
+        .unwrap();
+    assert!(
+        error.starts_with("remote_view_pool_capacity_exhausted"),
+        "{error}"
+    );
+    assert!(store
+        .pending_pool_acquisitions("agent-browser", "main")
+        .unwrap()
+        .is_empty());
+
+    provider.borrow_mut().physical_capacity_exhausted = false;
+    let first = prepare_remote_view_session_pool(&mut adapter, &mut store, &pool).unwrap();
+    let desktop = first.desktops[0].desktop.desktop_id.clone();
+    provider
+        .borrow_mut()
+        .occupied_desktops
+        .insert(desktop.clone());
+    provider.borrow_mut().physical_capacity_exhausted = true;
+    let reused = prepare_remote_view_session_pool(&mut adapter, &mut store, &pool).unwrap();
+    assert_eq!(reused.desktops.len(), 1);
+    assert_eq!(reused.desktops[0].desktop.desktop_id, desktop);
+    assert_eq!(provider.borrow().acquisitions.len(), 1);
+    assert!(store
+        .pending_pool_acquisitions("agent-browser", "main")
+        .unwrap()
+        .is_empty());
 }
 
 #[test]

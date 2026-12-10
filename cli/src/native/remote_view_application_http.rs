@@ -556,23 +556,20 @@ impl RemoteViewApplicationTransport for RemoteViewApplicationHttp {
                     }
                     if status == reqwest::StatusCode::BAD_REQUEST
                         && envelope_operation == "acquire"
-                        && value.get("schema_version").and_then(Value::as_u64) == Some(1)
-                        && value.get("retryable").and_then(Value::as_bool) == Some(false)
+                        && value["schema_version"].as_u64() == Some(1)
                     {
-                        match value.get("code").and_then(Value::as_str) {
-                            Some("desktop_unavailable") => {
-                                return Err(Error::OwnerFailure {
-                                    status: 400,
-                                    cause: "desktop_unavailable",
-                                })
+                        let cause = match (value["code"].as_str(), value["retryable"].as_bool()) {
+                            (Some("capacity_exhausted"), Some(true)) => Some("capacity_exhausted"),
+                            (Some("desktop_unavailable"), Some(false)) => {
+                                Some("desktop_unavailable")
                             }
-                            Some("desktop_provisioning_failed") => {
-                                return Err(Error::OwnerFailure {
-                                    status: 400,
-                                    cause: "desktop_provisioning_failed",
-                                })
+                            (Some("desktop_provisioning_failed"), Some(false)) => {
+                                Some("desktop_provisioning_failed")
                             }
-                            _ => {}
+                            _ => None,
+                        };
+                        if let Some(cause) = cause {
+                            return Err(Error::OwnerFailure { status: 400, cause });
                         }
                     }
                     if status != reqwest::StatusCode::OK {
@@ -877,6 +874,13 @@ mod tests {
                 Error::OwnerFailure {
                     status: 400,
                     cause: "desktop_provisioning_failed",
+                },
+            ),
+            (
+                r#"{"schema_version":1,"code":"capacity_exhausted","retryable":true,"message":"no desktop capacity is available"}"#,
+                Error::OwnerFailure {
+                    status: 400,
+                    cause: "capacity_exhausted",
                 },
             ),
             (r#"{"code":"unreviewed"}"#, Error::OutcomeUnknown),
