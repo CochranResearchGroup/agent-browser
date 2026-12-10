@@ -1059,6 +1059,20 @@ impl<
         Ok(observation)
     }
 
+    fn read_retained_native_handoff_use(
+        &mut self,
+        expected: &BrowserSessionState,
+        target: &RemoteViewTabHandoffTarget,
+        registered: &RemoteViewNativeHandoffObservation,
+    ) -> Result<RemoteViewNativeHandoffUseRead, String> {
+        read_native_use(
+            &mut self.store,
+            &mut self.adapter,
+            expected,
+            target,
+            registered,
+        )
+    }
     fn observe_native_handoff_use(
         &mut self,
         target: &RemoteViewTabHandoffTarget,
@@ -1069,16 +1083,13 @@ impl<
             .expected
             .as_ref()
             .ok_or("remote_view_session_operation_baseline_missing")?;
-        if expected.browsers.get(&target.browser.id) != Some(&target.browser)
-            || expected.tabs.get(&target.tab.id) != Some(&target.tab)
-            || expected.sessions.get(&target.session.id) != Some(&target.session)
-        {
-            return Err("remote_view_native_target_changed".into());
-        }
-        let assignment = published_native_assignment(&mut self.store, target)?;
-        self.adapter
-            .observe_native_handoff_use_state(&assignment, registered)
-            .map_err(|_| "remote_view_native_use_unavailable".into())
+        read_native_use(
+            &mut self.store,
+            &mut self.adapter,
+            expected,
+            target,
+            registered,
+        )
     }
     fn reconcile_profile_browser(
         &mut self,
@@ -2053,6 +2064,25 @@ impl<
 }
 
 // Native observation operations verify this exact assignment with Remote View.
+fn read_native_use<T: RemoteViewApplicationTransport>(
+    store: &mut impl BrowserLaunchCustodyStore,
+    adapter: &mut RemoteViewApplicationAdapter<T>,
+    expected: &BrowserSessionState,
+    target: &RemoteViewTabHandoffTarget,
+    registered: &RemoteViewNativeHandoffObservation,
+) -> Result<RemoteViewNativeHandoffUseRead, String> {
+    if expected.browsers.get(&target.browser.id) != Some(&target.browser)
+        || expected.tabs.get(&target.tab.id) != Some(&target.tab)
+        || expected.sessions.get(&target.session.id) != Some(&target.session)
+    {
+        return Err("remote_view_native_target_changed".into());
+    }
+    let assignment = published_native_assignment(store, target)?;
+    adapter
+        .observe_native_handoff_use_state(&assignment, registered)
+        .map_err(|_| "remote_view_native_use_unavailable".into())
+}
+
 fn published_native_assignment(
     store: &mut impl BrowserLaunchCustodyStore,
     target: &RemoteViewTabHandoffTarget,

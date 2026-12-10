@@ -1451,8 +1451,6 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             RemoteViewNativeHandoffUseState, RemoteViewTabNativeObservation,
         };
         let (target, digest) = self.native_handoff_target(id, now_ms)?;
-        self.effects
-            .begin_browser_operation(&self.persisted_state, &target.browser)?;
         let previous = self
             .state
             .remote_view_tab_handoffs
@@ -1474,12 +1472,19 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                 binding.target_digest == digest && binding.provider_target == observation.target
             })
         {
-            match self
-                .effects
-                .observe_native_handoff_use(&target, observation)
-            {
+            let read = super::browser_session_reaper::timing::measure("retainedNativeUse", || {
+                self.effects.read_retained_native_handoff_use(
+                    &self.persisted_state,
+                    &target,
+                    observation,
+                )
+            });
+            match read {
                 Ok(read) => {
-                    self.refresh_native_observation_target(id, now_ms, &digest)?;
+                    super::browser_session_reaper::timing::measure(
+                        "refreshHandoffSelection",
+                        || self.refresh_native_observation_target(id, now_ms, &digest),
+                    )?;
                     if read.state != RemoteViewNativeHandoffUseState::Expired {
                         return Ok((
                             serde_json::json!({"handoffId":id,"tabId":target.tab.id,
@@ -1493,6 +1498,8 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                 Err(error) => read_error = Some((binding.provider_target.clone(), error)),
             }
         }
+        self.effects
+            .begin_browser_operation(&self.persisted_state, &target.browser)?;
         let provider_target = self.effects.native_handoff_assignment_target(&target)?;
         self.refresh_native_observation_target(id, now_ms, &digest)?;
         if let Some((_, error)) =
@@ -1590,22 +1597,24 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         if observation.target_digest != digest || observation.target != binding.provider_target {
             return Err("remote_view_human_use_target_changed".into());
         }
-        self.effects.begin_operation(&self.persisted_state)?;
         let read = match prepared {
             Some(read) => read,
-            None => self
-                .effects
-                .observe_native_handoff_use(&target, observation)?,
+            None => self.effects.read_retained_native_handoff_use(
+                &self.persisted_state,
+                &target,
+                observation,
+            )?,
         };
+        if read.state != RemoteViewNativeHandoffUseState::Used {
+            self.refresh_native_observation_target(id, now_ms, &digest)?;
+            return Ok(
+                serde_json::json!({"handoffId":id,"tabId":target.tab.id,"status":if read.state == RemoteViewNativeHandoffUseState::Expired {"native_use_expired"} else {"native_use_pending"}}),
+            );
+        }
         if self.native_handoff_target(id, now_ms)?.1 != digest
             || self.persistence.load_session_state()? != self.persisted_state
         {
             return Err("remote_view_human_use_target_changed".into());
-        }
-        if read.state != RemoteViewNativeHandoffUseState::Used {
-            return Ok(
-                serde_json::json!({"handoffId":id,"tabId":target.tab.id,"status":if read.state == RemoteViewNativeHandoffUseState::Expired {"native_use_expired"} else {"native_use_pending"}}),
-            );
         }
         let used_at_ms = read
             .observation
