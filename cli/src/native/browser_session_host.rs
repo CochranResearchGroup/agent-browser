@@ -3558,9 +3558,9 @@ where
         focus["action"] = serde_json::json!("view_focus");
         focus["operatorFocus"] = serde_json::json!(true);
         focus["existingDesktopSelection"] = serde_json::json!(true);
-        use super::service_store::{LockedServiceStateRepository, ServiceStateRepository};
+        use super::service_store::LockedServiceStateRepository;
         super::stream::verify_operator_focus(
-            &LockedServiceStateRepository::default_json()?.load_snapshot()?,
+            &LockedServiceStateRepository::default_json()?.load_operator_focus_context(&focus)?,
             &focus,
         )?;
         let browser_id = required_string(command, "browserId")?;
@@ -3640,7 +3640,7 @@ where
                 "handoffId":id,"handoffUrl":format!("/remote-view/{id}"),
                 "handoffCreatedAtMs":link.created_at_ms,"handoffExpiresAtMs":link.expires_at_ms},
             "presentationState":"native_desktop","operatorVisible":{"state":"ready","proofScope":"owned_browser_window"}});
-        if std::env::var_os("AGENT_BROWSER_DEBUG").is_some() {
+        if command["focusTiming"] == true || std::env::var_os("AGENT_BROWSER_DEBUG").is_some() {
             result["browserSession"]["selectionStagesMs"] = serde_json::json!({
                 "runtimeSnapshotReads":selected["runtimeSnapshotReads"],
                 "focusStages":selected["focusStagesMs"],
@@ -3714,7 +3714,7 @@ where
         if !self.effects.pending_browser_activity_ids().is_empty() {
             self.commit_state()?;
         }
-        if std::env::var_os("AGENT_BROWSER_DEBUG").is_some() {
+        if command["focusTiming"] == true || std::env::var_os("AGENT_BROWSER_DEBUG").is_some() {
             response["focusStagesMs"] = serde_json::json!({
                 "ownership":ownership.as_millis(), "beginOperation":(begin-ownership).as_millis(),
                 "browserLive":(live-begin).as_millis(), "dispatch":(executed-live).as_millis(),
@@ -6056,11 +6056,12 @@ mod tests {
         let selected = focused
             .execute_operator_focus(&serde_json::json!({
                 "action":"view_focus", "operatorFocus":true,
-                "browserId":first.browser_id, "targetId":target, "sessionName":"alice"
+                "browserId":first.browser_id, "targetId":target, "sessionName":"alice", "focusTiming":true
             }))
             .expect("operator focus must attach the exact live browser after restart");
         assert_eq!(selected["success"], true);
         assert_eq!(selected["data"]["browserId"], first.browser_id);
+        assert!(selected["focusStagesMs"]["dispatch"].is_u64());
         assert_eq!(focused.state(), &before_focus);
 
         let mut unavailable = BrowserSessionHost::load(

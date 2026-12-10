@@ -11,9 +11,7 @@ pub(crate) use agent_browser_desktop_services::{
 
 use super::desktop_input_provider::{RouteEffectFence, RouteEffectFenceIdentity};
 use super::service_model::ServiceState;
-use super::service_store::{
-    default_service_state_path, LockedServiceStateRepository, ServiceStateRepository,
-};
+use super::service_store::{default_service_state_path, LockedServiceStateRepository};
 
 const CONTROLLER_MUTATION_FENCE_DEADLINE: Duration = Duration::from_secs(5);
 
@@ -33,7 +31,7 @@ pub(crate) async fn begin_service_operator_selection(
     command: &serde_json::Value,
 ) -> Result<agent_browser_desktop_services::DesktopSelectionGuard, String> {
     let repository = LockedServiceStateRepository::default_json()?;
-    let snapshot = repository.load_snapshot()?;
+    let snapshot = repository.load_operator_focus_context(command)?;
     let authority = super::stream::verify_operator_focus_scope(&snapshot, command)?;
     let (root, identity) = operator_scope_fence_scope(&authority)?;
     let scope = serde_json::to_string(&(
@@ -57,7 +55,10 @@ pub(crate) async fn begin_service_operator_selection(
         .map_err(|_| "desktop_selection_wait_failed")??;
     // Another route operation may have changed this proof while it waited.
     // Reject it before binding or activating any browser target.
-    super::stream::verify_operator_focus(&repository.load_snapshot()?, command)?;
+    super::stream::verify_operator_focus(
+        &repository.load_operator_focus_context(command)?,
+        command,
+    )?;
     Ok(guard)
 }
 

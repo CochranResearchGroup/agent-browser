@@ -4,6 +4,7 @@ import {reportDashboardComponentFailure} from "@/lib/failure-observation";
 
 
 import { managedWorkspaceViewport } from "@/lib/managed-workspace";
+import dynamic from "next/dynamic";
 import { useEffect, useState } from "react";
 import { useAtomValue } from "jotai/react";
 import { activePortAtom } from "@/store/sessions";
@@ -18,7 +19,6 @@ import { Viewport } from "@/components/viewport";
 import { WorkspaceRemoteViewport } from "@/components/workspace-remote-viewport";
 import { WorkspaceSelectionPanel } from "@/components/workspace-selection-panel";
 import { ActivityFeed } from "@/components/activity-feed";
-import { ChatPanel } from "@/components/chat-panel";
 import { ConsolePanel } from "@/components/console-panel";
 import { StoragePanel } from "@/components/storage-panel";
 import { ExtensionsPanel } from "@/components/extensions-panel";
@@ -43,18 +43,17 @@ import { WorkspaceAuthGate } from "@/components/workspace-auth-gate";
 import { fetchSharedRuntimeHealth, fetchWorkspaceHandoffs } from "@/lib/dashboard-api";
 import { startCompletionDrivenDashboardPoll } from "@/lib/dashboard-read-coordinator";
 import { summarizeRuntimeAccess } from "@/lib/runtime-health-summary";
-import {
-  ServiceDetailInspector,
-  ServicePanel,
-  type ServiceInspectorActions,
-  type ServiceInspectorSelection,
-} from "@/components/service-panel";
+import type { ServiceInspectorActions, ServiceInspectorSelection } from "@/components/service-panel";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import {
   AlertTriangle,
   ShieldCheck,
 } from "lucide-react";
+
+const ChatPanel = dynamic(() => import("@/components/chat-panel").then(module => module.ChatPanel));
+const ServicePanel = dynamic(() => import("@/components/service-panel").then(module => module.ServicePanel));
+const ServiceDetailInspector = dynamic(() => import("@/components/service-panel").then(module => module.ServiceDetailInspector));
 
 const SECTION_PATHS: Record<DashboardSection, string> = {
   overview: "/",

@@ -1477,7 +1477,7 @@ pub(crate) mod action_commands {
             .then(LockedServiceStateRepository::default_json)
             .transpose()?;
         let operator_fence = if let Some(repository) = operator_repository.as_ref() {
-            let snapshot = repository.load_snapshot()?;
+            let snapshot = repository.load_operator_focus_context(cmd)?;
             let authority = crate::native::stream::verify_operator_focus_scope(&snapshot, cmd)?;
             let request_id = cmd
                 .get("id")
@@ -1486,7 +1486,10 @@ pub(crate) mod action_commands {
             let guard = crate::native::desktop_control_coordinator::begin_service_operator_focus(
                 &authority, request_id,
             )?;
-            crate::native::stream::verify_operator_focus(&repository.load_snapshot()?, cmd)?;
+            crate::native::stream::verify_operator_focus(
+                &repository.load_operator_focus_context(cmd)?,
+                cmd,
+            )?;
             Some(guard)
         } else {
             None
@@ -1551,7 +1554,9 @@ pub(crate) mod action_commands {
         } else {
             mgr.focus_for_view(maximize).await?
         };
-        if result["windowFocusUs"].is_object() {
+        if cmd["focusTiming"] == true || result["windowFocusUs"].is_object() {
+            result["windowFocusUs"]["focusWindow"] =
+                json!((started.elapsed() - selected).as_micros());
             result["windowFocusUs"]["operatorFence"] = json!(fenced.as_micros());
             result["windowFocusUs"]["tabSwitch"] = json!((selected - fenced).as_micros());
         }

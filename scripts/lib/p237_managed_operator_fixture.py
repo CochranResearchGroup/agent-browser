@@ -8,6 +8,8 @@ import fcntl
 import http.client
 import json
 import os
+import sqlite3
+import time
 from pathlib import Path
 
 
@@ -16,8 +18,8 @@ def run_managed_operator_fixture(root, artifacts, sockets, browser, pages, foreg
     desktop_id = browser["desktop"]["desktop_id"]
     port = int((sockets / 'default.stream').read_text())
 
-    def exchange(path, body=None, cookie='', method='POST'):
-        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=15)
+    def exchange(path, body=None, cookie='', method='POST', endpoint=None):
+        connection = http.client.HTTPConnection('127.0.0.1', endpoint or port, timeout=40)
         try:
             connection.request(method, path, json.dumps(body) if body is not None else None,
                                {'Content-Type': 'application/json', 'Cookie': cookie})
@@ -28,12 +30,10 @@ def run_managed_operator_fixture(root, artifacts, sockets, browser, pages, foreg
 
     status, _, payload = exchange('/api/dashboard-auth/status', method='GET')
     assert status == 200, 'synthetic dashboard auth status failed'
-    credentials = (root / 'operator-auth' / 'dashboard-auth.env').read_text()
-    password = next(line.split('=', 1)[1].strip('"') for line in credentials.splitlines()
-                    if line.startswith('AGENT_BROWSER_DASHBOARD_ADMIN_PASSWORD='))
-    status, headers, payload = exchange('/api/dashboard-auth/login', {'username': 'admin', 'password': password})
-    assert status == 200 and payload.get('authenticated'), 'synthetic managed operator login failed'
-    cookie = headers['Set-Cookie'].split(';')[0]
+    assert not payload.get('authenticated')
+    cookie = environment['P237_SYNTHETIC_INGRESS_COOKIE']
+    status, _, payload = exchange('/api/dashboard-auth/status', cookie=cookie, method='GET')
+    assert status == 200 and payload.get('authenticated'), 'synthetic shared ingress login failed'
     status, _, payload = exchange('/api/service/status', cookie=cookie, method='GET')
     assert status == 200, f'managed public inventory failed: {payload}'
     (artifacts / 'managed-public-service-status.json').write_text(json.dumps(payload, indent=2) + '\n')
@@ -46,17 +46,158 @@ def run_managed_operator_fixture(root, artifacts, sockets, browser, pages, foreg
     # A real managed selection must also work before the legacy compatibility
     # controller fixture below exists, through native assignment authority.
     native_lane, native_page = pages[-1]
-    native_status, _, native_reply = exchange('/api/service/request', {
+    focus_request = {
         'action': 'view_focus', 'browserId': browser_id, 'sessionName': native_lane,
         'serviceName': 'P237ManagedOperatorFixture', 'agentName': 'admin',
         'taskName': 'Select native managed task without legacy viewer grants',
         'params': {'targetId': native_page['browserSession']['targetId'],
-                   'sessionName': native_lane, 'operatorFocus': True, 'maximize': True},
-    }, cookie=cookie)
+                   'sessionName': native_lane, 'operatorFocus': True, 'maximize': True,
+                   'existingDesktopSelection': True, 'focusTiming': True},
+    }
+    # The dashboard backend owns native presentation routing. A stream port
+    # serves assets and service APIs but is not the operator ingress boundary.
+    import socket
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        dashboard_port = listener.getsockname()[1]
+    dashboard_env = dict(environment)
+    dashboard_env.pop('AGENT_BROWSER_RUNTIME_HOST_PROCESS', None)
+    dashboard_env.update({'AGENT_BROWSER_DASHBOARD': '1', 'AGENT_BROWSER_DASHBOARD_BACKEND_ONLY': '1',
+                          'AGENT_BROWSER_DASHBOARD_PORT': str(dashboard_port)})
+    dashboard_log = (artifacts / 'dashboard-backend.log').open('w')
+    dashboard = spawn([source_cli], task_env=dashboard_env, stdout=dashboard_log, stderr=dashboard_log)
+    deadline = time.monotonic() + 45
+    while True:
+        try:
+            probe = http.client.HTTPConnection('127.0.0.1', dashboard_port, timeout=1)
+            probe.request('GET', '/api/dashboard-auth/status', headers={'Cookie': cookie})
+            response = probe.getresponse()
+            payload = json.loads(response.read())
+            probe.close()
+            if response.status == 200 and payload.get('authenticated'):
+                break
+        except (OSError, ValueError):
+            pass
+        assert dashboard.poll() is None and time.monotonic() < deadline, 'task dashboard backend did not become authenticated'
+        time.sleep(0.05)
+    native_start = time.perf_counter()
+    native_status, _, native_reply = exchange('/api/service/request', focus_request, cookie=cookie, endpoint=dashboard_port)
+    native_elapsed_ms = (time.perf_counter() - native_start) * 1000
     native_scene = foreground()
-    (artifacts / 'managed-native-assignment-focus.json').write_text(json.dumps({'status': native_status, 'reply': native_reply, 'scene': native_scene}, indent=2) + '\n')
+    (artifacts / 'managed-native-assignment-focus.json').write_text(json.dumps({'elapsedMs': native_elapsed_ms, 'status': native_status, 'reply': native_reply, 'scene': native_scene}, indent=2) + '\n')
     assert native_status == 200 and native_reply.get('success'), f'native managed selection required a legacy viewer grant: {native_reply}'
     assert expected_targets[native_page['browserSession']['targetId']] in native_scene['title']
+    # Vary only unrelated historical work on this private desktop. Equal-size
+    # strings alone underrepresent the decoding cost of nested retained results.
+    state_path = root / 'home' / '.agent-browser' / 'service' / 'state.json'
+    def retained_jobs(add):
+        with (state_path.parent / 'state.json.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            state = json.loads(state_path.read_text())
+            jobs = state.setdefault('jobs', {})
+            for index in range(400):
+                key = f'focus-cost-fixture-{index}'
+                if add:
+                    jobs[key] = {'id': key, 'action': 'snapshot', 'state': 'succeeded',
+                                 'result': {str(n): ['synthetic result'] * 12 for n in range(64)}}
+                else:
+                    jobs.pop(key, None)
+            state['stateRevision'] += 1
+            temporary = state_path.with_suffix('.focus-fixture.tmp')
+            temporary.write_text(json.dumps(state))
+            temporary.chmod(0o600)
+            temporary.replace(state_path)
+    try:
+        retained_jobs(True)
+        start = time.perf_counter()
+        scaled_status, _, scaled = exchange('/api/service/request', focus_request, cookie=cookie, endpoint=dashboard_port)
+        scaled_elapsed = (time.perf_counter() - start) * 1000
+        (artifacts / 'managed-focus-history-cost.json').write_text(json.dumps({
+            'smallMs': native_elapsed_ms, 'scaledMs': scaled_elapsed,
+            'bytes': state_path.stat().st_size, 'status': scaled_status,
+            'success': scaled.get('success'), 'stages': scaled.get('focusStagesMs'),
+        }) + '\n')
+        assert scaled_status == 200 and scaled.get('success'), 'focus failed with retained jobs'
+        assert expected_targets[native_page['browserSession']['targetId']] in foreground()['title']
+        # A cold rail click goes through remote_view_open before the viewer
+        # document can load. Time that action with the same retained history.
+        handoff_request = dict(focus_request, action='remote_view_open')
+        start = time.perf_counter()
+        status, _, handoff = exchange('/api/service/request', handoff_request, cookie=cookie, endpoint=dashboard_port)
+        elapsed = (time.perf_counter() - start) * 1000
+        assert status == 200 and handoff.get('success'), 'native handoff failed with retained jobs'
+        handoff_stages = handoff['data'].get('selectionStagesMs', {})
+        (artifacts / 'managed-handoff-history-cost.json').write_text(json.dumps({
+            'elapsedMs': elapsed, 'bytes': state_path.stat().st_size,
+            'status': status, 'stages': handoff_stages, 'dashboardStages': handoff.get('dashboardStagesMs'),
+        }) + '\n')
+        # Measure through authenticated HTTP with a production-sized archive.
+        # SQLite maintains the live index through its normal document trigger.
+        runtime_path = state_path.parent / 'runtime.sqlite3'
+        def rail_sample():
+            started = time.perf_counter()
+            code, _, reply = exchange('/api/service/status?projection=rail', cookie=cookie,
+                                      method='GET', endpoint=dashboard_port)
+            elapsed = (time.perf_counter() - started) * 1000
+            assert code == 200 and reply.get('success'), 'rail unavailable'
+            workspace = reply['data']['browserRuntime']['workspace']
+            assert expected_ids <= {tab['targetId'] for tab in workspace['tabs'].values()}
+            return {'ms': elapsed, 'handoffs': len(workspace.get('handoffs', {})),
+                    'bytes': len(json.dumps(reply, separators=(',', ':')).encode())}
+        provider = json.loads((artifacts / 'managed-provider-origin.json').read_text())
+        (artifacts / 'managed-dashboard-address.json').write_text(json.dumps({'port': dashboard_port}))
+        def first_row():
+            config = root / 'rail-first-row.json'
+            config.write_text(json.dumps({'root': str(root), 'artifacts': str(artifacts),
+                'origin': provider['publicOrigin'], 'providerOrigin': provider['publicOrigin'],
+                'cookie': cookie, 'chrome': provider['chrome'], 'measureFirstRow': native_lane}))
+            runner = Path(__file__).resolve().parents[1] / 'test-p237-compact-live.cjs'
+            process = spawn(['node', str(runner), str(config)], stdout=-1, stderr=-1)
+            stdout, stderr = process.communicate(timeout=45)
+            assert process.returncode == 0, f'indexed rail failed to render: {stderr.decode()}'
+            return json.loads(stdout)
+        small = rail_sample()
+        small.update(first_row())
+        with sqlite3.connect(runtime_path) as db:
+            row = db.execute("SELECT json FROM state_documents WHERE kind='browser_session_state'").fetchone()
+            links = json.loads(row[0])['remoteViewTabHandoffs']
+            template = next(iter(links.values()))
+            archive = {**links, **{f'fixture-archived-{i}': dict(template, id=f'fixture-archived-{i}')
+                                   for i in range(1289)}}
+            def set_archive(records):
+                with db:
+                    db.execute("UPDATE state_documents SET json=json_set(json,'$.remoteViewTabHandoffs',json(?)) WHERE kind='browser_session_state'", (json.dumps(records),))
+            try:
+                set_archive(archive)
+                large = rail_sample()
+                large.update(first_row())
+                started = time.perf_counter()
+                code, _, archived_handoff = exchange('/api/service/request', handoff_request,
+                                                       cookie=cookie, endpoint=dashboard_port)
+                with_archive_ms = (time.perf_counter() - started) * 1000
+                assert code == 200 and archived_handoff.get('success'), 'handoff failed with archived links'
+                (artifacts / 'managed-handoff-archive-cost.json').write_text(json.dumps({
+                    'beforeMs': elapsed, 'afterMs': with_archive_ms, 'addedHandoffs': len(archive) - len(links),
+                    'stages': archived_handoff['data'].get('selectionStagesMs'),
+                    'dashboardStages': archived_handoff.get('dashboardStagesMs'),
+                }) + '\n')
+            finally:
+                current = db.execute("SELECT json_extract(json,'$.remoteViewTabHandoffs') FROM state_documents WHERE kind='browser_session_state'").fetchone()
+                set_archive({key: link for key, link in json.loads(current[0]).items()
+                             if not key.startswith('fixture-archived-')})
+        (artifacts / 'rail-history-cost.json').write_text(json.dumps({
+            'addedHandoffs': 1289, 'before': small, 'after': large}) + '\n')
+        assert large['handoffs'] == 0 and large['bytes'] < small['bytes'] + 8192, 'rail included historical handoffs'
+        dashboard_stages = handoff.get('dashboardStagesMs') or {}
+        for stage in ('loadServiceState', 'normalizeAndSign', 'prepareOwner', 'relay'):
+            assert isinstance(dashboard_stages.get(stage), int), f'missing dashboard timing for {stage}'
+        for stage in ('prepareLink', 'prepareObservation', 'focus'):
+            assert isinstance(handoff_stages.get(stage), int), f'missing handoff timing for {stage}'
+    finally:
+        retained_jobs(False)
+    stages = native_reply.get('focusStagesMs', {})
+    for stage in ('reserve', 'schedule', 'hostLock', 'admission', 'ownership', 'dispatch', 'publishActivity'):
+        assert isinstance(stages.get(stage), int), f'missing native focus timing for {stage}'
     managed_queued_authority_probe(spawn, browser, pages, exchange, cookie, artifacts, foreground, targets, None, native=True)
     from urllib.parse import urlsplit
     endpoint = urlsplit(browser['cdpEndpoint'])
@@ -86,38 +227,12 @@ def run_managed_operator_fixture(root, artifacts, sockets, browser, pages, foreg
     assert shared['data']['operatorVisible']['state'] == 'ready'
     assert shared['data']['handoffUrl'].startswith('/remote-view/'), 'native handoff did not use the durable entry point'
     assert draft_value('globalThis.__p237Draft') == 'kept across sharing', 'sharing reloaded the live task and lost in-memory work'
-    # The dashboard backend owns native presentation routing. A stream port
-    # serves assets and service APIs but is not the operator ingress boundary.
-    import socket
-    import time
-    with socket.socket() as listener:
-        listener.bind(('127.0.0.1', 0))
-        dashboard_port = listener.getsockname()[1]
-    dashboard_env = dict(environment)
-    dashboard_env.update({'AGENT_BROWSER_DASHBOARD': '1', 'AGENT_BROWSER_DASHBOARD_BACKEND_ONLY': '1',
-                          'AGENT_BROWSER_DASHBOARD_PORT': str(dashboard_port)})
-    dashboard_log = (artifacts / 'dashboard-backend.log').open('w')
-    dashboard = spawn([source_cli], task_env=dashboard_env, stdout=dashboard_log, stderr=dashboard_log)
-    deadline = time.monotonic() + 45
-    while True:
-        try:
-            probe = http.client.HTTPConnection('127.0.0.1', dashboard_port, timeout=1)
-            probe.request('GET', '/api/dashboard-auth/status', headers={'Cookie': cookie})
-            response = probe.getresponse()
-            payload = json.loads(response.read())
-            probe.close()
-            if response.status == 200 and payload.get('authenticated'):
-                break
-        except (OSError, ValueError):
-            pass
-        assert dashboard.poll() is None and time.monotonic() < deadline, 'task dashboard backend did not become authenticated'
-        time.sleep(0.05)
     # Exercise the real embedded dashboard after source API and draft checks.
     fresh_status, _, fresh = exchange('/api/service/status', cookie=cookie, method='GET')
     assert fresh_status == 200
     workspace = fresh['data']['browserRuntime']['workspace']
     config = {'root': str(root), 'artifacts': str(artifacts), 'origin': f'http://127.0.0.1:{dashboard_port}',
-              'cookie': cookie, 'browserId': browser_id, 'tabs': []}
+              'cookie': cookie, 'browserId': browser_id, 'durableHandoff': shared['data']['handoffUrl'], 'tabs': []}
     # The source host environment is private to its spawn; pass the provider
     # origin through its explicit fixture receipt rather than ambient defaults.
     provider_receipt = json.loads((artifacts / 'managed-provider-origin.json').read_text())
@@ -128,8 +243,8 @@ def run_managed_operator_fixture(root, artifacts, sockets, browser, pages, foreg
     for lane, page in pages:
         target_id = page['browserSession']['targetId']
         tab = next(tab for tab in workspace['tabs'].values() if tab['targetId'] == target_id)
-        label = (tab.get('taskMetadata') or {}).get('taskName') or tab.get('url') or 'Untitled tab'
-        config['tabs'].append({'id': tab['id'], 'label': label, 'expectedTitle': expected_targets[target_id]})
+        label = expected_targets[target_id]
+        config['tabs'].append({'id': tab['id'], 'label': label, 'sessionName': lane, 'expectedTitle': expected_targets[target_id]})
     config_path = root / 'compact-ui-config.json'
     config_path.write_text(json.dumps(config))
     config_path.chmod(0o600)
@@ -200,7 +315,6 @@ def run_managed_operator_fixture(root, artifacts, sockets, browser, pages, foreg
 
 def managed_queued_authority_probe(spawn, browser, pages, exchange, cookie, artifacts, foreground, targets, state_path, native=False):
     """Hold real focus, then invalidate a queued native or legacy proof."""
-    import time
     from concurrent.futures import ThreadPoolExecutor
     from urllib.parse import urlsplit
 

@@ -781,6 +781,7 @@ impl RuntimeHostRouter {
     }
 
     async fn try_handle_browser_session_focus(&self, command: Value) -> Option<Value> {
+        let started = std::time::Instant::now();
         let _selection = if command["operatorFocus"] == true
             && command["browserId"]
                 .as_str()
@@ -799,12 +800,15 @@ impl RuntimeHostRouter {
         } else {
             None
         };
+        let reserved = started.elapsed();
         let browser_sessions = self.browser_sessions.clone();
         match tokio::task::spawn_blocking(move || -> Result<Option<Value>, String> {
+            let scheduled = started.elapsed();
             let mut host = browser_sessions
                 .requests
                 .lock()
                 .map_err(|_| "browser_session_host_lock_poisoned".to_string())?;
+            let locked = started.elapsed();
             if host.is_none() {
                 let store =
                     super::browser_session_store::BrowserSessionSqliteStore::default_sqlite()?;
@@ -821,9 +825,9 @@ impl RuntimeHostRouter {
             // Keep the original view_focus action while checking its signed
             // operator binding. Rewriting it first would bypass that admission.
             if command.get("operatorFocus").and_then(Value::as_bool) == Some(true) {
-                use super::service_store::{LockedServiceStateRepository, ServiceStateRepository};
+                use super::service_store::LockedServiceStateRepository;
                 let admission = LockedServiceStateRepository::default_json()
-                    .and_then(|repository| repository.load_snapshot())
+                    .and_then(|repository| repository.load_operator_focus_context(&command))
                     .and_then(|snapshot| super::stream::verify_operator_focus(&snapshot, &command));
                 if let Err(error) = admission {
                     return Ok(Some(serde_json::json!({
@@ -837,11 +841,21 @@ impl RuntimeHostRouter {
                 *host = Some(super::browser_session_host::load_default_browser_session_host()?);
             }
             if command.get("operatorFocus").and_then(Value::as_bool) == Some(true) {
-                return host
+                let admitted = started.elapsed();
+                let mut response = host
                     .as_mut()
                     .ok_or("browser_session_host_missing")?
-                    .execute_operator_focus(&command)
-                    .map(Some);
+                    .execute_operator_focus(&command)?;
+                if command["focusTiming"] == true {
+                    response["focusStagesMs"]["reserve"] = serde_json::json!(reserved.as_millis());
+                    response["focusStagesMs"]["schedule"] =
+                        serde_json::json!((scheduled - reserved).as_millis());
+                    response["focusStagesMs"]["hostLock"] =
+                        serde_json::json!((locked - scheduled).as_millis());
+                    response["focusStagesMs"]["admission"] =
+                        serde_json::json!((admitted - locked).as_millis());
+                }
+                return Ok(Some(response));
             }
             let command = browser_session_focus_command(
                 &command,
