@@ -106,9 +106,17 @@ pub(super) fn prepare(db: &mut Connection) -> Result<bool, String> {
 }
 
 pub(super) fn import(db: &Connection, limit: i64) -> Result<i64, String> {
+    // Older installations keep the last consumed offset beside the frozen
+    // originals. Read it once when resuming, then keep progress on a small page.
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS task_receipt_active_cursor(
+        id INTEGER PRIMARY KEY CHECK(id=1), consumed INTEGER NOT NULL);",
+    )
+    .map_err(|_| STORE_ERROR)?;
     let offset: i64 = db
         .query_row(
-            "SELECT consumed FROM task_receipt_active_snapshot WHERE id=1",
+            "SELECT COALESCE((SELECT consumed FROM task_receipt_active_cursor WHERE id=1),
+                             (SELECT consumed FROM task_receipt_active_snapshot WHERE id=1))",
             [],
             |r| r.get(0),
         )
@@ -154,6 +162,8 @@ pub(super) fn import(db: &Connection, limit: i64) -> Result<i64, String> {
         }
     }
     if finished {
+        db.execute("DELETE FROM task_receipt_active_cursor WHERE id=1", [])
+            .map_err(|_| STORE_ERROR)?;
         db.execute("DELETE FROM task_receipt_active_snapshot WHERE id=1", [])
             .map_err(|_| STORE_ERROR)?;
         db.execute(
@@ -163,7 +173,8 @@ pub(super) fn import(db: &Connection, limit: i64) -> Result<i64, String> {
         .map_err(|_| STORE_ERROR)?;
     } else {
         db.execute(
-            "UPDATE task_receipt_active_snapshot SET consumed=?1 WHERE id=1",
+            "INSERT INTO task_receipt_active_cursor(id,consumed) VALUES(1,?1)
+             ON CONFLICT(id) DO UPDATE SET consumed=excluded.consumed",
             [consumed as i64],
         )
         .map_err(|_| STORE_ERROR)?;

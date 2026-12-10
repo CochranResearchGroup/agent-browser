@@ -954,6 +954,12 @@ mod tests {
         assert_eq!(stats(&db).unwrap()["trackedRequests"], 64);
         drop(db);
         let mut db = Connection::open(&path).unwrap();
+        // Advancing a bounded batch must not rewrite the frozen originals.
+        db.execute_batch(
+            "CREATE TRIGGER frozen_originals BEFORE UPDATE ON task_receipt_active_snapshot
+            BEGIN SELECT RAISE(ABORT,'snapshot rewritten'); END;",
+        )
+        .unwrap();
         let settled = original("old-139", BrowserTaskOperationState::OwnerAcknowledged);
         put(&db, &settled);
         for _ in 0..3 {
