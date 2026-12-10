@@ -2864,11 +2864,19 @@ mod tests {
         assert_eq!(failure["effectState"], "no_effect");
         assert_eq!(failure["axis"], "service_state");
         let next = &failure["executableNextAction"];
-        assert_eq!(next["method"], "tools/call");
-        assert_eq!(next["params"]["name"], "service_trace");
+        assert_eq!(next["interface"], "cli");
+        assert_eq!(next["command"], "agent-browser");
         assert_eq!(
-            next["params"]["arguments"]["serviceName"],
-            "agent-browser-dashboard"
+            next["arguments"],
+            json!([
+                "--json",
+                "service",
+                "trace",
+                "--service-name",
+                "agent-browser-dashboard",
+                "--limit",
+                "1"
+            ])
         );
     }
 

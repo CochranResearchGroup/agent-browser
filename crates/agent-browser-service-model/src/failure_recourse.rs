@@ -355,8 +355,8 @@ pub fn classify_service_failure(error: &str) -> ServiceFailureRecourse {
             recommended_action: "inspect_service_trace".into(),
             safe_next_actions: vec!["inspect_service_trace".into()],
             executable_next_action: Some(serde_json::json!({
-                "action": "service_trace", "executable": true, "interface": "mcp", "method": "tools/call",
-                "params": {"name": "service_trace", "arguments": {"serviceName": "agent-browser-dashboard"}},
+                "action": "service_trace", "executable": true, "interface": "cli", "command": "agent-browser",
+                "arguments": ["--json", "service", "trace", "--service-name", "agent-browser-dashboard", "--limit", "1"],
                 "purpose": "Inspect the StableTime observation failure, restore the time source or client, and retry focus"
             })),
             ..ServiceFailureRecourse::default()
@@ -1551,8 +1551,8 @@ mod tests {
         assert_eq!(result.axis, ServiceFailureAxis::ServiceState);
         assert_eq!(result.code, "operator_focus_time_unavailable");
         assert_eq!(
-            result.executable_next_action.unwrap()["params"]["name"],
-            "service_trace"
+            result.executable_next_action.unwrap()["command"],
+            "agent-browser"
         );
     }
 
