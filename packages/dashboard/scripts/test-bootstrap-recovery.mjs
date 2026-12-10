@@ -15,6 +15,9 @@ async function checkWorkspace(route) {
   let missing = 'once';
   let authenticated = false;
   let pendingDocument;
+  let authReads = 0;
+  let releaseChunk;
+  let chunkGate;
   const server = createServer(async (request, response) => {
     const path = new URL(request.url, 'http://localhost').pathname;
     if (path === route) {
@@ -28,6 +31,8 @@ async function checkWorkspace(route) {
       }
       return response.end(html);
     }
+    if (path === script && chunkGate) await chunkGate;
+    if (path === "/api/dashboard-auth/status") authReads++;
     if (path === script && (missing === 'always' || (missing === 'once' && documents === 1))) {
       failures++;
       response.writeHead(404);
@@ -74,6 +79,18 @@ async function checkWorkspace(route) {
     await retry.click();
     await persistent.getByRole('button', {name:'Retry workspace access'}).waitFor();
     assert.equal(documents, 3);
+
+    if (route === '/') {
+      chunkGate = new Promise(resolve => { releaseChunk = resolve; });
+      authReads = 0;
+      const delayed = await browser.newPage();
+      const authRead = delayed.waitForResponse(response => new URL(response.url()).pathname === '/api/dashboard-auth/status', { timeout: 3000 });
+      await delayed.goto(page.url(), {waitUntil:'commit'});
+      try { await authRead; } finally { releaseChunk(); chunkGate = null; }
+      await delayed.getByRole('button', {name:'Retry workspace access'}).waitFor();
+      assert.equal(authReads, 1, 'hydration consumes the initial sign-in read only once');
+      await delayed.close();
+    }
 
     documents = 0;
     const healthy = await browser.newPage();

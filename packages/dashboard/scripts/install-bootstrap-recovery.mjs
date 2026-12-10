@@ -2,6 +2,12 @@ import {readdir, readFile, writeFile} from 'node:fs/promises';
 
 // Install before Next's async scripts so even an immediate cached error is observable.
 function recoverWorkspaceBootstrap() {
+  // Start the ordinary same-origin session read while the workspace scripts load.
+  const deadline = AbortSignal.timeout(5000);
+  window.agentBrowserInitialAuth = fetch('/api/dashboard-auth/status', {
+    cache: 'no-store', credentials: 'same-origin', redirect: 'manual', signal: deadline,
+  }).catch(() => null);
+  deadline.addEventListener('abort', () => { delete window.agentBrowserInitialAuth; }, {once: true});
   let failed = false;
   const marker = 'agentBrowserBootstrapRetry';
   function onError(event) {

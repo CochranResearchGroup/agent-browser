@@ -72,7 +72,7 @@ export function withClientErrorRecovery(error,context={},localCode) {
   const recovery=clientRecoveryFor(code,context);
   if(validCode(target.code)&&target.code!==code)recovery.packet.ownerCode=target.code;
   const logging=loggingAvailability(target);
-  const addition={...(!Object.prototype.hasOwnProperty.call(target,'logging')?{logging}:{}),clientRecovery:{...recovery,logging,ownerRecoveryAvailable:!!(target.failure||target.recoveryPlan||target.executableNextAction||target.nextAction)},...(!Object.prototype.hasOwnProperty.call(target,'source')?{source:context.source}:{}),...(!Object.prototype.hasOwnProperty.call(target,'owningFunction')?{owningFunction:context.owningFunction}:{}),...(!Object.prototype.hasOwnProperty.call(target,'code')?{code:recovery.code}:{})};
+  const addition={...(!Object.prototype.hasOwnProperty.call(target,'logging')?{logging}:{}),clientRecovery:{...recovery,logging,ownerRecoveryAvailable:!!(target.failure||target.recoveryPlan||target.executableNextAction||target.nextAction)},...(!Object.prototype.hasOwnProperty.call(target,'source')?{source:context.source}:{}),...(!Object.prototype.hasOwnProperty.call(target,'owningFunction')?{owningFunction:context.owningFunction}:{}),...(!('code' in target)?{code:recovery.code}:{})};
   if(Object.isExtensible(target))return Object.assign(target,addition);
   return Object.assign(Object.create(Object.getPrototypeOf(target),Object.getOwnPropertyDescriptors(target)),addition);
 }

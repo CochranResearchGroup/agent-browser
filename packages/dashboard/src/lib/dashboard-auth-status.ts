@@ -1,4 +1,10 @@
 import {dashboardLocalFailure} from "./response-failure.ts";
+declare global {
+  interface Window {
+    agentBrowserInitialAuth?: Promise<Response | null>;
+  }
+}
+
 export type DashboardAuthStatusFetchOptions = {
   attempts?: number;
   timeoutMs?: number;
@@ -35,7 +41,10 @@ export async function fetchDashboardAuthStatus(
     const controller = new AbortController();
     const timeout = globalThis.setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const response = await fetchImpl("/api/dashboard-auth/status", {
+      const initial = attempt === 1 && typeof window !== "undefined" && fetchImpl === globalThis.fetch
+        ? window.agentBrowserInitialAuth : undefined;
+      if (initial) delete window.agentBrowserInitialAuth;
+      const response = (await initial) ?? await fetchImpl("/api/dashboard-auth/status", {
         cache: "no-store",
         credentials: "same-origin",
         signal: controller.signal,
