@@ -823,13 +823,13 @@ impl RuntimeHostRouter {
                 return Ok(None);
             }
             let owner_routed = started.elapsed();
-            // Keep the original view_focus action while checking its signed
-            // operator binding. Rewriting it first would bypass that admission.
+            // Admit the signed scope before routing. The child rechecks the
+            // live provider generation under its fence immediately before focus.
             if command.get("operatorFocus").and_then(Value::as_bool) == Some(true) {
                 use super::service_store::LockedServiceStateRepository;
                 let admission = LockedServiceStateRepository::default_json()
                     .and_then(|repository| repository.load_operator_focus_context(&command))
-                    .and_then(|snapshot| super::stream::verify_operator_focus(&snapshot, &command));
+                    .and_then(|snapshot| super::stream::verify_operator_focus_scope(&snapshot, &command));
                 if let Err(error) = admission {
                     return Ok(Some(serde_json::json!({
                         "id": command["id"].as_str().unwrap_or(""),
