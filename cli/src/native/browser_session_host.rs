@@ -700,7 +700,13 @@ fn configured_u64(name: &str, default: u64) -> Result<u64, String> {
     }
 }
 
+type OwnerRevision = Option<(i64, u64)>;
+
 pub(crate) trait BrowserSessionPersistence {
+    fn owner_revision(&self) -> OwnerRevision {
+        None
+    }
+
     fn reconnect_request_limit(&self, _task: &str) -> Result<usize, String> {
         Ok(
             super::browser_session_store::task_operation_archive::CapacityPolicy::default()
@@ -804,6 +810,10 @@ pub(crate) trait BrowserSessionPersistence {
 }
 
 impl BrowserSessionPersistence for BrowserSessionSqliteStore {
+    fn owner_revision(&self) -> OwnerRevision {
+        self.connection_revision()
+    }
+
     fn publish_selection_links(
         &mut self,
         before: &BrowserSessionState,
@@ -1646,11 +1656,12 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
 
     fn reap_exact_phase(
         &mut self,
+        revision: &mut OwnerRevision,
         now_ms: u64,
         qualified: bool,
         protected: &BTreeSet<String>,
     ) -> Result<ReapBrowserSessionsResult, String> {
-        let mut manager = self.borrowed_retirement_manager()?;
+        let mut manager = self.reaper_manager(revision, true)?;
         if qualified {
             manager.use_qualified_expiry();
         }
@@ -1661,17 +1672,14 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
 
     fn reap_phase(
         &mut self,
+        revision: &mut OwnerRevision,
         now_ms: u64,
         borrowed_only: bool,
         qualified: bool,
         protected: &BTreeSet<String>,
         exact: ReapBrowserSessionsResult,
     ) -> Result<ReapBrowserSessionsResult, String> {
-        let manager = if borrowed_only {
-            self.borrowed_retirement_manager()
-        } else {
-            self.manager()
-        };
+        let manager = self.reaper_manager(revision, borrowed_only);
         let result = manager.and_then(|mut manager| {
             if qualified {
                 manager.use_qualified_expiry();
@@ -1702,18 +1710,20 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
 
     #[cfg(test)]
     pub(crate) fn reap(&mut self, now_ms: u64) -> Result<ReapBrowserSessionsResult, String> {
-        self.reap_at(now_ms, false)
+        self.reap_at(now_ms, false, None)
     }
 
     fn reap_at(
         &mut self,
         now_ms: u64,
         qualified: bool,
+        mut revision: OwnerRevision,
     ) -> Result<ReapBrowserSessionsResult, String> {
         // Borrowed targets have no Native operation journal to recover. Publish
         // their qualified outcomes before unrelated Native/viewer/profile work.
         super::browser_session_reaper::timing::stage("borrowedTabs");
         let mut result = self.reap_phase(
+            &mut revision,
             now_ms,
             true,
             qualified,
@@ -1784,9 +1794,16 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             }
         }
         super::browser_session_reaper::timing::stage("exactTabExpiry");
-        let exact = self.reap_exact_phase(now_ms, qualified, &deferred_sessions)?;
+        let exact = self.reap_exact_phase(&mut revision, now_ms, qualified, &deferred_sessions)?;
         super::browser_session_reaper::timing::stage("browserMaintenance");
-        let maintenance = self.reap_phase(now_ms, false, qualified, &deferred_sessions, exact)?;
+        let maintenance = self.reap_phase(
+            &mut revision,
+            now_ms,
+            false,
+            qualified,
+            &deferred_sessions,
+            exact,
+        )?;
         result.expired_tab_ids.extend(maintenance.expired_tab_ids);
         result
             .expired_session_ids
@@ -1942,6 +1959,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
 
     pub(crate) fn reap_current(&mut self) -> Result<ReapBrowserSessionsResult, String> {
         super::browser_session_reaper::timing::stage("refreshState");
+        let revision = self.persistence.owner_revision();
         self.refresh_before_ordinary_command()?;
         if self.state.browsers.is_empty() && self.state.disposable_profiles.is_empty() {
             return Ok(ReapBrowserSessionsResult::default());
@@ -1949,7 +1967,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         super::browser_session_reaper::timing::stage("qualifyExpiry");
         let current = crate::connection::stable_time::authority_now()?.service_origin()?;
         self.state.observe_expiry_sources(&current);
-        self.reap_at(current.earliest_utc_ms, true)
+        self.reap_at(current.earliest_utc_ms, true, revision)
     }
 
     pub(crate) fn handle_command(&mut self, command: &serde_json::Value) -> serde_json::Value
@@ -2767,10 +2785,24 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         Ok(())
     }
 
-    fn borrowed_retirement_manager(&mut self) -> Result<BrowserSessionManager<'_, E>, String> {
-        self.refresh_before_ordinary_command()?;
-        self.effects
-            .begin_borrowed_retirement_operation(&self.persisted_state)?;
+    fn reaper_manager(
+        &mut self,
+        previous: &mut OwnerRevision,
+        borrowed_only: bool,
+    ) -> Result<BrowserSessionManager<'_, E>, String> {
+        // Sample before loading. A concurrent commit during the read therefore
+        // forces the next phase to refresh, even if this read already saw it.
+        let revision = self.persistence.owner_revision();
+        if revision.is_none() || revision != *previous || self.selection_projection {
+            self.refresh_before_ordinary_command()?;
+        }
+        *previous = revision;
+        if borrowed_only {
+            self.effects
+                .begin_borrowed_retirement_operation(&self.persisted_state)?;
+        } else {
+            self.effects.begin_operation(&self.persisted_state)?;
+        }
         Ok(BrowserSessionManager::new(
             &mut self.state,
             &self.catalog,
@@ -5975,9 +6007,15 @@ mod tests {
             BEGIN SELECT RAISE(ABORT,'idle reaper rewrote unchanged session state'); END;",
         )
         .unwrap();
+        let before = super::super::browser_session_store::session_snapshot_read_count();
         owner
             .reap_current()
             .expect("an idle pass must preserve unchanged history");
+        assert_eq!(
+            super::super::browser_session_store::session_snapshot_read_count() - before,
+            1,
+            "idle reaper phases must share one current history read"
+        );
         db.execute_batch("DROP TRIGGER reject_idle_reaper_rewrite")
             .unwrap();
         let host = restarted

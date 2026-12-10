@@ -1064,7 +1064,9 @@ export interface ServiceManagedHandoff {
   browserId: string | null;
   createdAtMs: number | null;
   expiresAtMs: number | null;
-  linkState: 'active' | 'expired';
+  expired?: boolean | null;
+  retentionTime?: { origin: { schemaVersion: string; epoch: string; earliestUtcMs: number; latestUtcMs: number }; lifetimeMs: number } | null;
+  linkState: 'active' | 'expired' | 'time_unqualified';
   targetState: 'reported' | 'expired' | 'ended';
   taskMetadata: Record<string, unknown> | null;
   tabLifetime: Record<string, unknown> | null;

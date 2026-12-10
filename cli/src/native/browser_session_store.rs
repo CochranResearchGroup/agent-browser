@@ -106,6 +106,16 @@ pub(crate) struct BrowserSessionSqliteStore {
 }
 
 impl BrowserSessionSqliteStore {
+    /// On this connection, data_version tracks peer commits and total_changes
+    /// tracks local writes. An unavailable revision requires a full read.
+    pub(super) fn connection_revision(&self) -> Option<(i64, u64)> {
+        let peers = self
+            .connection
+            .query_row("PRAGMA data_version", [], |row| row.get(0))
+            .ok()?;
+        Some((peers, self.connection.total_changes()))
+    }
+
     #[cfg(test)]
     pub(super) fn launch_custody_fixture(
         connection: Connection,
@@ -3271,9 +3281,21 @@ mod tests {
         current
             .profile_executables
             .insert("peer".into(), "/synthetic/peer".into());
+        let before_write = store.connection_revision().unwrap();
         store.save_session_state(&current).unwrap();
+        let after_write = store.connection_revision().unwrap();
+        assert_ne!(
+            before_write, after_write,
+            "local publications invalidate a reaper read"
+        );
+        assert_eq!(Some(after_write), store.connection_revision());
         peer.compare_and_save_session_state(&initial, &stale)
             .unwrap();
+        assert_ne!(
+            Some(after_write),
+            store.connection_revision(),
+            "peer publications invalidate a reaper read"
+        );
         let merged = store.load_session_state().unwrap();
         assert_eq!(merged.next_session_sequence, 99);
         assert_eq!(merged.profile_executables, current.profile_executables);
