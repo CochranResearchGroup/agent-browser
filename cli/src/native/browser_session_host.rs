@@ -1432,6 +1432,21 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         id: &str,
         now_ms: u64,
     ) -> Result<serde_json::Value, String> {
+        self.prepare_native_observation_read(id, now_ms)
+            .map(|(response, _)| response)
+    }
+
+    fn prepare_native_observation_read(
+        &mut self,
+        id: &str,
+        now_ms: u64,
+    ) -> Result<
+        (
+            serde_json::Value,
+            Option<agent_browser_service_model::RemoteViewNativeHandoffUseRead>,
+        ),
+        String,
+    > {
         use agent_browser_service_model::{
             RemoteViewNativeHandoffUseState, RemoteViewTabNativeObservation,
         };
@@ -1466,9 +1481,12 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                 Ok(read) => {
                     self.refresh_native_observation_target(id, now_ms, &digest)?;
                     if read.state != RemoteViewNativeHandoffUseState::Expired {
-                        return Ok(serde_json::json!({"handoffId":id,"tabId":target.tab.id,
+                        return Ok((
+                            serde_json::json!({"handoffId":id,"tabId":target.tab.id,
                             "targetId":target.tab.target_id,"correlationId":observation.correlation_id,
-                            "status":"native_use_pending"}));
+                            "status":"native_use_pending"}),
+                            Some(read),
+                        ));
                     }
                     expired = true;
                 }
@@ -1532,9 +1550,10 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                 observation
             }
         };
-        Ok(
+        Ok((
             serde_json::json!({"handoffId":id,"tabId":target.tab.id,"targetId":target.tab.target_id,"correlationId":observation.correlation_id,"status":"native_use_pending"}),
-        )
+            None,
+        ))
     }
 
     /// Successful-use facts come only from the private provider transport. The
@@ -1543,6 +1562,15 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         &mut self,
         id: &str,
         now_ms: u64,
+    ) -> Result<serde_json::Value, String> {
+        self.consume_native_handoff_read(id, now_ms, None)
+    }
+
+    fn consume_native_handoff_read(
+        &mut self,
+        id: &str,
+        now_ms: u64,
+        prepared: Option<agent_browser_service_model::RemoteViewNativeHandoffUseRead>,
     ) -> Result<serde_json::Value, String> {
         use agent_browser_service_model::RemoteViewNativeHandoffUseState;
         let (target, digest) = self.native_handoff_target(id, now_ms)?;
@@ -1563,9 +1591,12 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             return Err("remote_view_human_use_target_changed".into());
         }
         self.effects.begin_operation(&self.persisted_state)?;
-        let read = self
-            .effects
-            .observe_native_handoff_use(&target, observation)?;
+        let read = match prepared {
+            Some(read) => read,
+            None => self
+                .effects
+                .observe_native_handoff_use(&target, observation)?,
+        };
         if self.native_handoff_target(id, now_ms)?.1 != digest
             || self.persistence.load_session_state()? != self.persisted_state
         {
@@ -1783,9 +1814,10 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             let id = &candidates[self.native_use_cursor % candidates.len()];
             self.native_use_cursor = self.native_use_cursor.wrapping_add(1);
             let id = id.clone();
-            match self.prepare_native_handoff_observation(&id, now_ms) {
-                Ok(_) => {
-                    if let Err(reason) = self.consume_native_handoff_use(&id, now_ms) {
+            match self.prepare_native_observation_read(&id, now_ms) {
+                Ok((_, Some(read))) if read.state == agent_browser_service_model::RemoteViewNativeHandoffUseState::Pending => {}
+                Ok((_, read)) => {
+                    if let Err(reason) = self.consume_native_handoff_read(&id, now_ms, read) {
                         observation_error = Some(reason);
                     }
                 }
