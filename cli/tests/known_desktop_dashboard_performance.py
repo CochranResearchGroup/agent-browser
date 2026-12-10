@@ -121,6 +121,8 @@ class DashboardSelections:
                     after = observe_time()
                     qualified_upper_ms.append(bound_ms(before, after))
                 owner_timings.append({**response.get('selectionDiagnostics', {}),
+                                      'dashboardStagesMs': response.get('dashboardStagesMs'),
+                                      'dashboardSignerStagesMs': response.get('dashboardSignerStagesMs'),
                                       'stagesMs': response.get('selectionStagesMs')})
                 if elapsed[-1] > slowest_ms:
                     slowest_ms, slowest_events = elapsed[-1], self.provider_events

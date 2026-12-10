@@ -21,6 +21,7 @@ if __name__ == '__main__':
     benchmark = DashboardSelections({'assignment': {'desktopId': desktop}}, None)
 
     def select(command):
+        command["params"]["focusTiming"] = True
         request = Request('http://127.0.0.1:55447/api/service/request',
                           data=json.dumps(command).encode(), headers={
                               'Content-Type': 'application/json', 'Cookie': fixture['cookie']})
@@ -31,7 +32,11 @@ if __name__ == '__main__':
             failure = json.load(error)
             raise AssertionError((error.code, failure.get('code'), failure.get('error'))) from error
         assert result.get('success'), result.get('error')
-        return result['data']
+        data = result['data']
+        for field in ('dashboardStagesMs', 'dashboardSignerStagesMs'):
+            if field in result:
+                data[field] = result[field]
+        return data
 
     if sys.argv[1:] == ['--connected']:
         for task in fixture['tasks']:
