@@ -21,7 +21,7 @@ from pathlib import Path
 import sys
 for line in sys.stdin:
     request = json.loads(line)
-    if request.get("id") != 2:
+    if request.get("method") != "tools/call":
         continue
     now = int((Path(__file__).parent / "fixture-utc").read_text())
     utc = datetime.fromtimestamp(now / 1000, timezone.utc).isoformat().replace("+00:00", "Z")
@@ -32,7 +32,7 @@ for line in sys.stdin:
         "estimate": {"earliest_utc": utc, "latest_utc": utc}
     }
     result = {"content": [{"type": "text", "text": json.dumps(observation)}]}
-    print(json.dumps({"jsonrpc": "2.0", "id": 2, "result": result}), flush=True)
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 '''
 
 
