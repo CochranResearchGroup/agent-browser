@@ -74,6 +74,12 @@ const env = Object.fromEntries(
   )
 );
 Object.assign(env, {
+  // The disposable HOME isolates browser state; the installed time client
+  // still needs its configured service endpoint for real focus and TTL checks.
+  AGENT_BROWSER_STABLE_TIME_CLIENT: process.env.AGENT_BROWSER_STABLE_TIME_CLIENT
+    || `${process.env.HOME}/.local/share/stable-time/client.json`,
+  ...(process.env.AGENT_BROWSER_STABLE_TIME_BINARY
+    ? { AGENT_BROWSER_STABLE_TIME_BINARY: process.env.AGENT_BROWSER_STABLE_TIME_BINARY } : {}),
   AGENT_BROWSER_HOME: context.agentHome,
   AGENT_BROWSER_SOCKET_DIR: context.socketDir,
   AGENT_BROWSER_RUNTIME_HOST: '1',
