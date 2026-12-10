@@ -1108,10 +1108,7 @@ impl BrowserRuntimeDriver for BrowserManagerRuntime {
         &mut self,
         browser: &ManagedBrowserInstance,
     ) -> Result<Vec<agent_browser_service_model::BrowserRetentionHold>, String> {
-        let state = super::browser_session_reaper::timing::measure(
-            "loadIdleServiceState",
-            super::service_store::load_default_service_state_snapshot,
-        )?;
+        let state = super::browser_session_reaper::idle_candidate_snapshot()?;
         let holds = super::service_resources::managed_browser_idle_retention_holds(
             &state,
             browser,
@@ -4770,6 +4767,23 @@ mod tests {
             },
         );
         store.save(&state).unwrap();
+        // Multiple candidate checks in one sweep should share its service snapshot.
+        let receipt_dir = TempDirectory::new();
+        fs::create_dir_all(&receipt_dir.0).unwrap();
+        let receipt = receipt_dir.0.join("reaper.json");
+        super::super::browser_session_reaper::run_pass(&receipt, 1, || {
+            for _ in 0..3 {
+                assert!(!effects.permits_idle_browser_close(&browser)?);
+            }
+            Ok(Default::default())
+        })
+        .unwrap();
+        let pass: serde_json::Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+        assert_eq!(
+            pass["stages"][0]["operations"]["loadIdleServiceState"]["calls"],
+            1
+        );
+
         assert!(
             !effects.permits_idle_browser_close(&browser).unwrap(),
             "current controller protects exact browser"
@@ -4795,6 +4809,17 @@ mod tests {
             effects.permits_idle_browser_close(&browser).unwrap(),
             "released work allows otherwise eligible retirement"
         );
+        super::super::browser_session_reaper::run_pass(&receipt, 2, || {
+            assert!(effects.permits_idle_browser_close(&browser)?);
+            state.viewer_leases.get_mut("controller").unwrap().state = "active".into();
+            store.save(&state)?;
+            assert!(effects
+                .acquire_idle_retirement_guard(std::slice::from_ref(&browser))?
+                .is_none());
+            Ok(Default::default())
+        })
+        .unwrap();
+        state.viewer_leases.get_mut("controller").unwrap().state = "released".into();
         state.jobs.get_mut("operation").unwrap().target =
             JobTarget::Profile(browser.profile_id.clone());
         state.jobs.get_mut("operation").unwrap().state = JobState::Running;
