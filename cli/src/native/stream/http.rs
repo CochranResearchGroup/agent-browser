@@ -6360,6 +6360,8 @@ mod tests {
             std::fs::remove_dir_all(root).unwrap();
             return;
         }
+        use crate::connection::stable_time::{fixture_stamp, Fixture};
+        let _issued_time = Fixture::set(Ok(fixture_stamp(1_000_000)));
         // Real owner verification supplies an operator absent from the local store.
         let ingress = dashboard_auth::test_ingress::TestIngress::start();
         let identity = dashboard_auth::require_authenticated(
@@ -6397,6 +6399,13 @@ mod tests {
         assert_ne!(command["operatorFocusProofToken"], "caller-forged");
         assert!(command["dashboardSignerStagesMs"]["currentBinding"].is_u64());
         assert!(command["dashboardSignerStagesMs"].get("forged").is_none());
+        {
+            let _expired_time = Fixture::set(Ok(fixture_stamp(1_031_000)));
+            assert_eq!(
+                dashboard_auth::verify_operator_focus(&state, &command).unwrap_err(),
+                "operator_focus_authority_unproven: signed focus request expired"
+            );
+        }
         dashboard_auth::verify_operator_focus(&state, &command).unwrap();
         assert_eq!(serde_json::to_value(&state).unwrap(), original);
         // The controller proof admits human focus without borrowing the
