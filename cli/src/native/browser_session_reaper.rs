@@ -1,4 +1,5 @@
 //! Bounded private readback for automatic browser maintenance, independent of stderr.
+pub(super) mod timing;
 use agent_browser_service_model::ReapBrowserSessionsResult;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -141,7 +142,8 @@ pub(super) fn run_pass(
     // A running receipt makes an interrupted or blocked pass distinguishable
     // from an old successful pass. Diagnostics must not prevent cleanup itself.
     let _ = super::browser_session_store::write_private_json_atomic(path, &receipt);
-    let result = maintenance();
+    let (result, stages) = timing::record(maintenance);
+    receipt["stages"] = json!(stages);
     receipt["completedAtMs"] = json!(now_ms());
     match &result {
         Ok(outcome) => {
@@ -237,6 +239,7 @@ mod tests {
         let calls = Cell::new(0);
         let result = run_pass(&path, 100, || {
             calls.set(calls.get() + 1);
+            timing::stage("browserMaintenance");
             Err("browser_session_idle_readback_required:private detail".into())
         });
         assert!(result.is_err());
@@ -246,6 +249,9 @@ mod tests {
         .unwrap();
         assert_eq!(failed["outcome"], "failed");
         assert_eq!(failed["startedAtMs"], 100);
+        assert_eq!(failed["stages"][0]["stage"], "loadOwner");
+        assert_eq!(failed["stages"][1]["stage"], "browserMaintenance");
+        assert!(failed["stages"][1]["elapsedMs"].is_u64());
         assert_eq!(
             failed["errorCode"],
             "browser_session_idle_readback_required"

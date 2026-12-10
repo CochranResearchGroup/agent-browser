@@ -1712,6 +1712,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
     ) -> Result<ReapBrowserSessionsResult, String> {
         // Borrowed targets have no Native operation journal to recover. Publish
         // their qualified outcomes before unrelated Native/viewer/profile work.
+        super::browser_session_reaper::timing::stage("borrowedTabs");
         let mut result = self.reap_phase(
             now_ms,
             true,
@@ -1733,6 +1734,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         // One handoff per pass bounds private transport work under the host
         // mutex. Refresh pending context through the owner, so a perpetual
         // public link does not depend on dashboard navigation for registration.
+        super::browser_session_reaper::timing::stage("nativeHandoffUse");
         let retention_now = std::cell::OnceCell::new();
         let candidates = self
             .state
@@ -1781,7 +1783,9 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                 Err(reason) => observation_error = Some(reason),
             }
         }
+        super::browser_session_reaper::timing::stage("exactTabExpiry");
         let exact = self.reap_exact_phase(now_ms, qualified, &deferred_sessions)?;
+        super::browser_session_reaper::timing::stage("browserMaintenance");
         let maintenance = self.reap_phase(now_ms, false, qualified, &deferred_sessions, exact)?;
         result.expired_tab_ids.extend(maintenance.expired_tab_ids);
         result
@@ -1937,10 +1941,12 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
     }
 
     pub(crate) fn reap_current(&mut self) -> Result<ReapBrowserSessionsResult, String> {
+        super::browser_session_reaper::timing::stage("refreshState");
         self.refresh_before_ordinary_command()?;
         if self.state.browsers.is_empty() && self.state.disposable_profiles.is_empty() {
             return Ok(ReapBrowserSessionsResult::default());
         }
+        super::browser_session_reaper::timing::stage("qualifyExpiry");
         let current = crate::connection::stable_time::authority_now()?.service_origin()?;
         self.state.observe_expiry_sources(&current);
         self.reap_at(current.earliest_utc_ms, true)
