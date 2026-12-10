@@ -30,6 +30,20 @@ static DESKTOP_SELECTION_COORDINATOR: OnceLock<
 pub(crate) async fn begin_service_operator_selection(
     command: &serde_json::Value,
 ) -> Result<agent_browser_desktop_services::DesktopSelectionGuard, String> {
+    let guard = reserve_service_operator_selection(command).await?;
+    let repository = LockedServiceStateRepository::default_json()?;
+    super::stream::verify_operator_focus(
+        &repository.load_operator_focus_context(command)?,
+        command,
+    )?;
+    Ok(guard)
+}
+
+/// Managed callers verify the current binding under the browser host lock
+/// before focusing. Acquiring the display queue alone authorizes no effect.
+pub(crate) async fn reserve_service_operator_selection(
+    command: &serde_json::Value,
+) -> Result<agent_browser_desktop_services::DesktopSelectionGuard, String> {
     let repository = LockedServiceStateRepository::default_json()?;
     let snapshot = repository.load_operator_focus_context(command)?;
     let authority = super::stream::verify_operator_focus_scope(&snapshot, command)?;
@@ -50,16 +64,9 @@ pub(crate) async fn begin_service_operator_selection(
         .filter(|value| *value > 0)
         .map(Duration::from_millis)
         .unwrap_or(Duration::from_secs(10));
-    let guard = tokio::task::spawn_blocking(move || reservation.wait(timeout))
+    tokio::task::spawn_blocking(move || reservation.wait(timeout))
         .await
-        .map_err(|_| "desktop_selection_wait_failed")??;
-    // Another route operation may have changed this proof while it waited.
-    // Reject it before binding or activating any browser target.
-    super::stream::verify_operator_focus(
-        &repository.load_operator_focus_context(command)?,
-        command,
-    )?;
-    Ok(guard)
+        .map_err(|_| "desktop_selection_wait_failed")?
 }
 
 pub(crate) fn global_desktop_control_coordinator() -> &'static DesktopControlCoordinator {

@@ -727,10 +727,10 @@ impl RuntimeHostRouter {
             let mut focus = command.clone();
             focus["action"] = serde_json::json!("view_focus");
             let result = async {
-                // Use the existing operator display queue and recheck its proof
-                // after waiting, before taking shared browser ownership.
+                // The host rechecks the binding after acquiring both the display
+                // queue and shared browser ownership.
                 let _selection =
-                    super::desktop_control_coordinator::begin_service_operator_selection(&focus)
+                    super::desktop_control_coordinator::reserve_service_operator_selection(&focus)
                         .await?;
                 let name = command["sessionName"]
                     .as_str()
@@ -787,7 +787,7 @@ impl RuntimeHostRouter {
                 .as_str()
                 .is_some_and(|id| id.starts_with("browser:"))
         {
-            match super::desktop_control_coordinator::begin_service_operator_selection(&command)
+            match super::desktop_control_coordinator::reserve_service_operator_selection(&command)
                 .await
             {
                 Ok(guard) => Some(guard),

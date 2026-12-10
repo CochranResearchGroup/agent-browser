@@ -1038,24 +1038,21 @@ impl<
             return Err("remote_view_native_target_changed".into());
         }
         let assignment = published_native_assignment(&mut self.store, target)?;
-        if self
-            .adapter
-            .observe_assignment(&assignment)
-            .map_err(|_| "remote_view_native_target_unavailable")?
-            .target
-            != *provider_target
-        {
-            return Err("remote_view_native_target_changed".into());
-        }
         let observation = self
             .adapter
-            .register_native_handoff_observation(
+            .register_native_handoff_for_target(
                 &assignment,
+                Some(provider_target),
                 target_digest.into(),
                 idempotency_key.into(),
                 300_000,
             )
-            .map_err(|_| "remote_view_native_registration_unavailable")?;
+            .map_err(|error| match error {
+                RemoteViewApplicationAdapterError::Response(
+                    RemoteViewApplicationResponseError::StaleTarget,
+                ) => "remote_view_native_target_changed",
+                _ => "remote_view_native_registration_unavailable",
+            })?;
         if observation.target != *provider_target {
             return Err("remote_view_native_target_changed".into());
         }

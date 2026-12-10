@@ -7,6 +7,7 @@ import copy
 import http.server
 import http.client
 import json
+import os
 import subprocess
 import ssl
 import secrets
@@ -19,7 +20,9 @@ from urllib.parse import parse_qs, urlsplit
 def start_native_provider_fixture(env, artifacts):
     wire_path = Path(__file__).resolve().parents[2] / 'docs/dev/contracts/remote-view-application-r3.v1.fixture.json'
     wire = json.loads(wire_path.read_text())
+    assignment_delay_ms = int(os.environ.get('P237_FIXTURE_ASSIGNMENT_DELAY_MS', '0'))
     operations = []
+    operation_lock = threading.Lock()
     observations = {}
     automation = {}
     authority = artifacts / 'synthetic-xauthority'
@@ -96,8 +99,11 @@ def start_native_provider_fixture(env, artifacts):
                 return
             request = envelope['request']
             operation = request['operation']
-            operations.append(operation)
-            (artifacts / 'managed-provider-operations.json').write_text(json.dumps(operations) + '\n')
+            with operation_lock:
+                operations.append(operation)
+                pending = artifacts / 'managed-provider-operations.tmp'
+                pending.write_text(json.dumps(operations) + '\n')
+                pending.replace(artifacts / 'managed-provider-operations.json')
             if self.path != '/v1/consumer' or envelope['application'] != 'agent-browser':
                 self.send_error(400)
                 return
@@ -112,6 +118,8 @@ def start_native_provider_fixture(env, artifacts):
                     'generation': current_generation, 'publicRoute': '/1',
                 }
             elif operation == 'observe_assignment':
+                if assignment_delay_ms:
+                    time.sleep(assignment_delay_ms / 1000)
                 result = copy.deepcopy(wire['assignmentObservation'])
                 generation_override = artifacts / 'managed-provider-viewing-generation.json'
                 if generation_override.exists():

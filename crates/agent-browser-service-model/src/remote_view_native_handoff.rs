@@ -139,6 +139,25 @@ impl<T: RemoteViewApplicationTransport> RemoteViewApplicationAdapter<T> {
         idempotency_key: String,
         lifetime_ms: u64,
     ) -> Result<RemoteViewNativeHandoffObservation, RemoteViewApplicationAdapterError> {
+        self.register_native_handoff_for_target(
+            assignment,
+            None,
+            target_digest,
+            idempotency_key,
+            lifetime_ms,
+        )
+    }
+
+    /// Match a retained target against the same live observation used to fence
+    /// registration, so a changed desktop is rejected before the provider POST.
+    pub(crate) fn register_native_handoff_for_target(
+        &mut self,
+        assignment: &RemoteViewAssignmentRecord,
+        expected: Option<&RemoteViewApplicationTarget>,
+        target_digest: String,
+        idempotency_key: String,
+        lifetime_ms: u64,
+    ) -> Result<RemoteViewNativeHandoffObservation, RemoteViewApplicationAdapterError> {
         if !identity(&target_digest)
             || !identity(&idempotency_key)
             || !(1..=300_000).contains(&lifetime_ms)
@@ -146,6 +165,9 @@ impl<T: RemoteViewApplicationTransport> RemoteViewApplicationAdapter<T> {
             return Err(RemoteViewApplicationResponseError::InvalidTarget.into());
         }
         let before = self.observe_assignment(assignment)?;
+        if expected.is_some_and(|target| *target != before.target) {
+            return Err(RemoteViewApplicationResponseError::StaleTarget.into());
+        }
         let mut request_hash = Sha256::new();
         request_hash.update((self.application.len() as u64).to_be_bytes());
         request_hash.update(self.application.as_bytes());
@@ -252,5 +274,56 @@ impl<T: RemoteViewApplicationTransport> RemoteViewApplicationAdapter<T> {
             _ => RemoteViewNativeHandoffUseState::Pending,
         };
         Ok(RemoteViewNativeHandoffUseRead { state, observation })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{RemoteViewApplicationEnvelope, RemoteViewApplicationTransportError};
+    use serde_json::Value;
+
+    struct AssignmentReadOnly(Value);
+
+    impl RemoteViewApplicationTransport for AssignmentReadOnly {
+        fn request(
+            &mut self,
+            envelope: &RemoteViewApplicationEnvelope,
+        ) -> Result<Value, RemoteViewApplicationTransportError> {
+            assert!(
+                matches!(
+                    envelope.request,
+                    RemoteViewApplicationRequest::ObserveAssignment { .. }
+                ),
+                "a changed assignment must be detected before registration"
+            );
+            Ok(self.0.take())
+        }
+    }
+
+    #[test]
+    fn retained_generation_change_is_rejected_before_registration() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../docs/dev/contracts/remote-view-application-r3.v1.fixture.json"
+        ))
+        .unwrap();
+        let assignment = serde_json::from_value(fixture["assignment"].clone()).unwrap();
+        let current = fixture["assignmentObservation"].clone();
+        let mut retained: RemoteViewApplicationTarget =
+            serde_json::from_value(current["target"].clone()).unwrap();
+        retained.viewing_generation += 1;
+        let mut adapter =
+            RemoteViewApplicationAdapter::new("agent-browser".into(), AssignmentReadOnly(current))
+                .unwrap();
+        assert_eq!(
+            adapter.register_native_handoff_for_target(
+                &assignment,
+                Some(&retained),
+                "synthetic-target".into(),
+                "synthetic-handoff".into(),
+                300_000
+            ),
+            Err(RemoteViewApplicationResponseError::StaleTarget.into())
+        );
     }
 }

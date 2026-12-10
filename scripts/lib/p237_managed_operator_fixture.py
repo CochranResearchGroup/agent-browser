@@ -80,11 +80,16 @@ def run_managed_operator_fixture(root, artifacts, sockets, browser, pages, foreg
             pass
         assert dashboard.poll() is None and time.monotonic() < deadline, 'task dashboard backend did not become authenticated'
         time.sleep(0.05)
+    def provider_operations():
+        return json.loads((artifacts / 'managed-provider-operations.json').read_text())
+
+    focus_operation_start = len(provider_operations())
     native_start = time.perf_counter()
     native_status, _, native_reply = exchange('/api/service/request', focus_request, cookie=cookie, endpoint=dashboard_port)
     native_elapsed_ms = (time.perf_counter() - native_start) * 1000
     native_scene = foreground()
-    (artifacts / 'managed-native-assignment-focus.json').write_text(json.dumps({'elapsedMs': native_elapsed_ms, 'status': native_status, 'reply': native_reply, 'scene': native_scene}, indent=2) + '\n')
+    (artifacts / 'managed-native-assignment-focus.json').write_text(json.dumps({'elapsedMs': native_elapsed_ms, 'status': native_status, 'reply': native_reply, 'scene': native_scene, 'providerOperations': provider_operations()[focus_operation_start:]}, indent=2) + '\n')
+    focus_reads = provider_operations()[focus_operation_start:].count('observe_assignment')
     assert native_status == 200 and native_reply.get('success'), f'native managed selection required a legacy viewer grant: {native_reply}'
     assert expected_targets[native_page['browserSession']['targetId']] in native_scene['title']
     # Vary only unrelated historical work on this private desktop. Equal-size
@@ -119,17 +124,19 @@ def run_managed_operator_fixture(root, artifacts, sockets, browser, pages, foreg
         }) + '\n')
         assert scaled_status == 200 and scaled.get('success'), 'focus failed with retained jobs'
         assert expected_targets[native_page['browserSession']['targetId']] in foreground()['title']
-        # A cold rail click goes through remote_view_open before the viewer
-        # document can load. Time that action with the same retained history.
+        # Measure the explicit handoff path with the same retained history.
+        handoff_operation_start = len(provider_operations())
         handoff_request = dict(focus_request, action='remote_view_open')
         start = time.perf_counter()
         status, _, handoff = exchange('/api/service/request', handoff_request, cookie=cookie, endpoint=dashboard_port)
         elapsed = (time.perf_counter() - start) * 1000
         assert status == 200 and handoff.get('success'), 'native handoff failed with retained jobs'
+        handoff_operations = provider_operations()[handoff_operation_start:]
         handoff_stages = handoff['data'].get('selectionStagesMs', {})
         (artifacts / 'managed-handoff-history-cost.json').write_text(json.dumps({
             'elapsedMs': elapsed, 'bytes': state_path.stat().st_size,
-            'status': status, 'stages': handoff_stages, 'dashboardStages': handoff.get('dashboardStagesMs'),
+            'status': status, 'providerOperations': handoff_operations,
+            'stages': handoff_stages, 'dashboardStages': handoff.get('dashboardStagesMs'),
         }) + '\n')
         # Measure through authenticated HTTP with a production-sized archive.
         # SQLite maintains the live index through its normal document trigger.
@@ -195,6 +202,8 @@ def run_managed_operator_fixture(root, artifacts, sockets, browser, pages, foreg
             assert isinstance(handoff_stages.get(stage), int), f'missing handoff timing for {stage}'
     finally:
         retained_jobs(False)
+    assert handoff_operations.count('observe_assignment') <= 6, f'repeated handoff observations: {handoff_operations}'
+    assert focus_reads <= 3, f'exact tab focus repeated {focus_reads} assignment reads'
     stages = native_reply.get('focusStagesMs', {})
     for stage in ('reserve', 'schedule', 'hostLock', 'admission', 'ownership', 'dispatch', 'publishActivity'):
         assert isinstance(stages.get(stage), int), f'missing native focus timing for {stage}'
