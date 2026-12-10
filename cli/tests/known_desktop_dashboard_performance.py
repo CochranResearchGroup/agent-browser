@@ -102,6 +102,7 @@ class DashboardSelections:
                                      sessionName=name, serviceName='agent-browser-dashboard',
                                      agentName='operator', taskName='Select native browser task',
                                      jobTimeoutMs=10000, params=dict(targetId=target, maximize=True,
+                                     operatorFocus=True, existingDesktopSelection=True,
                                      displayAllocationId=self.desktop, browserId=task['browserId'],
                                      sessionName=name)))
             owner_timings = []

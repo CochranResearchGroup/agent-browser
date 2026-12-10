@@ -167,7 +167,9 @@ try {
   await cold.goto('http://127.0.0.1:' + server.address().port);
   const opening = cold.waitForRequest(r => r.postDataJSON()?.action === 'remote_view_open');
   await cold.locator('.native-workspace-tab').filter({hasText:titles[0]}).click();
-  await opening;
+  const handoff = (await opening).postDataJSON();
+  assert.equal(handoff.params.operatorFocus, true, 'cold selection requests operator focus');
+  assert.equal(handoff.params.existingDesktopSelection, true, 'cold selection addresses an existing desktop');
   releaseDiscovery();
   await cold.waitForFunction(() => document.querySelector('iframe')?.dataset.nativeViewerState === 'ready');
   const finished = cold.waitForResponse(r => r.request().postDataJSON()?.action === 'remote_view_open');
