@@ -117,10 +117,31 @@
                     ],
                     "minimum": 0
                   },
+                  "expired": { "type": ["boolean", "null"] },
+                  "retentionTime": {
+                    "type": ["object", "null"],
+                    "required": ["origin", "lifetimeMs"],
+                    "properties": {
+                      "lifetimeMs": { "type": "integer", "minimum": 0 },
+                      "origin": {
+                        "type": "object",
+                        "required": ["schemaVersion", "epoch", "earliestUtcMs", "latestUtcMs"],
+                        "properties": {
+                          "schemaVersion": { "type": "string" },
+                          "epoch": { "type": "string" },
+                          "earliestUtcMs": { "type": "integer", "minimum": 0 },
+                          "latestUtcMs": { "type": "integer", "minimum": 0 }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "additionalProperties": false
+                  },
                   "linkState": {
                     "enum": [
                       "active",
-                      "expired"
+                      "expired",
+                      "time_unqualified"
                     ]
                   },
                   "targetState": {
