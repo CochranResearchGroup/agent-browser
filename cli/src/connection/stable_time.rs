@@ -11,6 +11,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 #[cfg(target_os = "linux")]
+#[path = "stable_time/session.rs"]
 mod session;
 
 const INITIALIZE: &str = concat!(
