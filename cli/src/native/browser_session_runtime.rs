@@ -1108,7 +1108,10 @@ impl BrowserRuntimeDriver for BrowserManagerRuntime {
         &mut self,
         browser: &ManagedBrowserInstance,
     ) -> Result<Vec<agent_browser_service_model::BrowserRetentionHold>, String> {
-        let state = super::service_store::load_default_service_state_snapshot()?;
+        let state = super::browser_session_reaper::timing::measure(
+            "loadIdleServiceState",
+            super::service_store::load_default_service_state_snapshot,
+        )?;
         let holds = super::service_resources::managed_browser_idle_retention_holds(
             &state,
             browser,
@@ -1129,7 +1132,10 @@ impl BrowserRuntimeDriver for BrowserManagerRuntime {
     ) -> Result<Option<Box<dyn agent_browser_service_model::BrowserIdleRetirementGuard>>, String>
     {
         let repository = super::service_store::LockedServiceStateRepository::default_json()?;
-        let guarded = repository.hold_snapshot_for_effect()?;
+        let guarded =
+            super::browser_session_reaper::timing::measure("profileCleanupSnapshot", || {
+                repository.hold_snapshot_for_effect()
+            })?;
         if !super::browser_session_store::BrowserSessionSqliteStore::default_session_state_read_only()?
             .is_some_and(|state| state.disposable_profiles.get(&allocation.profile.id) == Some(allocation)) {
             return Ok(None);
@@ -1148,7 +1154,11 @@ impl BrowserRuntimeDriver for BrowserManagerRuntime {
     ) -> Result<Option<Box<dyn agent_browser_service_model::BrowserIdleRetirementGuard>>, String>
     {
         let repository = super::service_store::LockedServiceStateRepository::default_json()?;
-        Ok(Some(Box::new(repository.hold_snapshot_for_effect()?)))
+        Ok(Some(Box::new(
+            super::browser_session_reaper::timing::measure("handoffRetentionSnapshot", || {
+                repository.hold_snapshot_for_effect()
+            })?,
+        )))
     }
     fn acquire_idle_retirement_guard(
         &mut self,
@@ -1156,7 +1166,10 @@ impl BrowserRuntimeDriver for BrowserManagerRuntime {
     ) -> Result<Option<Box<dyn agent_browser_service_model::BrowserIdleRetirementGuard>>, String>
     {
         let repository = super::service_store::LockedServiceStateRepository::default_json()?;
-        let guarded = repository.hold_snapshot_for_effect()?;
+        let guarded =
+            super::browser_session_reaper::timing::measure("idleRetirementSnapshot", || {
+                repository.hold_snapshot_for_effect()
+            })?;
         let now = chrono::Utc::now().to_rfc3339();
         for browser in browsers {
             if !super::service_resources::permits_managed_browser_idle_retirement(
@@ -1307,7 +1320,10 @@ impl BrowserRuntimeDriver for BrowserManagerRuntime {
     }
 
     fn idle_browser_is_empty(&mut self, browser: &ManagedBrowserInstance) -> Result<bool, String> {
-        let scope = current_idle_inventory_scope(browser)?;
+        let scope =
+            super::browser_session_reaper::timing::measure("idleInventoryIdentity", || {
+                current_idle_inventory_scope(browser)
+            })?;
         let (reply, receiver) = mpsc::channel();
         self.request(
             receiver,
@@ -1316,7 +1332,10 @@ impl BrowserRuntimeDriver for BrowserManagerRuntime {
     }
 
     fn close_empty_browser(&mut self, browser: &ManagedBrowserInstance) -> Result<(), String> {
-        let scope = current_idle_inventory_scope(browser)?;
+        let scope =
+            super::browser_session_reaper::timing::measure("idleInventoryIdentity", || {
+                current_idle_inventory_scope(browser)
+            })?;
         self.apply_idle_retirement_effect(&scope, None)
     }
 
@@ -3055,23 +3074,7 @@ fn current_idle_inventory_scope(
     let store = BrowserSessionSqliteStore::open_read_only(
         &BrowserSessionSqliteStore::default_sqlite_path()?,
     )?;
-    let state = store.load_session_state()?;
-    let original = state
-        .browsers
-        .get(&browser.id)
-        .filter(|original| {
-            original.pid == browser.pid
-                && original.profile_id == browser.profile_id
-                && original.cdp_endpoint == browser.cdp_endpoint
-                && original.desktop == browser.desktop
-        })
-        .ok_or("browser_session_idle_original_identity_conflict")?;
-    let process_identity = store.original_browser_identity(&state, original);
-    Ok(agent_browser_service_model::BrowserIdleRetirementScope {
-        browser: browser.clone(),
-        process_identity,
-        tabs: Vec::new(),
-    })
+    store.idle_inventory_scope(browser)
 }
 
 async fn original_browser_inventory_empty(

@@ -431,6 +431,29 @@ impl BrowserSessionSqliteStore {
         holds
     }
 
+    pub(super) fn idle_inventory_scope(
+        &self,
+        browser: &agent_browser_service_model::ManagedBrowserInstance,
+    ) -> Result<agent_browser_service_model::BrowserIdleRetirementScope, String> {
+        let state = self.load_mode_state()?;
+        let original = state
+            .browsers
+            .get(&browser.id)
+            .filter(|original| {
+                original.pid == browser.pid
+                    && original.profile_id == browser.profile_id
+                    && original.cdp_endpoint == browser.cdp_endpoint
+                    && original.desktop == browser.desktop
+            })
+            .ok_or("browser_session_idle_original_identity_conflict")?;
+        let process_identity = self.original_browser_identity(&state, original);
+        Ok(agent_browser_service_model::BrowserIdleRetirementScope {
+            browser: browser.clone(),
+            process_identity,
+            tabs: Vec::new(),
+        })
+    }
+
     pub(crate) fn original_browser_identity(
         &self,
         state: &BrowserSessionState,
@@ -2409,6 +2432,52 @@ mod tests {
         store.connection.execute("UPDATE state_documents SET json=json_set(json,'$.taskOperations',42) WHERE kind=?1", [SESSION_STATE_DOCUMENT]).unwrap();
         assert!(store.has_focus_browser(id).unwrap());
         assert!(!store.has_focus_browser("legacy:absent").unwrap());
+    }
+
+    #[test]
+    fn idle_inventory_reads_live_identity_without_decoding_unrelated_task_history() {
+        let directory = TempDirectory::new("idle-inventory-live-identity");
+        let database = directory.0.join("runtime.sqlite3");
+        let connection = Connection::open(&database).unwrap();
+        initialize_runtime_schema(&connection).unwrap();
+        selection_index::ensure(&connection).unwrap();
+        let store = BrowserSessionSqliteStore { connection };
+        let browser = ManagedBrowserInstance {
+            id: "browser:fixture".into(),
+            profile_id: "fixture".into(),
+            pid: 42,
+            cdp_endpoint: String::new(),
+            desktop: None,
+            active_session_ids: vec![],
+        };
+        let mut state = BrowserSessionState::default();
+        state.browsers.insert(browser.id.clone(), browser.clone());
+        let process = agent_browser_service_model::RecordedProcessIdentity {
+            pid: browser.pid,
+            start_token: "original-process".into(),
+            executable_path: None,
+            browser_family: None,
+        };
+        state.shared_browser_ids.insert(browser.id.clone());
+        state.adopted_browser_process_identities.insert(
+            browser.id.clone(),
+            agent_browser_service_model::BrowserAdoptedProcessIdentity {
+                profile_id: browser.profile_id.clone(),
+                cdp_endpoint: browser.cdp_endpoint.clone(),
+                process: process.clone(),
+            },
+        );
+        store.save_session_state(&state).unwrap();
+        store.connection.execute("UPDATE state_documents SET json=json_set(json,'$.taskOperations',42) WHERE kind=?1", [SESSION_STATE_DOCUMENT]).unwrap();
+        let reader = BrowserSessionSqliteStore::open_read_only(&database).unwrap();
+        let scope = reader.idle_inventory_scope(&browser).unwrap();
+        assert_eq!(scope.browser, browser);
+        assert_eq!(scope.process_identity, Some(process));
+        let mut replacement = browser;
+        replacement.pid += 1;
+        assert!(
+            matches!(reader.idle_inventory_scope(&replacement), Err(code) if code == "browser_session_idle_original_identity_conflict")
+        );
     }
 
     #[test]
