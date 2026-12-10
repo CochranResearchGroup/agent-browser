@@ -17,6 +17,8 @@ const ACQUISITION_READBACK_REQUIRED: &str = "remote_view_pool_acquisition_readba
 
 pub const POOL_PROVISIONING_FAILURE: &str = "remote_view_pool_provisioning_failed: Remote View failed to provision the initial desktop and its replacement (desktop_provisioning_failed). Inspect the failed reservations in Remote View. After provisioning is available, submit a fresh browser open for the same task (use a new requestId if supplied).";
 
+const POOL_PHYSICAL_CAPACITY_EXHAUSTED: &str = "remote_view_pool_capacity_exhausted: Remote View has no free desktop capacity. Release a desktop or retry when capacity becomes available.";
+
 fn acquisition_failure(error: RemoteViewApplicationAdapterError) -> &'static str {
     match error {
         RemoteViewApplicationAdapterError::Transport(
@@ -26,6 +28,7 @@ fn acquisition_failure(error: RemoteViewApplicationAdapterError) -> &'static str
             },
         ) => "remote_view_pool_acquisition_readback_required: Remote View reported desktop_unavailable",
         RemoteViewApplicationAdapterError::Transport(RemoteViewApplicationTransportError::OwnerFailure { status: 400, cause: "desktop_provisioning_failed" }) => POOL_PROVISIONING_FAILURE,
+        RemoteViewApplicationAdapterError::Transport(RemoteViewApplicationTransportError::OwnerFailure { status: 400, cause: "capacity_exhausted" }) => POOL_PHYSICAL_CAPACITY_EXHAUSTED,
         _ => ACQUISITION_READBACK_REQUIRED,
     }
 }
@@ -143,6 +146,19 @@ fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore
             return Err("remote_view_pool_acquisition_readback_required".into());
         }
         if let Err(error) = adapter.reconcile_acquisition(&record, store) {
+            // This same-key replay has durably closed the old request. A new
+            // browser open can now consider every currently observed desktop.
+            if matches!(
+                &error,
+                RemoteViewApplicationAdapterError::Transport(
+                    RemoteViewApplicationTransportError::OwnerFailure {
+                        status: 400,
+                        cause: "capacity_exhausted"
+                    }
+                )
+            ) {
+                continue;
+            }
             let failure = acquisition_failure(error);
             if pending_failure.is_none() || failure != ACQUISITION_READBACK_REQUIRED {
                 pending_failure = Some(failure);
@@ -195,6 +211,7 @@ fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore
     let mut final_observation = false;
     let mut acquired_targets = std::collections::BTreeSet::new();
     let mut acquisition_limit_reached = false;
+    let mut physical_capacity_exhausted = false;
     loop {
         let mut desktop_ids = std::collections::BTreeSet::new();
         let mut candidates = Vec::new();
@@ -262,8 +279,9 @@ fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore
             candidates.push(candidate);
         }
         let warm_minimum_met = assignments.len() >= pool.desired_desktops as usize;
-        let growth_limit_reached =
-            assignments.len() >= maximum as usize || acquisition_limit_reached;
+        let growth_limit_reached = assignments.len() >= maximum as usize
+            || acquisition_limit_reached
+            || physical_capacity_exhausted;
         let stop_growth = unresolved || (!browser_open && new_observation_failed);
         if !candidates.is_empty() && (warm_minimum_met || stop_growth) {
             return Ok(RemoteViewPreparedSessionPool {
@@ -293,6 +311,9 @@ fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore
                 .unwrap_or("remote_view_runtime_assignment_unavailable")
                 .into());
         }
+        if physical_capacity_exhausted {
+            return Err(POOL_PHYSICAL_CAPACITY_EXHAUSTED.into());
+        }
         if acquisition_limit_reached && assignments.len() < maximum as usize {
             return Err("remote_view_runtime_assignment_unavailable: Desktop assignments changed during placement and none of the attempted targets is usable. Inspect the pool targets and retry the open.".into());
         }
@@ -316,9 +337,42 @@ fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore
                 browser_open,
             )
             .map_err(|_| "remote_view_pool_acquisition_readback_required".to_string())?;
-        let acquired = adapter
-            .acquire(pool.name.clone(), key, store)
-            .map_err(acquisition_failure)?;
+        let acquired = match adapter.acquire(pool.name.clone(), key, store) {
+            Ok(acquired) => acquired,
+            Err(RemoteViewApplicationAdapterError::Transport(
+                RemoteViewApplicationTransportError::OwnerFailure {
+                    status: 400,
+                    cause: "capacity_exhausted",
+                },
+            )) if observed.is_empty()
+                && browser_open
+                && !final_observation
+                && !transient.is_empty() =>
+            {
+                // Growth is physically exhausted. Recheck transient assignments
+                // once before reporting that none can accept the browser.
+                unavailable.retain(|identity| !transient.contains(identity));
+                final_observation = true;
+                physical_capacity_exhausted = true;
+                continue;
+            }
+            Err(RemoteViewApplicationAdapterError::Transport(
+                RemoteViewApplicationTransportError::OwnerFailure {
+                    status: 400,
+                    cause: "capacity_exhausted",
+                },
+            )) if !observed.is_empty() => {
+                return Ok(RemoteViewPreparedSessionPool {
+                    assignments,
+                    desktops: if candidates.is_empty() {
+                        observed
+                    } else {
+                        candidates
+                    },
+                });
+            }
+            Err(error) => return Err(acquisition_failure(error).into()),
+        };
         inventory = adapter.pool_inventory()?;
         let refreshed = active(&inventory);
         if !refreshed.contains(&acquired) {
@@ -350,6 +404,52 @@ mod tests {
             ));
             self.0.clone()
         }
+    }
+
+    #[test]
+    fn pool_inventory_keeps_healthy_desktops_when_a_peer_has_a_readiness_error() {
+        let reply = serde_json::json!({
+            "schemaVersion":1,
+            "registration":{"registrationId":"fixture","consumerKey":"agent-browser","applicationShape":"external"},
+            "policy":{"display_name":"fixture","enabled":true,"pools":{},"root_visibility":"hidden",
+                "capabilities":[],"application_mode":"external","max_grant_seconds":30},
+            "pools":[],"assignments":[],
+            "desktops":[
+                {"desktopId":"00000000-0000-4000-a000-000000000001","lifecycle":{
+                    "generation":1,"state":"unhealthy","allocated":true,"readinessScope":"live_resource",
+                    "readinessError":{"schema_version":1,"code":"verification_overdue","retryable":true,
+                        "message":"Desktop viewing verification is overdue."}}},
+                {"desktopId":"00000000-0000-4000-a000-000000000002","lifecycle":{
+                    "generation":2,"state":"ready","allocated":true,"readinessScope":"live_resource"}}
+            ]
+        });
+        let mut missing_generation = reply.clone();
+        missing_generation["desktops"][0]["lifecycle"]
+            .as_object_mut()
+            .unwrap()
+            .remove("generation");
+        let mut incomplete = RemoteViewApplicationAdapter::new(
+            "agent-browser".into(),
+            InventoryReply(Ok(missing_generation)),
+        )
+        .unwrap();
+        assert!(incomplete
+            .pool_inventory()
+            .unwrap_err()
+            .contains("InvalidShape"));
+        let mut adapter =
+            RemoteViewApplicationAdapter::new("agent-browser".into(), InventoryReply(Ok(reply)))
+                .unwrap();
+        let inventory = adapter.pool_inventory().unwrap();
+        assert_eq!(inventory.desktops.len(), 2);
+        assert_eq!(
+            inventory.desktops[0].lifecycle.as_ref().unwrap().state,
+            crate::RemoteViewResourceState::Unhealthy
+        );
+        assert_eq!(
+            inventory.desktops[1].lifecycle.as_ref().unwrap().state,
+            crate::RemoteViewResourceState::Ready
+        );
     }
 
     #[test]

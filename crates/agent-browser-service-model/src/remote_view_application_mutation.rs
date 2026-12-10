@@ -25,6 +25,7 @@ pub enum RemoteViewApplicationMutationOutcome {
     Acquire(RemoteViewAssignmentRecord),
     /// The provider exhausted both reservations for this exact request.
     AcquireProvisioningFailed,
+    AcquireCapacityExhausted,
     Activate(RemoteViewApplicationActivation),
     IssueView(RemoteViewApplicationViewIssuance),
     /// Provider proved the exact retained grant terminal; no usable view remains.
@@ -346,21 +347,24 @@ impl<T: RemoteViewApplicationTransport> RemoteViewApplicationAdapter<T> {
         if matches!(
             envelope.request,
             RemoteViewApplicationRequest::Acquire { .. }
-        ) && matches!(
-            result,
-            Err(RemoteViewApplicationAdapterError::Transport(
-                crate::RemoteViewApplicationTransportError::OwnerFailure {
-                    status: 400,
-                    cause: "desktop_provisioning_failed"
-                }
-            ))
         ) {
-            store
-                .complete(
-                    envelope,
-                    &RemoteViewApplicationMutationOutcome::AcquireProvisioningFailed,
-                )
-                .map_err(RemoteViewApplicationAdapterError::MutationStore)?;
+            if let Err(RemoteViewApplicationAdapterError::Transport(
+                crate::RemoteViewApplicationTransportError::OwnerFailure { status: 400, cause },
+            )) = &result
+            {
+                let outcome = match *cause {
+                    "desktop_provisioning_failed" => {
+                        RemoteViewApplicationMutationOutcome::AcquireProvisioningFailed
+                    }
+                    "capacity_exhausted" => {
+                        RemoteViewApplicationMutationOutcome::AcquireCapacityExhausted
+                    }
+                    _ => return result,
+                };
+                store
+                    .complete(envelope, &outcome)
+                    .map_err(RemoteViewApplicationAdapterError::MutationStore)?;
+            }
         }
         result
     }
@@ -480,11 +484,20 @@ impl<T: RemoteViewApplicationTransport> RemoteViewApplicationAdapter<T> {
                 }
                 inventory.validate_acquisition(&pool_name, assignment)
             }
-            RemoteViewApplicationMutationOutcome::AcquireProvisioningFailed => Ok(()),
+            RemoteViewApplicationMutationOutcome::AcquireProvisioningFailed
+            | RemoteViewApplicationMutationOutcome::AcquireCapacityExhausted => Ok(()),
             _ => Err(RemoteViewApplicationResponseError::InvalidShape),
         })?;
         match outcome {
             RemoteViewApplicationMutationOutcome::Acquire(assignment) => Ok(assignment),
+            RemoteViewApplicationMutationOutcome::AcquireCapacityExhausted => {
+                Err(RemoteViewApplicationAdapterError::Transport(
+                    crate::RemoteViewApplicationTransportError::OwnerFailure {
+                        status: 400,
+                        cause: "capacity_exhausted",
+                    },
+                ))
+            }
             RemoteViewApplicationMutationOutcome::AcquireProvisioningFailed => {
                 Err(RemoteViewApplicationAdapterError::Transport(
                     crate::RemoteViewApplicationTransportError::OwnerFailure {

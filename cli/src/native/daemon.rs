@@ -810,10 +810,10 @@ impl RuntimeHostRouter {
                 .map_err(|_| "browser_session_host_lock_poisoned".to_string())?;
             let locked = started.elapsed();
             if host.is_none() {
-                let store =
-                    super::browser_session_store::BrowserSessionSqliteStore::default_sqlite()?;
-                let state = store.load_session_state()?;
-                if browser_session_focus_command(&command, &state).is_none() {
+                let Some(browser_id) = command["browserId"].as_str() else {
+                    return Ok(None);
+                };
+                if !super::browser_session_store::BrowserSessionSqliteStore::default_has_focus_browser(browser_id)? {
                     return Ok(None);
                 }
             } else if host
@@ -822,6 +822,7 @@ impl RuntimeHostRouter {
             {
                 return Ok(None);
             }
+            let owner_routed = started.elapsed();
             // Keep the original view_focus action while checking its signed
             // operator binding. Rewriting it first would bypass that admission.
             if command.get("operatorFocus").and_then(Value::as_bool) == Some(true) {
@@ -837,6 +838,7 @@ impl RuntimeHostRouter {
                     })));
                 }
             }
+            let policy_verified = started.elapsed();
             if host.is_none() {
                 *host = Some(super::browser_session_host::load_default_browser_session_host()?);
             }
@@ -852,6 +854,9 @@ impl RuntimeHostRouter {
                         serde_json::json!((scheduled - reserved).as_millis());
                     response["focusStagesMs"]["hostLock"] =
                         serde_json::json!((locked - scheduled).as_millis());
+                    response["focusStagesMs"]["ownerRouting"] = serde_json::json!((owner_routed - locked).as_millis());
+                    response["focusStagesMs"]["verifyOperator"] = serde_json::json!((policy_verified - owner_routed).as_millis());
+                    response["focusStagesMs"]["initializeHost"] = serde_json::json!((admitted - policy_verified).as_millis());
                     response["focusStagesMs"]["admission"] =
                         serde_json::json!((admitted - locked).as_millis());
                 }
@@ -1193,8 +1198,7 @@ async fn handle_connection<S>(
         }
         let _ = disconnect_tx.send(true);
     });
-    let connection_instance_id = super::service_connection_lifetime::new_connection_id();
-    let _disconnect_guard = ProfileConnectionDisconnectGuard(&connection_instance_id);
+    let mut profile_connection = ProfileConnectionDisconnectGuard(None);
 
     'connection: loop {
         match line_rx.recv().await {
@@ -1436,7 +1440,7 @@ async fn handle_connection<S>(
                             .await
                     } else {
                         control_plane
-                            .submit_from_connection(cmd, &connection_instance_id)
+                            .submit_from_connection(cmd, profile_connection.id_for_submission())
                             .await
                     }
                 };
@@ -1491,15 +1495,24 @@ async fn serialize_daemon_response(response: Value) -> String {
         })
 }
 
-struct ProfileConnectionDisconnectGuard<'a>(&'a str);
+// Only commands submitted to the control plane can bind profile children to
+// this transport. Empty readiness probes and direct focus requests own none.
+struct ProfileConnectionDisconnectGuard(Option<String>);
 
-impl Drop for ProfileConnectionDisconnectGuard<'_> {
+impl ProfileConnectionDisconnectGuard {
+    fn id_for_submission(&mut self) -> &str {
+        self.0
+            .get_or_insert_with(super::service_connection_lifetime::new_connection_id)
+    }
+}
+
+impl Drop for ProfileConnectionDisconnectGuard {
     fn drop(&mut self) {
-        if let Err(error) = super::control_plane::persist_profile_connection_disconnected(self.0) {
+        let Some(id) = self.0.as_deref() else { return };
+        if let Err(error) = super::control_plane::persist_profile_connection_disconnected(id) {
             let _ = writeln!(
                 std::io::stderr(),
-                "Could not mark service connection {} disconnected: {error}",
-                self.0
+                "Could not mark service connection {id} disconnected: {error}"
             );
         }
     }
