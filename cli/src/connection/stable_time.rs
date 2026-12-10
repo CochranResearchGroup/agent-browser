@@ -10,6 +10,14 @@ use std::time::Duration;
 #[cfg(unix)]
 use std::time::Instant;
 
+#[cfg(target_os = "linux")]
+mod session;
+
+const INITIALIZE: &str = concat!(
+    r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"agent-browser-latency","version":"1"}}}"#,
+    "\n"
+);
+
 const MAX_RESPONSE_BYTES: usize = 131_072;
 const CLIENT_WAIT: Duration = Duration::from_secs(5);
 
@@ -52,6 +60,18 @@ impl Client {
     pub(super) fn observe(&self) -> Result<Observation, &'static str> {
         // Credential reading, pinned HTTPS and response validation remain in the
         // installed supported client. No private counter or clock bridge starts.
+        #[cfg(target_os = "linux")]
+        {
+            session::observe(self)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.observe_once()
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn observe_once(&self) -> Result<Observation, &'static str> {
         let child = Command::new(&self.binary)
             .arg("mcp")
             .arg(&self.config)
@@ -60,9 +80,9 @@ impl Client {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| "stable_time_client_start_failed")?;
-        let requests = concat!(
-            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"agent-browser-latency\",\"version\":\"1\"}}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"get_time\",\"arguments\":{}}}\n"
+        let requests = format!(
+            "{INITIALIZE}{}\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_time","arguments":{}}}"#
         );
         let output = exchange(child, requests.as_bytes(), CLIENT_WAIT)?;
         let response = output
@@ -70,15 +90,19 @@ impl Client {
             .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
             .find(|response| response["id"] == 2)
             .ok_or("stable_time_client_response_invalid")?;
-        if response["error"].is_object() || response["result"]["isError"] == true {
-            return Err("stable_time_client_request_failed");
-        }
-        let text = response["result"]["content"]
-            .as_array()
-            .and_then(|blocks| blocks.iter().find_map(|block| block["text"].as_str()))
-            .ok_or("stable_time_client_response_invalid")?;
-        parse_observation(text)
+        decode_reply(&response)
     }
+}
+
+fn decode_reply(response: &Value) -> Result<Observation, &'static str> {
+    if response["error"].is_object() || response["result"]["isError"] == true {
+        return Err("stable_time_client_request_failed");
+    }
+    let text = response["result"]["content"]
+        .as_array()
+        .and_then(|blocks| blocks.iter().find_map(|block| block["text"].as_str()))
+        .ok_or("stable_time_client_response_invalid")?;
+    parse_observation(text)
 }
 
 /// Contract2.0 explicitly permits unbounded records with estimate=null; those
@@ -118,7 +142,7 @@ impl Drop for ClientChild {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, any(test, not(target_os = "linux"))))]
 pub(super) fn exchange(
     child: Child,
     input: &[u8],
@@ -521,6 +545,60 @@ mod tests {
             .fresh_at(&epoch, 10_000)
             .unwrap_err()
             .starts_with("browser_native_time_continuity_changed"));
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn repeated_observations_request_fresh_time_on_one_client() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder =
+            std::env::temp_dir().join(format!("stable-time-client-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        let helper = folder.join("clock-fixture");
+        let starts = folder.join("client-starts");
+        std::fs::write(
+            &helper,
+            r#"#!/usr/bin/python3
+import json, sys
+with open(sys.argv[2], 'a') as starts:
+    starts.write('start\n')
+counter = 0
+for line in sys.stdin:
+    request = json.loads(line)
+    if 'id' not in request:
+        continue
+    result = {}
+    if request['method'] == 'tools/call':
+        counter += 1
+        stamp = dict(contract_version='2.0', epoch='00000000-0000-0000-0000-000000000001',
+            status='qualified_live', bound='finite', authentication='NTS-verified',
+            measurement=dict(counter=str(counter), frequency_hz='1000'),
+            estimate=dict(earliest_utc='2026-12-10T00:00:00Z', latest_utc='2026-12-10T00:00:00Z'))
+        result = dict(content=[dict(type='text', text=json.dumps(stamp))])
+    print(json.dumps(dict(jsonrpc='2.0', id=request['id'], result=result)), flush=True)
+    if counter == 2:
+        break
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let client = Client {
+            binary: helper.to_str().unwrap().into(),
+            config: starts.clone(),
+        };
+        assert_eq!(client.observe().unwrap().measurement.counter, "1");
+        assert_eq!(client.observe().unwrap().measurement.counter, "2");
+        assert_eq!(std::fs::read_to_string(starts).unwrap().lines().count(), 1);
+        // The helper exited after the second response. A new observation
+        // reconnects and obtains its answer from the replacement helper.
+        assert_eq!(client.observe().unwrap().measurement.counter, "1");
+        assert_eq!(
+            std::fs::read_to_string(&client.config)
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        std::fs::remove_dir_all(folder).unwrap();
     }
     #[test]
     fn helper_failure_and_service_unqualified_have_distinct_causes() {
