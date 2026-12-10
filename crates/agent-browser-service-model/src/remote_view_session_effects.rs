@@ -1854,7 +1854,6 @@ impl<
         attributed_target_ids: &[String],
     ) -> Result<BrowserTabAcquisition, String> {
         self.require_operation()?;
-        self.require_clear_profile_custody(&browser.profile_id)?;
         self.with_browser_activity(browser, |effects| {
             effects.acquire_initial_tab(browser, attributed_target_ids)
         })
@@ -1867,7 +1866,6 @@ impl<
         attributed_target_ids: &[String],
     ) -> Result<BrowserTabAcquisition, String> {
         self.require_operation()?;
-        self.require_clear_profile_custody(&browser.profile_id)?;
         self.with_browser_activity(browser, |effects| {
             effects.acquire_session_initial_tab(browser, profile, session, attributed_target_ids)
         })
@@ -1877,7 +1875,6 @@ impl<
         browser: &ManagedBrowserInstance,
     ) -> Result<BrowserTabAcquisition, String> {
         self.require_operation()?;
-        self.require_clear_profile_custody(&browser.profile_id)?;
         self.with_browser_activity(browser, |effects| effects.create_tab(browser))
     }
     fn close_tab(
@@ -1936,7 +1933,6 @@ impl<
         url: &str,
     ) -> Result<(), String> {
         self.require_operation()?;
-        self.require_clear_profile_custody(&browser.profile_id)?;
         self.with_browser_activity(browser, |effects| effects.navigate(browser, tab, url))
     }
     fn focus_browser(
@@ -2050,7 +2046,6 @@ impl<
                 .execute_command(browser, tab, session_id, session_name, command);
         }
         self.require_operation()?;
-        self.require_clear_profile_custody(&browser.profile_id)?;
         self.with_browser_activity(browser, |effects| {
             effects.execute_command(browser, tab, session_id, session_name, command)
         })

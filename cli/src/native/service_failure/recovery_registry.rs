@@ -327,6 +327,21 @@ mod tests {
         assert_eq!(failure["recoveryPlan"]["maximumAutomaticAttempts"], 0);
     }
     #[test]
+    fn browser_open_capacity_recovery_can_inspect_pool_without_a_pool_id() {
+        let mut failure = json!({"code":"remote_view_pool_capacity_exhausted"});
+        enrich(&mut failure, &json!({"action":"browser_session_open"}));
+        assert_eq!(
+            failure["executableNextAction"]["tool"],
+            "remote_view_discovery"
+        );
+        assert_eq!(failure["executableNextAction"]["executable"], true);
+        assert_eq!(
+            failure["executableNextAction"]["arguments"]["include_hidden"],
+            true
+        );
+    }
+
+    #[test]
     fn original_owner_readback_arguments_bind_without_erasing_preconditions() {
         let mut pool =
             json!({"code":"remote_view_pool_capacity_exhausted","effectState":"effect_uncertain"});

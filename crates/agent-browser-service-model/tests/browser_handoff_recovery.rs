@@ -21,12 +21,14 @@ struct Evidence {
     idle_publication_attempts: usize,
     unavailable_retirement_read: bool,
     idle_retirement_reads: usize,
+    retirement_inventory_reads: usize,
 }
 struct Store(Rc<RefCell<Evidence>>);
 impl BrowserIdleRetirementCustodyStore for Store {
     fn idle_retirement_records(
         &mut self,
     ) -> Result<Vec<BrowserIdleRetirementRecord>, BrowserIdleRetirementStoreError> {
+        self.0.borrow_mut().retirement_inventory_reads += 1;
         Ok(self.0.borrow().retirements.clone())
     }
     fn claim_idle_retirement(
@@ -1255,6 +1257,17 @@ fn retirement_peer_fixture_with_absence(
     })
     .unwrap();
     (effects, state, browser, evidence)
+}
+
+#[test]
+fn tab_admission_reads_profile_retirements_once() {
+    let (mut effects, state, browser, evidence) = retirement_peer_fixture();
+    effects.begin_browser_operation(&state, &browser).unwrap();
+    let reads = evidence.borrow().retirement_inventory_reads;
+    // The fixture declines activity admission. The original error must reach
+    // the caller without a second read of the same retirement inventory.
+    assert!(effects.create_tab(&browser).is_err());
+    assert_eq!(evidence.borrow().retirement_inventory_reads - reads, 1);
 }
 
 #[test]

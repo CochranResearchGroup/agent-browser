@@ -1476,9 +1476,12 @@ pub(crate) mod action_commands {
         let operator_repository = (cmd.get("operatorFocus").and_then(Value::as_bool) == Some(true))
             .then(LockedServiceStateRepository::default_json)
             .transpose()?;
+        let mut fence_stages = None;
         let operator_fence = if let Some(repository) = operator_repository.as_ref() {
             let snapshot = repository.load_operator_focus_context(cmd)?;
+            let context_loaded = started.elapsed();
             let authority = crate::native::stream::verify_operator_focus_scope(&snapshot, cmd)?;
+            let scope_verified = started.elapsed();
             let request_id = cmd
                 .get("id")
                 .and_then(Value::as_str)
@@ -1486,10 +1489,19 @@ pub(crate) mod action_commands {
             let guard = crate::native::desktop_control_coordinator::begin_service_operator_focus(
                 &authority, request_id,
             )?;
-            crate::native::stream::verify_operator_focus(
-                &repository.load_operator_focus_context(cmd)?,
-                cmd,
-            )?;
+            let acquired = started.elapsed();
+            let current = repository.load_operator_focus_context(cmd)?;
+            let reloaded = started.elapsed();
+            crate::native::stream::verify_operator_focus(&current, cmd)?;
+            if cmd["focusTiming"] == true {
+                fence_stages = Some(json!({
+                    "loadContext": context_loaded.as_micros(),
+                    "verifyScope": (scope_verified - context_loaded).as_micros(),
+                    "acquireFence": (acquired - scope_verified).as_micros(),
+                    "reloadContext": (reloaded - acquired).as_micros(),
+                    "verifyCurrent": (started.elapsed() - reloaded).as_micros(),
+                }));
+            }
             Some(guard)
         } else {
             None
@@ -1558,6 +1570,9 @@ pub(crate) mod action_commands {
             result["windowFocusUs"]["focusWindow"] =
                 json!((started.elapsed() - selected).as_micros());
             result["windowFocusUs"]["operatorFence"] = json!(fenced.as_micros());
+            if let Some(stages) = fence_stages {
+                result["windowFocusUs"]["operatorFenceStages"] = stages;
+            }
             result["windowFocusUs"]["tabSwitch"] = json!((selected - fenced).as_micros());
         }
         if let Some(tab_switched) = tab_switched {

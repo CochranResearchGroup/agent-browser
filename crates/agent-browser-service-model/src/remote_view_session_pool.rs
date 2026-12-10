@@ -209,6 +209,8 @@ fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore
     let mut unavailable = std::collections::BTreeSet::new();
     let mut transient = std::collections::BTreeSet::new();
     let mut final_observation = false;
+    let mut readiness_waits_ms = [50, 100, 250, 500].into_iter();
+    let mut awaiting_verification = std::collections::BTreeSet::new();
     let mut acquired_targets = std::collections::BTreeSet::new();
     let mut acquisition_limit_reached = false;
     let mut physical_capacity_exhausted = false;
@@ -241,14 +243,30 @@ fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore
             if unavailable.contains(&identity) {
                 continue;
             }
+            awaiting_verification.remove(&identity);
             let windows = match adapter.windows(assignment) {
                 Ok(windows) => windows,
                 Err(error) => {
+                    if matches!(
+                        &error,
+                        RemoteViewApplicationAdapterError::Transport(
+                            RemoteViewApplicationTransportError::OwnerFailure {
+                                status: 400,
+                                cause: "verification_overdue",
+                            }
+                        )
+                    ) {
+                        awaiting_verification.insert(identity.clone());
+                    }
                     if matches!(
                         error,
                         RemoteViewApplicationAdapterError::Transport(
                             RemoteViewApplicationTransportError::Unavailable
                                 | RemoteViewApplicationTransportError::OutcomeUnknown
+                                | RemoteViewApplicationTransportError::OwnerFailure {
+                                    status: 400,
+                                    cause: "verification_overdue",
+                                }
                                 | RemoteViewApplicationTransportError::OwnerFailure {
                                     status: 500..=599,
                                     ..
@@ -305,6 +323,17 @@ fn prepare_pool<T: RemoteViewApplicationTransport, S: RemoteViewPoolRequestStore
             unavailable.retain(|identity| !transient.contains(identity));
             final_observation = true;
             continue;
+        }
+        // A newly allocated desktop can precede its first provider observation.
+        // Only repeat an addressed read. Healthy placements return above, and
+        // no acquisition is replayed while waiting for this generation.
+        if browser_open && growth_limit_reached && !awaiting_verification.is_empty() {
+            if let Some(delay) = readiness_waits_ms.next() {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+                unavailable.retain(|identity| !awaiting_verification.contains(identity));
+                continue;
+            }
+            return Err("remote_view_runtime_assignment_unavailable: Remote View assigned a desktop and its first viewing verification is still pending. Retry opening the same task.".into());
         }
         if stop_growth {
             return Err(pending_failure

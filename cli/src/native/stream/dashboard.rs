@@ -1355,7 +1355,7 @@ async fn handle_service_api_request(
             };
             let state = profile_context.unwrap_or_else(load_service_state);
             let state_loaded = started.elapsed();
-            let command = match service_request_command_with_dashboard_generation(
+            let mut command = match service_request_command_with_dashboard_generation(
                 body,
                 Some(&state),
                 authenticated_dashboard_user,
@@ -1370,6 +1370,9 @@ async fn handle_service_api_request(
                     return;
                 }
             };
+            let signer_stages = command
+                .as_object_mut()
+                .and_then(|object| object.remove("dashboardSignerStagesMs"));
             let session_name =
                 service_request_relay_session(DASHBOARD_SERVICE_BACKEND_SESSION, body, &command);
             if service_request_requires_daemon_relay(&command) {
@@ -1411,6 +1414,9 @@ async fn handle_service_api_request(
                     Ok(Ok(response)) => match serde_json::from_str::<Value>(&response) {
                         Ok(mut response) => {
                             if command["focusTiming"] == true && response.is_object() {
+                                if let Some(stages) = signer_stages {
+                                    response["dashboardSignerStagesMs"] = stages;
+                                }
                                 response["dashboardStateSource"] = json!(state_source);
                                 response["dashboardStagesMs"] = json!({
                                     "loadServiceState": state_loaded.as_millis(),

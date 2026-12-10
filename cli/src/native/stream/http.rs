@@ -2556,6 +2556,9 @@ fn service_request_command_with_state_and_authority(
         )
     })?;
     let mut command = normalized.command;
+    if let Some(object) = command.as_object_mut() {
+        object.remove("dashboardSignerStagesMs");
+    }
     command["id"] = json!(request_id);
     apply_service_request_attribution(&mut command, &normalized.attribution);
     if action_hint == "workspace_profile_library" {
@@ -2625,7 +2628,7 @@ fn service_request_command_with_state_and_authority(
             focus_command["action"] = json!("view_focus");
             command["operatorFocus"] = json!(true);
         }
-        let proof = authenticated_dashboard_user
+        let (proof, timing) = authenticated_dashboard_user
             .zip(service_state)
             .ok_or_else(|| {
                 "operator_focus_authority_required: authenticated dashboard required".to_string()
@@ -2645,6 +2648,9 @@ fn service_request_command_with_state_and_authority(
                     ),
                 )
             })?;
+        if let Some(timing) = timing {
+            command["dashboardSignerStagesMs"] = timing;
+        }
         command["operatorFocusProofToken"] = json!(proof);
         // Retain the authenticated actor for diagnosis, separately from the
         // caller's service/agent/task labels and without retaining the token.
@@ -6379,7 +6385,7 @@ mod tests {
         let body = json!({"action":"view_focus","serviceName":"caller-label","agentName":"caller-agent","taskName":"focus",
             "browserId":"browser-a","sessionName":"session-a",
             "params":{"operatorFocus":true,"targetId":"target-a","routeId":"route-a","controllerLeaseId":"controller-a",
-            "operatorFocusProofToken":"caller-forged"}}).to_string();
+            "operatorFocusProofToken":"caller-forged","focusTiming":true,"dashboardSignerStagesMs":{"forged":true}}}).to_string();
         let command = service_request_command_with_dashboard_generation(
             &body,
             Some(&state),
@@ -6389,6 +6395,8 @@ mod tests {
         )
         .unwrap();
         assert_ne!(command["operatorFocusProofToken"], "caller-forged");
+        assert!(command["dashboardSignerStagesMs"]["currentBinding"].is_u64());
+        assert!(command["dashboardSignerStagesMs"].get("forged").is_none());
         dashboard_auth::verify_operator_focus(&state, &command).unwrap();
         assert_eq!(serde_json::to_value(&state).unwrap(), original);
         // The controller proof admits human focus without borrowing the

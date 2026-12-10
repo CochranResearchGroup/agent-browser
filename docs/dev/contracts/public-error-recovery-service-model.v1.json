@@ -330,6 +330,34 @@
       "resumeCondition": "The owner positively resolves the original acquisition and exact eligible assignment, or retains the unresolved original without replay.",
       "maximumAutomaticAttempts": 1
     },
+    "service_model_browser_open_capacity": {
+      "rationale": "Remote View reported that it could not allocate another desktop for this browser open.",
+      "requiredActor": "browser operator",
+      "evidenceRequirement": "A capacity response from the original pool during this browser open.",
+      "inspect": {
+        "tool": "remote_view_discovery",
+        "arguments": {
+          "include_hidden": true
+        },
+        "precondition": "Use existing operator access to reveal the Agent Browser group and inspect current desktop readiness in the affected Remote View installation."
+      },
+      "remediation": [
+        {
+          "instruction": "Inspect current desktops. When a desktop becomes available, open the same browser task again.",
+          "precondition": "The original browser open reported exhausted capacity.",
+          "interface": "original_public_request"
+        }
+      ],
+      "verification": {
+        "tool": "remote_view_discovery",
+        "arguments": {
+          "include_hidden": true
+        },
+        "precondition": "Through the same operator access, check current health for the affected hidden application group. A fresh browser open confirms placement."
+      },
+      "resumeCondition": "A desktop is available for the browser task.",
+      "maximumAutomaticAttempts": 0
+    },
     "service_model_pool_capacity": {
       "rationale": "Read actual original pool occupancy and declared provider maximum. Wait for or arrange the existing authorized owner release of only an exact no-longer-referenced owned assignment, and verify its actual released state before new admission. The pool owner may adjust real configured provider capacity only through its already supported administration; no new capacity setter is claimed here. Never close peer work, retire an assignment from absence, treat unknown observation as free capacity or bypass registration/generation policy. Existing admitted tasks do not need a new placement.",
       "requiredActor": "original_authenticated_remote_view_pool_owner",
@@ -835,6 +863,10 @@
     },
     "remote_view_pool_capacity_exhausted": {
       "recipe": "service_model_pool_capacity",
+      "recipesByAction": {
+        "browser_session_open": "service_model_browser_open_capacity",
+        "browser_open": "service_model_browser_open_capacity"
+      },
       "owningChecks": [
         {
           "path": "crates/agent-browser-service-model/src/remote_view_session_pool.rs",
