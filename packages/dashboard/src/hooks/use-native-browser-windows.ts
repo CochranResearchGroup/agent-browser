@@ -1,5 +1,5 @@
 "use client";
-import {dashboardResponseFailureError,dashboardLocalFailure,responseFailureMetadata} from "@/lib/response-failure";
+import {dashboardResponseFailureError,responseFailureMetadata} from "@/lib/response-failure";
 import {reportDashboardComponentFailure} from "@/lib/failure-observation";
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -32,7 +32,12 @@ export function useNativeBrowserWindows() {
           && firstSeen < observation.current.firstSeen) return;
         observation.current = { token: result.observedAtMs, firstSeen: observation.current.token === result.observedAtMs ? Math.min(observation.current.firstSeen, firstSeen) : firstSeen };
         const ageMs = performance.now() - observation.current.firstSeen;
-        if (ageMs >= 30_000) throw dashboardLocalFailure(new Error("native_inventory_stale"),"native_inventory_stale","packages/dashboard/src/hooks/use-native-browser-windows.ts","useNativeBrowserWindows");
+        if (ageMs >= 30_000) {
+          if (expiry.current) clearTimeout(expiry.current);
+          setWindows(previous => markNativeWindowsLastKnown(mergeNativeBrowserWindows(previous, result)));
+          setIssue("Remote View browser inventory is stale. Showing the last observed windows.");
+          return;
+        }
         setWindows(previous => mergeNativeBrowserWindows(previous, result));
         setIssue(result.unverified ? "Some Remote View desktops could not be checked." : null);
         if (expiry.current) clearTimeout(expiry.current);
