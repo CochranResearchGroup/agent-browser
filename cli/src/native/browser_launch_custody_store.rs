@@ -148,6 +148,13 @@ fn owner_release_observed(
 fn ledger(connection: &Connection) -> Result<Ledger, LaunchCustodyStoreError> {
     let ledger: Ledger = load_optional_document::<Ledger>(connection, DOCUMENT, SCHEMA)
         .map_err(|_| LaunchCustodyStoreError::InvalidRecord)?;
+    validate_ledger(connection, ledger)
+}
+
+fn validate_ledger(
+    connection: &Connection,
+    ledger: Ledger,
+) -> Result<Ledger, LaunchCustodyStoreError> {
     if ledger
         .records
         .values()
@@ -830,6 +837,14 @@ fn read_published_launch_record(
     connection: &Connection,
     browser: &agent_browser_service_model::ManagedBrowserInstance,
 ) -> Result<BrowserLaunchCustodyRecord, LaunchCustodyStoreError> {
+    let state = selected_launch_browser(connection, browser)?;
+    published_launch_record_in(&state, &ledger(connection)?, browser)
+}
+
+fn selected_launch_browser(
+    connection: &Connection,
+    browser: &agent_browser_service_model::ManagedBrowserInstance,
+) -> Result<BrowserSessionState, LaunchCustodyStoreError> {
     let json: String = connection
         .query_row(
             "SELECT json_object('schemaVersion',json_extract(s.json,'$.schemaVersion'),
@@ -847,8 +862,47 @@ fn read_published_launch_record(
             rusqlite::Error::QueryReturnedNoRows => LaunchCustodyStoreError::Conflict,
             _ => LaunchCustodyStoreError::Unavailable,
         })?;
-    let state = serde_json::from_str(&json).map_err(|_| LaunchCustodyStoreError::InvalidRecord)?;
-    published_launch_record_in(&state, &ledger(connection)?, browser)
+    serde_json::from_str(&json).map_err(|_| LaunchCustodyStoreError::InvalidRecord)
+}
+
+/// The presentation path joins one retained launch with release evidence for
+/// that assignment or desktop. Mutation and process custody use the full ledger.
+fn indexed_presentation_assignment(
+    connection: &Connection,
+    browser: &agent_browser_service_model::ManagedBrowserInstance,
+) -> Result<agent_browser_service_model::RemoteViewAssignmentRecord, LaunchCustodyStoreError> {
+    use LaunchCustodyStoreError as Error;
+    if !super::browser_session_store::selection_index::presentation_installed(connection)
+        .map_err(|_| Error::Unavailable)?
+    {
+        return published_assignment(connection, browser);
+    }
+    let read = |db: &Connection| {
+        let state = selected_launch_browser(db, browser)?;
+        let selected: String = db
+            .query_row(
+                include_str!("published_presentation_lookup.sql"),
+                rusqlite::params![browser.id, browser.pid],
+                |row| row.get(0),
+            )
+            .map_err(|_| Error::Unavailable)?;
+        let records = validate_ledger(
+            db,
+            serde_json::from_str(&selected).map_err(|_| Error::InvalidRecord)?,
+        )?;
+        Ok(published_launch_record_in(&state, &records, browser)?
+            .intent
+            .assignment)
+    };
+    if !connection.is_autocommit() {
+        return read(connection);
+    }
+    let tx = connection
+        .unchecked_transaction()
+        .map_err(|_| Error::Unavailable)?;
+    let result = read(&tx)?;
+    tx.commit().map_err(|_| Error::Unavailable)?;
+    Ok(result)
 }
 
 fn published_launch_record_in(
@@ -1342,7 +1396,7 @@ impl BrowserLaunchCustodyStore for BrowserSessionSqliteStore {
                 .clone()
                 .ok_or(LaunchCustodyStoreError::Unavailable);
         }
-        self.published_launch_assignment(browser)
+        indexed_presentation_assignment(self.remote_view_mutation_connection(), browser)
     }
 
     fn published_launch_process_identity(
@@ -2385,6 +2439,11 @@ mod tests {
             .unwrap();
         drop(store);
         let mut reopened = fixture.open(false);
+        let browser = &proposed.browsers["fresh-browser"];
+        assert_eq!(
+            reopened.published_presentation_assignment(browser).unwrap(),
+            fresh.assignment
+        );
         assert_eq!(
             reopened.admit_launch_intent(&old, &proposed).unwrap_err(),
             LaunchCustodyStoreError::ReleaseFenced
@@ -2394,6 +2453,18 @@ mod tests {
                 .unwrap()
                 .release_outcomes[&release_id],
             outcome
+        );
+        let (target, _) = release_evidence(&fresh);
+        let exact_release = uuid::Uuid::new_v4().to_string();
+        reopened.remote_view_mutation_connection().execute(
+            "UPDATE state_documents SET json=json_set(json, '$.release_fences.' || ?1, json(?2)) WHERE kind=?3",
+            rusqlite::params![exact_release, serde_json::to_string(&target).unwrap(), DOCUMENT],
+        ).unwrap();
+        assert_eq!(
+            reopened
+                .published_presentation_assignment(browser)
+                .unwrap_err(),
+            LaunchCustodyStoreError::ReleaseFenced
         );
     }
 
@@ -2555,6 +2626,18 @@ mod tests {
             Some(original)
         );
         assert_eq!(restarted.load_session_state().unwrap(), state);
+        // Describing the live desktop must still work when an unrelated, retired
+        // launch has unreadable historical metadata.
+        restarted.remote_view_mutation_connection().execute(
+            "UPDATE state_documents SET json=json_set(json,'$.records.unrelated',json('{}')) WHERE kind=?1",
+            [DOCUMENT],
+        ).unwrap();
+        assert_eq!(
+            restarted
+                .published_presentation_assignment(&browser)
+                .unwrap(),
+            intent.assignment
+        );
     }
 
     #[test]
