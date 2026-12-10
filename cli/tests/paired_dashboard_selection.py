@@ -33,6 +33,17 @@ if __name__ == '__main__':
         assert result.get('success'), result.get('error')
         return result['data']
 
+    if sys.argv[1:] == ['--connected']:
+        for task in fixture['tasks']:
+            select(dict(action='view_focus', browserId=task['browserId'],
+                        sessionName=state['sessions'][task['taskId']]['name'],
+                        serviceName='agent-browser-dashboard', agentName='operator',
+                        taskName='Focus selected desktop tab',
+                        params=dict(targetId=state['tabs'][task['tabId']]['targetId'],
+                                    displayAllocationId=desktop, maximize=True,
+                                    operatorFocus=True, existingDesktopSelection=True)))
+        sys.exit(0)
+
     # The paired provider pins this helper to its supported StableTime client.
     helper = Path(os.environ['AGENT_BROWSER_SMOKE_TIME_OBSERVER']).resolve(strict=True)
     sys.path.insert(0, str(helper.parent))

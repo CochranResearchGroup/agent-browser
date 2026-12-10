@@ -341,22 +341,30 @@ workflow: try {
     assert.equal(peer.browserId, task.browserId);
     assert.notEqual(peer.tabId, task.tabId);
     inventoryBlocked = true;
-    const measurement = spawn('/usr/bin/python3', ['cli/tests/paired_dashboard_selection.py'], {
-      stdio: ['pipe', 'inherit', 'inherit'],
-    });
-    const done = new Promise((resolve, reject) => {
-      measurement.once('error', reject);
-      measurement.once('exit', resolve);
-    });
-    measurement.stdin.end(JSON.stringify({home: context.agentHome, cookie: dashboardCookie, tasks: [task, peer]}));
-    const status = await done;
+    async function measureSelections(args) {
+      const measurement = spawn('/usr/bin/python3', ['cli/tests/paired_dashboard_selection.py', ...args], {
+        stdio: ['pipe', 'inherit', 'inherit'],
+      });
+      const done = new Promise((resolve, reject) => {
+        measurement.once('error', reject);
+        measurement.once('exit', resolve);
+      });
+      measurement.stdin.end(JSON.stringify({home: context.agentHome, cookie: dashboardCookie, tasks: [task, peer]}));
+      return done;
+    }
+    assert.equal(await measureSelections(['--connected']), 0);
+    const connectedAssignmentReads = selectionProviderTimes.get('observe_assignment')?.length ?? 0;
+    assert.ok(connectedAssignmentReads <= 4,
+      `Two connected selections made ${connectedAssignmentReads} assignment reads`);
+    selectionProviderTimes.clear();
+    const status = await measureSelections([]);
     inventoryBlocked = false;
     const providerTimings = Object.fromEntries([...selectionProviderTimes].map(([name, times]) => {
       times.sort((a, b) => a - b);
       return [name, {count: times.length, p95Ms: times[Math.ceil(times.length * 0.95) - 1],
         maximumMs: times[times.length - 1]}];
     }));
-    evidence.dashboardSelection = {status, inventoriesDuringSelection, maintenanceInventories, providerTimings};
+    evidence.dashboardSelection = {status, inventoriesDuringSelection, maintenanceInventories, connectedAssignmentReads, providerTimings};
     assert.equal(status, 0);
     assert.equal(inventoriesDuringSelection, 0);
     break workflow;
