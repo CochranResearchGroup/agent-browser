@@ -1,5 +1,6 @@
 # Active plan index
 
+[P314 responsive browser workspace and one-click teaching](0314-2026-12-11-workspace-and-teach.md). Confirmed product specification. PL-BUGFIX.
 [P313 live rail and responsive desktop selection](0313-2026-12-09-live-rail.md), spec #869. PL-BUGFIX.
 [P312 dashboard startup and human handoff](0312-2026-12-08-dashboard-and-handoff.md), issues #422 and #684. PL-BUGFIX.
 
