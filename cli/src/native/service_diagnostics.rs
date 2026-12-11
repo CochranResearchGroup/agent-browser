@@ -9,6 +9,7 @@ use super::interaction::{
     handle_type, handle_wait,
 };
 use super::network::matches_status_filter;
+use super::observation_sanitizer;
 use super::service_model::{LeaseState, ServiceState};
 use crate::native::interaction;
 use crate::native::screenshot::{self, ScreenshotOptions};
@@ -69,18 +70,16 @@ pub(crate) async fn handle_service_diagnostics(
                             .and_then(Value::as_str)
                             .map(String::from),
                     };
-                    match screenshot::take_screenshot(
-                        &mgr.client,
-                        session_id,
-                        &state.ref_map,
-                        &options,
-                        &state.iframe_sessions,
+                    Some(
+                        capture_diagnostic_screenshot(
+                            &mgr.client,
+                            session_id,
+                            &state.ref_map,
+                            &options,
+                            &state.iframe_sessions,
+                        )
+                        .await,
                     )
-                    .await
-                    {
-                        Ok(result) => Some(json!({ "captured" : true, "path" : result.path, })),
-                        Err(error) => Some(json!({ "captured" : false, "error" : error, })),
-                    }
                 } else {
                     None
                 }
@@ -179,7 +178,7 @@ pub(crate) async fn handle_service_diagnostics(
         max_error_entries,
     );
     let requests = recent_request_summaries(&state.tracked_requests, max_request_entries);
-    Ok(json!(
+    let mut bundle = json!(
         { "ok" : true, "action" : "diagnostics", "observedAt" : observed_at,
         "compact" : true, "browserId" : browser_id, "sessionName" : session_name,
         "tabId" : tab_id, "targetId" : target_id.or(active_target_id.as_deref()),
@@ -228,7 +227,40 @@ pub(crate) async fn handle_service_diagnostics(
         .unwrap_or(Value::Null), "taskName" : cmd.get("taskName").cloned()
         .unwrap_or(Value::Null), "jobId" : cmd.get("id").cloned()
         .unwrap_or(Value::Null), }, }
-    ))
+    );
+    let sanitizer = observation_sanitizer::load()?;
+    for pointer in [
+        "/url",
+        "/title",
+        "/tab/url",
+        "/tab/title",
+        "/serviceTabHandle/url",
+        "/serviceTabHandle/title",
+        "/browser/host",
+        "/browser/lastError",
+        "/console",
+        "/errors",
+        "/requests/items",
+        "/screenshot/error",
+    ] {
+        if let Some(value) = bundle.pointer_mut(pointer) {
+            *value = sanitizer.sanitize_json(value.take())?;
+        }
+    }
+    Ok(bundle)
+}
+
+pub(super) async fn capture_diagnostic_screenshot(
+    client: &agent_browser_cdp::client::CdpClient,
+    session: &str,
+    refs: &super::element::RefMap,
+    options: &ScreenshotOptions,
+    iframe_sessions: &std::collections::HashMap<String, String>,
+) -> Value {
+    match screenshot::take_screenshot(client, session, refs, options, iframe_sessions).await {
+        Ok(result) => json!({ "captured": true, "path": result.path }),
+        Err(error) => json!({ "captured": false, "error": error }),
+    }
 }
 
 fn unavailable_control_plane_attestation(observed_at: &str) -> Value {

@@ -14,6 +14,7 @@ pub(crate) mod action_commands {
     };
     use crate::native::inspect_server::InspectServer;
     use crate::native::network;
+    use crate::native::observation_sanitizer::sanitize_json;
     use crate::native::service_diagnostics::truncate_utf8;
     use crate::native::service_probe::handle_bounded_service_evaluate;
     use crate::native::webdriver::backend::BrowserBackend;
@@ -43,7 +44,7 @@ pub(crate) mod action_commands {
         if let Some(ref wb) = state.webdriver_backend {
             if state.browser.is_none() {
                 let url = wb.get_url().await?;
-                return Ok(json!({ "url" : url }));
+                return sanitize_json(json!({ "url" : url }));
             }
         }
         let desired_url = state
@@ -76,7 +77,7 @@ pub(crate) mod action_commands {
             }
             Err(err) => return Err(err),
         };
-        Ok(json!({ "url" : url }))
+        sanitize_json(json!({ "url" : url }))
     }
     #[cfg(test)]
     mod host_control_return_tests {
@@ -144,7 +145,7 @@ pub(crate) mod action_commands {
         if let Some(ref wb) = state.webdriver_backend {
             if state.browser.is_none() {
                 let title = wb.get_title().await?;
-                return Ok(json!({ "title" : title }));
+                return sanitize_json(json!({ "title" : title }));
             }
         }
         let desired_url = state
@@ -174,14 +175,14 @@ pub(crate) mod action_commands {
             }
             Err(err) => return Err(err),
         };
-        Ok(json!({ "title" : title }))
+        sanitize_json(json!({ "title" : title }))
     }
     pub(crate) async fn handle_content(state: &mut DaemonState) -> Result<Value, String> {
         if let Some(ref wb) = state.webdriver_backend {
             if state.browser.is_none() {
                 let html = wb.get_content().await?;
                 let url = wb.get_url().await.unwrap_or_default();
-                return Ok(json!({ "html" : html, "origin" : url }));
+                return sanitize_json(json!({ "html" : html, "origin" : url }));
             }
         }
         let desired_url = state
@@ -218,7 +219,7 @@ pub(crate) mod action_commands {
             .get_url()
             .await
             .unwrap_or_default();
-        Ok(json!({ "html" : html, "origin" : url }))
+        sanitize_json(json!({ "html" : html, "origin" : url }))
     }
     pub(crate) async fn handle_setcontent(
         cmd: &Value,
@@ -243,11 +244,11 @@ pub(crate) mod action_commands {
             Ok(json!({ "cleared" : true }))
         } else {
             let result = state.event_tracker.get_console_json();
-            Ok(result)
+            sanitize_json(result)
         }
     }
     pub(crate) async fn handle_errors(state: &DaemonState) -> Result<Value, String> {
-        Ok(state.event_tracker.get_errors_json())
+        sanitize_json(state.event_tracker.get_errors_json())
     }
     pub(crate) async fn handle_styles(
         cmd: &Value,
@@ -273,7 +274,7 @@ pub(crate) mod action_commands {
             &state.iframe_sessions,
         )
         .await?;
-        Ok(json!({ "styles" : styles }))
+        sanitize_json(json!({ "styles" : styles }))
     }
 
     pub(crate) fn command_evaluation_timeout_ms(cmd: &Value) -> Option<u64> {
@@ -292,7 +293,7 @@ pub(crate) mod action_commands {
         latency_samples: &mut Vec<Value>,
     ) -> Result<Value, String> {
         if explicit_service_handle {
-            return handle_bounded_service_evaluate(cmd, state).await;
+            return sanitize_json(handle_bounded_service_evaluate(cmd, state).await?);
         }
         if let Some(ref webdriver) = state.webdriver_backend {
             if state.browser.is_none() {
@@ -302,7 +303,7 @@ pub(crate) mod action_commands {
                     .ok_or("Missing 'script' parameter")?;
                 let result = webdriver.evaluate(script).await?;
                 let url = webdriver.get_url().await.unwrap_or_default();
-                return Ok(json!({ "result": result, "origin": url }));
+                return sanitize_json(json!({ "result": result, "origin": url }));
             }
         }
         let manager = state.browser.as_ref().ok_or("Browser not launched")?;
@@ -315,7 +316,7 @@ pub(crate) mod action_commands {
             .evaluate_with_latency(script, timeout_ms, latency_samples)
             .await;
         let url = manager.active_page_url().unwrap_or_default().to_string();
-        result.map(|result| json!({ "result": result, "origin": url }))
+        result.and_then(|result| sanitize_json(json!({ "result": result, "origin": url })))
     }
 }
 pub(crate) use action_commands::*;

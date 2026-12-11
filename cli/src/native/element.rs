@@ -1312,7 +1312,7 @@ pub(crate) mod action_commands {
             &state.iframe_sessions,
         )
         .await?;
-        Ok(json!({ "text" : text }))
+        crate::native::observation_sanitizer::sanitize_json(json!({ "text" : text }))
     }
     pub(crate) async fn handle_innerhtml(
         cmd: &Value,
@@ -1332,7 +1332,7 @@ pub(crate) mod action_commands {
             &state.iframe_sessions,
         )
         .await?;
-        Ok(json!({ "html" : html }))
+        crate::native::observation_sanitizer::sanitize_json(json!({ "html" : html }))
     }
     pub(crate) async fn handle_inputvalue(
         cmd: &Value,
@@ -1352,7 +1352,7 @@ pub(crate) mod action_commands {
             &state.iframe_sessions,
         )
         .await?;
-        Ok(json!({ "value" : value }))
+        crate::native::observation_sanitizer::sanitize_json(json!({ "value" : value }))
     }
     pub(crate) async fn handle_setvalue(
         cmd: &Value,

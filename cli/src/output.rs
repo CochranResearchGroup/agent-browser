@@ -4775,11 +4775,11 @@ Examples:
         }
         "pdf" => {
             r##"
-agent-browser pdf - Save page as PDF
+agent-browser pdf - Page PDF export unavailable
 
 Usage: agent-browser pdf <path>
 
-Saves the current page as a PDF file.
+Page PDFs are refused while sanitizing, pending a PDF verifier.
 
 Global Options:
   --json               Output as JSON
@@ -7979,7 +7979,7 @@ Core Commands:
   scrollintoview <sel>       Scroll element into view
   wait <sel|ms>              Wait for element or time
   screenshot [path]          Take screenshot
-  pdf <path>                 Save as PDF
+  pdf <path>                 Unavailable while sanitizing
   snapshot                   Accessibility tree with refs (for AI)
   eval <js>                  Run JavaScript
   connect <port|url>         Connect to browser via CDP
@@ -8263,6 +8263,11 @@ Configuration:
 
   Use --config <path> to load a specific config file instead of the defaults.
   If --config points to a missing or invalid file, agent-browser exits with an error.
+
+  Browser observation exports use ~/.agent-browser/sanitizer.json when present.
+  Local Tesseract checks uncertain near-matches to protected text at confidence 80.
+  Images with no recognized words pass the OCR check.
+  A blocked screenshot returns sanitize_failed or sanitize_inconclusive.
 
   Boolean flags accept an optional true/false value to override config:
     --headed           (same as --headed true)

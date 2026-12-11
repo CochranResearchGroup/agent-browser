@@ -569,7 +569,10 @@ pub async fn take_snapshot(
         return Ok("(empty page)".to_string());
     }
 
-    Ok(trimmed)
+    let sanitizer = super::observation_sanitizer::load()?;
+    let sanitized = sanitizer.sanitize_text(&trimmed);
+    sanitizer.verify_text(&sanitized, &[])?;
+    Ok(sanitized)
 }
 
 /// Resolve the child frame ID for an iframe element given its backendNodeId.

@@ -1582,7 +1582,7 @@ agent-browser screenshot [path]       # Take screenshot (--full for full page, s
 agent-browser screenshot --annotate   # Annotated screenshot with numbered element labels
 agent-browser screenshot --screenshot-dir ./shots    # Save to custom directory
 agent-browser screenshot --screenshot-format jpeg --screenshot-quality 80
-agent-browser pdf <path>              # Save as PDF
+agent-browser pdf <path>              # Unavailable until page PDFs can be verified by the Sanitizer
 agent-browser snapshot                # Accessibility tree with refs (best for AI)
 agent-browser eval <js>               # Run JavaScript (-b for base64, --stdin for piped input)
 agent-browser connect <port>          # Connect to browser via CDP
@@ -3694,6 +3694,18 @@ The `chat` command translates natural language instructions into agent-browser c
 The Chat tab is always visible in the dashboard. When `AI_GATEWAY_API_KEY` is set, the Rust server proxies requests to the gateway and streams responses back using the Vercel AI SDK's UI Message Stream protocol. Without the key, sending a message shows an error inline.
 
 ## Configuration
+
+Browser screenshots and DOM text exports use the observation sanitizer. Agent Browser
+ships token and email rules. To customize the patterns, add host or site rules,
+or adjust OCR confidence, copy `crates/agent-browser-sanitizer/sanitizer.json` to
+`~/.agent-browser/sanitizer.json` (or to the directory set by
+`AGENT_BROWSER_HOME`). Use `[host]` or `[publication site]` as the replacement
+for an optional rule. The screenshot check uses local Tesseract and English
+language data. The default confidence threshold is 80.
+The threshold applies to OCR words that closely resemble a protected original.
+An image with no recognized words passes the OCR check.
+A screenshot that cannot be sanitized or verified returns `sanitize_failed` or
+`sanitize_inconclusive` without publishing an image.
 
 Create an `agent-browser.json` file to set persistent defaults instead of repeating flags on every command.
 

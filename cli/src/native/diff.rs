@@ -288,6 +288,7 @@ pub(crate) mod action_commands {
         ProcessExitObservation, WaitUntil,
     };
     use crate::native::diff;
+    use crate::native::observation_sanitizer::{load, sanitize_json};
     use crate::native::screenshot::{self, ScreenshotOptions};
     use crate::native::service_diagnostics::truncate_utf8;
     use crate::native::snapshot::{self, SnapshotOptions};
@@ -337,13 +338,30 @@ pub(crate) mod action_commands {
             Some(b) => b.to_string(),
             None => String::new(),
         };
-        let result = diff::diff_snapshots(&baseline_text, &current);
-        Ok(json!(
-            { "diff" : result.diff, "additions" : result.additions, "removals" :
-            result.removals, "unchanged" : result.unchanged, "changed" : result
-            .changed, }
-        ))
+        snapshot_diff_response(&baseline_text, &current)
     }
+    pub(super) fn snapshot_diff_response(baseline: &str, current: &str) -> Result<Value, String> {
+        let baseline = load()?.sanitize_text(baseline);
+        let result = diff::diff_snapshots(&baseline, current);
+        sanitize_json(json!({
+            "diff": result.diff,
+            "additions": result.additions,
+            "removals": result.removals,
+            "unchanged": result.unchanged,
+            "changed": result.changed,
+        }))
+    }
+
+    #[test]
+    fn sanitizer_export_redacts_removed_text_in_snapshot_diff() {
+        let response =
+            snapshot_diff_response("- link: fixture@example.test", "- link: ACS").unwrap();
+        let diff = response["diff"].as_str().unwrap();
+        assert!(diff.contains("[email]"));
+        assert!(diff.contains("ACS"));
+        assert!(!diff.contains("fixture@example.test"));
+    }
+
     pub(crate) async fn handle_diff_url(
         cmd: &Value,
         state: &mut DaemonState,
@@ -386,7 +404,7 @@ pub(crate) mod action_commands {
         )
         .await?;
         let result = diff::diff_text(&snap1, &snap2);
-        Ok(json!(
+        sanitize_json(json!(
             { "diff" : result, "url1" : url1, "url2" : url2, "snapshot1" : snap1,
             "snapshot2" : snap2, }
         ))
@@ -433,6 +451,7 @@ pub(crate) mod action_commands {
         let result = diff::diff_screenshot(&baseline_bytes, &current_bytes, threshold)?;
         let output_path = cmd.get("output").and_then(|v| v.as_str());
         if let (Some(out_path), Some(ref diff_data)) = (output_path, &result.diff_image) {
+            load()?.verify(diff_data, "", &[]).await?;
             std::fs::write(out_path, diff_data)
                 .map_err(|e| format!("Failed to write diff image: {}", e))?;
         }
