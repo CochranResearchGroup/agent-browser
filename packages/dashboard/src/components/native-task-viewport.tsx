@@ -24,8 +24,9 @@ type ViewState = { identity: string; desktopIdentity: string; status: "opening" 
  * Failure guidance distinguishes preparation, explicit operator policy and the
  * observable iframe boundary. An unreadable page is not proof of an expired
  * login; Remote View alone owns authentication and connection diagnostics. */
-export function NativeTaskViewport({ target, knownWindow, confirmedAbsentTarget = null, unverifiedTarget = null, hasSelection, desktopUnavailable = false, presenceUnavailable = null, loading = false }: {
+export function NativeTaskViewport({ target, knownWindow, refreshNativeWindows, confirmedAbsentTarget = null, unverifiedTarget = null, hasSelection, desktopUnavailable = false, presenceUnavailable = null, loading = false }: {
   target: NativeTaskViewportTarget | null;
+  refreshNativeWindows?: (revalidate: boolean) => Promise<void>;
   knownWindow?: { slot: number; generation: number; desktopId: string } | null;
   confirmedAbsentTarget?: NativeTaskViewportTarget | null;
   unverifiedTarget?: NativeTaskViewportTarget | null;
@@ -56,6 +57,7 @@ export function NativeTaskViewport({ target, knownWindow, confirmedAbsentTarget 
   useEffect(() => {
     if (absentIdentity) resolvedRoutes.current.delete(absentIdentity);
   }, [absentIdentity]);
+  const [rejectedHandoff, setRejectedHandoff] = useState<number | null>(null);
   const requested = useRef<{ identity: string; attempt: number; nativeRoute: string | null } | null>(null);
   useEffect(() => () => {
     generation.current += 1;
@@ -73,7 +75,8 @@ export function NativeTaskViewport({ target, knownWindow, confirmedAbsentTarget 
     // Render that URL immediately and let the original selection finish.
     const previous = requested.current;
     if (previous?.identity === identity && previous.attempt === attempt) {
-      if (!previous.nativeRoute || previous.nativeRoute === nativeRoute) {
+      const recovered = nativeRoute && rejectedHandoff === generation.current;
+      if (!recovered && (!previous.nativeRoute || previous.nativeRoute === nativeRoute)) {
         previous.nativeRoute = nativeRoute;
         return;
       }
@@ -113,12 +116,17 @@ export function NativeTaskViewport({ target, knownWindow, confirmedAbsentTarget 
           ? error.failure : null;
         const accessCheckRequired = failure?.code === "operator_focus_profile_policy_denied"
           || failure?.code === "operator_focus_authority_required";
+        if (generation.current === current && !nativeRoute && !knownUrl && !mountedUrl
+            && !accessCheckRequired && error instanceof ServiceRequestHttpError && error.status === 400) {
+          setRejectedHandoff(current);
+          void refreshNativeWindows?.(true);
+        }
         if (generation.current === current) setView(previous => previous?.identity === identity && previous.url
           ? { ...previous, status: "opened", focusFailed: true }
           : { identity, desktopIdentity, status: "failed", failure: accessCheckRequired ? "operator-access" : "handoff" });
       }
     });
-  }, [canRequest, browserId, sessionName, targetId, displayAllocationId, identity, desktopIdentity, attempt, unverifiedTarget, nativeRoute, mountedUrl]);
+  }, [canRequest, browserId, sessionName, targetId, displayAllocationId, identity, desktopIdentity, attempt, unverifiedTarget, nativeRoute, mountedUrl, rejectedHandoff, refreshNativeWindows]);
 
   const current = view && (view.identity === identity || (canRequest && view.desktopIdentity === desktopIdentity && view.status !== "failed")) ? view : null;
   const hasBinding = Boolean(binding);
