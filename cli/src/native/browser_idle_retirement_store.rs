@@ -58,10 +58,47 @@ thread_local! {
 }
 
 fn ledger(connection: &Connection) -> Result<Ledger> {
-    #[cfg(test)]
-    CUSTODY_READS.set(CUSTODY_READS.get() + 1);
     let ledger: Ledger =
         load_optional_document(connection, DOCUMENT, SCHEMA).map_err(|_| Error::InvalidRecord)?;
+    validate_ledger(connection, ledger)
+}
+
+/// Operation setup needs outstanding custody. Keep the original document for
+/// publication and historical readback, and deserialize only active rows here.
+fn operation_ledger(connection: &Connection) -> Result<Ledger> {
+    let row = connection
+        .query_row(
+            "SELECT schema_version, CASE
+            WHEN json_type(d.json, '$.records') IS 'object'
+             AND coalesce(json_type(d.json, '$.activities'), 'object') = 'object'
+            THEN json_set(d.json,
+                '$.records', (SELECT json_group_object(e.key,json(e.value))
+                    FROM json_each(d.json,'$.records') e
+                    WHERE json_type(e.value,'$.deferred') IS NOT 'true'
+                      AND json_type(e.value,'$.completed') IS NOT 'object'),
+                '$.activities', (SELECT json_group_object(e.key,json(e.value))
+                    FROM json_each(d.json,'$.activities') e
+                    WHERE json_type(e.value,'$.originalEnded') IS NOT 'true'))
+            ELSE d.json END
+         FROM state_documents d WHERE d.kind=?1",
+            [DOCUMENT],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(|_| Error::InvalidRecord)?;
+    let ledger = match row {
+        None => Ledger::default(),
+        Some((schema, json)) if schema == SCHEMA => {
+            serde_json::from_str(&json).map_err(|_| Error::InvalidRecord)?
+        }
+        Some(_) => return Err(Error::InvalidRecord),
+    };
+    validate_ledger(connection, ledger)
+}
+
+fn validate_ledger(connection: &Connection, ledger: Ledger) -> Result<Ledger> {
+    #[cfg(test)]
+    CUSTODY_READS.set(CUSTODY_READS.get() + 1);
     let version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|_| Error::Unavailable)?;
@@ -337,7 +374,7 @@ impl BrowserIdleRetirementCustodyStore for BrowserSessionSqliteStore {
     fn browser_operation_custody(
         &mut self,
     ) -> std::result::Result<BrowserOperationCustody, &'static str> {
-        let records = ledger(self.remote_view_mutation_connection())
+        let records = operation_ledger(self.remote_view_mutation_connection())
             .map_err(|_| "browser_session_activity_readback_unavailable")?;
         Ok(BrowserOperationCustody {
             activities: records.activities.into_values().collect(),
@@ -1349,6 +1386,14 @@ mod tests {
         let mut restarted = fixture.open(false);
         let retained = restarted.browser_activity_records().unwrap().remove(0);
         assert!(retained.original_ended);
+        assert!(
+            restarted
+                .browser_operation_custody()
+                .unwrap()
+                .activities
+                .is_empty(),
+            "completed activity leaked into live operation setup"
+        );
         assert!(!retained.acknowledged);
         assert_eq!(retained.process_identity, record.process_identity);
         assert_eq!(
