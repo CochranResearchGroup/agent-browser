@@ -9,6 +9,23 @@ import {
   startCompletionDrivenDashboardPoll,
 } from "../packages/dashboard/src/lib/dashboard-read-coordinator.ts";
 
+{
+  let reads = 0;
+  const rail = new DashboardReadCoordinator({
+    fetch: async () => new Response(String(++reads)),
+  });
+  const path = "/api/service/status?projection=rail";
+  const prefetched = Promise.resolve(new Response("initial"));
+  const first = rail.read(path, { initialResponse: prefetched, freshForMs: 1000 });
+  const second = rail.read(path, { freshForMs: 1000 });
+  assert.deepEqual(await Promise.all([first, second].map(async r => (await r).text())), ["initial", "initial"]);
+  assert.equal(reads, 0);
+  const refreshed = await rail.read(path, { initialResponse: prefetched, revalidate: true });
+  assert.equal(await refreshed.text(), "1");
+  const fallback = await rail.read(path, { initialResponse: Promise.resolve(null) });
+  assert.equal(await fallback.text(), "2");
+}
+
 let now = 1_000;
 let visible = true;
 let fetchCount = 0;

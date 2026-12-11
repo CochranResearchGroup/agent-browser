@@ -7,6 +7,19 @@ function recoverWorkspaceBootstrap() {
   window.agentBrowserInitialAuth = fetch('/api/dashboard-auth/status', {
     cache: 'no-store', credentials: 'same-origin', redirect: 'manual', signal: deadline,
   }).catch(() => null);
+  if (location.pathname === '/' && document.visibilityState === 'visible') {
+    const rail = window.agentBrowserInitialAuth.then(async response => {
+      if (!response?.ok || !(await response.clone().json()).authenticated) return null;
+      if (document.visibilityState !== 'visible') return null;
+      return fetch('/api/service/status?projection=rail', {
+        credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(8000),
+      });
+    }).catch(() => null);
+    window.agentBrowserInitialRail = rail;
+    rail.then(() => setTimeout(() => {
+      if (window.agentBrowserInitialRail === rail) delete window.agentBrowserInitialRail;
+    }, 1000));
+  }
   deadline.addEventListener('abort', () => { delete window.agentBrowserInitialAuth; }, {once: true});
   let failed = false;
   const marker = 'agentBrowserBootstrapRetry';

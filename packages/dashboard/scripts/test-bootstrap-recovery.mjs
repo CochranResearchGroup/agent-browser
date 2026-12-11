@@ -90,6 +90,21 @@ async function checkWorkspace(route) {
       await delayed.getByRole('button', {name:'Retry workspace access'}).waitFor();
       assert.equal(authReads, 1, 'hydration consumes the initial sign-in read only once');
       await delayed.close();
+
+      authenticated = true;
+      chunkGate = new Promise(resolve => { releaseChunk = resolve; });
+      const initialRail = await browser.newPage();
+      try {
+        const railRead = initialRail.waitForRequest(request =>
+          new URL(request.url()).searchParams.get('projection') === 'rail', { timeout: 3000 });
+        await initialRail.goto(page.url(), {waitUntil:'commit'});
+        await railRead;
+      } finally {
+        releaseChunk();
+        chunkGate = null;
+        await initialRail.close();
+        authenticated = false;
+      }
     }
 
     documents = 0;
