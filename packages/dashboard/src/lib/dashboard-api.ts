@@ -37,7 +37,13 @@ export async function fetchSharedServiceStatus(revalidate = false): Promise<Resp
 
 /** Live native inventory bypasses workstation diagnostics and service reconciliation. */
 export function fetchSharedWorkspaceStatus(revalidate = false, projection: "rail" | "workspace" = "rail"): Promise<Response> {
+  const startup = typeof window === "undefined" ? undefined : window as Window & {
+    agentBrowserInitialRail?: Promise<Response | null>;
+  };
+  const initialResponse = projection === "rail" ? startup?.agentBrowserInitialRail : undefined;
+  if (initialResponse && startup) delete startup.agentBrowserInitialRail;
   return fetchCoordinatedDashboardRead(`${SERVICE_API_BASE}/status?projection=${projection}`, {
+    initialResponse,
     freshForMs: 1000,
     revalidate,
   });

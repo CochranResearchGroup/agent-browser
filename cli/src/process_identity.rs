@@ -744,15 +744,7 @@ fn linux_process_identity(pid: u32, allow_namespace_observer: bool) -> ProcessOb
     if linux_process_state(&stat) == Some("Z") {
         return ProcessObservation::Missing;
     }
-    let start_ticks = linux_start_ticks(&stat);
-    let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    let start_token = match (boot_id, start_ticks) {
-        (Some(boot_id), Some(start_ticks)) => Some(format!("linux:{boot_id}:{start_ticks}")),
-        _ => None,
-    };
+    let start_token = linux_start_token(&stat);
     let executable_path = match std::fs::read_link(format!("/proc/{pid}/exe")) {
         Ok(path) => Some(path),
         Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -789,8 +781,37 @@ fn linux_process_identity(pid: u32, allow_namespace_observer: bool) -> ProcessOb
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) fn same_live_process_birth(identity: &RecordedProcessIdentity) -> bool {
+    std::fs::read_to_string(format!("/proc/{}/stat", identity.pid)).is_ok_and(|stat| {
+        linux_process_state(&stat).is_some_and(|state| !matches!(state, "Z" | "X" | "x"))
+            && linux_start_token(&stat).as_deref() == Some(identity.start_token.as_str())
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn linux_start_token(stat: &str) -> Option<String> {
+    let start_ticks = linux_start_ticks(stat);
+    let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    match (boot_id, start_ticks) {
+        (Some(boot_id), Some(start_ticks)) => Some(format!("linux:{boot_id}:{start_ticks}")),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn linux_start_ticks(stat: &str) -> Option<&str> {
     linux_stat_fields(stat)?.nth(19)
+}
+
+/// Check kernel liveness without inspecting the executable in another namespace.
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_process_is_live(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .is_some_and(|stat| matches!(linux_process_state(&stat), Some(state) if state != "Z" && state != "X"))
 }
 
 #[cfg(target_os = "linux")]

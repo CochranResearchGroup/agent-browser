@@ -16,8 +16,10 @@ async function checkWorkspace(route) {
   let authenticated = false;
   let pendingDocument;
   let authReads = 0;
+  let holdFirstAuth = false;
   let releaseChunk;
   let chunkGate;
+  let stalledDocuments = 0;
   const server = createServer(async (request, response) => {
     const path = new URL(request.url, 'http://localhost').pathname;
     if (path === route) {
@@ -31,8 +33,15 @@ async function checkWorkspace(route) {
       }
       return response.end(html);
     }
+    if (path === script && documents <= stalledDocuments && stalledDocuments > 0) {
+      // The request stays pending and never emits a script error.
+      return;
+    }
     if (path === script && chunkGate) await chunkGate;
-    if (path === "/api/dashboard-auth/status") authReads++;
+    if (path === "/api/dashboard-auth/status") {
+      authReads++;
+      if (holdFirstAuth && authReads === 1) return;
+    }
     if (path === script && (missing === 'always' || (missing === 'once' && documents === 1))) {
       failures++;
       response.writeHead(404);
@@ -90,6 +99,61 @@ async function checkWorkspace(route) {
       await delayed.getByRole('button', {name:'Retry workspace access'}).waitFor();
       assert.equal(authReads, 1, 'hydration consumes the initial sign-in read only once');
       await delayed.close();
+
+      const slowAuth = await browser.newPage();
+      holdFirstAuth = true;
+      authReads = 0;
+      try {
+        await slowAuth.goto(page.url(), {waitUntil:'commit'});
+        await slowAuth.getByRole('button', {name:'Retry workspace access'}).waitFor({timeout:3500});
+        assert.equal(authReads, 2, 'a stalled initial auth read yields to one fresh read');
+      } finally {
+        holdFirstAuth = false;
+        await slowAuth.close();
+      }
+
+      documents = 0;
+      stalledDocuments = 1;
+      const stalled = await browser.newPage();
+      try {
+        await stalled.goto(page.url(), {waitUntil:'commit'});
+        await stalled.getByRole('button', {name:'Retry workspace access'}).waitFor({timeout:9000});
+        assert.equal(documents, 2, 'one recovery navigation replaces a silent startup request');
+      } finally {
+        stalledDocuments = 0;
+        await stalled.close();
+      }
+
+      documents = 0;
+      stalledDocuments = 2;
+      const stillStalled = await browser.newPage();
+      try {
+        await stillStalled.goto(page.url(), {waitUntil:'commit'});
+        const reload = stillStalled.getByRole('button', {name:'Reload dashboard'});
+        await reload.waitFor({timeout:16000});
+        assert.equal(documents, 2, 'a second stall leaves recovery under operator control');
+        await reload.click();
+        await stillStalled.getByRole('button', {name:'Retry workspace access'}).waitFor();
+        assert.equal(documents, 3);
+      } finally {
+        stalledDocuments = 0;
+        await stillStalled.close();
+      }
+
+      authenticated = true;
+      chunkGate = new Promise(resolve => { releaseChunk = resolve; });
+      const initialRail = await browser.newPage();
+      try {
+        const railRead = initialRail.waitForRequest(request =>
+          new URL(request.url()).searchParams.get('projection') === 'rail', { timeout: 3000 });
+        await initialRail.goto(page.url(), {waitUntil:'commit'});
+        await railRead;
+      } finally {
+        releaseChunk();
+        chunkGate = null;
+        await initialRail.close();
+        authenticated = false;
+      }
     }
 
     documents = 0;

@@ -29,7 +29,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     browserServer = await chromium.launchServer({ headless: true, executablePath: process.env.AGENT_BROWSER_TEST_CHROME || '/usr/bin/google-chrome' });
     browser = await chromium.connect(browserServer.wsEndpoint());
-    for (const mode of ['ready', 'unknown', 'manual', 'failed', 'empty']) {
+    for (const mode of ['transient', 'ready', 'unknown', 'manual', 'failed', 'empty']) {
       const context = await browser.newContext();
       try {
         const page = await context.newPage();
@@ -39,7 +39,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
           if (!route.request().url().includes('/api/service/status')) return route.fulfill({ json: { success: true, data: {} } });
           reads.push(Date.now());
           revalidations.push(route.request().headers()["x-agent-browser-revalidate"] ?? null);
-          if (mode === 'failed') return route.fulfill({ status: 503, json: { success: false } });
+          if (mode === 'failed' || (mode === 'transient' && reads.length === 1)) return route.fulfill({ status: 503, json: { success: false } });
           const state = mode === 'manual' || (mode === 'ready' && reads.length >= 2) ? 'live' : 'unknown';
           const workspace = { schemaVersion: 'agent-browser.managed-workspace.v1', source: 'managed-owner', observedAtMs: Date.now(), observationAgeMs: 0,
             profiles: { p: { id: 'p', kind: 'disposable' } },
@@ -50,7 +50,10 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
           return route.fulfill({ json: { success: true, data: { browserRuntime: { state: 'available', workspace } } } });
         });
         await page.goto(`http://127.0.0.1:${server.address().port}`);
-        if (mode === 'ready' || mode === 'unknown' || mode === 'manual') {
+        if (mode === 'transient') {
+          await page.getByRole('button', { name: 'Synthetic task', exact: true }).waitFor({timeout: 2000});
+          assert.equal(reads.length, 2);
+        } else if (mode === 'ready' || mode === 'unknown' || mode === 'manual') {
           const row = page.getByRole('button', { name: 'Synthetic task', exact: true });
           await row.waitFor({ timeout: 2000 });
           assert.equal(reads.length, 1, 'first indexed snapshot lists the tab before session data');
@@ -69,7 +72,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
           assert.equal(new URL(page.url()).searchParams.get('tab'), selected);
         } else {
           await page.waitForTimeout(1600);
-          assert.equal(reads.length, 1);
+          assert.equal(reads.length, mode === 'failed' ? 2 : 1);
           assert.equal(await page.locator('.native-workspace-tab').count(), 0);
         }
         capture();

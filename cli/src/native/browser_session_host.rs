@@ -3718,6 +3718,7 @@ where
             .get(browser_id)
             .ok_or("operator_focus_browser_missing")?
             .clone();
+        let target_resolved = started.elapsed();
         self.effects
             .begin_browser_operation(&self.persisted_state, &browser)?;
         let operation_begun = started.elapsed();
@@ -3780,6 +3781,8 @@ where
                 "prepareLinkStagesMs":{
                     "verifyProof":proof_checked.as_millis(),
                     "resolveAndBegin":(operation_begun-proof_checked).as_millis(),
+                    "resolveTarget":(target_resolved-proof_checked).as_millis(),
+                    "beginOperation":(operation_begun-target_resolved).as_millis(),
                     "retainBrowser":(browser_retained-operation_begun).as_millis(),
                     "retainLink":(link_retained-browser_retained).as_millis(),
                     "commitIfChanged":(changes_committed-link_retained).as_millis(),

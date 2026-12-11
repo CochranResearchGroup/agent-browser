@@ -481,8 +481,10 @@ impl RemoteViewApplicationTransport for RemoteViewApplicationHttp {
                         return Err(owner_failure(response).await);
                     }
                     let invalid_response = || {
-                        if envelope_operation == "launch_environment"
-                            && status != reqwest::StatusCode::OK
+                        if matches!(
+                            envelope_operation.as_str(),
+                            "launch_environment" | "observe_assignment"
+                        ) && status != reqwest::StatusCode::OK
                         {
                             Error::OwnerFailure {
                                 status: status.as_u16(),
@@ -586,7 +588,10 @@ impl RemoteViewApplicationTransport for RemoteViewApplicationHttp {
                     if status != reqwest::StatusCode::OK {
                         // Preserve the existing uncertain-mutation classification.
                         // This diagnostic projection belongs to the private read.
-                        if envelope_operation != "launch_environment" {
+                        if !matches!(
+                            envelope_operation.as_str(),
+                            "launch_environment" | "observe_assignment"
+                        ) {
                             return Err(Error::OutcomeUnknown);
                         }
                         // Consumer errors also retain only static allowlisted codes.
@@ -596,6 +601,7 @@ impl RemoteViewApplicationTransport for RemoteViewApplicationHttp {
                             }
                             Some("desktop_not_found") => "desktop_not_found",
                             Some("desktop_generation_conflict") => "desktop_generation_conflict",
+                            Some("stale_generation") => "stale_generation",
                             Some("provider_unavailable") => "provider_unavailable",
                             Some("automation_input_blocked") => "automation_input_blocked",
                             _ => "unrecognized_owner_failure",
@@ -893,6 +899,36 @@ mod tests {
             Error::OwnerFailure {
                 status: 400,
                 cause: "verification_overdue"
+            }
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn assignment_observation_preserves_upstream_status_on_non_json_failure() {
+        let guard =
+            crate::test_utils::EnvGuard::new(&["AGENT_BROWSER_REMOTE_VIEW_CONTROL_TOKEN_FILE"]);
+        guard.remove("AGENT_BROWSER_REMOTE_VIEW_CONTROL_TOKEN_FILE");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            assert!(read_request(&mut socket).contains("observe_assignment"));
+            socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let mut http = RemoteViewApplicationHttp::new(&origin, Duration::from_secs(2)).unwrap();
+        let envelope = RemoteViewApplicationEnvelope {
+            application: "agent-browser".into(),
+            request: RemoteViewApplicationRequest::ObserveAssignment {
+                assignment_id: "assigned".into(),
+                expected_generation: 1,
+            },
+        };
+        assert_eq!(
+            http.request(&envelope).unwrap_err(),
+            Error::OwnerFailure {
+                status: 503,
+                cause: "unrecognized_owner_failure",
             }
         );
         server.join().unwrap();

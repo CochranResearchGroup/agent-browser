@@ -103,6 +103,7 @@ export function useSelectedWorkspaceContext(
   const [error, setError] = useState<string | null>(null);
   const [refreshedAt, setRefreshedAt] = useState(() => Date.now());
   const refreshInFlightRef = useRef<Promise<void> | null>(null);
+  const firstRailRead = useRef(true);
   const resourcesGeneration = useRef(0);
   const observation = useRef<{ token: number | null; firstSeen: number }>({ token: null, firstSeen: 0 });
   const [, expireObservation] = useState(0);
@@ -129,7 +130,12 @@ export function useSelectedWorkspaceContext(
         }).catch(() => {
           if (resourcesGeneration.current === resourceGeneration) setServiceResources(null);
         });
-        const statusResponse = await (inventoryOnly ? fetchSharedWorkspaceStatus(revalidate) : fetchSharedServiceStatus(revalidate));
+        const openingRail = inventoryOnly && firstRailRead.current;
+        if (inventoryOnly) firstRailRead.current = false;
+        let statusResponse = await (inventoryOnly ? fetchSharedWorkspaceStatus(revalidate) : fetchSharedServiceStatus(revalidate));
+        if (openingRail && statusResponse.status === 503 && !statusResponse.headers.has("retry-after")) {
+          statusResponse = await fetchSharedWorkspaceStatus(true);
+        }
         if (!statusResponse.ok) throw dashboardResponseFailureError(await statusResponse.clone().json().catch(()=>({success:false})),"dashboard_service_owner_failure",{source:"packages/dashboard/src/hooks/use-selected-workspace-context.ts",owningFunction:"useSelectedWorkspaceContext"});
         const json = (await statusResponse.json()) as ApiResponse<ServiceStatusData>;
         if (!json.success || responseFailureMetadata(json)) throw dashboardResponseFailureError(json,"dashboard_service_owner_failure",{source:"packages/dashboard/src/hooks/use-selected-workspace-context.ts",owningFunction:"useSelectedWorkspaceContext"});

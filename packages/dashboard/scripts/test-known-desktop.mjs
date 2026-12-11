@@ -20,6 +20,7 @@ for (const [i, slot] of slots.entries()) {
 }
 let holdViewer = false, releaseViewer;
 let arrivalTest = false, releaseDiscovery;
+let partialDiscovery = false, rejectHandoff = true, discoveryReads = 0;
 const arrivalRequests = [];
 const heldFocus = [], requests = [], pendingInventory = [];
 const heldPaths = new Set();
@@ -38,7 +39,8 @@ const server = createServer(async (req, res) => {
     if (arrivalTest) {
       arrivalRequests.push(command.action);
       if (command.action === 'remote_view_open') {
-        heldFocus.push(() => json({success:true,data:{handoffId:'fixture',handoffUrl:'/remote-view/fixture'}}));
+        if (partialDiscovery && rejectHandoff) { res.statusCode = 400; return json({success:false,error:'fixture_handoff_unavailable'}); }
+        heldFocus.push(() => json({success:true,data:{handoffId:'fixture',operatorVisible:{state:'ready'},handoffUrl:'/remote-view/fixture'}}));
         return;
       }
       return json({success:true,data:{}});
@@ -54,13 +56,16 @@ const server = createServer(async (req, res) => {
   }
   if (path === '/api/service/status' || path === '/api/v1/desktops/browser-windows') {
     if (arrivalTest && path.includes('browser-windows')) {
-      await new Promise(done => { releaseDiscovery = done; });
+      if (partialDiscovery) {
+        if (++discoveryReads === 1 || (!rejectHandoff && !arrivalRequests.includes('remote_view_open'))) return json({source:'remote-view-native-windows', schemaVersion:1, observedAtMs:Date.now(), observationAgeMs:0, unverifiedDesktopCount:1, desktops:[]});
+      } else await new Promise(done => { releaseDiscovery = done; });
     }
     if (!arrivalTest && requests.length) { heldPaths.add(path); pendingInventory.push(() => json({})); return; }
     if (path.includes('browser-windows')) return json({ source:'remote-view-native-windows', schemaVersion:1, observedAtMs:Date.now(), observationAgeMs:0, unverifiedDesktopCount:0, desktops });
     return json({ success:true, data:{ browserRuntime:{ state:'available', workspace:{ schemaVersion:'agent-browser.managed-workspace.v1', source:'managed-owner', observedAtMs:Date.now(), observationAgeMs:0, browsers, sessions, tabs } } } });
   }
   if (path.startsWith('/api/')) return json({});
+  if (path === '/remote-view/fixture') { res.writeHead(303,{location:'/23?workspace=true'}); return res.end(); }
   if (slots.some(slot => path === '/' + slot)) {
     res.setHeader('content-type','text/html');
     if (holdViewer) {
@@ -178,6 +183,46 @@ try {
   await cold.waitForTimeout(250);
   assert.deepEqual(arrivalRequests,['remote_view_open'],'late inventory connects the viewer without focusing the same selection twice');
   await cold.close();
+  const joined = await browser.newPage();
+  await joined.goto('http://127.0.0.1:' + server.address().port);
+  const prepared = joined.waitForRequest(r => r.postDataJSON()?.action === 'remote_view_open');
+  await joined.locator('.native-workspace-tab').filter({hasText:titles[0]}).click();
+  await prepared;
+  heldFocus.pop()();
+  await joined.waitForFunction(() => document.querySelector('iframe')?.dataset.nativeViewerState === 'ready');
+  const mounted = joined.frames().find(frame => frame.parentFrame());
+  let navigations = 0;
+  joined.on('framenavigated', frame => { if (frame.parentFrame()) navigations++; });
+  const discovered = joined.waitForResponse(r => new URL(r.url()).pathname === '/api/v1/desktops/browser-windows');
+  releaseDiscovery();
+  await discovered;
+  await joined.waitForTimeout(350);
+  assert.equal(mounted.isDetached(), false, 'discovery must preserve the connected handoff frame');
+  assert.equal(navigations, 0, 'one desktop selection should connect only once');
+  await joined.close();
+
+  partialDiscovery = true;
+  arrivalRequests.length = 0;
+  const recovery = await browser.newPage();
+  await recovery.goto('http://127.0.0.1:' + server.address().port);
+  await recovery.locator('.native-workspace-tab').filter({hasText:titles[0]}).click();
+  await recovery.waitForFunction(() => document.querySelector('iframe')?.dataset.nativeViewerState === 'ready', null, {timeout:2000});
+  assert.deepEqual(arrivalRequests,['remote_view_open','view_focus'],'recover the selected tab when discovery succeeds after handoff failure');
+  await recovery.close();
+
+  discoveryReads = 0;
+  rejectHandoff = false;
+  arrivalRequests.length = 0;
+  const pending = await browser.newPage();
+  const partial = pending.waitForResponse(r => new URL(r.url()).pathname === '/api/v1/desktops/browser-windows');
+  await pending.goto('http://127.0.0.1:' + server.address().port);
+  await partial;
+  await pending.locator('.native-workspace-tab').filter({hasText:titles[0]}).click();
+  // Selecting a tab can recover an incomplete observation while its handoff is pending.
+  await pending.waitForFunction(() => document.querySelector('iframe')?.dataset.nativeViewerState === 'ready', null, {timeout:1500});
+  assert.deepEqual(arrivalRequests, ['remote_view_open']);
+  heldFocus.pop()();
+  await pending.close();
 
 } finally {
   for (const release of [...heldFocus,...pendingInventory]) release();

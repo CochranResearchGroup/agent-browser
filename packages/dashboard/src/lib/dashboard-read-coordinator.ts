@@ -3,6 +3,7 @@
 import { dashboardLocalFailure, responseFailureMetadata } from "./response-failure.ts";
 
 export type DashboardReadPolicy = {
+  initialResponse?: Promise<Response | null>;
   cacheGroup?: string;
   freshForMs?: number;
   /** Revalidate an explicit operator read through both document and HTTP caches. */
@@ -111,7 +112,7 @@ export class DashboardReadCoordinator {
       flight = undefined;
     }
     if (!flight) {
-      const promise = this.environment.fetch(input, {
+      const fetchCurrent = () => this.environment.fetch(input, {
         method: "GET",
         cache: "no-store",
         credentials: "same-origin",
@@ -119,7 +120,11 @@ export class DashboardReadCoordinator {
         // Chromium also adds no-cache to ordinary no-store fetches. Keep
         // operator revalidation distinct from background transport behavior.
         headers: policy.revalidate ? { "X-Agent-Browser-Revalidate": "1" } : undefined,
-      }).then(async (response) => {
+      });
+      const request = !policy.revalidate && policy.initialResponse
+        ? policy.initialResponse.then(response => response ?? fetchCurrent())
+        : fetchCurrent();
+      const promise = request.then(async (response) => {
         const body = await response.blob();
         let applicationFailure = false;
         if (response.headers.get("content-type")?.includes("application/json")) {
