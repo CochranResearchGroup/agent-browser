@@ -15,8 +15,6 @@ import { activeExtensionsAtom } from "@/store/sessions";
 import { useChatStatusSync } from "@/store/chat";
 import { useSelectedWorkspaceContext } from "@/hooks/use-selected-workspace-context";
 import { useWorkspaceViewPreferences } from "@/hooks/use-workspace-view-preferences";
-import { Viewport } from "@/components/viewport";
-import { WorkspaceRemoteViewport } from "@/components/workspace-remote-viewport";
 import { WorkspaceSelectionPanel } from "@/components/workspace-selection-panel";
 import { ActivityFeed } from "@/components/activity-feed";
 import { ConsolePanel } from "@/components/console-panel";
@@ -50,6 +48,8 @@ import {
   ShieldCheck,
 } from "lucide-react";
 
+const Viewport = dynamic(() => import("@/components/viewport").then(module => module.Viewport));
+const WorkspaceRemoteViewport = dynamic(() => import("@/components/workspace-remote-viewport").then(module => module.WorkspaceRemoteViewport));
 const ChatPanel = dynamic(() => import("@/components/chat-panel").then(module => module.ChatPanel));
 const ServicePanel = dynamic(() => import("@/components/service-panel").then(module => module.ServicePanel));
 const ServiceDetailInspector = dynamic(() => import("@/components/service-panel").then(module => module.ServiceDetailInspector));
