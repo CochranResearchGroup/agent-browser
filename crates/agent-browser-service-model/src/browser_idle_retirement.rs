@@ -740,7 +740,26 @@ pub struct BrowserActivityRecord {
     pub original_ended: bool,
 }
 
+pub struct BrowserOperationCustody {
+    pub activities: Vec<BrowserActivityRecord>,
+    pub retirements: Vec<BrowserIdleRetirementRecord>,
+}
+
 pub trait BrowserIdleRetirementCustodyStore {
+    /// Read both collections from the same snapshot when the backend stores them together.
+    fn browser_operation_custody(
+        &mut self,
+    ) -> std::result::Result<BrowserOperationCustody, &'static str> {
+        Ok(BrowserOperationCustody {
+            activities: self
+                .browser_activity_records()
+                .map_err(|_| "browser_session_activity_readback_unavailable")?,
+            retirements: self
+                .idle_retirement_records()
+                .map_err(|_| "browser_session_idle_custody_unavailable")?,
+        })
+    }
+
     /// Stores without activity admission cannot have activity obligations.
     fn browser_activity_records(&mut self) -> Result<Vec<BrowserActivityRecord>> {
         Ok(Vec::new())

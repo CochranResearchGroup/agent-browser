@@ -52,9 +52,53 @@ pub(super) fn retirement_records(
     Ok(ledger(connection)?.records.into_values().collect())
 }
 
+#[cfg(test)]
+thread_local! {
+    static CUSTODY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn ledger(connection: &Connection) -> Result<Ledger> {
     let ledger: Ledger =
         load_optional_document(connection, DOCUMENT, SCHEMA).map_err(|_| Error::InvalidRecord)?;
+    validate_ledger(connection, ledger)
+}
+
+/// Operation setup needs outstanding custody. Keep the original document for
+/// publication and historical readback, and deserialize only active rows here.
+fn operation_ledger(connection: &Connection) -> Result<Ledger> {
+    let row = connection
+        .query_row(
+            "SELECT schema_version, CASE
+            WHEN json_type(d.json, '$.records') IS 'object'
+             AND coalesce(json_type(d.json, '$.activities'), 'object') = 'object'
+            THEN json_set(d.json,
+                '$.records', (SELECT json_group_object(e.key,json(e.value))
+                    FROM json_each(d.json,'$.records') e
+                    WHERE json_type(e.value,'$.deferred') IS NOT 'true'
+                      AND json_type(e.value,'$.completed') IS NOT 'object'),
+                '$.activities', (SELECT json_group_object(e.key,json(e.value))
+                    FROM json_each(d.json,'$.activities') e
+                    WHERE json_type(e.value,'$.originalEnded') IS NOT 'true'))
+            ELSE d.json END
+         FROM state_documents d WHERE d.kind=?1",
+            [DOCUMENT],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(|_| Error::InvalidRecord)?;
+    let ledger = match row {
+        None => Ledger::default(),
+        Some((schema, json)) if schema == SCHEMA => {
+            serde_json::from_str(&json).map_err(|_| Error::InvalidRecord)?
+        }
+        Some(_) => return Err(Error::InvalidRecord),
+    };
+    validate_ledger(connection, ledger)
+}
+
+fn validate_ledger(connection: &Connection, ledger: Ledger) -> Result<Ledger> {
+    #[cfg(test)]
+    CUSTODY_READS.set(CUSTODY_READS.get() + 1);
     let version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|_| Error::Unavailable)?;
@@ -204,7 +248,23 @@ pub(super) fn reject_retirement_publication(
     admitted_ids: &[String],
     activity_ids: &[String],
 ) -> Result<()> {
-    for activity in ledger(connection)?
+    check_retirement_publication(
+        &ledger(connection)?,
+        before,
+        after,
+        admitted_ids,
+        activity_ids,
+    )
+}
+
+fn check_retirement_publication(
+    records: &Ledger,
+    before: &BrowserSessionState,
+    after: &BrowserSessionState,
+    admitted_ids: &[String],
+    activity_ids: &[String],
+) -> Result<()> {
+    for activity in records
         .activities
         .values()
         .filter(|activity| !activity.original_ended && !activity_ids.contains(&activity.id))
@@ -223,7 +283,7 @@ pub(super) fn reject_retirement_publication(
             return Err(Error::ActivityActive);
         }
     }
-    for record in ledger(connection)?
+    for record in records
         .records
         .values()
         .filter(|record| !record.is_terminal() && !admitted_ids.contains(&record.intent.id))
@@ -311,6 +371,17 @@ pub(super) fn reject_retirement_publication(
 }
 
 impl BrowserIdleRetirementCustodyStore for BrowserSessionSqliteStore {
+    fn browser_operation_custody(
+        &mut self,
+    ) -> std::result::Result<BrowserOperationCustody, &'static str> {
+        let records = operation_ledger(self.remote_view_mutation_connection())
+            .map_err(|_| "browser_session_activity_readback_unavailable")?;
+        Ok(BrowserOperationCustody {
+            activities: records.activities.into_values().collect(),
+            retirements: records.records.into_values().collect(),
+        })
+    }
+
     fn browser_activity_records(&mut self) -> Result<Vec<BrowserActivityRecord>> {
         Ok(ledger(self.remote_view_mutation_connection())?
             .activities
@@ -704,7 +775,7 @@ impl BrowserSessionSqliteStore {
         let expected = &actual;
         let state = merged.as_ref().unwrap_or(expected);
         let mut records = ledger(&transaction)?;
-        reject_retirement_publication(&transaction, expected, state, ids, activity_ids)?;
+        check_retirement_publication(&records, expected, state, ids, activity_ids)?;
         if activity_ids.iter().collect::<BTreeSet<_>>().len() != activity_ids.len() {
             return Err(Error::InvalidRecord);
         }
@@ -949,6 +1020,39 @@ mod tests {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn operation_setup_reads_the_shared_custody_document_once() {
+        let fixture = Fixture::new();
+        let mut owner = fixture.open(true);
+        let (state, intent, _) = setup(&mut owner);
+        let id = uuid::Uuid::new_v4().to_string();
+        owner
+            .admit_browser_activity(&id, &intent.scopes[0].browser, &state)
+            .unwrap();
+        super::CUSTODY_READS.set(0);
+        let custody = owner.browser_operation_custody().unwrap();
+        assert_eq!(custody.activities[0].id, id);
+        assert!(custody.retirements.is_empty());
+        assert_eq!(super::CUSTODY_READS.get(), 1);
+    }
+
+    #[test]
+    fn publishing_acknowledged_activity_reads_custody_once() {
+        let fixture = Fixture::new();
+        let mut owner = fixture.open(true);
+        let (state, intent, _) = setup(&mut owner);
+        let id = uuid::Uuid::new_v4().to_string();
+        owner
+            .admit_browser_activity(&id, &intent.scopes[0].browser, &state)
+            .unwrap();
+        owner.acknowledge_browser_activity(&id).unwrap();
+        super::CUSTODY_READS.set(0);
+        owner
+            .publish_session_retirements(&state, &state, &[], None, &[id])
+            .unwrap();
+        assert_eq!(super::CUSTODY_READS.get(), 1);
     }
 
     #[test]
@@ -1282,6 +1386,14 @@ mod tests {
         let mut restarted = fixture.open(false);
         let retained = restarted.browser_activity_records().unwrap().remove(0);
         assert!(retained.original_ended);
+        assert!(
+            restarted
+                .browser_operation_custody()
+                .unwrap()
+                .activities
+                .is_empty(),
+            "completed activity leaked into live operation setup"
+        );
         assert!(!retained.acknowledged);
         assert_eq!(retained.process_identity, record.process_identity);
         assert_eq!(
@@ -1601,7 +1713,12 @@ mod tests {
         let mut owner = fixture.open(true);
         let (baseline, intent, prepared) = setup(&mut owner);
         owner.claim_idle_retirement(&intent, &baseline).unwrap();
-        let admitted = owner.idle_retirement_records().unwrap().pop().unwrap();
+        let admitted = owner
+            .browser_operation_custody()
+            .unwrap()
+            .retirements
+            .pop()
+            .unwrap();
         let mut started = admitted.clone();
         started.begin_preparation().unwrap();
         owner.update_idle_retirement(&admitted, &started).unwrap();
