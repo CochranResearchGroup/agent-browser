@@ -764,6 +764,7 @@ enum BrowserRuntimeCommand {
         reply: mpsc::Sender<Result<(), String>>,
     },
     IsLive {
+        submitted: Option<Instant>,
         browser: ManagedBrowserInstance,
         reply: mpsc::Sender<Result<bool, String>>,
     },
@@ -1292,6 +1293,7 @@ impl BrowserRuntimeDriver for BrowserManagerRuntime {
         self.request(
             receiver,
             BrowserRuntimeCommand::IsLive {
+                submitted: std::env::var_os("AGENT_BROWSER_DEBUG").map(|_| Instant::now()),
                 browser: browser.clone(),
                 reply,
             },
@@ -1700,7 +1702,7 @@ fn run_browser_worker(
             } => {
                 let _ = reply.send(manual.refresh_native_context(&browser, &desktop, environment));
             }
-            BrowserRuntimeCommand::IsLive { browser, reply } if manual::is_manual(&browser) => {
+            BrowserRuntimeCommand::IsLive { browser, reply, .. } if manual::is_manual(&browser) => {
                 let _ = reply.send(manual.verify(&browser));
             }
             BrowserRuntimeCommand::DispatchGracefulClose { browser, reply } => {
@@ -1983,7 +1985,13 @@ fn run_browser_worker(
                 config.executable_path = Some(path);
                 let _ = reply.send(Ok(()));
             }
-            BrowserRuntimeCommand::IsLive { browser, reply } => {
+            BrowserRuntimeCommand::IsLive {
+                browser,
+                reply,
+                submitted,
+            } => {
+                let timing = submitted
+                    .map(|start| (start, Instant::now(), browsers.contains_key(&browser.id)));
                 let result = if let Some(attachment) = borrowed_app_browsers.get(&browser.id) {
                     verify_borrowed_app_browser(&browser, attachment).and_then(|()| {
                         runtime.block_on(recorded_browser_is_live(&mut browsers, &browser))
@@ -1991,6 +1999,13 @@ fn run_browser_worker(
                 } else {
                     runtime.block_on(recorded_browser_is_live(&mut browsers, &browser))
                 };
+                if let Some((submitted, dequeued, cached)) = timing {
+                    eprintln!(
+                        "browser liveness cached={cached} queue_us={} worker_us={}",
+                        dequeued.duration_since(submitted).as_micros(),
+                        dequeued.elapsed().as_micros()
+                    );
+                }
                 let _ = reply.send(result);
             }
             BrowserRuntimeCommand::Launch {

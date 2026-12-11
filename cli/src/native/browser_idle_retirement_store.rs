@@ -211,7 +211,23 @@ pub(super) fn reject_retirement_publication(
     admitted_ids: &[String],
     activity_ids: &[String],
 ) -> Result<()> {
-    for activity in ledger(connection)?
+    check_retirement_publication(
+        &ledger(connection)?,
+        before,
+        after,
+        admitted_ids,
+        activity_ids,
+    )
+}
+
+fn check_retirement_publication(
+    records: &Ledger,
+    before: &BrowserSessionState,
+    after: &BrowserSessionState,
+    admitted_ids: &[String],
+    activity_ids: &[String],
+) -> Result<()> {
+    for activity in records
         .activities
         .values()
         .filter(|activity| !activity.original_ended && !activity_ids.contains(&activity.id))
@@ -230,7 +246,7 @@ pub(super) fn reject_retirement_publication(
             return Err(Error::ActivityActive);
         }
     }
-    for record in ledger(connection)?
+    for record in records
         .records
         .values()
         .filter(|record| !record.is_terminal() && !admitted_ids.contains(&record.intent.id))
@@ -722,7 +738,7 @@ impl BrowserSessionSqliteStore {
         let expected = &actual;
         let state = merged.as_ref().unwrap_or(expected);
         let mut records = ledger(&transaction)?;
-        reject_retirement_publication(&transaction, expected, state, ids, activity_ids)?;
+        check_retirement_publication(&records, expected, state, ids, activity_ids)?;
         if activity_ids.iter().collect::<BTreeSet<_>>().len() != activity_ids.len() {
             return Err(Error::InvalidRecord);
         }
@@ -982,6 +998,23 @@ mod tests {
         let custody = owner.browser_operation_custody().unwrap();
         assert_eq!(custody.activities[0].id, id);
         assert!(custody.retirements.is_empty());
+        assert_eq!(super::CUSTODY_READS.get(), 1);
+    }
+
+    #[test]
+    fn publishing_acknowledged_activity_reads_custody_once() {
+        let fixture = Fixture::new();
+        let mut owner = fixture.open(true);
+        let (state, intent, _) = setup(&mut owner);
+        let id = uuid::Uuid::new_v4().to_string();
+        owner
+            .admit_browser_activity(&id, &intent.scopes[0].browser, &state)
+            .unwrap();
+        owner.acknowledge_browser_activity(&id).unwrap();
+        super::CUSTODY_READS.set(0);
+        owner
+            .publish_session_retirements(&state, &state, &[], None, &[id])
+            .unwrap();
         assert_eq!(super::CUSTODY_READS.get(), 1);
     }
 
