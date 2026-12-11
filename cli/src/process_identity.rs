@@ -793,6 +793,14 @@ fn linux_start_ticks(stat: &str) -> Option<&str> {
     linux_stat_fields(stat)?.nth(19)
 }
 
+/// Check kernel liveness without inspecting the executable in another namespace.
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_process_is_live(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .is_some_and(|stat| matches!(linux_process_state(&stat), Some(state) if state != "Z" && state != "X"))
+}
+
 #[cfg(target_os = "linux")]
 fn linux_process_state(stat: &str) -> Option<&str> {
     linux_stat_fields(stat)?.next()
