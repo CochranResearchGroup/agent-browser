@@ -153,7 +153,7 @@ pub async fn take_screenshot(
         Vec::new()
     };
 
-    if !annotations.is_empty() {
+    if !annotations.is_empty() && super::observation_sanitizer::enabled() {
         let sanitizer = super::observation_sanitizer::load()?;
         for annotation in &mut annotations {
             if let Some(name) = &mut annotation.name {
@@ -614,6 +614,14 @@ fn get_screenshot_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_utils::EnvGuard;
+
+    fn enable_sanitizer() -> EnvGuard<'static> {
+        let guard = EnvGuard::new(&["AGENT_BROWSER_SANITIZER", "AGENT_BROWSER_HOME"]);
+        guard.set("AGENT_BROWSER_SANITIZER", "1");
+        guard.remove("AGENT_BROWSER_HOME");
+        guard
+    }
 
     async fn observation_fixture(
         pixels: &[u8],
@@ -675,6 +683,7 @@ mod tests {
 
     #[tokio::test]
     async fn sanitizer_export_rejects_residual_pixels_without_writing() {
+        let _env = enable_sanitizer();
         let (client, mut events, server) =
             observation_fixture(include_bytes!("test_fixtures/sanitizer/residual-email.png")).await;
         let output = std::env::temp_dir().join(format!("redaction-{}.png", uuid::Uuid::new_v4()));
@@ -701,8 +710,37 @@ mod tests {
         assert!(!published);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sanitizer_export_missing_tesseract_blocks_with_install_hint() {
+        let guard = EnvGuard::new(&["AGENT_BROWSER_SANITIZER", "AGENT_BROWSER_HOME", "PATH"]);
+        guard.set("AGENT_BROWSER_SANITIZER", "1");
+        guard.remove("AGENT_BROWSER_HOME");
+        let home = std::env::temp_dir().join(format!("sanitizer-path-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&home).unwrap();
+        guard.set("PATH", home.to_str().unwrap());
+
+        let (client, _, server) =
+            observation_fixture(include_bytes!("test_fixtures/sanitizer/redacted.png")).await;
+        let output = home.join("screenshot.png");
+        let options = ScreenshotOptions {
+            path: Some(output.to_str().unwrap().to_owned()),
+            ..Default::default()
+        };
+        let result =
+            take_screenshot(&client, "page", &RefMap::new(), &options, &HashMap::new()).await;
+        server.abort();
+        let published = output.exists();
+        std::fs::remove_dir_all(home).unwrap();
+        let error = result.unwrap_err();
+        assert!(agent_browser_sanitizer::is_inconclusive(&error), "{error}");
+        assert!(error.starts_with("sanitize_inconclusive: install Tesseract"));
+        assert!(!published);
+    }
+
     #[tokio::test]
     async fn sanitizer_export_publishes_verified_screenshot() {
+        let _env = enable_sanitizer();
         let pixels = include_bytes!("test_fixtures/sanitizer/redacted.png");
         let (client, _events, server) = observation_fixture(pixels).await;
         let output =
@@ -722,6 +760,7 @@ mod tests {
 
     #[tokio::test]
     async fn sanitizer_export_shared_snapshot_redacts_without_changing_target_refs() {
+        let _env = enable_sanitizer();
         let (client, _events, server) = observation_fixture(&[]).await;
         let mut refs = RefMap::new();
         let text = super::super::snapshot::take_snapshot(
@@ -745,6 +784,7 @@ mod tests {
 
     #[tokio::test]
     async fn sanitizer_export_blocks_when_webdriver_script_is_unavailable() {
+        let _env = enable_sanitizer();
         let result = super::super::observation_sanitizer::capture_with_dom(
             |_| async { Err("script unavailable".into()) },
             async { panic!("capture must stay uncalled without DOM access") },
@@ -755,6 +795,7 @@ mod tests {
 
     #[tokio::test]
     async fn sanitizer_export_diagnostic_bundle_contains_no_unverified_path() {
+        let _env = enable_sanitizer();
         let (client, _events, server) =
             observation_fixture(include_bytes!("test_fixtures/sanitizer/residual-email.png")).await;
         let output =
@@ -780,6 +821,7 @@ mod tests {
 
     #[tokio::test]
     async fn sanitizer_export_accepts_public_layouts_and_blank_pixels() {
+        let _env = enable_sanitizer();
         let sanitizer = super::super::observation_sanitizer::load().unwrap();
         for (label, image) in [
             (
@@ -805,6 +847,7 @@ mod tests {
 
     #[tokio::test]
     async fn sanitizer_export_blocks_a_low_confidence_near_match_from_dom() {
+        let _env = enable_sanitizer();
         let pixels = include_bytes!("test_fixtures/sanitizer/near-email.png");
         let sanitizer = super::super::observation_sanitizer::load().unwrap();
         assert_eq!(
@@ -829,6 +872,7 @@ mod tests {
 
     #[tokio::test]
     async fn sanitizer_export_verifies_local_ocr_and_serialized_text() {
+        let _env = enable_sanitizer();
         let sanitizer = super::super::observation_sanitizer::load().unwrap();
         let expected = ["[email]", "[token]"].map(str::to_owned);
         let image = include_bytes!("test_fixtures/sanitizer/redacted.png");

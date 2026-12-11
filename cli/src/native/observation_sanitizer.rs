@@ -10,6 +10,14 @@ use tokio::{sync::Mutex, time::timeout};
 
 static DOM_CAPTURE: Mutex<()> = Mutex::const_new(());
 
+pub(super) fn enabled() -> bool {
+    std::env::var_os("AGENT_BROWSER_SANITIZER").is_some_and(|value| value == "1")
+}
+
+pub(super) fn load_if_enabled() -> Result<Option<Arc<Sanitizer>>, String> {
+    enabled().then(load).transpose()
+}
+
 pub(super) fn load() -> Result<Arc<Sanitizer>, String> {
     let directory = std::env::var_os("AGENT_BROWSER_HOME")
         .map(PathBuf::from)
@@ -19,7 +27,10 @@ pub(super) fn load() -> Result<Arc<Sanitizer>, String> {
 }
 
 pub(crate) fn sanitize_json(value: Value) -> Result<Value, String> {
-    load()?.sanitize_json(value).map_err(str::to_owned)
+    match load_if_enabled()? {
+        Some(sanitizer) => sanitizer.sanitize_json(value).map_err(str::to_owned),
+        None => Ok(value),
+    }
 }
 
 #[derive(Deserialize)]
@@ -98,7 +109,9 @@ pub(super) async fn capture_with_dom<F>(
 where
     F: Future<Output = Result<Value, String>>,
 {
-    let sanitizer = load()?;
+    let Some(sanitizer) = load_if_enabled()? else {
+        return capture.await;
+    };
     let key = format!("__agent_browser_redact_{}", uuid::Uuid::new_v4().simple());
     let capture_lock = DOM_CAPTURE.lock().await;
     let observation = match evaluate(sanitizer.sanitize_dom(&key)).await {

@@ -228,7 +228,9 @@ pub(crate) async fn handle_service_diagnostics(
         .unwrap_or(Value::Null), "jobId" : cmd.get("id").cloned()
         .unwrap_or(Value::Null), }, }
     );
-    let sanitizer = observation_sanitizer::load()?;
+    let Some(sanitizer) = observation_sanitizer::load_if_enabled()? else {
+        return Ok(bundle);
+    };
     for pointer in [
         "/url",
         "/title",

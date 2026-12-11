@@ -18,6 +18,12 @@ mod ocr;
 
 pub const FAILED: &str = "sanitize_failed";
 pub const INCONCLUSIVE: &str = "sanitize_inconclusive";
+pub const OCR_MISSING: &str =
+    "sanitize_inconclusive: install Tesseract with English language data and make it available on PATH";
+
+pub fn is_inconclusive(error: &str) -> bool {
+    matches!(error, INCONCLUSIVE | OCR_MISSING)
+}
 const DEFAULT_CONFIG: &str = include_str!("../sanitizer.json");
 static DEFAULT_SANITIZER: OnceLock<Result<Arc<Sanitizer>, &'static str>> = OnceLock::new();
 const PLACEHOLDERS: [&str; 4] = ["[token]", "[email]", "[host]", "[publication site]"];
@@ -347,7 +353,10 @@ async fn local_ocr(screenshot: &[u8]) -> Result<String, &'static str> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| INCONCLUSIVE)?;
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => OCR_MISSING,
+            _ => INCONCLUSIVE,
+        })?;
     let mut input = child.stdin.take().ok_or(INCONCLUSIVE)?;
     let (_, output) = tokio::try_join!(
         async move { input.write_all(screenshot).await },

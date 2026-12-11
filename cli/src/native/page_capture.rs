@@ -169,19 +169,68 @@ pub(crate) mod action_commands {
         Ok(response)
     }
 
-    /// Refuse page PDF exports until the Sanitizer can verify them.
-    pub(crate) async fn handle_pdf(_cmd: &Value, _state: &DaemonState) -> Result<Value, String> {
-        crate::native::observation_sanitizer::load()?;
-        Err("sanitize_unsupported".to_owned())
+    pub(crate) async fn handle_pdf(cmd: &Value, state: &DaemonState) -> Result<Value, String> {
+        if crate::native::observation_sanitizer::enabled() {
+            crate::native::observation_sanitizer::load()?;
+            return Err("sanitize_unsupported".to_owned());
+        }
+        let mgr = state.browser.as_ref().ok_or("Browser not launched")?;
+        let session_id = mgr.active_session_id()?.to_string();
+        let params = json!({
+            "printBackground": cmd
+                .get("printBackground")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            "landscape": cmd
+                .get("landscape")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            "preferCSSPageSize": cmd
+                .get("preferCSSPageSize")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        });
+        let result = mgr
+            .client
+            .send_command("Page.printToPDF", Some(params), Some(&session_id))
+            .await?;
+        let data = result
+            .get("data")
+            .and_then(Value::as_str)
+            .ok_or("No PDF data returned")?;
+        let save_path = match cmd.get("path").and_then(Value::as_str) {
+            Some(path) => path.to_string(),
+            None => {
+                let dir = dirs::home_dir()
+                    .unwrap_or_else(std::env::temp_dir)
+                    .join(".agent-browser")
+                    .join("tmp")
+                    .join("pdfs");
+                let _ = std::fs::create_dir_all(&dir);
+                let timestamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis();
+                dir.join(format!("page-{timestamp}.pdf"))
+                    .to_string_lossy()
+                    .to_string()
+            }
+        };
+        let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data)
+            .map_err(|error| format!("Failed to decode PDF: {error}"))?;
+        std::fs::write(&save_path, &bytes)
+            .map_err(|error| format!("Failed to save PDF: {error}"))?;
+        Ok(json!({ "path": save_path }))
     }
 }
 pub(crate) use action_commands::*;
 
 #[cfg(test)]
 mod tests {
-    use super::handle_pdf;
+    use super::{handle_pdf, handle_screenshot};
     use crate::native::{action_runtime::runtime::DaemonState, browser::BrowserManager};
     use crate::test_utils::EnvGuard;
+    use base64::Engine;
     use futures_util::{SinkExt, StreamExt};
     use serde_json::{json, Value};
     use std::fs;
@@ -190,28 +239,40 @@ mod tests {
 
     #[tokio::test]
     async fn pdf_refuses_valid_sanitizer_override_before_printing() {
-        assert_pdf_refused(
+        exercise_exports(
             Some(include_str!(
                 "../../../crates/agent-browser-sanitizer/sanitizer.json"
             )),
-            "sanitize_unsupported",
+            Some("sanitize_unsupported"),
         )
         .await;
     }
 
     #[tokio::test]
     async fn pdf_refuses_shipped_sanitizer_defaults_before_printing() {
-        assert_pdf_refused(None, "sanitize_unsupported").await;
+        exercise_exports(None, Some("sanitize_unsupported")).await;
     }
 
     #[tokio::test]
     async fn pdf_reports_invalid_sanitizer_override_before_printing() {
-        assert_pdf_refused(Some("{}"), "sanitize_failed").await;
+        exercise_exports(Some("{}"), Some("sanitize_failed")).await;
+    }
+
+    #[tokio::test]
+    async fn sanitizer_default_preserves_upstream_screenshot_and_pdf() {
+        exercise_exports(None, None).await;
     }
 
     #[allow(clippy::await_holding_lock)]
-    async fn assert_pdf_refused(override_config: Option<&str>, expected_error: &str) {
-        let guard = EnvGuard::new(&["AGENT_BROWSER_HOME"]);
+    async fn exercise_exports(override_config: Option<&str>, expected_error: Option<&str>) {
+        let guard = EnvGuard::new(&["AGENT_BROWSER_HOME", "AGENT_BROWSER_SANITIZER"]);
+        if expected_error.is_none() {
+            guard.remove("AGENT_BROWSER_SANITIZER");
+        } else {
+            guard.set("AGENT_BROWSER_SANITIZER", "1");
+        }
+        const PIXELS: &[u8] = include_bytes!("test_fixtures/sanitizer/residual-email.png");
+        const PDF: &[u8] = b"%PDF-1.4\n";
         let home = std::env::temp_dir().join(format!("page-pdf-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&home).unwrap();
         guard.set("AGENT_BROWSER_HOME", home.to_str().unwrap());
@@ -222,6 +283,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("ws://{}", listener.local_addr().unwrap());
         let (record, mut methods) = tokio::sync::mpsc::unbounded_channel();
+        let screenshot_data = base64::engine::general_purpose::STANDARD.encode(PIXELS);
         let peer = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
@@ -231,6 +293,7 @@ mod tests {
                 record.send(method.to_owned()).unwrap();
                 let result = match method {
                     "Page.printToPDF" => json!({"data": "JVBERi0xLjQK"}),
+                    "Page.captureScreenshot" => json!({"data": screenshot_data}),
                     _ => json!({}),
                 };
                 socket
@@ -244,19 +307,38 @@ mod tests {
 
         let mut state = DaemonState::new();
         state.browser = Some(BrowserManager::connect_cdp_direct(&endpoint).await.unwrap());
+        let screenshot = home.join("page.png");
+        let screenshot_result = if expected_error.is_none() {
+            Some(handle_screenshot(&json!({"path": screenshot}), &mut state).await)
+        } else {
+            None
+        };
         let output = home.join("page.pdf");
         let result = handle_pdf(&json!({"action": "pdf", "path": output}), &state).await;
-        let wrote_pdf = output.exists();
+        let pdf_bytes = fs::read(&output).ok();
+        let screenshot_bytes = fs::read(&screenshot).ok();
         fs::remove_dir_all(home).unwrap();
         peer.abort();
-        let mut sent_print = false;
+        let mut calls = Vec::new();
         while let Ok(method) = methods.try_recv() {
-            sent_print |= method == "Page.printToPDF";
+            calls.push(method);
         }
 
-        assert_eq!(
-            (result, sent_print, wrote_pdf),
-            (Err(expected_error.to_owned()), false, false),
-        );
+        if let Some(error) = expected_error {
+            assert_eq!(result, Err(error.to_owned()));
+            assert!(!calls.iter().any(|call| call == "Page.printToPDF"));
+            assert!(pdf_bytes.is_none());
+        } else {
+            assert_eq!(result, Ok(json!({"path": output})));
+            assert_eq!(screenshot_result, Some(Ok(json!({"path": screenshot}))));
+            assert_eq!(pdf_bytes.as_deref(), Some(PDF));
+            assert_eq!(screenshot_bytes.as_deref(), Some(PIXELS));
+            assert!(calls.iter().any(|call| call == "Page.printToPDF"));
+            assert!(calls.iter().any(|call| call == "Page.captureScreenshot"));
+            assert!(
+                !calls.iter().any(|call| call == "Runtime.evaluate"),
+                "{calls:?}"
+            );
+        }
     }
 }

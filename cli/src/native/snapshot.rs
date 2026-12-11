@@ -569,7 +569,9 @@ pub async fn take_snapshot(
         return Ok("(empty page)".to_string());
     }
 
-    let sanitizer = super::observation_sanitizer::load()?;
+    let Some(sanitizer) = super::observation_sanitizer::load_if_enabled()? else {
+        return Ok(trimmed);
+    };
     let sanitized = sanitizer.sanitize_text(&trimmed);
     sanitizer.verify_text(&sanitized, &[])?;
     Ok(sanitized)

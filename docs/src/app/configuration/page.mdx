@@ -31,17 +31,22 @@ If you do not set <code>profile</code> or <code>runtimeProfile</code>, agent-bro
 
 ## Observation sanitizer
 
-Browser screenshots and DOM text exports use the observation sanitizer. Agent Browser
-ships token and email rules. To customize the patterns, add host or site rules,
-or adjust OCR confidence, copy `crates/agent-browser-sanitizer/sanitizer.json` to
-`~/.agent-browser/sanitizer.json` (or to the directory set by
+Set `AGENT_BROWSER_SANITIZER=1` in the Agent Browser daemon's environment before
+it starts to enable sanitization of screenshots, snapshots, and DOM exports.
+The sanitizer is off by default and ships token and email rules. To customize
+the patterns, add host or site rules, or adjust OCR confidence, copy
+`crates/agent-browser-sanitizer/sanitizer.json` to `~/.agent-browser/sanitizer.json`
+(or to the directory set by
 `AGENT_BROWSER_HOME`). Use `[host]` or `[publication site]` as the replacement
-for an optional rule. The screenshot check uses local Tesseract and English
-language data. The default confidence threshold is 80.
+for an optional rule. Enabled screenshot verification requires local Tesseract
+and English language data. Tesseract is an optional system dependency for Agent
+Browser. Without it, enabled screenshots return `sanitize_inconclusive` with an
+installation hint. The default confidence threshold is 80.
 The threshold applies to OCR words that closely resemble a protected original.
 An image with no recognized words passes the OCR check.
 A screenshot that cannot be sanitized or verified returns `sanitize_failed` or
-`sanitize_inconclusive` without publishing an image.
+`sanitize_inconclusive` without publishing an image. While enabled, page PDF
+exports return `sanitize_unsupported`.
 
 ## Example Config
 

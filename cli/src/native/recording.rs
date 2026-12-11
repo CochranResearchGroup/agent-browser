@@ -176,8 +176,9 @@ pub fn spawn_recording_task(
             {
                 Ok(screenshot) => screenshot,
                 Err(error)
-                    if error == agent_browser_sanitizer::FAILED
-                        || error == agent_browser_sanitizer::INCONCLUSIVE =>
+                    if super::observation_sanitizer::enabled()
+                        && (error == agent_browser_sanitizer::FAILED
+                            || agent_browser_sanitizer::is_inconclusive(&error)) =>
                 {
                     return Err(error)
                 }

@@ -288,7 +288,7 @@ pub(crate) mod action_commands {
         ProcessExitObservation, WaitUntil,
     };
     use crate::native::diff;
-    use crate::native::observation_sanitizer::{load, sanitize_json};
+    use crate::native::observation_sanitizer::{load_if_enabled, sanitize_json};
     use crate::native::screenshot::{self, ScreenshotOptions};
     use crate::native::service_diagnostics::truncate_utf8;
     use crate::native::snapshot::{self, SnapshotOptions};
@@ -341,8 +341,15 @@ pub(crate) mod action_commands {
         snapshot_diff_response(&baseline_text, &current)
     }
     pub(super) fn snapshot_diff_response(baseline: &str, current: &str) -> Result<Value, String> {
-        let baseline = load()?.sanitize_text(baseline);
-        let result = diff::diff_snapshots(&baseline, current);
+        let sanitized;
+        let baseline = match load_if_enabled()? {
+            Some(sanitizer) => {
+                sanitized = sanitizer.sanitize_text(baseline);
+                &sanitized
+            }
+            None => baseline,
+        };
+        let result = diff::diff_snapshots(baseline, current);
         sanitize_json(json!({
             "diff": result.diff,
             "additions": result.additions,
@@ -354,6 +361,10 @@ pub(crate) mod action_commands {
 
     #[test]
     fn sanitizer_export_redacts_removed_text_in_snapshot_diff() {
+        let guard =
+            crate::test_utils::EnvGuard::new(&["AGENT_BROWSER_SANITIZER", "AGENT_BROWSER_HOME"]);
+        guard.set("AGENT_BROWSER_SANITIZER", "1");
+        guard.remove("AGENT_BROWSER_HOME");
         let response =
             snapshot_diff_response("- link: fixture@example.test", "- link: ACS").unwrap();
         let diff = response["diff"].as_str().unwrap();
@@ -451,7 +462,9 @@ pub(crate) mod action_commands {
         let result = diff::diff_screenshot(&baseline_bytes, &current_bytes, threshold)?;
         let output_path = cmd.get("output").and_then(|v| v.as_str());
         if let (Some(out_path), Some(ref diff_data)) = (output_path, &result.diff_image) {
-            load()?.verify(diff_data, "", &[]).await?;
+            if let Some(sanitizer) = load_if_enabled()? {
+                sanitizer.verify(diff_data, "", &[]).await?;
+            }
             std::fs::write(out_path, diff_data)
                 .map_err(|e| format!("Failed to write diff image: {}", e))?;
         }

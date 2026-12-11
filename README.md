@@ -1582,7 +1582,7 @@ agent-browser screenshot [path]       # Take screenshot (--full for full page, s
 agent-browser screenshot --annotate   # Annotated screenshot with numbered element labels
 agent-browser screenshot --screenshot-dir ./shots    # Save to custom directory
 agent-browser screenshot --screenshot-format jpeg --screenshot-quality 80
-agent-browser pdf <path>              # Unavailable until page PDFs can be verified by the Sanitizer
+agent-browser pdf <path>              # Save as PDF when the observation sanitizer is off
 agent-browser snapshot                # Accessibility tree with refs (best for AI)
 agent-browser eval <js>               # Run JavaScript (-b for base64, --stdin for piped input)
 agent-browser connect <port>          # Connect to browser via CDP
@@ -3695,17 +3695,22 @@ The Chat tab is always visible in the dashboard. When `AI_GATEWAY_API_KEY` is se
 
 ## Configuration
 
-Browser screenshots and DOM text exports use the observation sanitizer. Agent Browser
-ships token and email rules. To customize the patterns, add host or site rules,
-or adjust OCR confidence, copy `crates/agent-browser-sanitizer/sanitizer.json` to
-`~/.agent-browser/sanitizer.json` (or to the directory set by
+Set `AGENT_BROWSER_SANITIZER=1` in the Agent Browser daemon's environment before
+it starts to enable sanitization of screenshots, snapshots, and DOM exports.
+The sanitizer is off by default and ships token and email rules. To customize
+the patterns, add host or site rules, or adjust OCR confidence, copy
+`crates/agent-browser-sanitizer/sanitizer.json` to `~/.agent-browser/sanitizer.json`
+(or to the directory set by
 `AGENT_BROWSER_HOME`). Use `[host]` or `[publication site]` as the replacement
-for an optional rule. The screenshot check uses local Tesseract and English
-language data. The default confidence threshold is 80.
+for an optional rule. Enabled screenshot verification requires local Tesseract
+and English language data. Tesseract is an optional system dependency for Agent
+Browser. Without it, enabled screenshots return `sanitize_inconclusive` with an
+installation hint. The default confidence threshold is 80.
 The threshold applies to OCR words that closely resemble a protected original.
 An image with no recognized words passes the OCR check.
 A screenshot that cannot be sanitized or verified returns `sanitize_failed` or
-`sanitize_inconclusive` without publishing an image.
+`sanitize_inconclusive` without publishing an image. While enabled, page PDF
+exports return `sanitize_unsupported`.
 
 Create an `agent-browser.json` file to set persistent defaults instead of repeating flags on every command.
 
