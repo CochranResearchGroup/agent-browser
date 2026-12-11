@@ -738,8 +738,7 @@ impl<
             let original_ended = match observations.iter().find(|(seen, _)| seen == &scope) {
                 Some((_, ended)) => *ended,
                 None => {
-                    let ended =
-                        self.effects.observe_idle_retirement_effect(&scope, None) == Ok(true);
+                    let ended = self.effects.activity_original_ended(&scope);
                     observations.push((scope, ended));
                     ended
                 }

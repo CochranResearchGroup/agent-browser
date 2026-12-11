@@ -182,6 +182,12 @@ pub(crate) trait BrowserRuntimeDriver {
     ) -> Result<bool, String> {
         Err("browser_session_idle_effect_readback_unavailable".into())
     }
+    fn activity_original_ended(
+        &mut self,
+        scope: &agent_browser_service_model::BrowserIdleRetirementScope,
+    ) -> bool {
+        self.observe_idle_retirement_effect(scope, None) == Ok(true)
+    }
     fn browser_is_live(&mut self, browser: &ManagedBrowserInstance) -> Result<bool, String>;
     fn launch_browser(
         &mut self,
@@ -422,6 +428,12 @@ impl<D: BrowserRuntimeDriver> BrowserSessionEffects for BrowserSessionEffectAdap
     ) -> Result<Option<Box<dyn agent_browser_service_model::BrowserIdleRetirementGuard>>, String>
     {
         self.runtime.acquire_profile_cleanup_guard(allocation)
+    }
+    fn activity_original_ended(
+        &mut self,
+        scope: &agent_browser_service_model::BrowserIdleRetirementScope,
+    ) -> bool {
+        self.runtime.activity_original_ended(scope)
     }
     fn browser_is_live(&mut self, browser: &ManagedBrowserInstance) -> Result<bool, String> {
         self.runtime.browser_is_live(browser)
@@ -1288,6 +1300,21 @@ impl BrowserRuntimeDriver for BrowserManagerRuntime {
         )
     }
 
+    #[cfg(target_os = "linux")]
+    fn activity_original_ended(
+        &mut self,
+        scope: &agent_browser_service_model::BrowserIdleRetirementScope,
+    ) -> bool {
+        // Matching kernel birth evidence can retain an activity. Only the full
+        // runtime observation can settle one or authorize a retirement effect.
+        if scope.process_identity.as_ref().is_some_and(|identity| {
+            identity.pid == scope.browser.pid
+                && crate::process_identity::same_live_process_birth(identity)
+        }) {
+            return false;
+        }
+        self.observe_idle_retirement_effect(scope, None) == Ok(true)
+    }
     fn browser_is_live(&mut self, browser: &ManagedBrowserInstance) -> Result<bool, String> {
         let (reply, receiver) = mpsc::channel();
         self.request(
@@ -3768,6 +3795,44 @@ mod tests {
             process_identity: Some(identity),
             tabs: vec![],
         };
+        // A live original retains the activity even when the observation worker
+        // is busy. A replaced birth token still needs the worker's exit evidence.
+        let (commands, requests) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let mut probes = 0;
+            while let Ok(command) = requests.recv() {
+                match command {
+                    BrowserRuntimeCommand::IdleRetirement {
+                        apply: false,
+                        reply,
+                        ..
+                    } => {
+                        probes += 1;
+                        reply.send(Ok(true)).unwrap();
+                    }
+                    BrowserRuntimeCommand::Shutdown => break,
+                    _ => panic!("unexpected runtime command"),
+                }
+            }
+            probes
+        });
+        let mut observer = BrowserManagerRuntime {
+            commands,
+            worker: None,
+            idle_retirement_after_check: None,
+        };
+        let same_original_ended = observer.activity_original_ended(&scope);
+        let mut replaced = scope.clone();
+        replaced
+            .process_identity
+            .as_mut()
+            .unwrap()
+            .start_token
+            .push_str("-previous");
+        assert!(observer.activity_original_ended(&replaced));
+        drop(observer);
+        assert!(!same_original_ended);
+        assert_eq!(worker.join().unwrap(), 1);
         let mut driver = BrowserManagerRuntime::start(Default::default()).unwrap();
         assert_eq!(
             driver.observe_idle_retirement_effect(&scope, None),

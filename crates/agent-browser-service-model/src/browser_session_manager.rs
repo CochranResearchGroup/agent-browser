@@ -326,6 +326,11 @@ pub trait BrowserSessionEffects {
         Err("browser_session_idle_effect_readback_unavailable".into())
     }
 
+    /// Positive exit evidence for settling an interrupted activity during startup of an operation.
+    fn activity_original_ended(&mut self, scope: &crate::BrowserIdleRetirementScope) -> bool {
+        self.observe_idle_retirement_effect(scope, None) == Ok(true)
+    }
+
     fn browser_is_live(&mut self, browser: &ManagedBrowserInstance) -> Result<bool, String>;
 
     fn launch_browser(
