@@ -124,6 +124,7 @@ pub mod network;
 pub mod network_archive;
 #[allow(dead_code)]
 pub mod network_requests;
+pub(crate) mod observation_sanitizer;
 #[allow(dead_code)]
 pub mod page_capture;
 #[allow(dead_code)]

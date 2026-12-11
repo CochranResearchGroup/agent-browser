@@ -161,23 +161,36 @@ pub fn spawn_recording_task(
                 _ = interval.tick() => {}
             }
 
-            let result: Result<CaptureScreenshotResult, _> = client
-                .send_command_typed("Page.captureScreenshot", &params, Some(&session_id))
-                .await;
-
-            let screenshot = match result {
-                Ok(s) => s,
-                Err(e) => {
-                    if e.contains("Target closed") || e.contains("not found") {
-                        break;
-                    }
-                    continue;
+            let capture = async {
+                let result: CaptureScreenshotResult = client
+                    .send_command_typed("Page.captureScreenshot", &params, Some(&session_id))
+                    .await?;
+                Ok(result.data)
+            };
+            let screenshot = match super::observation_sanitizer::capture_cdp(
+                &client,
+                Some(&session_id),
+                capture,
+            )
+            .await
+            {
+                Ok(screenshot) => screenshot,
+                Err(error)
+                    if super::observation_sanitizer::enabled()
+                        && (error == agent_browser_sanitizer::FAILED
+                            || agent_browser_sanitizer::is_inconclusive(&error)) =>
+                {
+                    return Err(error)
                 }
+                Err(error) if error.contains("Target closed") || error.contains("not found") => {
+                    break
+                }
+                Err(_) => continue,
             };
 
             let bytes = match base64::Engine::decode(
                 &base64::engine::general_purpose::STANDARD,
-                &screenshot.data,
+                &screenshot,
             ) {
                 Ok(b) => b,
                 Err(_) => continue,

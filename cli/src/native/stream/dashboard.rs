@@ -3494,13 +3494,37 @@ async fn capture_foreign_cdp_screenshot(
     if format == "jpeg" {
         params["quality"] = json!(60);
     }
-    let result = send_foreign_cdp_command(target, "Page.captureScreenshot", params).await?;
-    result
-        .get("data")
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .map(str::to_string)
-        .ok_or_else(|| "CDP screenshot response did not include image data".to_string())
+    let screenshot_data = |result: Value| {
+        result
+            .get("data")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| "CDP screenshot response did not include image data".to_string())
+    };
+    if !crate::native::observation_sanitizer::enabled() {
+        let result = send_foreign_cdp_command(target, "Page.captureScreenshot", params).await?;
+        return screenshot_data(result);
+    }
+    let client = timeout(
+        DASHBOARD_CDP_SCREENSHOT_TIMEOUT,
+        agent_browser_cdp::client::CdpClient::connect(&target.web_socket_debugger_url),
+    )
+    .await
+    .map_err(|_| "Timed out connecting to CDP page WebSocket".to_string())??;
+    let capture = async {
+        let result = client
+            .send_command_with_timeout(
+                "Page.captureScreenshot",
+                Some(params),
+                None,
+                DASHBOARD_CDP_SCREENSHOT_TIMEOUT,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        screenshot_data(result)
+    };
+    crate::native::observation_sanitizer::capture_cdp(&client, None, capture).await
 }
 
 async fn send_foreign_cdp_command(
@@ -3904,7 +3928,12 @@ async fn handle_session_screenshot_api_request(
 
 fn normalize_screenshot_error(message: String) -> DashboardReadinessError {
     let lower = message.to_ascii_lowercase();
-    let code = if lower.contains("requested cdp target")
+    let sanitizer_enabled = crate::native::observation_sanitizer::enabled();
+    let code = if sanitizer_enabled && lower == agent_browser_sanitizer::FAILED {
+        agent_browser_sanitizer::FAILED
+    } else if sanitizer_enabled && agent_browser_sanitizer::is_inconclusive(&message) {
+        agent_browser_sanitizer::INCONCLUSIVE
+    } else if lower.contains("requested cdp target")
         || lower.contains("no screenshot-capable cdp page target")
     {
         "stale_target"

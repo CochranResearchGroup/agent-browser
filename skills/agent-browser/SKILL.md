@@ -54,6 +54,25 @@ New disposable-profile handoffs expire after seven days by default. Include the 
 handoff expiry when sharing the link. Durable-profile links default to perpetual validity.
 The Handoffs drawer lets the operator extend a link or keep it indefinitely.
 
+## Observation exports
+
+Set `AGENT_BROWSER_SANITIZER=1` in the Agent Browser daemon's environment before
+it starts to enable sanitization of screenshots, snapshots, and DOM exports.
+The sanitizer is off by default and ships token and email rules. To customize
+the patterns, add host or site rules, or adjust OCR confidence, copy
+`crates/agent-browser-sanitizer/sanitizer.json` to `~/.agent-browser/sanitizer.json`
+(or to the directory set by
+`AGENT_BROWSER_HOME`). Use `[host]` or `[publication site]` as the replacement
+for an optional rule. Enabled screenshot verification requires local Tesseract
+and English language data. Tesseract is an optional system dependency for Agent
+Browser. Without it, enabled screenshots return `sanitize_inconclusive` with an
+installation hint. The default confidence threshold is 80.
+The threshold applies to OCR words that closely resemble a protected original.
+An image with no recognized words passes the OCR check.
+A screenshot that cannot be sanitized or verified returns `sanitize_failed` or
+`sanitize_inconclusive` without publishing an image.
+While enabled, page PDF exports return `sanitize_unsupported` until a PDF verifier is available.
+
 ## Handoff creator context
 
 A compatible Remote View gateway can open an administrator handoff directly on its verified desktop generation. Browser focus and usage registration are unnecessary for this redirect. Opening the desktop alone does not record first human use.

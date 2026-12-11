@@ -1,0 +1,18 @@
+{
+  "minimum_ocr_confidence": 80,
+  "rules": [
+    {
+      "replacement": "[token]",
+      "patterns": [
+        "https?://[^\\s<>\"']*[?&](?:access_token|id_token|refresh_token|session_token|token|api[_-]?key|code|SAMLRequest|SAMLResponse|RelayState)=[^\\s<>\"']+",
+        "\\b(?:Bearer[ \\t]+|(?:access[_-]?token|id[_-]?token|refresh[_-]?token|session[_-]?token|token|api[_-]?key)[\\s\"']*[:=][\\s\"']*)[A-Za-z0-9._~+/%=-]+",
+        "\\beyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+",
+        "\\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,})"
+      ]
+    },
+    {
+      "replacement": "[email]",
+      "patterns": ["[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+"]
+    }
+  ]
+}

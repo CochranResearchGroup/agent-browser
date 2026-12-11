@@ -29,6 +29,25 @@ AGENT_BROWSER_CONFIG=./ci-config.json agent-browser open example.com
 
 If you do not set <code>profile</code> or <code>runtimeProfile</code>, agent-browser uses the managed default runtime profile at <code>~/.agent-browser/runtime-profiles/default/user-data</code>. Set <code>runtimeProfile</code> for a named managed profile, or <code>profile</code> for a custom persistent user-data-dir path.
 
+## Observation sanitizer
+
+Set `AGENT_BROWSER_SANITIZER=1` in the Agent Browser daemon's environment before
+it starts to enable sanitization of screenshots, snapshots, and DOM exports.
+The sanitizer is off by default and ships token and email rules. To customize
+the patterns, add host or site rules, or adjust OCR confidence, copy
+`crates/agent-browser-sanitizer/sanitizer.json` to `~/.agent-browser/sanitizer.json`
+(or to the directory set by
+`AGENT_BROWSER_HOME`). Use `[host]` or `[publication site]` as the replacement
+for an optional rule. Enabled screenshot verification requires local Tesseract
+and English language data. Tesseract is an optional system dependency for Agent
+Browser. Without it, enabled screenshots return `sanitize_inconclusive` with an
+installation hint. The default confidence threshold is 80.
+The threshold applies to OCR words that closely resemble a protected original.
+An image with no recognized words passes the OCR check.
+A screenshot that cannot be sanitized or verified returns `sanitize_failed` or
+`sanitize_inconclusive` without publishing an image. While enabled, page PDF
+exports return `sanitize_unsupported`.
+
 ## Example Config
 
 ```json

@@ -130,15 +130,19 @@ pub async fn take_screenshot(
         false
     };
 
-    let base64 =
-        capture_screenshot_base64(client, session_id, ref_map, options, iframe_sessions).await;
+    let base64 = super::observation_sanitizer::capture_cdp(
+        client,
+        Some(session_id),
+        capture_screenshot_base64(client, session_id, ref_map, options, iframe_sessions),
+    )
+    .await;
 
     if overlay_injected {
         let _ = remove_annotation_overlay(client, session_id).await;
     }
 
     let base64 = base64?;
-    let annotations = if options.annotate {
+    let mut annotations = if options.annotate {
         let scroll = if options.full_page {
             Some(get_scroll_offsets(client, session_id).await?)
         } else {
@@ -148,6 +152,16 @@ pub async fn take_screenshot(
     } else {
         Vec::new()
     };
+
+    if !annotations.is_empty() && super::observation_sanitizer::enabled() {
+        let sanitizer = super::observation_sanitizer::load()?;
+        for annotation in &mut annotations {
+            if let Some(name) = &mut annotation.name {
+                *name = sanitizer.sanitize_text(name);
+                sanitizer.verify_text(name, &[])?;
+            }
+        }
+    }
 
     let ext = if options.format == "jpeg" {
         "jpg"
@@ -600,6 +614,283 @@ fn get_screenshot_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_utils::EnvGuard;
+
+    fn enable_sanitizer() -> EnvGuard<'static> {
+        let guard = EnvGuard::new(&["AGENT_BROWSER_SANITIZER", "AGENT_BROWSER_HOME"]);
+        guard.set("AGENT_BROWSER_SANITIZER", "1");
+        guard.remove("AGENT_BROWSER_HOME");
+        guard
+    }
+
+    async fn observation_fixture(
+        pixels: &[u8],
+    ) -> (
+        CdpClient,
+        tokio::sync::mpsc::UnboundedReceiver<String>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use base64::Engine;
+        use futures_util::{SinkExt, StreamExt};
+        use serde_json::json;
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("ws://{}", listener.local_addr().unwrap());
+        let (observed, events) = tokio::sync::mpsc::unbounded_channel();
+        let image = base64::engine::general_purpose::STANDARD.encode(pixels);
+        let server = tokio::spawn(async move {
+            let (connection, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(connection).await.unwrap();
+            while let Some(Ok(Message::Text(message))) = socket.next().await {
+                let command: Value = serde_json::from_str(&message).unwrap();
+                let method = command["method"].as_str().unwrap();
+                let _ = observed.send(method.to_owned());
+                let result = match method {
+                    "Page.captureScreenshot" => json!({"data": image}),
+                    "Accessibility.getFullAXTree" => json!({"nodes": [{
+                        "nodeId": "fixture-node",
+                        "ignored": false,
+                        "role": {"type": "role", "value": "button"},
+                        "name": {"type": "computedString", "value": "fixture@example.test ACS"}
+                    }]}),
+                    "Runtime.evaluate"
+                        if command["params"]["expression"]
+                            .as_str()
+                            .unwrap()
+                            .contains("const changes") =>
+                    {
+                        json!({"result": {"type": "object", "value": {"ok": true, "expected": ["[email]"], "originals": ["fixture@example.test"], "text": "[email]"}}})
+                    }
+                    "Runtime.evaluate" => json!({"result": {"type": "boolean", "value": true}}),
+                    _ => json!({}),
+                };
+                socket
+                    .send(Message::Text(
+                        json!({
+                            "id": command["id"], "result": result,
+                        })
+                        .to_string(),
+                    ))
+                    .await
+                    .unwrap();
+            }
+        });
+        let client = CdpClient::connect(&endpoint).await.unwrap();
+        (client, events, server)
+    }
+
+    #[tokio::test]
+    async fn sanitizer_export_rejects_residual_pixels_without_writing() {
+        let _env = enable_sanitizer();
+        let (client, mut events, server) =
+            observation_fixture(include_bytes!("test_fixtures/sanitizer/residual-email.png")).await;
+        let output = std::env::temp_dir().join(format!("redaction-{}.png", uuid::Uuid::new_v4()));
+        let options = ScreenshotOptions {
+            path: Some(output.to_str().unwrap().to_owned()),
+            ..Default::default()
+        };
+        let result =
+            take_screenshot(&client, "page", &RefMap::new(), &options, &HashMap::new()).await;
+        let published = output.exists();
+        if published {
+            std::fs::remove_file(output).unwrap();
+        }
+        server.abort();
+        let mut methods = Vec::new();
+        while let Ok(method) = events.try_recv() {
+            methods.push(method);
+        }
+        assert_eq!(
+            &methods[..2.min(methods.len())],
+            ["Runtime.evaluate", "Page.captureScreenshot"]
+        );
+        assert_eq!(result.unwrap_err(), "sanitize_failed");
+        assert!(!published);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sanitizer_export_missing_tesseract_blocks_with_install_hint() {
+        let guard = EnvGuard::new(&["AGENT_BROWSER_SANITIZER", "AGENT_BROWSER_HOME", "PATH"]);
+        guard.set("AGENT_BROWSER_SANITIZER", "1");
+        guard.remove("AGENT_BROWSER_HOME");
+        let home = std::env::temp_dir().join(format!("sanitizer-path-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&home).unwrap();
+        guard.set("PATH", home.to_str().unwrap());
+
+        let (client, _, server) =
+            observation_fixture(include_bytes!("test_fixtures/sanitizer/redacted.png")).await;
+        let output = home.join("screenshot.png");
+        let options = ScreenshotOptions {
+            path: Some(output.to_str().unwrap().to_owned()),
+            ..Default::default()
+        };
+        let result =
+            take_screenshot(&client, "page", &RefMap::new(), &options, &HashMap::new()).await;
+        server.abort();
+        let published = output.exists();
+        std::fs::remove_dir_all(home).unwrap();
+        let error = result.unwrap_err();
+        assert!(agent_browser_sanitizer::is_inconclusive(&error), "{error}");
+        assert!(error.starts_with("sanitize_inconclusive: install Tesseract"));
+        assert!(!published);
+    }
+
+    #[tokio::test]
+    async fn sanitizer_export_publishes_verified_screenshot() {
+        let _env = enable_sanitizer();
+        let pixels = include_bytes!("test_fixtures/sanitizer/redacted.png");
+        let (client, _events, server) = observation_fixture(pixels).await;
+        let output =
+            std::env::temp_dir().join(format!("verified-redaction-{}.png", uuid::Uuid::new_v4()));
+        let options = ScreenshotOptions {
+            path: Some(output.to_str().unwrap().to_owned()),
+            ..Default::default()
+        };
+        let result =
+            take_screenshot(&client, "page", &RefMap::new(), &options, &HashMap::new()).await;
+        server.abort();
+        assert_eq!(result.unwrap().path, output.to_string_lossy());
+        let bytes = std::fs::read(&output).unwrap();
+        std::fs::remove_file(output).unwrap();
+        assert_eq!(bytes, pixels);
+    }
+
+    #[tokio::test]
+    async fn sanitizer_export_shared_snapshot_redacts_without_changing_target_refs() {
+        let _env = enable_sanitizer();
+        let (client, _events, server) = observation_fixture(&[]).await;
+        let mut refs = RefMap::new();
+        let text = super::super::snapshot::take_snapshot(
+            &client,
+            "page",
+            &Default::default(),
+            &mut refs,
+            None,
+            &HashMap::new(),
+        )
+        .await
+        .unwrap();
+        server.abort();
+        assert!(text.contains("[email] ACS"));
+        assert!(!text.contains("fixture@example.test"));
+        assert!(refs
+            .entries_sorted()
+            .iter()
+            .any(|(_, entry)| entry.name == "fixture@example.test ACS"));
+    }
+
+    #[tokio::test]
+    async fn sanitizer_export_blocks_when_webdriver_script_is_unavailable() {
+        let _env = enable_sanitizer();
+        let result = super::super::observation_sanitizer::capture_with_dom(
+            |_| async { Err("script unavailable".into()) },
+            async { panic!("capture must stay uncalled without DOM access") },
+        )
+        .await;
+        assert_eq!(result.unwrap_err(), "sanitize_failed");
+    }
+
+    #[tokio::test]
+    async fn sanitizer_export_diagnostic_bundle_contains_no_unverified_path() {
+        let _env = enable_sanitizer();
+        let (client, _events, server) =
+            observation_fixture(include_bytes!("test_fixtures/sanitizer/residual-email.png")).await;
+        let output =
+            std::env::temp_dir().join(format!("diagnostic-redaction-{}.png", uuid::Uuid::new_v4()));
+        let result = super::super::service_diagnostics::capture_diagnostic_screenshot(
+            &client,
+            "page",
+            &RefMap::new(),
+            &ScreenshotOptions {
+                path: Some(output.to_str().unwrap().to_owned()),
+                ..Default::default()
+            },
+            &HashMap::new(),
+        )
+        .await;
+        server.abort();
+        assert_eq!(
+            result,
+            serde_json::json!({"captured": false, "error": "sanitize_failed"})
+        );
+        assert!(!output.exists());
+    }
+
+    #[tokio::test]
+    async fn sanitizer_export_accepts_public_layouts_and_blank_pixels() {
+        let _env = enable_sanitizer();
+        let sanitizer = super::super::observation_sanitizer::load().unwrap();
+        for (label, image) in [
+            (
+                "registry",
+                include_bytes!("test_fixtures/sanitizer/mixed-confidence-1.png").as_slice(),
+            ),
+            (
+                "reference",
+                include_bytes!("test_fixtures/sanitizer/mixed-confidence-2.png").as_slice(),
+            ),
+            (
+                "repository",
+                include_bytes!("test_fixtures/sanitizer/mixed-confidence-3.png").as_slice(),
+            ),
+            (
+                "blank",
+                include_bytes!("test_fixtures/sanitizer/blank.png").as_slice(),
+            ),
+        ] {
+            assert_eq!(sanitizer.verify(image, "", &[]).await, Ok(()), "{label}");
+        }
+    }
+
+    #[tokio::test]
+    async fn sanitizer_export_blocks_a_low_confidence_near_match_from_dom() {
+        let _env = enable_sanitizer();
+        let pixels = include_bytes!("test_fixtures/sanitizer/near-email.png");
+        let sanitizer = super::super::observation_sanitizer::load().unwrap();
+        assert_eq!(
+            sanitizer
+                .verify(pixels, "[email]", &["[email]".into()])
+                .await,
+            Ok(())
+        );
+        let (client, _events, server) = observation_fixture(pixels).await;
+        let output =
+            std::env::temp_dir().join(format!("uncertain-redaction-{}.png", uuid::Uuid::new_v4()));
+        let options = ScreenshotOptions {
+            path: Some(output.to_str().unwrap().to_owned()),
+            ..Default::default()
+        };
+        let result =
+            take_screenshot(&client, "page", &RefMap::new(), &options, &HashMap::new()).await;
+        server.abort();
+        assert_eq!(result.unwrap_err(), "sanitize_inconclusive");
+        assert!(!output.exists());
+    }
+
+    #[tokio::test]
+    async fn sanitizer_export_verifies_local_ocr_and_serialized_text() {
+        let _env = enable_sanitizer();
+        let sanitizer = super::super::observation_sanitizer::load().unwrap();
+        let expected = ["[email]", "[token]"].map(str::to_owned);
+        let image = include_bytes!("test_fixtures/sanitizer/redacted.png");
+        let original = "fixture@example.test api_key=synthetic-only example.internal example.org";
+        let sanitized = sanitizer.sanitize_text(original);
+        assert_eq!(sanitized, "[email] [token] example.internal example.org");
+        assert_eq!(sanitizer.verify(image, &sanitized, &expected).await, Ok(()));
+        assert_eq!(
+            sanitizer.verify(image, original, &expected).await,
+            Err("sanitize_failed")
+        );
+        assert_eq!(
+            sanitizer
+                .verify(b"not an image", &sanitized, &expected)
+                .await,
+            Err("sanitize_inconclusive")
+        );
+    }
 
     #[test]
     fn filters_annotations_to_target_overlap() {

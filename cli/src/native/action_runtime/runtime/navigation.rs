@@ -2557,7 +2557,9 @@ pub(crate) async fn handle_snapshot(cmd: &Value, state: &mut DaemonState) -> Res
             (ref_id, Value::Object(obj))
         })
         .collect();
-    Ok(json!({ "snapshot" : tree, "origin" : url, "refs" : refs }))
+    crate::native::observation_sanitizer::sanitize_json(
+        json!({ "snapshot" : tree, "origin" : url, "refs" : refs }),
+    )
 }
 pub(crate) fn runtime_handoff_path(session_name: &str) -> PathBuf {
     get_socket_dir().join(format!("{}.handoff.json", session_name))

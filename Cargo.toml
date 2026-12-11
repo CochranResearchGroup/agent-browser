@@ -8,6 +8,7 @@ members = [
     "crates/agent-browser-challenge-visual-adapter",
     "crates/agent-browser-desktop-services",
     "crates/agent-browser-lease-authority",
+    "crates/agent-browser-sanitizer",
     "crates/agent-browser-service-model",
 ]
 resolver = "2"

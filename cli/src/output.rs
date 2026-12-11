@@ -4779,7 +4779,8 @@ agent-browser pdf - Save page as PDF
 
 Usage: agent-browser pdf <path>
 
-Saves the current page as a PDF file.
+Saves the current page as a PDF file. Returns sanitize_unsupported when the
+observation sanitizer is enabled.
 
 Global Options:
   --json               Output as JSON
@@ -7979,7 +7980,7 @@ Core Commands:
   scrollintoview <sel>       Scroll element into view
   wait <sel|ms>              Wait for element or time
   screenshot [path]          Take screenshot
-  pdf <path>                 Save as PDF
+  pdf <path>                 Save as PDF when the observation sanitizer is off
   snapshot                   Accessibility tree with refs (for AI)
   eval <js>                  Run JavaScript
   connect <port|url>         Connect to browser via CDP
@@ -8263,6 +8264,13 @@ Configuration:
 
   Use --config <path> to load a specific config file instead of the defaults.
   If --config points to a missing or invalid file, agent-browser exits with an error.
+
+  Set AGENT_BROWSER_SANITIZER=1 before the daemon starts to sanitize observation exports.
+  Override its rules in ~/.agent-browser/sanitizer.json (or under AGENT_BROWSER_HOME).
+  Enabled screenshot verification requires local Tesseract and English language data.
+  Local OCR checks uncertain near-matches to protected text at confidence 80.
+  Images with no recognized words pass the OCR check.
+  A blocked screenshot returns sanitize_failed or sanitize_inconclusive.
 
   Boolean flags accept an optional true/false value to override config:
     --headed           (same as --headed true)
