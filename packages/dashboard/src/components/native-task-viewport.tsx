@@ -82,11 +82,12 @@ export function NativeTaskViewport({ target, knownWindow, refreshNativeWindows, 
       }
       resolvedRoutes.current.delete(identity);
     }
+    const routeChanged = Boolean(previous?.nativeRoute && previous.nativeRoute !== nativeRoute && nativeRoute);
     const current = ++generation.current;
     requested.current = { identity, attempt, nativeRoute };
     const knownUrl = resolvedRoutes.current.get(identity);
     setView(previous => ({ identity, desktopIdentity, status: "opening",
-      url: previous?.desktopIdentity === desktopIdentity && previous.status !== "failed" ? previous.url ?? knownUrl : knownUrl,
+      url: !routeChanged && previous?.desktopIdentity === desktopIdentity && previous.status !== "failed" ? previous.url ?? knownUrl : knownUrl,
     }));
     void queueWorkspaceFocusRequest(JSON.stringify(["native-desktop", displayAllocationId]), async () => {
       if (generation.current !== current) return;
@@ -98,6 +99,10 @@ export function NativeTaskViewport({ target, knownWindow, refreshNativeWindows, 
         }
         const handoff = await requestNativeTaskFocus({ browserId, sessionName, targetId, displayAllocationId }, AbortSignal.timeout(15000));
         if (generation.current !== current) return;
+        if (requested.current?.nativeRoute) {
+          setView(previous => previous && { ...previous, status: "opened" });
+          return;
+        }
         const url = new URL(handoff.handoffUrl, window.location.href);
         if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
           throw dashboardConfirmationFailure(handoff,"native_handoff_url_invalid",{source:"packages/dashboard/src/components/native-task-viewport.tsx",owningFunction:"NativeTaskViewport",...{handoffId:handoff.handoffId}});
@@ -134,7 +139,8 @@ export function NativeTaskViewport({ target, knownWindow, refreshNativeWindows, 
   return <section className="native-task-viewport" aria-label="Native desktop" data-native-task-failure={current?.status === "failed" ? current.failure : undefined} data-native-task-state={selectionMissing ? loading ? "refreshing" : desktopUnavailable || presenceUnavailable ? "unavailable" : "missing" : current?.status ?? "unselected"}>
     {knownWindow && !hasBinding && <p role="status">Exact tab focus is unavailable for this desktop.</p>}
     {(current?.focusFailed || (knownWindow && current?.status === "failed")) && <p role="status">The selected tab could not be focused.</p>}
-    {knownWindow ? <NativeDesktopFrame key={nativeRoute} src={`/${knownWindow.slot}?workspace=true`} />
+    {current?.url ? <NativeDesktopFrame key={desktopIdentity + current.url} src={current.url} handoffUrl={current.url} />
+      : knownWindow ? <NativeDesktopFrame key={nativeRoute} src={`/${knownWindow.slot}?workspace=true`} />
       : !hasBinding ? selectionMissing ? <div role={loading ? "status" : "alert"} className="native-task-message">
       <p>{loading ? "Refreshing selected tab…" : presenceUnavailable === "absent"
         ? "This task is not currently available. Its retained record does not represent a live browser tab."
@@ -150,7 +156,6 @@ export function NativeTaskViewport({ target, knownWindow, refreshNativeWindows, 
           : "Could not resolve this task's Remote View desktop. Reconnect to retry the selected task."}</p>
         <button type="button" onClick={() => setAttempt(value => value + 1)}>Reconnect to desktop</button>
       </div>
-        : current?.url ? <NativeDesktopFrame key={desktopIdentity + current.url} src={current.url} handoffUrl={current.url} />
         : <p role="status" className="native-task-message">Connecting…</p>}
   </section>;
 }

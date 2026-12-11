@@ -40,7 +40,7 @@ const server = createServer(async (req, res) => {
       arrivalRequests.push(command.action);
       if (command.action === 'remote_view_open') {
         if (partialDiscovery) { res.statusCode = 400; return json({success:false,error:'fixture_handoff_unavailable'}); }
-        heldFocus.push(() => json({success:true,data:{handoffId:'fixture',handoffUrl:'/remote-view/fixture'}}));
+        heldFocus.push(() => json({success:true,data:{handoffId:'fixture',operatorVisible:{state:'ready'},handoffUrl:'/remote-view/fixture'}}));
         return;
       }
       return json({success:true,data:{}});
@@ -65,6 +65,7 @@ const server = createServer(async (req, res) => {
     return json({ success:true, data:{ browserRuntime:{ state:'available', workspace:{ schemaVersion:'agent-browser.managed-workspace.v1', source:'managed-owner', observedAtMs:Date.now(), observationAgeMs:0, browsers, sessions, tabs } } } });
   }
   if (path.startsWith('/api/')) return json({});
+  if (path === '/remote-view/fixture') { res.writeHead(303,{location:'/23?workspace=true'}); return res.end(); }
   if (slots.some(slot => path === '/' + slot)) {
     res.setHeader('content-type','text/html');
     if (holdViewer) {
@@ -182,6 +183,24 @@ try {
   await cold.waitForTimeout(250);
   assert.deepEqual(arrivalRequests,['remote_view_open'],'late inventory connects the viewer without focusing the same selection twice');
   await cold.close();
+  const joined = await browser.newPage();
+  await joined.goto('http://127.0.0.1:' + server.address().port);
+  const prepared = joined.waitForRequest(r => r.postDataJSON()?.action === 'remote_view_open');
+  await joined.locator('.native-workspace-tab').filter({hasText:titles[0]}).click();
+  await prepared;
+  heldFocus.pop()();
+  await joined.waitForFunction(() => document.querySelector('iframe')?.dataset.nativeViewerState === 'ready');
+  const mounted = joined.frames().find(frame => frame.parentFrame());
+  let navigations = 0;
+  joined.on('framenavigated', frame => { if (frame.parentFrame()) navigations++; });
+  const discovered = joined.waitForResponse(r => new URL(r.url()).pathname === '/api/v1/desktops/browser-windows');
+  releaseDiscovery();
+  await discovered;
+  await joined.waitForTimeout(350);
+  assert.equal(mounted.isDetached(), false, 'discovery must preserve the connected handoff frame');
+  assert.equal(navigations, 0, 'one desktop selection should connect only once');
+  await joined.close();
+
   partialDiscovery = true;
   arrivalRequests.length = 0;
   const recovery = await browser.newPage();
