@@ -707,10 +707,10 @@ impl<
         // journal. It must not poison another task through process-local state.
         // Current profile reconciliation can join that observation again.
         self.pending = None;
-        let activities = self
-            .store
-            .browser_activity_records()
-            .map_err(|_| "browser_session_activity_readback_unavailable")?;
+        let custody = self.store.browser_operation_custody()?;
+        let activities = custody.activities;
+        let mut retirements = custody.retirements;
+        let mut refresh_after_settlement = false;
         // Only atomic publication removes transient acknowledged rows. A lost
         // reply may leave local IDs after that commit, even with unchanged
         // session JSON. Ended resources likewise keep history, not local vetoes.
@@ -745,16 +745,22 @@ impl<
                 }
             };
             if original_ended {
+                refresh_after_settlement = true;
                 match self.store.settle_browser_activity_resource(&activity) {
                     Ok(()) | Err(BrowserIdleRetirementStoreError::Conflict) => (),
                     Err(_) => return Err("browser_session_activity_readback_unavailable".into()),
                 }
             }
         }
-        self.retirements = self
-            .store
-            .idle_retirement_records()
-            .map_err(|_| "browser_session_idle_custody_unavailable")?
+        // A settlement (including a conflicting peer settlement) may race a
+        // retirement. Refresh after that write before reconciling native state.
+        if refresh_after_settlement {
+            retirements = self
+                .store
+                .idle_retirement_records()
+                .map_err(|_| "browser_session_idle_custody_unavailable")?;
+        }
+        self.retirements = retirements
             .into_iter()
             .filter(|record| !record.is_terminal())
             .map(|record| (record.intent.id.clone(), record))

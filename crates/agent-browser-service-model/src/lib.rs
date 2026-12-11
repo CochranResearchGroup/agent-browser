@@ -100,7 +100,7 @@ pub use browser_idle_retirement::{
     BrowserActivityAdmissionConflict, BrowserActivityRecord, BrowserIdleRetirementAdmission,
     BrowserIdleRetirementCustodyStore, BrowserIdleRetirementEffect,
     BrowserIdleRetirementEffectAdmission, BrowserIdleRetirementIntent, BrowserIdleRetirementRecord,
-    BrowserIdleRetirementScope, BrowserIdleRetirementStoreError,
+    BrowserIdleRetirementScope, BrowserIdleRetirementStoreError, BrowserOperationCustody,
 };
 pub use browser_process::{
     BrowserHealth, BrowserHealthObservation, BrowserProcess, BrowserRecordAuthoritySource,

@@ -52,7 +52,14 @@ pub(super) fn retirement_records(
     Ok(ledger(connection)?.records.into_values().collect())
 }
 
+#[cfg(test)]
+thread_local! {
+    static CUSTODY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn ledger(connection: &Connection) -> Result<Ledger> {
+    #[cfg(test)]
+    CUSTODY_READS.set(CUSTODY_READS.get() + 1);
     let ledger: Ledger =
         load_optional_document(connection, DOCUMENT, SCHEMA).map_err(|_| Error::InvalidRecord)?;
     let version: i64 = connection
@@ -311,6 +318,17 @@ pub(super) fn reject_retirement_publication(
 }
 
 impl BrowserIdleRetirementCustodyStore for BrowserSessionSqliteStore {
+    fn browser_operation_custody(
+        &mut self,
+    ) -> std::result::Result<BrowserOperationCustody, &'static str> {
+        let records = ledger(self.remote_view_mutation_connection())
+            .map_err(|_| "browser_session_activity_readback_unavailable")?;
+        Ok(BrowserOperationCustody {
+            activities: records.activities.into_values().collect(),
+            retirements: records.records.into_values().collect(),
+        })
+    }
+
     fn browser_activity_records(&mut self) -> Result<Vec<BrowserActivityRecord>> {
         Ok(ledger(self.remote_view_mutation_connection())?
             .activities
@@ -949,6 +967,22 @@ mod tests {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn operation_setup_reads_the_shared_custody_document_once() {
+        let fixture = Fixture::new();
+        let mut owner = fixture.open(true);
+        let (state, intent, _) = setup(&mut owner);
+        let id = uuid::Uuid::new_v4().to_string();
+        owner
+            .admit_browser_activity(&id, &intent.scopes[0].browser, &state)
+            .unwrap();
+        super::CUSTODY_READS.set(0);
+        let custody = owner.browser_operation_custody().unwrap();
+        assert_eq!(custody.activities[0].id, id);
+        assert!(custody.retirements.is_empty());
+        assert_eq!(super::CUSTODY_READS.get(), 1);
     }
 
     #[test]
@@ -1601,7 +1635,12 @@ mod tests {
         let mut owner = fixture.open(true);
         let (baseline, intent, prepared) = setup(&mut owner);
         owner.claim_idle_retirement(&intent, &baseline).unwrap();
-        let admitted = owner.idle_retirement_records().unwrap().pop().unwrap();
+        let admitted = owner
+            .browser_operation_custody()
+            .unwrap()
+            .retirements
+            .pop()
+            .unwrap();
         let mut started = admitted.clone();
         started.begin_preparation().unwrap();
         owner.update_idle_retirement(&admitted, &started).unwrap();
