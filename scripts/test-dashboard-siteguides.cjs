@@ -11,6 +11,12 @@ const {chromium}=require('playwright');const {buildWorkspaceViewportFixture}=req
   const routeHandler=async route=>{const request=route.request().postDataJSON();
    let data;
    if (request.operation === 'list_capture_jobs') {
+     if (route.request().headers().referer?.includes('replacement')) {
+       const jobs = request.draftIds
+         ? [{draftId:'newer',name:'Revised export',status:'ready',guideId:'shared'}]
+         : [{draftId:'newer',name:'Recording',status:'processing'},{draftId:'older',name:'Original export',status:'ready',guideId:'shared'}];
+       return route.fulfill({json:{success:true,data:{jobs}}});
+     }
      if (request.before === 42) return route.fulfill({json:{success:true,data:{jobs:[{draftId:'old',name:'Earlier demonstration',status:'failed'}]}}});
      data = {nextCursor:42,jobs:[{draftId:'demo',name:'Recorded task',status:teachingStatus,
        conflict:materialConflict,question:materialConflict?'Keep Posted or use Regional sales?':teachingStatus==='needs_answer'?'Use the newest unpaid invoice?':null,
@@ -49,6 +55,13 @@ const {chromium}=require('playwright');const {buildWorkspaceViewportFixture}=req
   await page.getByText('Earlier demonstration').waitFor();
   await page.getByRole('button',{name:'Newest teaching jobs'}).click();
   await page.getByText('Recorded task').waitFor();
+  const replacement = await browser.newPage();
+  await replacement.route('**/api/dashboard/siteguides',routeHandler);
+  await replacement.goto(url+'?replacement');
+  await replacement.getByText('Original export').waitFor();
+  await replacement.getByText('Revised export').waitFor();
+  assert.equal(await replacement.getByText('Original export').count(),0,'published revision supersedes the working row');
+  await replacement.close();
   await page.getByText('Previously staged guides',{exact:true}).click();
   assert(await page.getByRole('button',{name:'Open native Remote View'}).isDisabled());await page.getByText('Select a browser task to teach this site.').waitFor();
   await page.goto(url+'?selected');await page.getByText('Previously staged guides',{exact:true}).click();await page.getByText('Intended identity does not establish authentication freshness.',{exact:false}).waitFor();

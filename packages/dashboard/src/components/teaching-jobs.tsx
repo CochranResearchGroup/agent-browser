@@ -8,6 +8,7 @@ import type { SiteGuidesTransport } from '@/lib/workspace-siteguides';
 type Status = 'processing' | 'needs_answer' | 'ready' | 'failed';
 interface TeachingJob {
   draftId: string;
+  guideId?: string;
   status: Status;
   name?: string;
   site?: string;
@@ -39,8 +40,13 @@ export function TeachingJobs({ transport }: { transport: SiteGuidesTransport }) 
         if (!current) return;
         const updates: TeachingJob[] = response.jobs;
         const changed = new Map(updates.map(job => [job.draftId, job]));
+        const published = new Map(updates.filter(job => job.status === 'ready' && job.guideId)
+          .map(job => [job.guideId, job.draftId]));
         setJobs(previous => draftIds ? previous.flatMap(job => {
-          if (!draftIds.includes(job.draftId)) return [job];
+          if (!draftIds.includes(job.draftId)) {
+            const successor = job.guideId && published.get(job.guideId);
+            return job.status === 'ready' && successor && successor !== job.draftId ? [] : [job];
+          }
           const replacement = changed.get(job.draftId);
           return replacement ? [replacement] : [];
         }) : updates);
