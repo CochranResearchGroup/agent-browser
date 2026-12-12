@@ -226,7 +226,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
       await route.fulfill({json:{success:true,data:{
         schemaVersion:'agent-browser.mode-operation.v1',operationId:command.operationId,browserId:'browser',profileId:'profile',taskId:'task-one',
         selectedTabId:'tab-one',affectedTabs:['Selected site','Peer site'],phase:command.choice==='relaunch'?'completed':'prepared',
-        observedMode:command.choice==='relaunch'?'cdp':null,effectiveMode:command.choice==='relaunch'?'cdp':null,
+        observedMode:command.choice==='relaunch'?'cdp':null,effectiveMode:null,
         actions:command.choice==='prepare'?[{action:'relaunch',requiresConfirmation:true}]:[],
       }}});
     });
@@ -239,7 +239,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     await page.getByRole('button',{name:'Relaunch now'}).click();
     await page.waitForFunction(()=>new URL(location.href).searchParams.get('tab')==='tab-one');
     assert.equal(new URL(page.url()).searchParams.get('browser'),'browser');
-    await page.getByText('Effective mode: CDP',{exact:true}).waitFor();
+    await page.getByText('Observed mode: CDP',{exact:true}).waitFor();
     await page.getByRole('button',{name:'Close',exact:true}).click();
     // A stopped or failed inventory poll must not leave a verified mode forever.
     await page.clock.fastForward(31_000);
