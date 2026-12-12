@@ -8066,7 +8066,7 @@ the same saved media. A completed guide becomes available to agents immediately.
 
 For dashboard interpretation, configure the backend’s vision-capable chat gateway
 with `AI_GATEWAY_URL`, `AI_GATEWAY_API_KEY` and `AI_GATEWAY_MODEL`. Install
-ffmpeg for the visual timeline. Narrated recordings also require the local
+ffmpeg and ffprobe for the visual timeline. Narrated recordings also require the local
 OpenAI Whisper `whisper` executable and its `turbo` model. Source video and
 audio stay in the private service directory. The interpreter receives
 timestamped images and the transcript. A gateway or transcription failure

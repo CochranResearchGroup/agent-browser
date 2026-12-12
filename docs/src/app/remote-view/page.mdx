@@ -1465,9 +1465,9 @@ Remote View control origin's `POST /v1/recording-access`, specifying
 the assembled bytes against the saved hash before interpretation. A successful attachment clears the temporary grant after retaining both tracks.
 
 The dashboard confirms **Recording saved** once it retains and verifies the original WebM files. The worker
-uses ffmpeg to sample the visual timeline and OpenAI Whisper's local
+uses ffprobe and ffmpeg to sample the visual timeline, including the final tab state, and OpenAI Whisper's local
 `whisper` executable with the `turbo` model to transcribe optional narration.
-Install both programs on the backend and prepopulate the Whisper model for
+Install these programs on the backend and prepopulate the Whisper model for
 offline operation. Chronological image batches go to the configured
 vision-capable chat model. The final request combines the saved visual
 observations, actual transcript and any operator answers. A retry reuses the
