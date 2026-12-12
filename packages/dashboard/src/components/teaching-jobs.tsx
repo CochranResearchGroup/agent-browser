@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { TaughtGuideEditor } from './taught-guide-editor';
 import { Button } from '@/components/ui/button';
 import type { SiteGuidesTransport } from '@/lib/workspace-siteguides';
 
@@ -12,6 +13,7 @@ interface TeachingJob {
   site?: string;
   question?: string;
   failure?: string;
+  conflict?: boolean;
 }
 const labels: Record<Status, string> = {
   processing: 'Processing', needs_answer: 'Needs your answer',
@@ -47,10 +49,10 @@ export function TeachingJobs({ transport }: { transport: SiteGuidesTransport }) 
     return () => { current = false; clearTimeout(timer); };
   }, [transport, version]);
 
-  async function resume(job: TeachingJob) {
+  async function resume(job: TeachingJob, choice?: 'working' | 'recorded') {
     setBusy(job.draftId);
     try {
-      await transport(job.status === 'failed'
+      await transport(choice ? { operation: 'resolve_taught', draftId: job.draftId, expectedRevision: (await transport({operation:'inspect_taught',draftId:job.draftId})).guide.revision, question:job.question, choice } : job.status === 'failed'
         ? { operation: 'retry_capture', draftId: job.draftId }
         : { operation: 'answer_capture', draftId: job.draftId, question: job.question, answer: answers[job.draftId] });
       setAnswers(previous => ({ ...previous, [job.draftId]: '' }));
@@ -72,7 +74,9 @@ export function TeachingJobs({ transport }: { transport: SiteGuidesTransport }) 
         <strong>{job.name || job.site || 'Recorded demonstration'}</strong>
         <span role="status" className="text-xs">{labels[job.status]}</span>
       </div>
-      {job.status === 'needs_answer' && <form className="mt-2 space-y-1" onSubmit={e => { e.preventDefault(); void resume(job); }}>
+      {job.status === 'ready' && <TaughtGuideEditor draftId={job.draftId} transport={transport} onChange={() => refresh(v => v + 1)} />}
+      {job.conflict && <div><p>{job.question}</p><Button disabled={!!busy} onClick={() => void resume(job, 'working')}>Keep working instructions</Button><Button disabled={!!busy} onClick={() => void resume(job, 'recorded')}>Use recorded instructions</Button></div>}
+      {job.status === 'needs_answer' && !job.conflict && <form className="mt-2 space-y-1" onSubmit={e => { e.preventDefault(); void resume(job); }}>
         <label className="block">{job.question}
           <input className="block w-full rounded border p-1" value={answers[job.draftId] || ''} maxLength={4000}
             onChange={e => setAnswers(previous => ({ ...previous, [job.draftId]: e.target.value }))} />
