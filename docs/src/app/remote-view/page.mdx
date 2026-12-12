@@ -1223,6 +1223,8 @@ Right-click a managed browser heading or tab in the left rail to choose **Relaun
 
 A confirmed mode change restarts the same profile, retains its tabs and session names, and updates every attached task to the replacement process. After exit, the old PID and desktop assignment are historical records, not reasons to refuse the replacement. Use Stock Google Chrome or configured Chromium StealthCDP. If a retained executable points to Chrome for Testing, select an approved build before relaunch and check profile compatibility.
 
+The same durable handoff also survives several completed mode changes without being reopened between them. Rejoining requires a continuous recorded replacement chain and the exact current published process; missing or ambiguous history remains refused. An existing invitation keeps its control epoch and does not acquire human control merely by reconnecting.
+
 Fullscreen Native handoffs also show a **CDP on/off** control in the top row. Switching it opens the same whole-browser relaunch review; it does not immediately restart the browser. Unverified mode stays unavailable. An interrupted conversion resumes its original operation, and completion reconnects the original handoff. Retained mode targets refresh only activity and expiry timestamps; process, profile, task, tab, target, desktop and concurrent-state changes remain guarded. Native Remote View and Agent Browser must both include this integration.
 
 If the exact original browser exits during a pending graceful conversion, reopening the same handoff shows its existing recovery controls without connecting a desktop or taking input control. Choose **Reconcile operation** to continue the original approved conversion. Opening the link alone never launches its replacement.

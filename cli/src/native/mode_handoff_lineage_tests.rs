@@ -193,6 +193,10 @@ impl Fixture {
 fn completed_mode_handoff_rebinds_exact_invitation_and_returns_on_same_link() {
     let f = Fixture::new();
     let before = browser_host_control::read(&f.browser).unwrap();
+    assert!(
+        !before.human && !before.pause_reads,
+        "opening an invitation must not take host control"
+    );
     browser_host_control::reconcile_recovered_handoff(&f.database(), &f.state, &f.handoff, 2)
         .unwrap();
     let target =
@@ -206,7 +210,8 @@ fn completed_mode_handoff_rebinds_exact_invitation_and_returns_on_same_link() {
     );
     let current = browser_host_control::read(&f.browser).unwrap();
     assert_eq!(current.epoch, before.epoch);
-    assert!(current.human && current.pause_reads);
+    assert_eq!(current.human, before.human);
+    assert_eq!(current.pause_reads, before.pause_reads);
     browser_host_control::return_handoff(&f.browser, &f.handoff, &digest, "original-native-return")
         .unwrap();
     browser_host_control::return_handoff(&f.browser, &f.handoff, &digest, "original-native-return")
@@ -450,5 +455,273 @@ fn publication_readback_ignores_unrelated_peer_state_but_rejects_changed_browser
                 "unrelated peer bookkeeping must not veto exact publication"
             );
         }
+    }
+}
+
+fn unobserved_roundtrip_fixture() -> Fixture {
+    let mut f = Fixture::new();
+    // Single replacement is a positive control at the real invitation owner.
+    browser_host_control::reconcile_recovered_handoff(&f.database(), &f.state, &f.handoff, 2)
+        .unwrap();
+    let modes = rusqlite::Connection::open(f.root.join("runtime.mode.sqlite3")).unwrap();
+    let raw: String = modes
+        .query_row("SELECT binding FROM browser_mode_owner_bindings", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let original: Binding = serde_json::from_str(&raw).unwrap();
+    // Start Off, then retain only the On and Off replacements.
+    let mut binding = original;
+    binding.browser.cdp_endpoint.clear();
+    binding.original_mode = Mode::CdpFree;
+    let initial = agent_browser_service_model::RemoteViewTabHandoffTarget {
+        browser: binding.browser.clone(),
+        session: binding.session.clone(),
+        tab: binding.tab.clone(),
+    };
+    let previous_digest =
+        agent_browser_service_model::remote_view_native_target_digest(&f.handoff, &initial)
+            .unwrap();
+    f.previous_digest = previous_digest.clone();
+    std::fs::remove_file(browser_host_control::path(&f.browser).unwrap()).unwrap();
+    browser_host_control::begin_handoff(&f.browser, &f.handoff, &previous_digest).unwrap();
+    modes
+        .execute_batch(
+            "DELETE FROM browser_mode_operations; DELETE FROM browser_mode_owner_bindings",
+        )
+        .unwrap();
+    for index in 0..2 {
+        let mut operation = f.operation.clone();
+        let id = format!("mode-operation-{index}");
+        operation.request.operation_id = id.clone();
+        operation.request.original_process = serde_json::to_string(&binding.original).unwrap();
+        let mode = if index == 0 { Mode::Cdp } else { Mode::CdpFree };
+        operation.request.requested_mode = mode.clone();
+        let identity = if index == 1 {
+            serde_json::from_str::<RecordedProcessIdentity>(
+                &f.operation.replacement.as_ref().unwrap().process_identity,
+            )
+            .unwrap()
+        } else {
+            RecordedProcessIdentity {
+                pid: u32::MAX - index - 1,
+                start_token: format!("linux:intermediate:{index}"),
+                executable_path: Some("/fixture/chrome".into()),
+                browser_family: Some("chrome".into()),
+            }
+        };
+        operation.replacement = Some(Replacement {
+            process_identity: serde_json::to_string(&identity).unwrap(),
+            mode: mode.clone(),
+            debugging: mode == Mode::Cdp,
+            native_observation: true,
+            native_input: false,
+        });
+        binding.handoff_targets.insert(
+            f.handoff.clone(),
+            FrozenHandoffTarget {
+                browser: binding.browser.clone(),
+                session: binding.session.clone(),
+                tab: binding.tab.clone(),
+            },
+        );
+        modes
+            .execute(
+                "INSERT INTO browser_mode_owner_bindings VALUES(?1,?2)",
+                [&id, &serde_json::to_string(&binding).unwrap()],
+            )
+            .unwrap();
+        modes
+            .execute(
+                "INSERT INTO browser_mode_operations VALUES(?1,?2)",
+                [&id, &serde_json::to_string(&operation).unwrap()],
+            )
+            .unwrap();
+        binding.browser.pid = identity.pid;
+        binding.browser.cdp_endpoint = if mode == Mode::Cdp {
+            "ws://intermediate".into()
+        } else {
+            String::new()
+        };
+        binding.tab.target_id = format!("intermediate-target-{index}");
+        binding.original = identity;
+        binding.original_mode = mode;
+    }
+    f
+}
+
+#[test]
+fn retained_invitation_survives_unobserved_off_on_off_replacements() {
+    for disposition in ["invited", "human", "returned"] {
+        let f = unobserved_roundtrip_fixture();
+        if disposition == "human" {
+            let epoch = browser_host_control::read(&f.browser).unwrap().epoch;
+            browser_host_control::change(
+                &f.browser,
+                "takeover",
+                epoch,
+                "host-fixture",
+                "explicit host control before mode replacement",
+                true,
+            )
+            .unwrap();
+        }
+        let returned = disposition == "returned";
+        if returned {
+            browser_host_control::return_handoff(
+                &f.browser,
+                &f.handoff,
+                &f.previous_digest,
+                "before-roundtrip-return",
+            )
+            .unwrap();
+        }
+        let control = browser_host_control::read(&f.browser).unwrap();
+        assert_eq!(control.human, disposition == "human");
+        assert_eq!(control.pause_reads, disposition == "human");
+        let result = browser_host_control::reconcile_recovered_handoff(
+            &f.database(),
+            &f.state,
+            &f.handoff,
+            3,
+        );
+        assert_eq!(
+            result,
+            Ok(()),
+            "same invitation must rejoin after retained Off/On/Off without opening another link"
+        );
+        let after = browser_host_control::read(&f.browser).unwrap();
+        assert_eq!(after.epoch, control.epoch);
+        assert_eq!(after.human, control.human);
+        assert_eq!(after.pause_reads, control.pause_reads);
+        let target =
+            agent_browser_service_model::resolve_remote_view_tab_handoff(&f.state, &f.handoff)
+                .unwrap();
+        let digest =
+            agent_browser_service_model::remote_view_native_target_digest(&f.handoff, &target)
+                .unwrap();
+        assert_eq!(
+            browser_host_control::handoff_intent(&f.browser, &f.handoff, &digest).unwrap(),
+            if returned { "view" } else { "interactive" }
+        );
+    }
+}
+
+#[test]
+fn unobserved_roundtrip_refuses_broken_or_ambiguous_history_without_changing_invitation() {
+    for case in [
+        "missing_middle",
+        "pending_middle",
+        "changed_middle_identity",
+        "changed_handoff_target",
+        "ambiguous",
+    ] {
+        let f = unobserved_roundtrip_fixture();
+        let epoch = browser_host_control::read(&f.browser).unwrap().epoch;
+        browser_host_control::change(
+            &f.browser,
+            "takeover",
+            epoch,
+            "host-fixture",
+            "explicit host control before refused history",
+            true,
+        )
+        .unwrap();
+        let modes = rusqlite::Connection::open(f.root.join("runtime.mode.sqlite3")).unwrap();
+        let raw: String = modes
+            .query_row(
+                "SELECT binding FROM browser_mode_owner_bindings WHERE id='mode-operation-0'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut first_binding: Binding = serde_json::from_str(&raw).unwrap();
+        let raw: String = modes
+            .query_row(
+                "SELECT state FROM browser_mode_operations WHERE id='mode-operation-0'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut first_operation: Operation = serde_json::from_str(&raw).unwrap();
+        match case {
+            "missing_middle" => {
+                modes
+                    .execute(
+                        "DELETE FROM browser_mode_operations WHERE id='mode-operation-0'",
+                        [],
+                    )
+                    .unwrap();
+            }
+            "pending_middle" => {
+                first_operation.phase = Phase::ReplacementPending;
+                modes
+                    .execute(
+                        "UPDATE browser_mode_operations SET state=?1 WHERE id='mode-operation-0'",
+                        [serde_json::to_string(&first_operation).unwrap()],
+                    )
+                    .unwrap();
+            }
+            "changed_middle_identity" => {
+                let raw: String = modes.query_row("SELECT binding FROM browser_mode_owner_bindings WHERE id='mode-operation-1'", [], |r| r.get(0)).unwrap();
+                let mut last_binding: Binding = serde_json::from_str(&raw).unwrap();
+                last_binding.original.start_token = "linux:different:1".into();
+                let raw: String = modes
+                    .query_row(
+                        "SELECT state FROM browser_mode_operations WHERE id='mode-operation-1'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                let mut last_operation: Operation = serde_json::from_str(&raw).unwrap();
+                last_operation.request.original_process =
+                    serde_json::to_string(&last_binding.original).unwrap();
+                modes.execute("UPDATE browser_mode_owner_bindings SET binding=?1 WHERE id='mode-operation-1'", [serde_json::to_string(&last_binding).unwrap()]).unwrap();
+                modes
+                    .execute(
+                        "UPDATE browser_mode_operations SET state=?1 WHERE id='mode-operation-1'",
+                        [serde_json::to_string(&last_operation).unwrap()],
+                    )
+                    .unwrap();
+            }
+            "changed_handoff_target" => {
+                first_binding
+                    .handoff_targets
+                    .get_mut(&f.handoff)
+                    .unwrap()
+                    .tab
+                    .id = "another-tab".into();
+                modes.execute("UPDATE browser_mode_owner_bindings SET binding=?1 WHERE id='mode-operation-0'", [serde_json::to_string(&first_binding).unwrap()]).unwrap();
+            }
+            "ambiguous" => {
+                first_operation.request.operation_id = "competing-mode".into();
+                modes
+                    .execute(
+                        "INSERT INTO browser_mode_owner_bindings VALUES('competing-mode',?1)",
+                        [serde_json::to_string(&first_binding).unwrap()],
+                    )
+                    .unwrap();
+                modes
+                    .execute(
+                        "INSERT INTO browser_mode_operations VALUES('competing-mode',?1)",
+                        [serde_json::to_string(&first_operation).unwrap()],
+                    )
+                    .unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let control_path = browser_host_control::path(&f.browser).unwrap();
+        let before = std::fs::read(&control_path).unwrap();
+        assert!(
+            browser_host_control::reconcile_recovered_handoff(
+                &f.database(),
+                &f.state,
+                &f.handoff,
+                3
+            )
+            .is_err(),
+            "{case}"
+        );
+        assert_eq!(std::fs::read(control_path).unwrap(), before, "{case}");
     }
 }

@@ -98,6 +98,8 @@ Use `browser_handoff({ "taskId": "<task-id>" })` for human assistance. The eye c
 
 Reuse the same handoff after a CDP-free exit; reconcile interrupted conversions explicitly.
 A confirmed mode change restarts the same profile, retains its tabs and session names, and updates every attached task to the replacement process. After exit, the old PID and desktop assignment are historical records, not reasons to refuse the replacement. Use Stock Google Chrome or configured Chromium StealthCDP. If a retained executable points to Chrome for Testing, select an approved build before relaunch and check profile compatibility.
+
+The same durable handoff also survives several completed mode changes without being reopened between them. Rejoining requires a continuous recorded replacement chain and the exact current published process; missing or ambiguous history remains refused. An existing invitation keeps its control epoch and does not acquire human control merely by reconnecting.
 Retained handoff recovery: [guide](references/cli-and-service.md#retained-handoff-recovery).
 
 The green arrow controls fresh agent input. Read it with `browser_control` operation `automation_status`. Change it using `enable_automation` or `block_automation` only on human instruction. A request to click while blocked does not authorize enabling input. Use `browser_continue` for fresh observation with the same `taskId`. Preserve edits and the [pending-mode boundary](references/cli-and-service.md#retained-handoff-recovery). With automation blocked, use a structured selector, text, URL or load-state wait to observe progress. JavaScript wait predicates can change the page and require enabled automation.

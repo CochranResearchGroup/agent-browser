@@ -14,8 +14,8 @@ lanes:
     custody_state: ACTIVE_WORKTREE
     dependencies: []
     overlaps: [WORKSPACE-TEACH-895]
-    reconciled_overlaps: ["Reuse clean merged844 checkout from fresh origin/main;917 owns temporary runtime SQLite save diagnostics and its reproducer; preserve primary dirty authentication work and all peers; no teaching edits"]
-    validation_status: "Installed repair and post-commit doctor pass; live same-fixture Off/On/Off passes; Native handoff custody refusal remains unqualified, PR draft"
+    reconciled_overlaps: ["Reuse clean merged844 checkout from fresh origin/main;917 owns the SQLite restart repair and bounded Native handoff lineage diagnosis; preserve primary dirty authentication work and all peers; no teaching edits"]
+    validation_status: "Native real-journal regression red then green; lineage7/7, fmt, strict Clippy and docs/static gates pass; exact candidate and same-link installed acceptance pending"
     updated_at: 2026-12-12
   - id: WORKSPACE-TEACH-895
     product_lane: PL-BUGFIX

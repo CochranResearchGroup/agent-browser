@@ -54,11 +54,13 @@ Stale-catalog edits still fail comparison; lock admission is separate from runti
 recovery. Exact-profile absence and same-operation reconciliation remain separate
 from permission to launch again.
 
-**Mode replacement handoff lineage**: The owner's frozen original handoff target,
-completed mode operation and currently published replacement process. It permits
-rejoining that same invitation after replacement without changing its control
-epoch or promoting passive viewing. It is separate from an idle-retirement
-mapping and grants no Native input ownership.
+**Mode replacement handoff lineage**: A continuous chain of completed owner
+operations joins the frozen invitation target to the current published process.
+Intermediate replacement identities must exactly join the next original, with
+logical scope, debugging posture and positive original absence preserved at each
+edge. Missing or ambiguous history is refused. Rejoining keeps the invitation's
+control epoch and human/passive state, independently of idle-retirement mapping,
+and grants no Native input ownership.
 
 **Live handoff continuity**: A durable Native handoff presents the exact live original browser independently of a pending mode conversion. Presentation does not advance or cancel conversion, erase its journal, or permit a replacement launch.
 

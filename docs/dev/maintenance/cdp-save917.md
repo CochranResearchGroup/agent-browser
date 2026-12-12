@@ -4,7 +4,7 @@ Product lane: PL-BUGFIX
 Work item: https://github.com/CochranResearchGroup/agent-browser/issues/917
 Pull request: https://github.com/CochranResearchGroup/agent-browser/pull/918
 Branch: fix/cdp-mode-save-failure
-State: OPEN, installed live CDP Off/On/Off qualified; Native handoff readiness remains blocked
+State: OPEN, Native replacement-chain source repair qualified; installed Native acceptance pending
 
 ## Failure and causal qualification
 
@@ -120,3 +120,79 @@ All seven browser roots from the pre-repair baseline survived, including the
 four specifically protected originals. A later transient root changed during
 installation; its cause was not attributed and no broad cleanup was performed.
 Raw process identities, original operations and runtime receipts remain private.
+
+## Native handoff diagnosis continuation
+
+The operator invoked diagnosing-bugs for the remaining handoff refusal. Start
+with a provider-free failing loop at the actual retained invitation owner,
+real mode journal and published-process custody. Include a one-replacement
+positive control and retained Off/On/Off history before changing production
+behavior. Minimize the failure before ranking and probing causes. This initial
+packet does not create a browser/profile, reopen the closed fixture, operate on
+an original profile or spend another cycle. Live acceptance needs an explicit
+in-bound fixture plan because the existing synthetic task was already closed.
+Preserve every historical failure and the current installed repair.
+
+## Qualified Native lineage cause and repair
+
+The provider-free loop calls the actual retained invitation reconciliation owner
+against real SQLite mode journals and current published process custody. A single
+replacement succeeds. Three retained replacements failed in 0.89s; minimizing
+to the two replacements of Off/On/Off still failed in 0.65s with
+`browser_handoff_recovery_mapping_unrecorded`. This is the inner refusal that
+sent the installed resolver into its refused reconstruction path.
+
+The retained synthetic journal has nine completed operations, all nine frozen
+handoff targets, and eight exact process-identity joins with unchanged logical
+scope. The proof only recognized a direct original-to-current replacement. If
+an invitation was not reopened between mode changes, no single operation joined
+its original target to the current process despite the recorded chain.
+
+Reconciliation now walks that chain backwards through exact recorded process
+identities. Each edge retains logical task/profile/browser and desktop checks,
+requested debugging posture, native observation and positive original absence.
+The terminal process still requires actual current publication and live kernel
+identity. Missing, pending, inconsistent, cyclic or ambiguous history cannot
+invent a mapping. The control epoch and existing human/passive state are
+preserved; ordinary recovery remains responsible when no mode replacement
+addresses the current process.
+
+The minimized regression now passes in 1.69s and all seven lineage tests pass.
+They cover unopened invitations, explicit host takeover and returned passive
+invitations, plus missing/pending history, changed intermediate kernel identity,
+changed frozen target and ambiguous chains. The old single-replacement test had
+an unrelated stale assumption that an invitation claimed human control. It failed
+unchanged against pre-repair proof source. Its assertion now verifies preserved
+control state; explicit host holds use the current takeover API. Historical
+Native-pause fixture helpers are deliberately not used as current host claims.
+No production control policy changed.
+
+Final workspace Rustfmt and strict Clippy pass. Policy wiring, changed links,
+Native handoff docs, the docs build and all five selected provider-free host,
+VM-harness, Guacamole asset, PostgreSQL durability and route-user fixtures pass.
+The earlier SQLite store27 qualification is retained: that source is unchanged.
+The source-free installer fixture will pin the sealed candidate after its build.
+The shared user-scoped skill already differs from the pre-slice repository guide;
+those unrelated differences are retained rather than overwritten. All five
+required repository guidance/help surfaces describe the repaired continuity.
+
+## Bounded remaining live qualification
+
+Use the same retained synthetic named profile and the same still-valid handoff.
+Read-only authenticated owner inspection has passed; its last catalog mode is
+CDP-free and its profile bytes remain. After exact candidate publication and
+preserving installation, explicitly reopen that same closed-task handoff with
+its existing profile. Never select a new profile. Require an Off baseline;
+otherwise stop and revise the fixture before consuming another conversion.
+
+Complete only the previously unused cycle 5 On and cycle 6 Off operations on the
+reopened task. Keep the invitation unopened between those two changes so final
+same-link resolution exercises the repaired chain. Verify current process,
+profile/task continuity and actual debugging posture at each step. Then require
+`operatorVisible.state=ready` from the original handoff. This remains within the
+original six-round-trip ceiling and creates no second profile. Preserve exact
+original outcomes; an uncertain effect is inspected, never blindly replayed.
+Close the fixture only after this Native gate passes, and verify exact process
+absence while reporting retained persistent bytes separately. Preserve all
+original and peer browsers. No original-user-profile effect, hosted CI or formal
+release is authorized by this qualification packet.
