@@ -8075,6 +8075,16 @@ answer**, **Ready for agents**, or **Failed** with **Retry**. If the agent
 asks which procedure to follow, answer the question in SiteGuides. Retry uses
 the same saved media. A completed guide becomes available to agents immediately.
 
+For dashboard interpretation, configure the backend’s vision-capable chat gateway
+with `AI_GATEWAY_URL`, `AI_GATEWAY_API_KEY` and `AI_GATEWAY_MODEL`. Install
+ffmpeg and ffprobe for the visual timeline. Narrated recordings also require the local
+OpenAI Whisper `whisper` executable and its `turbo` model. Source video and
+audio stay in the private service directory. The interpreter receives
+timestamped images and the transcript. A gateway or transcription failure
+appears on the saved job with a retry action.
+
+### Manually staged teaching candidates
+
 The installed teaching support uses Node 18 or later and ffmpeg to consume
 bounded visual samples from authorized finalized video. The configured chat
 gateway receives those images and all selected human transcript segments. Its
