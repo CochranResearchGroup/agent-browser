@@ -297,11 +297,20 @@ impl BrowserSessionSqliteStore {
                 {
                     return Ok(None);
                 }
-                let store = Self::open_read_only(&path)?;
-                return selection_snapshot(&store.connection, browser, target).map(Some);
+                return Self::read_selected_live_target(&path, browser, target).map(Some);
             }
         }
         Self::default_session_state_read_only()
+    }
+
+    /// Current live retention and activity for one target, independently of archived history.
+    pub(crate) fn read_selected_live_target(
+        path: &Path,
+        browser: &str,
+        target: &str,
+    ) -> Result<BrowserSessionState, String> {
+        let store = Self::open_read_only(path)?;
+        selection_snapshot(&store.connection, browser, target)
     }
 
     /// Inspect one existing logical task without acquiring a daemon or browser.

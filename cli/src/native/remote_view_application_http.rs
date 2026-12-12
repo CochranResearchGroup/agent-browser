@@ -218,6 +218,8 @@ impl RemoteViewApplicationHttp {
                 | "control"
                 | "capture"
                 | "capture_region"
+                | "accessibility_find"
+                | "accessibility_action"
                 | "ocr"
                 | "input"
                 | "window"
@@ -264,7 +266,10 @@ impl RemoteViewApplicationHttp {
                 result
             })
             .map_err(|error| {
-                let mutating = matches!(operation, "input" | "window" | "input_cancel");
+                let mutating = matches!(
+                    operation,
+                    "input" | "window" | "input_cancel" | "accessibility_action"
+                );
                 if matches!(
                     error,
                     Error::OwnerFailure {
