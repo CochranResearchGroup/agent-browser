@@ -361,6 +361,7 @@
     "test:manual-browser-launch": "node scripts/test-manual-browser-launch.cjs",
     "test:workspace-auth-gate": "node scripts/test-workspace-auth-gate.cjs",
     "test:teach-desktop": "node scripts/test-teach-desktop.cjs",
+    "test:mode-relaunch-input": "P904_MODE_RELAUNCH=1 python3 scripts/test-p237-native-selection.py --runtime-managed-session --runtime-human-handoff",
     "test:browser-mode-inspection": "node scripts/test-browser-mode-inspection.cjs",
     "test:workspace-toolbar": "node scripts/test-workspace-toolbar.cjs",
     "test:dashboard-profile-library": "node scripts/test-dashboard-profile-library.cjs",
