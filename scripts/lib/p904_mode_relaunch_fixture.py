@@ -40,11 +40,14 @@ def qualify_mode_relaunch(env, artifacts, task, peer, daemon, arrow):
     evidence=[]
     try:
         type_as_human('Human before relaunch')
+        print('Verified physical keyboard with automation disabled before relaunch.',flush=True)
         for mode in ('cdp_free','cdp'):
             operation=str(uuid.uuid4())
             def cmd(choice,**params):
+                print(f'Mode owner {choice} {mode}.',flush=True)
                 reply=daemon('browser_session_mode_convert',choice=choice,mode=mode,operationId=operation,tabId=task['tabId'],**params)
                 assert reply['success'],reply
+                print(f"Owner returned {reply['data'].get('phase')}: {reply['data'].get('failure') or 'no failure'}.",flush=True)
                 return reply['data']
             prepared=cmd('prepare')
             assert set(prepared['affectedTaskIds'])=={task['taskId'],peer['taskId']},prepared
