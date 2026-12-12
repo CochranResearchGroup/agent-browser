@@ -268,6 +268,15 @@ impl ManualBrowsers {
             cdp_endpoint: String::new(),
             desktop,
         };
+        if !options
+            .args
+            .iter()
+            .any(|arg| arg == "--restore-last-session")
+        {
+            if let Some(environment) = options.private_launch_environment.as_ref() {
+                super::native_tab::capture(&id, &profile.id, identity.clone(), environment);
+            }
+        }
         self.owned.insert(id, (process, identity));
         Ok(launch)
     }

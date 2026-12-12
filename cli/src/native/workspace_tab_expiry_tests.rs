@@ -11,6 +11,16 @@ use sha2::Digest;
 #[test]
 #[ignore = "requires an isolated Xvfb display and an installed Chrome executable"]
 fn workspace_tab_expiry_restarts_owner_and_closes_only_expired_chrome_tabs() {
+    physical_workspace_expiry(false);
+}
+
+#[test]
+#[ignore = "requires an isolated Xvfb, D-Bus, openbox and the native accessibility owner fixture"]
+fn workspace_native_tab_expiry_restarts_owner_and_preserves_human_tabs() {
+    physical_workspace_expiry(true);
+}
+
+fn physical_workspace_expiry(native: bool) {
     let sandbox = Fixture::new();
     let environment = crate::test_utils::EnvGuard::new(&[
         "HOME",
@@ -38,6 +48,7 @@ fn workspace_tab_expiry_restarts_owner_and_closes_only_expired_chrome_tabs() {
             std::env::var("DISPLAY").unwrap(),
             std::env::var("XAUTHORITY").unwrap(),
         )),
+        launch_dbus: std::env::var("DBUS_SESSION_BUS_ADDRESS").ok(),
         ..Provider::default()
     }));
     let new_host = || {
@@ -97,6 +108,164 @@ fn workspace_tab_expiry_restarts_owner_and_closes_only_expired_chrome_tabs() {
             .clone()
     };
     let mut host = new_host();
+    if native {
+        let blocked = std::env::var_os("AGENT_BROWSER_NATIVE_TAB_FIXTURE_BLOCK_FILE")
+            .map(std::path::PathBuf::from)
+            .expect("native owner fixture");
+        let launch = || {
+            let mut request = intent("disposable");
+            request["intent"]["mode"] = json!("cdp_free");
+            request
+        };
+        let open = host.handle_command(&launch());
+        assert_eq!(open["success"], true, "{open}");
+        let opened = &open["data"];
+        let tab = opened["tabId"].as_str().unwrap();
+        let browser = host.state().browsers[opened["browserId"].as_str().unwrap()].clone();
+        assert!(browser.cdp_endpoint.is_empty());
+        let args = std::fs::read(format!("/proc/{}/cmdline", browser.pid)).unwrap();
+        assert!(!String::from_utf8_lossy(&args).contains("--remote-debugging"));
+        assert!(!String::from_utf8_lossy(&args).contains("--force-renderer-accessibility"));
+        provider.borrow_mut().window_pid = Some(browser.pid);
+        host.reap_current().unwrap();
+        let bindings = || {
+            let db = rusqlite::Connection::open(
+                BrowserSessionSqliteStore::default_sqlite_path().unwrap(),
+            )
+            .unwrap();
+            db.query_row(
+                "SELECT count(*) FROM state_documents WHERE kind=?1",
+                [format!("native-bootstrap-tab:{}", browser.profile_id)],
+                |row| row.get::<_, u32>(0),
+            )
+            .unwrap()
+        };
+        for _ in 0..100 {
+            if bindings() == 1 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100))
+        }
+        assert_eq!(
+            bindings(),
+            1,
+            "the native tab strip must be bound independently of the foreground open"
+        );
+        let xdo = |args: &[&str]| {
+            let out = std::process::Command::new("xdotool")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "xdotool: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let original_pid = browser.pid.to_string();
+        let window = xdo(&[
+            "search",
+            "--onlyvisible",
+            "--pid",
+            &original_pid,
+            "--class",
+            "google-chrome",
+        ]);
+        xdo(&["windowactivate", "--sync", &window]);
+        xdo(&["key", "ctrl+t"]);
+        let strip = || {
+            let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("src/native/browser_session_runtime/chromium_tab_strip.py");
+            let out = std::process::Command::new("/usr/bin/python3")
+                .arg("-I")
+                .arg(&source)
+                .args([original_pid.as_str(), "observe"])
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()["tabs"]
+                .as_array()
+                .unwrap()
+                .clone()
+        };
+        let native_tabs = strip();
+        assert_eq!(native_tabs.len(), 2);
+        drop(host);
+        let mut host = new_host();
+        time.set(40_000);
+        std::fs::write(&blocked, b"blocked").unwrap();
+        let held = host.reap_current().unwrap();
+        assert!(held.expired_tab_ids.is_empty(), "{held:?}");
+        assert_eq!(strip(), native_tabs);
+        std::fs::remove_file(blocked).unwrap();
+        let reaped = host.reap_current().unwrap();
+        assert!(
+            reaped.expired_tab_ids.iter().any(|id| id == tab),
+            "{reaped:?}"
+        );
+        assert!(rail().get(tab).is_none());
+        // The physical proof stays recoverable if the owner loses its durable
+        // publication after closing the native tab while Chrome has siblings.
+        assert_eq!(bindings(), 1);
+        let survivors = strip();
+        assert_eq!(survivors.len(), 1);
+        assert!(native_tabs.contains(&survivors[0]));
+        assert!(
+            xdo(&["getwindowname", &window]).contains("New Tab"),
+            "human sibling must remain active"
+        );
+        xdo(&["key", "ctrl+w"]);
+        for _ in 0..60 {
+            if !crate::process_identity::process_exists(browser.pid) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(!crate::process_identity::process_exists(browser.pid));
+        provider.borrow_mut().window_pid = None;
+        host.reap_current().unwrap();
+        let last = host.handle_command(&launch());
+        assert_eq!(last["success"], true, "{last}");
+        let last = &last["data"];
+        let last_browser = host.state().browsers[last["browserId"].as_str().unwrap()].clone();
+        provider.borrow_mut().window_pid = Some(last_browser.pid);
+        host.reap_current().unwrap();
+        let db =
+            rusqlite::Connection::open(BrowserSessionSqliteStore::default_sqlite_path().unwrap())
+                .unwrap();
+        for _ in 0..100 {
+            let count: u32 = db
+                .query_row(
+                    "SELECT count(*) FROM state_documents WHERE kind=?1",
+                    [format!("native-bootstrap-tab:{}", last_browser.profile_id)],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            if count == 1 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        time.set(70_000);
+        let reaped = host.reap_current().unwrap();
+        assert!(
+            reaped
+                .expired_tab_ids
+                .iter()
+                .any(|id| id == last["tabId"].as_str().unwrap()),
+            "{reaped:?}"
+        );
+        assert!(
+            !crate::process_identity::process_exists(last_browser.pid),
+            "sole native tab must exit Chrome"
+        );
+        return;
+    }
     let first = host.handle_command(&intent("persistent"));
     assert_eq!(first["success"], true, "{first}");
     let first = &first["data"];
@@ -199,6 +368,7 @@ fn workspace_tab_expiry_restarts_owner_and_closes_only_expired_chrome_tabs() {
         !settled.deferred_browser_errors.contains_key(&browser.id),
         "{settled:?}"
     );
+
     provider.borrow_mut().window_pid = None;
     let mut held = intent("disposable");
     held["intent"]["leaveOpen"] = true.into();

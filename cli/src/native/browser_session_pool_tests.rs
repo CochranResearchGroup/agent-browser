@@ -605,6 +605,7 @@ struct Provider {
     native_competing_publication: bool,
     native_bridge: Option<NativeOwnerBridge>,
     launch_display: Option<(String, String)>,
+    launch_dbus: Option<String>,
     retirement_receipts: std::collections::BTreeMap<String, Value>,
     lose_retirement_completion: bool,
     lose_retirement_preparation: bool,
@@ -1149,6 +1150,9 @@ impl RemoteViewApplicationTransport for PoolTransport {
                     .find(|assignment| assignment.assignment_id == *assignment_id)
                     .unwrap();
                 let mut environment = fixture["launchEnvironment"].clone();
+                if let Some(bus) = &provider.launch_dbus {
+                    environment["environment"]["DBUS_SESSION_BUS_ADDRESS"] = bus.clone().into();
+                }
                 if let Some((display, authority)) = &provider.launch_display {
                     environment["environment"]["DISPLAY"] = display.clone().into();
                     environment["environment"]["XAUTHORITY"] = authority.clone().into();
