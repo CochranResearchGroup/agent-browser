@@ -148,6 +148,7 @@ fn workspace_tab_expiry_restarts_owner_and_closes_only_expired_chrome_tabs() {
             })
     };
     let physical = targets();
+    assert_eq!(physical.len(), 2, "untracked physical startup page: {physical:?}");
     assert!(physical.contains(&first_target) && physical.contains(&sibling_target));
     let _ = rail();
     time.set(40_000);
@@ -177,7 +178,7 @@ fn workspace_tab_expiry_restarts_owner_and_closes_only_expired_chrome_tabs() {
         "{reaped:?}"
     );
     assert!(rail().get(b).is_none());
-    assert!(!crate::process_identity::process_exists(browser.pid));
+    assert!(!crate::process_identity::process_exists(browser.pid), "last-tab retirement: {reaped:?}");
     provider.borrow_mut().window_pid = None;
     let mut held = intent("disposable");
     held["intent"]["leaveOpen"] = true.into();

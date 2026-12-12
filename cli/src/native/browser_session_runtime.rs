@@ -24,12 +24,12 @@ use super::browser::{BrowserManager, WaitUntil};
 use super::cdp::chrome::LaunchOptions;
 
 fn profile_startup_args(profile: &BrowserProfileCatalogEntry, recovering: bool) -> Vec<String> {
-    // Both CDP-backed and manual replacements resume the same saved session.
-    // Only a fresh manual browser consumes its configured initial URL.
+    // Give an owned Chrome process a trackable first page. Without a URL,
+    // Chrome can create an internal New Tab page alongside the task tab.
     if recovering {
         vec!["--restore-last-session".into()]
     } else {
-        profile.manual_login_url.iter().cloned().collect()
+        vec![profile.manual_login_url.as_deref().unwrap_or("about:blank").to_owned()]
     }
 }
 
@@ -3609,7 +3609,7 @@ mod tests {
             kind: BrowserProfileKind::Named,
             manual_login_url: None,
         };
-        assert!(super::profile_startup_args(&profile, false).is_empty());
+        assert_eq!(super::profile_startup_args(&profile, false), vec!["about:blank"]);
         assert_eq!(
             super::profile_startup_args(&profile, true),
             vec!["--restore-last-session"]
