@@ -1,0 +1,20 @@
+{
+  "origins": {
+    "provider": ["https://login.microsoftonline.com"],
+    "federation": ["https://tenant-federation.example"],
+    "application": ["https://library.example"]
+  },
+  "cases": [
+    ["federation", "https://tenant-federation.example", "select_tenant"],
+    ["account_picker", "https://login.microsoftonline.com", "select_account"],
+    ["identifier", "https://login.microsoftonline.com", "enter_identifier"],
+    ["password_method", "https://login.microsoftonline.com", "select_password"],
+    ["password", "https://login.microsoftonline.com", "enter_password"],
+    ["phone", "https://login.microsoftonline.com", "await_phone"],
+    ["callback", "https://library.example", "verify_callback"],
+    ["callback", "https://login.microsoftonline.com", "operator_handoff"],
+    ["password", "https://login.microsoftonline.com.hostile.example", "operator_handoff"],
+    ["identifier", "https://tenant-federation.example", "operator_handoff"],
+    ["unexpected", "https://library.example", "operator_handoff"]
+  ]
+}

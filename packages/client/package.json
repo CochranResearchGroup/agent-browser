@@ -63,6 +63,10 @@
       "types": "./src/teaching-grilling.d.ts",
       "import": "./src/teaching-grilling.js"
     },
+    "./stock-siteguide": {
+      "types": "./src/stock-siteguide.d.mts",
+      "import": "./src/stock-siteguide.mjs"
+    },
     "./workspace-siteguides": {
       "types": "./src/workspace-siteguides.d.ts",
       "import": "./src/workspace-siteguides.js"
