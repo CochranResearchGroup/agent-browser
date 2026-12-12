@@ -148,7 +148,11 @@ fn workspace_tab_expiry_restarts_owner_and_closes_only_expired_chrome_tabs() {
             })
     };
     let physical = targets();
-    assert_eq!(physical.len(), 2, "untracked physical startup page: {physical:?}");
+    assert_eq!(
+        physical.len(),
+        2,
+        "untracked physical startup page: {physical:?}"
+    );
     assert!(physical.contains(&first_target) && physical.contains(&sibling_target));
     let _ = rail();
     time.set(40_000);
@@ -178,7 +182,23 @@ fn workspace_tab_expiry_restarts_owner_and_closes_only_expired_chrome_tabs() {
         "{reaped:?}"
     );
     assert!(rail().get(b).is_none());
-    assert!(!crate::process_identity::process_exists(browser.pid), "last-tab retirement: {reaped:?}");
+    // Target.closeTarget is acknowledged before Chrome has finished its
+    // own asynchronous shutdown. Observe the original PID and then run the
+    // next maintenance pass so a closing WebSocket cannot stand in for exit.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while crate::process_identity::process_exists(browser.pid) && std::time::Instant::now() < until
+    {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(
+        !crate::process_identity::process_exists(browser.pid),
+        "last-tab retirement: {reaped:?}"
+    );
+    let settled = host.reap_current().unwrap();
+    assert!(
+        !settled.deferred_browser_errors.contains_key(&browser.id),
+        "{settled:?}"
+    );
     provider.borrow_mut().window_pid = None;
     let mut held = intent("disposable");
     held["intent"]["leaveOpen"] = true.into();
