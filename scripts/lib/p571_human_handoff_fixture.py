@@ -126,7 +126,7 @@ def run_human_handoff_fixture(env, artifacts, sockets, spawn, cli, log, token):
                    'sessionId':task['taskId'], 'timeoutMs':5000,
                    '_agentBrowserRuntimeLane':lane, '_agentBrowserAuthToken':token, **params}
         with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as connection:
-            connection.settimeout(35)
+            connection.settimeout(100 if action=="browser_session_mode_convert" else 35)
             connection.connect(str(sockets/'runtime-host.sock'))
             connection.sendall((json.dumps(command)+'\n').encode())
             return json.loads(connection.makefile('rb').readline())

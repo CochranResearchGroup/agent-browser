@@ -55,6 +55,40 @@ def start_native_provider_fixture(env, artifacts):
 
         def do_POST(self):
             envelope = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            if self.path == '/v1/agent-desktop/observe':
+                target = wire['assignmentObservation']['target']
+                desktop, generation = target['viewingDesktopId'], current_viewing_generation()
+                if envelope.get('desktopId') != desktop or envelope.get('expectedGeneration') != generation:
+                    self.send_error(409, 'Desktop generation changed')
+                    return
+                def xdo(*args):
+                    return subprocess.run(['xdotool', *args], env=env, capture_output=True, text=True).stdout.strip()
+                windows = []
+                active = xdo('getactivewindow')
+                boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+                for window in xdo('search', '--onlyvisible', '--class', 'Google-chrome').split():
+                    try:
+                        pid = int(xdo('getwindowpid', window))
+                        process = Path('/proc') / str(pid)
+                        start = (process / 'stat').read_text().rsplit(')', 1)[1].split()[19]
+                        geometry = dict(line.split('=', 1) for line in xdo('getwindowgeometry', '--shell', window).splitlines())
+                        windows.append({
+                            'id': int(window), 'pid': pid, 'active': window == active,
+                            'width': int(geometry['WIDTH']), 'height': int(geometry['HEIGHT']),
+                            'x': int(geometry['X']), 'y': int(geometry['Y']),
+                            'processIdentity': {'pid': pid, 'boot_id': boot, 'start_token': start,
+                                                'executable': os.readlink(process / 'exe')},
+                        })
+                    except (OSError, ValueError, KeyError, IndexError):
+                        continue
+                body = json.dumps({'desktopId': desktop, 'generation': generation,
+                                   'windows': {'windows': windows}}).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if self.path == '/v1/agent-desktop/control':
                 generation = current_viewing_generation()
                 desktop = wire['assignmentObservation']['target']['viewingDesktopId']
