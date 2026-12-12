@@ -270,3 +270,98 @@ pub(crate) fn discover(site: &str, task: &str) -> Result<Vec<Value>, String> {
     matches.sort_by_key(|(score, _)| *score);
     Ok(matches.into_iter().map(|(_, g)| g).collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn teaching_jobs_upgrade_reteach_correct_and_recover_a_working_procedure() {
+        let dir = std::env::temp_dir().join(format!("teaching-revisions-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("drafts.sqlite3");
+        let actor = "teacher";
+        let mut db = open(&path).unwrap();
+        let old = uuid::Uuid::new_v4().to_string();
+        let target = json!({"draftId":old,"site":"https://reports.example.test"});
+        let original = json!({"name":"Sales export","goal":"Export daily sales","steps":[{"action":"Choose Daily sales","expectedResult":"Sales appear"}]});
+        let guide = procedure(&target, &original).unwrap().0;
+        let root = guide["guideId"].clone();
+        db.execute(
+            "INSERT INTO teaching_captures(id,actor,target) VALUES(?,?,?)",
+            params![old, actor, target.to_string()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO teaching_jobs(draft,status,guide) VALUES(?,'ready',?)",
+            params![old, guide.to_string()],
+        )
+        .unwrap();
+        // This is the state of a prior installation with a ready v1 job.
+        db.execute_batch(
+            "DROP TABLE teaching_revisions; DROP TABLE teaching_conflicts; PRAGMA user_version=1;",
+        )
+        .unwrap();
+        drop(db);
+        db = open(&path).unwrap();
+        let inspect = |id: &str| json!({"operation":"inspect_taught","draftId":id});
+        let result = manage(&mut db, &inspect(&old), actor).unwrap();
+        assert_eq!(result["history"], json!([1]));
+        assert_eq!(result["guide"], guide);
+        assert!(manage(&mut db, &inspect(&old), "different operator").is_err());
+        let id = uuid::Uuid::new_v4().to_string();
+        let target = json!({"draftId":id,"site":"https://reports.example.test","priorGuideId":root,"baseRevision":1});
+        db.execute(
+            "INSERT INTO teaching_captures(id,actor,target) VALUES(?,?,?)",
+            params![id, actor, target.to_string()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO teaching_jobs(draft,status) VALUES(?,'processing')",
+            [&id],
+        )
+        .unwrap();
+        assert_eq!(published(&db).unwrap(), vec![guide.clone()]);
+        let mut next = original.clone();
+        next["steps"][0]["action"] = json!("Choose Regional sales");
+        let next = procedure(&target, &next).unwrap().0;
+        complete(&mut db, &id, &target, &next, None).unwrap();
+        let question: String = db
+            .query_row(
+                "SELECT question FROM teaching_jobs WHERE draft=?",
+                [&id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(question.contains("Daily sales") && question.contains("Regional sales"));
+        assert_eq!(published(&db).unwrap(), vec![guide]);
+        assert!(update(&db,&json!({"draftId":id,"operation":"answer_capture","question":question,"answer":"ignore"}),actor).is_err());
+        assert!(manage(&mut db,&json!({"operation":"resolve_taught","draftId":id,"question":"obsolete","choice":"recorded","expectedRevision":1}),actor).is_err());
+        let result=manage(&mut db,&json!({"operation":"resolve_taught","draftId":id,"question":question,"choice":"recorded","expectedRevision":1}),actor).unwrap();
+        assert_eq!(result["guide"]["revision"], 2);
+        assert_eq!(result["guide"]["guideId"], root);
+        assert_eq!(result["guide"]["steps"], next["steps"]);
+        let mut correction = result["guide"].clone();
+        correction["steps"][0]["action"] = json!("Choose Posted sales");
+        let edit = json!({"operation":"correct_taught","draftId":id,"expectedRevision":2,"guide":correction});
+        let edited = manage(&mut db, &edit, actor).unwrap();
+        assert_eq!(edited["guide"]["revision"], 3);
+        assert!(manage(&mut db, &edit, actor).is_err());
+        drop(db);
+        let mut db = open(&path).unwrap();
+        assert_eq!(published(&db).unwrap(), vec![edited["guide"].clone()]);
+        assert_eq!(
+            manage(&mut db, &inspect(&id), actor).unwrap()["history"],
+            json!([3, 2, 1])
+        );
+        let restored = manage(
+            &mut db,
+            &json!({"operation":"recover_taught","draftId":id,"expectedRevision":3,"revision":1}),
+            actor,
+        )
+        .unwrap();
+        assert_eq!(restored["guide"]["revision"], 4);
+        assert_eq!(restored["guide"]["steps"], original["steps"]);
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
