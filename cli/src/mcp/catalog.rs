@@ -64,10 +64,10 @@ pub(super) fn tools() -> Vec<Value> {
                 "properties":{"taskId":{"type":"string"},"action":{"type":"string"},
                     "params":{"type":"object"},"policyOverrideId":{"type":"string"},"requestId":{"type":"string"}},"required":["action"],"anyOf":[{"required":["taskId"]},{"properties":{"action":{"enum":["profile_duplicate","browser_build","failure_recovery","launch_status"]}},"required":["params"]},{"properties":{"action":{"const":"failure_log"},"params":{"required":["occurrenceId"]}},"required":["params"]}]}}),
         json!({"name":"browser_discover","title":"Discover advanced operations",
-            "description":"Discover operation schemas and CLI/API guidance for browser, diagnostics or administration.",
+            "description":"Find learned procedures by site URL and task, or discover browser operation schemas.",
             "inputSchema":{"type":"object","additionalProperties":false,
                 "properties":{"category":{"enum":["browser","diagnostics","administration","playbooks"]},
-                    "operation":{"type":"string"}},"required":["category"]}}),
+                    "operation":{"type":"string"},"site":{"type":"string","description":"Site URL for playbook discovery"},"task":{"type":"string","description":"Describe the work to do on that site"}},"required":["category"]}}),
     ]);
     for tool in &mut tools {
         if matches!(
