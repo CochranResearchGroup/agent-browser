@@ -123,6 +123,8 @@ Page actions require `taskId`; retries keep the same task and request identity.
 
 Read [Workspace](references/cli-and-service.md#operator-workspace) for tabs, sharing and handoffs. Focus needs an owned tab; reviews are opt-in. Rail catches up once. Remote View owns view/auth. Terminal pool replay retains history. Inspect diagnostic age, byte budgets and background reclamation with `agent-browser runtime history retention --json`.
 
+Manual workspace tabs use normal inactivity expiry unless the operator selects **Keep open after inactivity**.
+
 [Manual login](references/cli-and-service.md#manual-login) is CDP-free. For CDP, end the process with browser scope and actor/reason, then reopen that profile.
 
 ## Capture browser lessons
