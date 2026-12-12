@@ -2456,9 +2456,7 @@ fn run_browser_worker(
                             &repository.load_snapshot()?,
                             &command,
                         )?;
-                        let data = manager
-                            .close_operator_owned_target(&tab.target_id)
-                            .await?;
+                        let data = manager.close_operator_owned_target(&tab.target_id).await?;
                         if let Some(targets) = shared_browser_tabs.get_mut(&browser.id) {
                             targets.remove(&tab.target_id);
                         }

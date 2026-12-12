@@ -608,16 +608,30 @@ pub(super) async fn handle_dashboard_connection(mut stream: tokio::net::TcpStrea
     if method == "POST" && path == "/api/dashboard/session-close" {
         let body = read_post_body(&mut stream, &buf, n).await;
         let Some(mut command) = workspace_session_close_command(&body) else {
-            write_json_error(&mut stream, "400 Bad Request", "workspace_session_close_target_invalid").await;
+            write_json_error(
+                &mut stream,
+                "400 Bad Request",
+                "workspace_session_close_target_invalid",
+            )
+            .await;
             return;
         };
         let result: Result<Value, String> = async {
-            dashboard_auth::sign_session_close(&mut command,
-                authenticated_dashboard_user.as_deref().ok_or("session_close_login_required")?)?;
-            ensure_service_daemon_session(DASHBOARD_SERVICE_BACKEND_SESSION, Some(&command)).await?;
-            let reply = relay_command_to_daemon(DASHBOARD_SERVICE_BACKEND_SESSION, &command.to_string()).await?;
-            serde_json::from_str(&reply).map_err(|_| "workspace_session_close_response_invalid".into())
-        }.await;
+            dashboard_auth::sign_session_close(
+                &mut command,
+                authenticated_dashboard_user
+                    .as_deref()
+                    .ok_or("session_close_login_required")?,
+            )?;
+            ensure_service_daemon_session(DASHBOARD_SERVICE_BACKEND_SESSION, Some(&command))
+                .await?;
+            let reply =
+                relay_command_to_daemon(DASHBOARD_SERVICE_BACKEND_SESSION, &command.to_string())
+                    .await?;
+            serde_json::from_str(&reply)
+                .map_err(|_| "workspace_session_close_response_invalid".into())
+        }
+        .await;
         match result {
             Ok(reply) => write_json_value(&mut stream, "200 OK", reply).await,
             Err(error) => write_json_error(&mut stream, "502 Bad Gateway", &error).await,
@@ -982,11 +996,18 @@ fn stream_api_port(path: &str) -> Option<u16> {
 pub(super) fn workspace_session_close_command(body: &str) -> Option<Value> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    struct Target { session_id: String, browser_id: String }
+    struct Target {
+        session_id: String,
+        browser_id: String,
+    }
     let target: Target = serde_json::from_str(body).ok()?;
-    if target.session_id.is_empty() || target.browser_id.is_empty() { return None; }
-    Some(json!({"action":"browser_session_close","sessionId":target.session_id,
-                "browserId":target.browser_id,"scope":"task","leaveOpen":false}))
+    if target.session_id.is_empty() || target.browser_id.is_empty() {
+        return None;
+    }
+    Some(
+        json!({"action":"browser_session_close","sessionId":target.session_id,
+                "browserId":target.browser_id,"scope":"task","leaveOpen":false}),
+    )
 }
 
 async fn handle_service_api_request(

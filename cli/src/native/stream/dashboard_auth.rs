@@ -899,7 +899,10 @@ pub(crate) fn verify_session_close(command: &serde_json::Value) -> Result<(), St
         .and_then(|s| URL_SAFE_NO_PAD.decode(s).ok())
         .unwrap_or_default();
     if !constant_time_eq(&sign_payload(&load_auth_store()?, &payload)?, &provided) {
-        return Err("session_close_request_changed: refresh the selected session and click Close again".into());
+        return Err(
+            "session_close_request_changed: refresh the selected session and click Close again"
+                .into(),
+        );
     }
     Ok(())
 }

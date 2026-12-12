@@ -2074,13 +2074,24 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             self.refresh_before_ordinary_command()?;
             let session_id = required_string(command, "sessionId")?;
             let browser_id = required_string(command, "browserId")?;
-            if self.state.sessions.get(session_id).is_none_or(|s| s.browser_id != browser_id) {
+            if self
+                .state
+                .sessions
+                .get(session_id)
+                .is_none_or(|s| s.browser_id != browser_id)
+            {
                 return Err("browser_lifecycle_target_changed".into());
             }
-            let closed = self.close_session(session_id, SessionEndReason::ExplicitClose, current_unix_ms())?;
-            return Ok(serde_json::json!({"closed":true,"sessionId":closed.session_id,
+            let closed = self.close_session(
+                session_id,
+                SessionEndReason::ExplicitClose,
+                current_unix_ms(),
+            )?;
+            return Ok(
+                serde_json::json!({"closed":true,"sessionId":closed.session_id,
                 "browserId":closed.browser_id,"disposition":session_close_disposition_name(closed.disposition),
-                "taskRetained":false}));
+                "taskRetained":false}),
+            );
         }
         if action == "browser_session_workspace_expiry" {
             return self.workspace_tab_expiry(command);
@@ -2630,7 +2641,12 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             "browser_session_close" => {
                 let session_id = self.session_id_from_command(command)?;
                 if let Some(browser_id) = optional_string(command, "browserId") {
-                    if self.state.sessions.get(&session_id).is_none_or(|session| session.browser_id != browser_id) {
+                    if self
+                        .state
+                        .sessions
+                        .get(&session_id)
+                        .is_none_or(|session| session.browser_id != browser_id)
+                    {
                         return Err("browser_lifecycle_target_changed".into());
                     }
                 }
