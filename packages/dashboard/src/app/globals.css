@@ -5826,3 +5826,9 @@ button {
 .teach-desktop button:hover { background: #35353b; }
 .teach-desktop [role="alert"] { flex-basis: 100%; }
 .teach-desktop[data-teach-phase="recording"] [role="status"] { color: #fca5a5; }
+
+
+.workspace-launch-operation { padding: 6px; }
+.workspace-launch-operation [role="status"], .workspace-launch-operation button { display: inline-flex; align-items: center; gap: 5px; }
+.workspace-launch-operation p { margin: 4px 0; overflow-wrap: anywhere; }
+.workspace-launch-operation button { margin-right: 6px; padding: 3px 4px; }

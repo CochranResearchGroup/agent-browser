@@ -3415,7 +3415,7 @@ the actual desktop, native input and recording controls.
 
 Open browser on an enrolled Im Receipts Google profile opens its verified live window directly in Remote View with view-only access. Select **Take control** in the profile details or after choosing an existing profile in the Open browser dialog. Remote View enables input after Im Receipts verifies the ownership transfer.
 
-Manual tabs follow the configured inactivity lifetime, including while the dashboard is closed. Select **Keep open after inactivity** to retain the task until explicit closure. An existing compatible connected profile gets a separate task/tab.
+The workspace shows the opening browser in the rail. Retry checks the original launch after a lost response. Manual tabs follow the configured inactivity lifetime, including while the dashboard is closed. Select **Keep open after inactivity** to retain the task until explicit closure. An existing compatible connected profile gets a separate task/tab.
 A CDP-free profile has one owned window: return to that task, choose another
 profile, or duplicate and test in Profile Lab. Changing a closed original
 profile's build requires explicit migration/sign-in risk confirmation.
