@@ -421,11 +421,19 @@ impl NativeExpiry {
             }
         }
         let context = context.ok_or("browser_native_tab_desktop_missing")?;
-        match tab_live(&binding, context) {
-            Ok(false) => Ok(true),
-            _ => Err(dispatch
-                .err()
-                .unwrap_or_else(|| "browser_native_tab_close_unobserved".into())),
+        // Chromium acknowledges the native press before its tab-strip animation
+        // removes the accessible object. Observe that same tab without sending
+        // another action. The state mutation guard was dropped after dispatch.
+        for delay_ms in [0, 250, 500] {
+            if delay_ms > 0 {
+                std::thread::sleep(Duration::from_millis(delay_ms));
+            }
+            if matches!(tab_live(&binding, context), Ok(false)) {
+                return Ok(true);
+            }
         }
+        Err(dispatch
+            .err()
+            .unwrap_or_else(|| "browser_native_tab_close_unobserved".into()))
     }
 }
