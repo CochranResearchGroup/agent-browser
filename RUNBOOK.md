@@ -1,3 +1,5 @@
+[P314 responsive workspace and teaching](docs/dev/plans/0314-2026-12-11-workspace-teaching.md) tracks tab expiry, desktop health, browser launch and agent SiteGuide workflows.
+
 ## Contacts task recovery deployed | 2026-11-16
 
 [718](https://github.com/CochranResearchGroup/agent-browser/pull/718),
