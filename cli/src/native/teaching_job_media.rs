@@ -224,7 +224,21 @@ async fn narration(dir: &Path, audio: &Path) -> Result<String, String> {
     if !dest.is_file() {
         let tmp = dir.join("speech.partial");
         std::fs::create_dir_all(&tmp).map_err(io_error)?;
-        let mut speech = Command::new("whisper");
+        // User systemd units often omit the pipx installation directory
+        // from PATH. Respect a configured program first, then its standard
+        // user installation inside this backend's own home.
+        let installed = std::env::var_os("PATH")
+            .and_then(|paths| {
+                std::env::split_paths(&paths)
+                    .map(|dir| dir.join("whisper"))
+                    .find(|path| path.is_file())
+            })
+            .or_else(|| {
+                dirs::home_dir()
+                    .map(|home| home.join(".local/bin/whisper"))
+                    .filter(|path| path.is_file())
+            });
+        let mut speech = Command::new(installed.unwrap_or_else(|| PathBuf::from("whisper")));
         speech
             .arg(audio)
             .args(["--model", "turbo", "--output_format", "srt", "--output_dir"])
