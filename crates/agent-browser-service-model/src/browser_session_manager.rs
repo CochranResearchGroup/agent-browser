@@ -1314,6 +1314,39 @@ impl BrowserSessionState {
         }
     }
 
+    /// Report only current-generation claim deadlines for live rail rows.
+    pub fn current_claim_deadlines(&self) -> BTreeMap<&str, Option<u64>> {
+        let mut result = BTreeMap::new();
+        for claim in self.retention_claims.values().filter(|claim| {
+            !claim.released
+                && retention_generation(self, &claim.session_id).as_deref()
+                    == Some(claim.generation.as_str())
+        }) {
+            let deadline =
+                self.retention_deadline("claim", &claim.claim_id, claim.expires_at_ms, 300_000);
+            result
+                .entry(claim.session_id.as_str())
+                .and_modify(|existing: &mut Option<u64>| {
+                    *existing = existing.zip(deadline).map(|(a, b)| a.max(b));
+                })
+                .or_insert(deadline);
+        }
+        result
+    }
+
+    pub fn pending_human_deadline(
+        &self,
+        tab_id: &str,
+        hold: &PendingHumanTabRetention,
+    ) -> Option<u64> {
+        self.retention_deadline(
+            "hold",
+            tab_id,
+            hold.requested_at_ms,
+            hold.expires_at_ms?.saturating_sub(hold.requested_at_ms),
+        )
+    }
+
     /// Inspect the exact target's recorded holds using the reaper's time basis.
     /// A missing time observation is reported independently from a current hold.
     pub fn tab_retention_holds(
@@ -1396,12 +1429,7 @@ impl BrowserSessionState {
         if let Some(hold) = self.pending_human_tabs.get(&tab.id) {
             let deadline = hold.expires_at_ms.and_then(|deadline| {
                 if qualified {
-                    self.retention_deadline(
-                        "hold",
-                        &tab.id,
-                        hold.requested_at_ms,
-                        deadline.saturating_sub(hold.requested_at_ms),
-                    )
+                    self.pending_human_deadline(&tab.id, hold)
                 } else {
                     Some(deadline)
                 }
