@@ -14,11 +14,11 @@ Integration branch p314/integration, base 7ada2e3ced0f549d6ff94a31d6f9381041a6d5
 | --- | --- | --- |
 | 896 | integrated, physical acceptance running | expiry896, p314/896, launch policy and expiry |
 | 897 | pending | Tab retention rail |
-| 898 | pending | Rail actions |
+| 898 | running | rail898, p314/898, rail actions and session Close |
 | 899 | validated and closed | Coordinator, native health source and drawer |
-| 900 | pending | Remote View diagnostics overflow |
+| 900 | implemented, source-bundled verification running | diagnostics900, Remote View fix/p314-diagnostics |
 | 901 | integrated, physical acceptance running | picker901, p314/901, installed picker and build discovery |
-| 902 | pending | Pending launch |
+| 902 | running | launch902, p314/902, pending launch |
 | 903 | pending | Custom executable and build switching |
 | 904 | pending | CDP relaunch |
 | 905 | integrated, candidate acceptance running | teach905, p314/905, recording integration |
@@ -39,3 +39,5 @@ The tracker dependency API confirms 896 through 905 are independent. 906 require
 Manual expiry worker commit e279b499e integrated as a38d504a4. Picker worker commit eaf7573cf integrated as ece10b87d, with receiver timing follow-up 093c7dd82 integrated as 86c2377c0. The combined launcher sends the explicit retention choice with the clicked build. Both mounted manual-launch and toolbar suites passed after resolving the shared UI and fixture conflicts.
 
 #899 merged via Remote View PR 1106 (10904f575) and Agent Browser PR 912 (b4875645a). GitHub confirms closure. Provider suite: 706 passed, 39 ignored. Both strict Clippy runs, formatting, planning, docs, TypeScript and mounted health passed. #905 integrated at 785e352f7. Its Chromium Teach and workspace toolbar fixtures pass together with #896 and #901.
+
+#900 provider PR 1108 contains 95976518. The native authenticated gateway test and actual clipboard passed with the candidate viewer assets. The release-bundled gateway test is queued. #905 PR 913 carries the separately mergeable capture changes. The combined branch includes the native window recovery, microphone retry, exact disposable profile lookup and cached picker instrumentation. Physical proof of #901 includes a trusted receiver click; the separately timed warm selection run remains pending.
