@@ -16,11 +16,20 @@ export async function exerciseInstalledBrowserPicker({chrome, env, cookie, dashb
   const ms = (start,end=stamp()) => Math.round(Number(end-start)/1e6);
   let releaseProfiles;
   const holdProfiles = new Promise(resolve => {releaseProfiles=resolve;});
+  const page = await context.newPage();
+  const failures = [];
+  page.on('response', async response => {
+    if(!response.url().includes('/api/')) return;
+    try {
+      const body=await response.json();
+      if(response.status()>=400 || body.success===false || body.data?.status==='failed')
+        failures.push({path:new URL(response.url()).pathname,status:response.status(),message:body.error?.message ?? body.error ?? body.data?.error ?? body.code});
+    } catch {}
+  });
   try {
     await context.addCookies([[cookie,'native.p238.test'],[dashboardCookie,'browser.p238.test']].map(([value,domain])=>({
       name:value.split('=')[0],value:value.split('=')[1],domain,path:'/',httpOnly:true,secure:true,
     })));
-    const page = await context.newPage();
     page.setDefaultTimeout(30000);
     let delayedRequests=0;
     await page.route('**/api/dashboard/browser-launch?part=profiles', async route=>{
@@ -57,10 +66,10 @@ export async function exerciseInstalledBrowserPicker({chrome, env, cookie, dashb
     assert(delayedRequests>0);
     const ownedBrave=processes().filter(pid=>{
       try {
-        const argv=readFileSync('/proc/'+pid+'/cmdline','utf8').split('\0');
+        const argv=readFileSync('/proc/'+pid+'/cmdline','utf8').trim().split(/[\0\s]+/);
         let image;
         try {image=realpathSync('/proc/'+pid+'/exe');} catch {image=argv[0];}
-        return basename(image)==='brave' && !argv.some(arg=>arg.startsWith('--type=') || arg.startsWith('--remote-debugging'));
+        return basename(image)==='brave' && argv.some(arg=>arg.startsWith('--user-data-dir=')) && !argv.some(arg=>arg.startsWith('--type=') || arg.startsWith('--remote-debugging'));
       } catch {return false;}
     });
     assert.equal(ownedBrave.length,1,'exactly one actual Brave browser should have been launched');
@@ -92,6 +101,13 @@ export async function exerciseInstalledBrowserPicker({chrome, env, cookie, dashb
     return {firstSelectionMs,firstSelectionUpperMs,cachedSelectionMs,cachedSelectionUpperMs,
       selectionToInputMs:ms(selection,probe.events[0].received),selectionToInputUpperMs:stableUpperMs(beforeLaunch,await stableObservation()),
       delayedProfileRequests:delayedRequests,braveBrowserCount:ownedBrave.length,trustedNativeClick:true};
+  } catch (error) {
+    console.error('Picker fixture state', JSON.stringify({
+      receiverPageLoads:probe.pageLoads.length, failures:failures.slice(-15),
+      frames:page.frames().map(frame=>new URL(frame.url()).pathname),
+      page:(await page.locator('body').innerText().catch(()=>'' )).slice(0,900),
+    }));
+    throw error;
   } finally {
     releaseProfiles(); await browser.close();
   }

@@ -142,7 +142,7 @@ desktop_control = { adapter = "native_x11", fallback_to_xdotool = false }''')
 
     args.adoption_roles = False
     fixture = PairedFixture(args)
-    fixture.public = 'https://native.p238.test:55440'
+    fixture.public = 'https://browser.p238.test:55440' if args.browser_picker else 'https://native.p238.test:55440'
     fixture.control_port = 55444
     fixture.gateway_port = 55441
     def interrupt(*_):
