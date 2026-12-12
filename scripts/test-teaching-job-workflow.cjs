@@ -127,7 +127,8 @@ async function main() {
     assert.equal(status,0);
     assert(ownerChunks.get('video.webm') > 1 && ownerChunks.get('audio.webm') > 1);
     if (!real) {assert.equal(syntheses,reteach?1:3);assert.equal(observed,1);}
-    console.log('Verified both saved tracks and '+(real?'real-model publication.':'retry, answer, and publication from one visual interpretation.'));
+    if (reteach) console.log('Verified both saved tracks, active-guide continuity, conflict resolution and recovery.');
+    else console.log('Verified both saved tracks and '+(real?'real-model publication.':'retry, answer, and publication from one visual interpretation.'));
   } finally {
     await new Promise(resolve=>server.close(resolve));
     fs.rmSync(root,{recursive:true,force:true});
