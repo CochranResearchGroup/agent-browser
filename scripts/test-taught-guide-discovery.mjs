@@ -7,6 +7,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import { once } from 'node:events';
 import { randomInt } from 'node:crypto';
 import { chromium } from 'playwright';
 
@@ -35,7 +36,7 @@ const procedure = (name, goal, report, drawer) => ({name,goal,allowedOrigins:[or
     {action:'Export CSV',expectedResult:'The report is downloaded'}]});
 const procedures = [procedure('Inventory ledger','Export the warehouse stock movement report','Stock movement',otherSource),
   procedure('Collections ledger','Export the warehouse overdue receivables report','Collections',source)];
-let chrome, mcp, lines;
+let chrome, mcp, lines, stopped;
 try {
   execFileSync('python3',['-c',`
 import json,sqlite3,sys,uuid
@@ -53,13 +54,22 @@ for i,g in enumerate(json.load(sys.stdin)):
 db.commit()
 `,root],{input:JSON.stringify(procedures)});
   mcp = spawn(resolve(binary),['mcp','serve'],{env:{PATH:process.env.PATH,HOME:root,AGENT_BROWSER_HOME:join(root,'.agent-browser')},stdio:['pipe','pipe','inherit']});
+  stopped = once(mcp,'exit');
   lines = createInterface({input:mcp.stdout});
   const reader=lines[Symbol.asyncIterator]();
   let id=0;
   async function rpc(method,params){
     const key=++id;
     mcp.stdin.write(JSON.stringify({jsonrpc:'2.0',id:key,method,params})+'\n');
-    for(;;){const {done,value}=await reader.next();assert(!done,'MCP closed');const reply=JSON.parse(value);if(reply.id===key){assert(!reply.error,JSON.stringify(reply.error));return reply.result;}}
+    const deadline=setTimeout(()=>mcp.kill(),20000);
+    try {
+      for (;;) {
+        const {done,value}=await reader.next();
+        assert(!done,'The candidate MCP closed before answering '+method);
+        const reply=JSON.parse(value);
+        if(reply.id===key){assert(!reply.error,JSON.stringify(reply.error));return reply.result;}
+      }
+    } finally {clearTimeout(deadline);}
   }
   await rpc('initialize',{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'fresh-siteguide-agent',version:'1'}});
   mcp.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n');
@@ -94,6 +104,6 @@ db.commit()
   assert.equal(await readFile(await download.path(),'utf8'),'Collections,'+source+'\n');
   console.log('Verified downloaded CSV for the assigned report and the source drawer from the selected guide.');
 }finally{
-  lines?.close();mcp?.stdin.end();mcp?.kill();await chrome?.close();
+  lines?.close();mcp?.stdin.end();mcp?.kill();await stopped;await chrome?.close();
   await new Promise(resolve=>site.close(resolve));await rm(root,{recursive:true,force:true});
 }

@@ -309,6 +309,13 @@ function selectRecommendations(files, base) {
     add('pnpm --dir docs build', 'docs site changed');
   }
 
+  if (files.some(file => [
+    'scripts/test-taught-guide-discovery.mjs',
+    'cli/src/native/teaching_revisions.rs',
+  ].includes(file))) {
+    add('pnpm test:taught-guide-discovery', 'verify task-based guide discovery with a candidate binary and a local Ollama chat model');
+  }
+
   if (files.some((file) => nativeTabExpiryFixtures.has(file) || file.includes("browser_session_runtime/native_tab") || file.endsWith("/chromium_tab_strip.py") || file.endsWith("/workspace_tab_expiry_tests.rs"))) {
     add("pnpm test:native-tab-expiry", "native tab retirement or its physical fixture changed");
   }
