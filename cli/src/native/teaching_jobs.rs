@@ -145,7 +145,7 @@ fn list_page(db: &Connection, actor: &str, input: &Value) -> Result<Value, Strin
            EXISTS(SELECT 1 FROM teaching_conflicts WHERE draft=j.draft),c.rowid
         FROM {source} CROSS JOIN teaching_jobs j ON j.draft=c.id
         WHERE c.actor=?1 AND {selection} AND (j.status!='ready' OR j.draft=(
-           SELECT v.draft FROM teaching_jobs v JOIN teaching_captures owner ON owner.id=v.draft
+           SELECT v.draft FROM teaching_jobs v INDEXED BY teaching_ready_revision CROSS JOIN teaching_captures owner ON owner.id=v.draft
            WHERE v.status='ready' AND owner.actor=c.actor AND json_extract(v.guide,'$.guideId')=json_extract(j.guide,'$.guideId')
            ORDER BY CAST(json_extract(v.guide,'$.revision') AS INTEGER) DESC,v.draft DESC LIMIT 1))
         ORDER BY c.rowid DESC LIMIT ?3");
