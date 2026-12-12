@@ -93,15 +93,28 @@ pub(super) fn complete(
     target: &Value,
     guide: &Value,
     question: Option<&str>,
+    conflict: bool,
 ) -> Result<(), String> {
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
     let actor = actor_for(&tx, id)?;
     let root = target["priorGuideId"].as_str();
-    if let (Some(root), None) = (root, question) {
+    if let Some(root) = root.filter(|_| conflict || question.is_none()) {
         let prior = current(&tx, root, &actor)?;
-        if let Some(q) = difference(&prior, guide) {
+        let changed_during_interpretation = target["workingProcedure"]["revision"]
+            .as_u64()
+            .is_some_and(|seen| Some(seen) != prior["revision"].as_u64());
+        let unresolved = if conflict {
+            question
+                .map(str::to_owned)
+                .or_else(|| difference(&prior, guide))
+        } else if changed_during_interpretation {
+            difference(&prior, guide)
+        } else {
+            None
+        };
+        if let Some(q) = unresolved {
             tx.execute("UPDATE teaching_jobs SET guide=?,question=?,status='needs_answer',failure=NULL WHERE draft=?",params![guide.to_string(),q,id]).map_err(|e|e.to_string())?;
             tx.execute(
                 "INSERT OR REPLACE INTO teaching_conflicts(draft,base_revision) VALUES(?,?)",
@@ -333,7 +346,15 @@ mod tests {
         let mut next = original.clone();
         next["steps"][0]["action"] = json!("Choose Regional sales");
         let next = procedure(&target, &next).unwrap().0;
-        complete(&mut db, &id, &target, &next, None).unwrap();
+        complete(
+            &mut db,
+            &id,
+            &target,
+            &next,
+            Some("Use Daily sales or Regional sales?"),
+            true,
+        )
+        .unwrap();
         let question: String = db
             .query_row(
                 "SELECT question FROM teaching_jobs WHERE draft=?",
@@ -370,6 +391,24 @@ mod tests {
         .unwrap();
         assert_eq!(restored["guide"]["revision"], 4);
         assert_eq!(restored["guide"]["steps"], original["steps"]);
+        // A clearly instructed change does not need publication approval.
+        let clear_id = uuid::Uuid::new_v4().to_string();
+        let clear = json!({"draftId":clear_id,"priorGuideId":root,"site":"https://reports.example.test","workingProcedure":restored["guide"]});
+        db.execute(
+            "INSERT INTO teaching_captures(id,actor,target) VALUES(?,?,?)",
+            params![clear_id, actor, clear.to_string()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO teaching_jobs(draft,status) VALUES(?,'processing')",
+            [&clear_id],
+        )
+        .unwrap();
+        complete(&mut db, &clear_id, &clear, &next, None, false).unwrap();
+        let active = published(&db).unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0]["revision"], 5);
+        assert_eq!(active[0]["steps"], next["steps"]);
         drop(db);
         std::fs::remove_dir_all(dir).unwrap();
     }

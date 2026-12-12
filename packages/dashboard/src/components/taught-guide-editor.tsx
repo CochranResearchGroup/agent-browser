@@ -35,7 +35,7 @@ export function TaughtGuideEditor({ draftId, transport, onChange }: {
       <label className="block">Name<input className="block w-full border" value={guide.name} onChange={e => setGuide({ ...guide, name: e.target.value })} /></label>
       <label className="block">Task<input className="block w-full border" value={guide.goal} onChange={e => setGuide({ ...guide, goal: e.target.value })} /></label>
       <ol className="space-y-2">{guide.steps.map((item, i) => <li key={i}>
-        <label className="block">Step {i + 1}<textarea className="block w-full border" value={item.action} onChange={e => step(i, 'action', e.target.value)} /></label>
+        <label className="block">Step {i + 1}<textarea aria-label={`Step ${i + 1}`} className="block w-full border" value={item.action} onChange={e => step(i, 'action', e.target.value)} /></label>
         <label className="block">Expected result<input className="block w-full border" value={item.expectedResult} onChange={e => step(i, 'expectedResult', e.target.value)} /></label>
         {guide.steps.length > 1 && <Button size="sm" onClick={() => setGuide({ ...guide, steps: guide.steps.filter((_, index) => index !== i) })}>Remove step {i + 1}</Button>}
       </li>)}</ol>
