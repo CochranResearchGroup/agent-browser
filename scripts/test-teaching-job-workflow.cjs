@@ -1,5 +1,8 @@
 // Run the ignored Rust workflow against a synthetic recording owner. Optional
 // real-model mode accepts only a locally configured inference endpoint.
+// For a new fixture, encode successive red and green full-screen frames with
+// ffmpeg's color+concat filters. Use flite to speak "Choose the green tab" into
+// an Opus WebM track. The native Remote View tab-change fixture also works.
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
