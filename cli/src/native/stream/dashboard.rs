@@ -606,16 +606,14 @@ pub(super) async fn handle_dashboard_connection(mut stream: tokio::net::TcpStrea
     }
 
     if method == "POST" && path == "/api/dashboard/session-close" {
-        if let Err(response) = dashboard_auth::require_superuser(&headers, secure_cookie) {
-            let _ = stream.write_all(&response.into_http_bytes()).await;
-            return;
-        }
         let body = read_post_body(&mut stream, &buf, n).await;
-        let Some(command) = workspace_session_close_command(&body) else {
+        let Some(mut command) = workspace_session_close_command(&body) else {
             write_json_error(&mut stream, "400 Bad Request", "workspace_session_close_target_invalid").await;
             return;
         };
         let result: Result<Value, String> = async {
+            dashboard_auth::sign_session_close(&mut command,
+                authenticated_dashboard_user.as_deref().ok_or("session_close_login_required")?)?;
             ensure_service_daemon_session(DASHBOARD_SERVICE_BACKEND_SESSION, Some(&command)).await?;
             let reply = relay_command_to_daemon(DASHBOARD_SERVICE_BACKEND_SESSION, &command.to_string()).await?;
             serde_json::from_str(&reply).map_err(|_| "workspace_session_close_response_invalid".into())

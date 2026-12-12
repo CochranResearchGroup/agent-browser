@@ -9,7 +9,7 @@ mod native_browser_mode;
 mod remote_view_presentation;
 pub(crate) use dashboard_auth::{
     verify_operator_focus, verify_operator_focus_scope, verify_operator_tab_close,
-    OperatorFocusScope,
+    verify_session_close, OperatorFocusScope,
 };
 pub(crate) use remote_view_presentation::IM_RECEIPTS_OPEN_APP_TIMEOUT;
 mod discovery;

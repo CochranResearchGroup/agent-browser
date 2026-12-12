@@ -222,7 +222,15 @@ async fn operator_tab_close_real_headless_owner_preserves_peer_and_closes_last_b
         wrong["browserId"] = json!("another-browser");
         let rejected = host.handle_command(&make_command(&wrong.to_string()).unwrap());
         assert_eq!(rejected["success"], false);
-        let closed = host.handle_command(&make_command(&target.to_string()).unwrap());
+        let mut command = make_command(&target.to_string()).unwrap();
+        dashboard_auth::sign_session_close(&mut command, "operator").unwrap();
+        let mut altered = command.clone();
+        altered["scope"] = json!("browser");
+        assert_eq!(host.handle_command(&altered)["success"], false);
+        altered = command.clone();
+        altered["sessionId"] = json!(host.state().tabs[&second.tab_id].session_id);
+        assert_eq!(host.handle_command(&altered)["success"], false);
+        let closed = host.handle_command(&command);
         assert_eq!(closed["success"], true, "{closed}");
         assert_eq!(closed["data"]["sessionId"], peer.session_id);
         assert_eq!(closed["data"]["taskRetained"], false);

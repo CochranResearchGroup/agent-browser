@@ -2022,6 +2022,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         let admission = if command["action"]
             .as_str()
             .is_some_and(|action| action.starts_with("browser_session_"))
+            && command.get("operatorSessionCloseProof").is_none()
             && command["action"] != "browser_session_profile_duplicate"
             && command["action"] != "browser_session_mode_convert"
             && command["action"] != "browser_session_build_select"
@@ -2068,6 +2069,19 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             .get("action")
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| "browser_session_action_missing".to_string())?;
+        if command.get("operatorSessionCloseProof").is_some() {
+            super::stream::verify_session_close(command)?;
+            self.refresh_before_ordinary_command()?;
+            let session_id = required_string(command, "sessionId")?;
+            let browser_id = required_string(command, "browserId")?;
+            if self.state.sessions.get(session_id).is_none_or(|s| s.browser_id != browser_id) {
+                return Err("browser_lifecycle_target_changed".into());
+            }
+            let closed = self.close_session(session_id, SessionEndReason::ExplicitClose, current_unix_ms())?;
+            return Ok(serde_json::json!({"closed":true,"sessionId":closed.session_id,
+                "browserId":closed.browser_id,"disposition":session_close_disposition_name(closed.disposition),
+                "taskRetained":false}));
+        }
         if action == "browser_session_workspace_open" {
             return self.workspace_browser_launch(command);
         }

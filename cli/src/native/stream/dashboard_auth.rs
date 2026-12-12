@@ -856,6 +856,61 @@ fn verify_session_token(
     }))
 }
 
+/// Carry the authenticated rail click through the daemon socket. Bind the
+/// exact task and browser so a request cannot be widened to browser scope.
+fn session_close_payload(command: &serde_json::Value) -> Result<Vec<u8>, String> {
+    let field = |name: &str| {
+        command[name]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("session_close_binding_missing")
+    };
+    if command["action"] != "browser_session_close"
+        || command["scope"] != "task"
+        || command["leaveOpen"] != false
+    {
+        return Err("session_close_binding_changed".into());
+    }
+    serde_json::to_vec(&(
+        "operator-session-close-v1",
+        field("sessionId")?,
+        field("browserId")?,
+        field("operator")?,
+        command["operatorCloseExpires"]
+            .as_u64()
+            .ok_or("session_close_expiry_missing")?,
+    ))
+    .map_err(|e| e.to_string())
+}
+
+pub(super) fn sign_session_close(
+    command: &mut serde_json::Value,
+    username: &str,
+) -> Result<(), String> {
+    command["operator"] = serde_json::json!(username);
+    command["operatorCloseExpires"] = serde_json::json!(now_epoch_seconds() + 30);
+    let signature = sign_payload(&load_auth_store()?, &session_close_payload(command)?)?;
+    command["operatorSessionCloseProof"] = serde_json::json!(URL_SAFE_NO_PAD.encode(signature));
+    Ok(())
+}
+
+pub(crate) fn verify_session_close(command: &serde_json::Value) -> Result<(), String> {
+    let payload = session_close_payload(command)?;
+    let now = now_epoch_seconds();
+    let expiry = command["operatorCloseExpires"].as_u64().unwrap_or_default();
+    let provided = command["operatorSessionCloseProof"]
+        .as_str()
+        .and_then(|s| URL_SAFE_NO_PAD.decode(s).ok())
+        .unwrap_or_default();
+    if expiry <= now
+        || expiry > now.saturating_add(30)
+        || !constant_time_eq(&sign_payload(&load_auth_store()?, &payload)?, &provided)
+    {
+        return Err("session_close_request_expired_or_changed: click Close again".into());
+    }
+    Ok(())
+}
+
 fn sign_payload(store: &DashboardAuthStore, payload: &[u8]) -> Result<Vec<u8>, String> {
     let secret = URL_SAFE_NO_PAD
         .decode(&store.session_secret)
