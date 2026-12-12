@@ -17,8 +17,15 @@ const captureWindow = `<!doctype html><body id="viewer" data-slot="7" data-gener
   <script>
     const model = parent.fixture;
     const record = document.querySelector('#record-viewer'), result = document.querySelector('output');
+    const device=document.querySelector("#device"), permission=document.querySelector("#permission");
     function grant() { device.add(new Option('Fixture default','fixture')); permission.hidden=true; }
     if (model.mode==='preapproved') { grant(); device.value='fixture'; }
+    if (model.mode==='first-use') {
+      const row=document.querySelector('[data-source-kind]');
+      const setup=document.createElement('button');setup.textContent='Set up microphone recording';
+      row.replaceWith(setup);
+      setup.onclick=()=>{ model.setups++;setup.disabled=true;setTimeout(()=>setup.replaceWith(row),25); };
+    }
     permission.onclick=()=>{ model.prompts++; permission.disabled=true; setTimeout(()=>{
       if (model.mode!=='denied') grant();
       permission.disabled=false;
@@ -47,7 +54,7 @@ const captureWindow = `<!doctype html><body id="viewer" data-slot="7" data-gener
       if(req.url==='/viewer') return res.end(captureWindow);
       const mode=new URL(req.url,'http://localhost').searchParams.get('mode');
       return res.end(`<div id="teaching-fixture"></div><iframe data-native-viewer-state="ready" data-desktop-id="fixture-display" src="/viewer"></iframe>
-        <script>window.fixture={mode:${JSON.stringify(mode)},starts:0,stops:0,prompts:0};window.teachFixture=${JSON.stringify(selection)};</script><script src="/bundle.js"></script>`);
+        <script>window.fixture={mode:${JSON.stringify(mode)},starts:0,stops:0,prompts:0,setups:0};window.teachFixture=${JSON.stringify(selection)};</script><script src="/bundle.js"></script>`);
     });
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
     browser=await chromium.launch({headless:true});
@@ -80,6 +87,7 @@ const captureWindow = `<!doctype html><body id="viewer" data-slot="7" data-gener
       await page.getByText('Recording · Desktop 7').waitFor({timeout:8000}).catch(async e=>{console.error(mode,await page.locator('.teach-desktop').innerText(),await page.evaluate(()=>fixture));throw e;});
       assert.equal(await page.evaluate(()=>fixture.narrated),mode!=='denied');
       assert.equal(await page.evaluate(()=>fixture.prompts),mode==='preapproved'?0:1);
+      assert.equal(await page.evaluate(()=>fixture.setups),mode==='first-use'?1:0);
       if(mode!=='denied') {
         await page.getByRole('button',{name:'Mute narration'}).click();
         assert.equal(await page.frameLocator('iframe').locator('#mic').isChecked(),false);

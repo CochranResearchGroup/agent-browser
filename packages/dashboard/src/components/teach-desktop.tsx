@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { GraduationCap, Mic, MicOff, Square, RotateCw, Video } from "lucide-react";
-import { teachingViewer, type TeachingDraft, type TeachingSelection } from "@/lib/native-teaching-capture";
+import { TeachingMicrophoneError, teachingViewer, type TeachingDraft, type TeachingSelection } from "@/lib/native-teaching-capture";
 import { requestSiteGuides } from "@/lib/workspace-siteguides";
 
 type Phase = "idle" | "starting" | "microphone" | "recording" | "saving" | "save-failed" | "failed" | "saved";
@@ -24,7 +24,6 @@ export function TeachDesktop({ target, findFrame }: { target: TeachingSelection 
     if (busy.current || (!retry && !target)) return;
     busy.current = true;
     setPhase("starting"); setMessage(""); setMuted(false);
-    let configuringMicrophone = false;
     try {
       if (!retry || !session.current) {
         const selected = target!;
@@ -39,13 +38,12 @@ export function TeachDesktop({ target, findFrame }: { target: TeachingSelection 
       }
       const current = session.current;
       current.narrated = narrated;
-      configuringMicrophone = narrated;
-      await current.viewer.start(narrated);
+      await current.viewer.start(narrated, retry && narrated);
       remember(narrated); setNarrationPreferred(narrated);
       setPhase("recording");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Recording could not start.");
-      setPhase(configuringMicrophone ? "microphone" : "failed");
+      setPhase(error instanceof TeachingMicrophoneError ? "microphone" : "failed");
     } finally { busy.current = false; }
   }
   async function stop() {
