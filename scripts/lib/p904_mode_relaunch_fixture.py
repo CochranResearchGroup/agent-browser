@@ -54,9 +54,12 @@ def qualify_mode_relaunch(env, artifacts, task, peer, daemon, arrow):
             assert changed['selectedTabId']==task['tabId']
             assert arrow('automation_status') is False
             type_as_human('Human input '+mode)
+            blocked=daemon('clipboard',operation='paste')
+            assert not blocked['success'] and 'automation_input_blocked' in json.dumps(blocked),blocked
+            title_contains('Human input '+mode)
             status=daemon('browser_session_status')['data']
             assert task['tabId'] in status['tabs'] and peer['tabId'] in status['tabs']
-            evidence.append({'observedMode':mode,'sameLogicalTab':True,'peerRetained':True,'automationInputEnabled':False,'humanKeyboardObserved':True})
+            evidence.append({'observedMode':mode,'sameLogicalTab':True,'peerRetained':True,'automationInputEnabled':False,'humanKeyboardObserved':True,'agentPasteBlocked':True})
         (artifacts/'mode-input-evidence.json').write_text(json.dumps(evidence,indent=2)+'\n')
     finally:
         server.shutdown()

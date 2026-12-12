@@ -215,6 +215,32 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     assert.equal(relaunchBuild.buildId,choice.buildId); assert.equal(relaunchBuild.mode,'cdp_free');
     await page.getByRole('button',{name:'Close',exact:true}).click();
     await page.getByRole('button',{name:'Close',exact:true}).click();
+    await page.unroute('**/api/command');
+    const selectedCalls=[];
+    await page.route('**/api/command',async route=>{
+      const command=route.request().postDataJSON();
+      selectedCalls.push(command);
+      if(command.choice==='inspect'){
+        await route.fulfill({json:{success:true,data:{schemaVersion:'agent-browser.browser-operations.v1',kind:'mode_convert',taskId:'task-one',browserId:'browser',profileId:'profile',operations:[]}}});return;
+      }
+      await route.fulfill({json:{success:true,data:{
+        schemaVersion:'agent-browser.mode-operation.v1',operationId:command.operationId,browserId:'browser',profileId:'profile',taskId:'task-one',
+        selectedTabId:'tab-one',affectedTabs:['Selected site','Peer site'],phase:command.choice==='relaunch'?'completed':'prepared',
+        observedMode:command.choice==='relaunch'?'cdp':null,effectiveMode:command.choice==='relaunch'?'cdp':null,
+        actions:command.choice==='prepare'?[{action:'relaunch',requiresConfirmation:true}]:[],
+      }}});
+    });
+    await page.getByRole('button',{name:'Synthetic managed tab',exact:true}).click({button:'right'});
+    await page.getByRole('menuitem',{name:'Relaunch with CDP',exact:true}).click();
+    await page.getByRole('button',{name:'Review relaunch',exact:true}).click();
+    await page.getByText('Peer site',{exact:true}).waitFor();
+    assert.equal(selectedCalls.find(c=>c.choice==='prepare').tabId,'tab-one');
+    await page.getByRole('checkbox',{name:'Confirm the selected browser action'}).check();
+    await page.getByRole('button',{name:'Relaunch now'}).click();
+    await page.waitForFunction(()=>new URL(location.href).searchParams.get('tab')==='tab-one');
+    assert.equal(new URL(page.url()).searchParams.get('browser'),'browser');
+    await page.getByText('Effective mode: CDP',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Close',exact:true}).click();
     // A stopped or failed inventory poll must not leave a verified mode forever.
     await page.clock.fastForward(31_000);
     await page.getByRole('button', { name: 'Browser mode for Synthetic browser: Unverified', exact: true }).waitFor({ timeout: 1500 });
