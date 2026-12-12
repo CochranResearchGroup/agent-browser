@@ -356,6 +356,86 @@ fn procedure(target: &Value, result: &Value) -> Result<(Value, Option<String>), 
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn teaching_jobs_bound_restart_and_new_submissions_and_drain_all() {
+        use std::time::Duration;
+        let root = std::env::temp_dir().join(format!("teaching-drain-{}", uuid::Uuid::new_v4()));
+        let path = root.join("drafts.sqlite3");
+        let db = open(&path).unwrap();
+        let mut ids = Vec::new();
+        let mut held = Vec::new();
+        for index in 0..9 {
+            let id = uuid::Uuid::new_v4().to_string();
+            let dir = root.join(&id);
+            std::fs::create_dir(&dir).unwrap();
+            let lock = std::fs::File::create(dir.join("media.lock")).unwrap();
+            lock.lock().unwrap();
+            held.push(lock);
+            db.execute(
+                "INSERT INTO teaching_captures(id,actor,target) VALUES(?,'owner','{}')",
+                [&id],
+            )
+            .unwrap();
+            db.execute("UPDATE teaching_captures SET media='{}' WHERE id=?", [&id])
+                .unwrap();
+            if index == 5 {
+                wake(path.clone());
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while !root.join(&ids[0]).join("worker.lock").exists() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap();
+            } else if index > 5 {
+                start(path.clone(), id.clone());
+            }
+            ids.push(id);
+        }
+        // Hold the first interpretation at the real media boundary so every
+        // competing startup and normal submission has time to request a worker.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let acquired = ids
+            .iter()
+            .filter(|id| root.join(id).join("worker.lock").exists())
+            .count();
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let pending: i64 = db
+                    .query_row(
+                        "SELECT COUNT(*) FROM teaching_jobs WHERE status='processing'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                if pending == 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let failed: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM teaching_jobs WHERE status='failed'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            failed, 9,
+            "each synthetic recording was processed exactly to its missing-media result"
+        );
+        assert_eq!(
+            acquired, 1,
+            "new and recovered jobs must share one interpretation worker"
+        );
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn teaching_progress_reads_only_requested_drafts_and_pages_history() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
