@@ -29,7 +29,11 @@ fn profile_startup_args(profile: &BrowserProfileCatalogEntry, recovering: bool) 
     if recovering {
         vec!["--restore-last-session".into()]
     } else {
-        vec![profile.manual_login_url.as_deref().unwrap_or("about:blank").to_owned()]
+        vec![profile
+            .manual_login_url
+            .as_deref()
+            .unwrap_or("about:blank")
+            .to_owned()]
     }
 }
 
