@@ -12911,12 +12911,12 @@ fn workspace_normal_expiry_preview_is_passive_and_rechecks_overdue_before_apply(
     );
     let opened=host.handle_command(&serde_json::json!({"action":"browser_session_open","sessionName":"legacy-held","url":"about:blank","manualLogin":true,"leaveOpen":true,"activityAtMs":100}));
     assert_eq!(opened["success"], true, "{opened}");
+    let session_id = opened["data"]["sessionId"].as_str().unwrap();
+    let acquired = host.tab_for_navigation(session_id, 100).unwrap();
+    let sibling = host.new_tab(session_id, 100).unwrap();
     let mut state = fixture.store(false).load_session_state().unwrap();
-    let first = state.tabs.values().next().unwrap().clone();
-    let mut other = first.clone();
-    other.id = "held-sibling".into();
-    other.target_id = "target-held-sibling".into();
-    state.tabs.insert(other.id.clone(), other.clone());
+    let first = state.tabs[&acquired.tab_id].clone();
+    let other = state.tabs[&sibling.tab_id].clone();
     state.observe_expiry_sources(&stable_time::fixture_stamp(10_000).service_origin().unwrap());
     fixture.store(false).save_session_state(&state).unwrap();
     let mut command = serde_json::json!({"action":"browser_session_workspace_expiry","operation":"preview","tabIds":[first.id]});
