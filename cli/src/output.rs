@@ -7461,7 +7461,7 @@ Commands:
   Optional maxDurationMs qualifies dispatch intervals with StableTime; inspect/history stay available
   Recovery never replays original input; record_resume verifies exact owner ACK, not website/task completion
   Teaching evidence: client teaching-evidence / teaching-evidence-http; recheck Saved provenance before Speech ranges
-  Teaching drafts: inspect_guide / client inspectTeachingDraft; inert until reviewed
+  Manually staged teaching drafts: inspect_guide / client inspectTeachingDraft; inert until reviewed
   Teaching review: client teaching-review edits/reviews; MCP candidate validation stays inert
   Teaching capacity(): live maximumLineageRevisions/maximumRetainedContexts/maximumCatalogEntries; defaults 256/4096/4096
   Client options and trusted host JSON teachingCapacity preserve append-only originals and permissions
