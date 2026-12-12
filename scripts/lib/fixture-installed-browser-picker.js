@@ -3,6 +3,7 @@ import {readFileSync, realpathSync} from 'node:fs';
 import {basename} from 'node:path';
 import {setTimeout as wait} from 'node:timers/promises';
 import {chromium} from 'playwright';
+import {stableObservation,stableUpperMs} from '../smoke-bound-viewer-outage.js';
 
 /** Use the real picker, owner, Brave process, Remote View canvas and receiver. */
 export async function exerciseInstalledBrowserPicker({chrome, env, cookie, dashboardCookie, probe, processes, onAllocated}) {
@@ -31,18 +32,23 @@ export async function exerciseInstalledBrowserPicker({chrome, env, cookie, dashb
     const open = page.getByRole('button',{name:'Open browser',exact:true});
     const brave = page.getByRole('button',{name:'Open Brave',exact:true});
     await open.waitFor();
+    const beforeCold=await stableObservation();
     const cold=stamp();
     await open.click(); await brave.waitFor();
     assert(await brave.isEnabled());
     const firstSelectionMs=ms(cold);
+    const firstSelectionUpperMs=stableUpperMs(beforeCold,await stableObservation());
     await page.keyboard.press('Escape');
+    const beforeWarm=await stableObservation();
     const warm=stamp();
     await open.click(); await brave.waitFor();
     assert(await brave.isEnabled());
     const cachedSelectionMs=ms(warm);
+    const cachedSelectionUpperMs=stableUpperMs(beforeWarm,await stableObservation());
     await page.getByLabel('Starting URL').fill('http://127.0.0.1:55448/');
     assert.equal(await page.getByLabel('Connection mode').inputValue(),'cdp_free');
     const response=page.waitForResponse(r=>r.request().method()==='POST' && new URL(r.url()).pathname==='/api/dashboard/browser-launch',{timeout:65000});
+    const beforeLaunch=await stableObservation();
     const selection=stamp();
     await brave.click();
     const reply=await (await response).json();
@@ -83,7 +89,8 @@ export async function exerciseInstalledBrowserPicker({chrome, env, cookie, dashb
     await page.mouse.click(canvas.x+canvas.width/2,canvas.y+canvas.height/2);
     for(let i=0;i<100&&!probe.events.length;i++)await wait(50);
     assert.deepEqual(probe.events.map(event=>[event.type,event.brave]),[['click',true]]);
-    return {firstSelectionMs,cachedSelectionMs,selectionToInputMs:ms(selection,probe.events[0].received),
+    return {firstSelectionMs,firstSelectionUpperMs,cachedSelectionMs,cachedSelectionUpperMs,
+      selectionToInputMs:ms(selection,probe.events[0].received),selectionToInputUpperMs:stableUpperMs(beforeLaunch,await stableObservation()),
       delayedProfileRequests:delayedRequests,braveBrowserCount:ownedBrave.length,trustedNativeClick:true};
   } finally {
     releaseProfiles(); await browser.close();
