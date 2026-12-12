@@ -38,6 +38,7 @@ async function main() {
     const model = new URL(process.env.AI_GATEWAY_URL);
     assert(['127.0.0.1','localhost','[::1]'].includes(model.hostname), 'Use an isolated loopback vision model for this synthetic acceptance check.');
   }
+  const reteach = process.env.AGENT_BROWSER_TEST_TEACH_RETEACH === '1';
   let syntheses = 0, observed = 0;
   const ownerManifest = {
     recordingId, owner: actor, desktopId:'viewing', state:'complete', audioRecorded:true,
@@ -85,7 +86,15 @@ async function main() {
         const evidence = JSON.parse(parts[0].text);
         assert.match(evidence.narration, /green/i);
         assert.match(evidence.observations.join(' '), /green/);
-        if (++syntheses === 1) return send({error:'synthetic outage'},503);
+        ++syntheses;
+        if (reteach) {
+          assert.match(evidence.workingProcedure.steps[0].action,/red/i);
+          assert.match(evidence.narration,/red/i);
+          assert.equal(evidence.workingProcedure.revision,1);
+          result={name:'Choose result tab',goal:'Open the result tab',steps:[{action:'Choose green',expectedResult:'Green page appears'}],question:'Should the recording’s green tab replace the working red tab?',materialConflict:true};
+          return send({choices:[{message:{content:JSON.stringify(result)},finish_reason:'stop'}]});
+        }
+        if (syntheses === 1) return send({error:'synthetic outage'},503);
         if (syntheses === 3) {
           assert.equal(evidence.answers[0].answer, 'Use the green tab.');
           assert(evidence.existingProcedure);
@@ -117,7 +126,7 @@ async function main() {
     const status = await new Promise((resolve,reject)=>{test.once('error',reject);test.once('exit',resolve);});
     assert.equal(status,0);
     assert(ownerChunks.get('video.webm') > 1 && ownerChunks.get('audio.webm') > 1);
-    if (!real) {assert.equal(syntheses,3);assert.equal(observed,1);}
+    if (!real) {assert.equal(syntheses,reteach?1:3);assert.equal(observed,1);}
     console.log('Verified both saved tracks and '+(real?'real-model publication.':'retry, answer, and publication from one visual interpretation.'));
   } finally {
     await new Promise(resolve=>server.close(resolve));

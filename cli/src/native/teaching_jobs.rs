@@ -393,9 +393,29 @@ mod tests {
         .unwrap();
         let actor = "teaching-test-operator";
         let dispatch = super::super::workspace_siteguides::handle_workspace_siteguides;
-        let draft = &input["begin"];
+        let mut draft = input["begin"].clone();
+        let reteach = std::env::var_os("AGENT_BROWSER_TEST_TEACH_RETEACH").is_some();
+        if reteach {
+            let original = uuid::Uuid::new_v4().to_string();
+            let target = json!({"draftId":original,"site":"https://example.test"});
+            let mut db = open(&store_path().unwrap()).unwrap();
+            db.execute(
+                "INSERT INTO teaching_captures(id,actor,target) VALUES(?,?,?)",
+                params![original, actor, target.to_string()],
+            )
+            .unwrap();
+            db.execute("INSERT INTO teaching_jobs(draft) VALUES(?)", [&original])
+                .unwrap();
+            let (working,_)=procedure(&target,&json!({"name":"Choose result tab","goal":"Open the result tab","steps":[{"action":"Choose the red tab","expectedResult":"Red page appears"}]})).unwrap();
+            revisions::complete(&mut db, &original, &target, &working, None, false).unwrap();
+            draft["priorGuideId"] = working["guideId"].clone();
+        }
         let id = draft["draftId"].as_str().unwrap();
-        dispatch(draft, actor, None).await.unwrap();
+        let begun = dispatch(&draft, actor, None).await.unwrap();
+        if reteach {
+            assert_eq!(begun["baseRevision"], 1);
+            assert_eq!(begun["priorGuideId"], draft["priorGuideId"]);
+        }
         let saved = dispatch(&input["attach"], actor, None).await.unwrap();
         assert_eq!(saved["media"]["narrated"], true);
         // The dashboard closes here: no client calls drive the background work.
@@ -416,6 +436,27 @@ mod tests {
             })
             .await
             .unwrap()
+        }
+        if reteach {
+            let active = ready_guides().unwrap();
+            assert_eq!(active.len(), 1);
+            assert_eq!(active[0]["revision"], 1);
+            let q = wait(&path, actor, "needs_answer").await;
+            assert_eq!(q["conflict"], true, "{q}");
+            assert_eq!(ready_guides().unwrap(), active);
+            let resolved=dispatch(&json!({"operation":"resolve_taught","draftId":id,"question":q["question"],"choice":"recorded","expectedRevision":1}),actor,None).await.unwrap();
+            assert_eq!(resolved["guide"]["revision"], 2);
+            let current = ready_guides().unwrap();
+            assert_eq!(current.len(), 1);
+            assert_eq!(current[0]["guideId"], active[0]["guideId"]);
+            assert!(current[0]["steps"]
+                .to_string()
+                .to_lowercase()
+                .contains("green"));
+            let restored=dispatch(&json!({"operation":"recover_taught","draftId":id,"expectedRevision":2,"revision":1}),actor,None).await.unwrap();
+            assert_eq!(restored["guide"]["steps"], active[0]["steps"]);
+            println!("Active guide stayed ready throughout narrated reteaching; the origin-bound capture retained lineage, a focused answer activated the green procedure, and recovery restored the red steps.");
+            return;
         }
         if std::env::var("AGENT_BROWSER_TEST_TEACH_REAL_MODEL").as_deref() == Ok("1") {
             let ready = wait(&path, actor, "ready").await;
