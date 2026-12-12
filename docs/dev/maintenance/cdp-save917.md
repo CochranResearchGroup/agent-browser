@@ -4,7 +4,7 @@ Product lane: PL-BUGFIX
 Work item: https://github.com/CochranResearchGroup/agent-browser/issues/917
 Pull request: https://github.com/CochranResearchGroup/agent-browser/pull/918
 Branch: fix/cdp-mode-save-failure
-State: OPEN, Native replacement-chain source repair qualified; installed Native acceptance pending
+State: CLOSED, source integrated and installed synthetic Native Off/On/Off acceptance passed
 
 ## Failure and causal qualification
 
@@ -200,3 +200,42 @@ Close the fixture only after this Native gate passes, and verify exact process
 absence while reporting retained persistent bytes separately. Preserve all
 original and peer browsers. No original-user-profile effect, hosted CI or formal
 release is authorized by this qualification packet.
+
+## Installed Native acceptance
+
+PR 918 merged at `e0d71c4065a4859cb667651f3a223d7c94a319e8`.
+Its sealed candidate source is `48d553ef23d366989df805f837196a2666ec87b7`,
+binary SHA256 `c29e9fc1e56d01009eb5a9bacf2acd0c5ac4718a47d110e8a96cc57e69f1e972`.
+Fresh canonical readback proved source ancestry and unchanged executable inputs;
+the intervening change was only this maintenance document. The exact binary
+passed the source-free installer fixture, including cleanup of two owned hosts
+with zero residue. Supported preserving installation completed ready, the
+post-commit doctor passed, and selected source and binary identities matched.
+
+The same original durable handoff explicitly reopened the closed synthetic task
+using its existing named profile. Live process and recorded posture proved an
+Off baseline. Previously unused cycle 5 On and cycle 6 Off both completed on
+their first launch attempt. Each old process exited and exactly one root remained
+for the same task/profile. The On process exposed a responding CDP version endpoint;
+the final process had no remote debugging flags and its recorded endpoint was empty.
+No handoff resolution occurred between these two replacements.
+
+Final ordinary resolution of the original handoff returned
+`operatorVisible.state=ready`, scoped to the owned browser window. Its control
+audit records `human_handoff_mode_replacement` with both completed operation IDs
+in order. Baseline and pre-resolution control records were identical; final
+resolution preserved epoch, human state, paused-read state and observation state.
+This proves the repaired two-edge live recovery path. It does not claim human
+frame delivery, physical input, or an original-user-profile round trip.
+
+Supported task-scoped close then succeeded. Fresh state and OS readback found
+no retained synthetic task and no process using its exact profile. Persistent
+named-profile bytes remain. All seven pre-install browser process identities,
+including the four protected originals, survived. The temporary authenticated
+HTTP client exited and discarded its in-memory session; no cookies were saved.
+Original failures and raw receipts remain in the private diagnostic store.
+
+The original six-round-trip bound was respected. No second synthetic profile,
+original-user-profile operation, broad process cleanup, hosted CI or formal
+release ran. Source regression, installed repair and synthetic Native acceptance
+are complete; original consumer acceptance remains a separate unperformed scope.
