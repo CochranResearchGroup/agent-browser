@@ -14,7 +14,8 @@ export async function exerciseInstalledBrowserPicker({chrome, env, cookie, dashb
   const context = await browser.newContext({ignoreHTTPSErrors: true, viewport:{width:1400,height:1000}});
   const stamp = () => process.hrtime.bigint();
   const ms = (start,end=stamp()) => Math.round(Number(end-start)/1e6);
-  let releaseProfiles;
+  let releaseProfiles, releaseBuilds;
+  const holdBuilds = new Promise(resolve => {releaseBuilds=resolve;});
   const holdProfiles = new Promise(resolve => {releaseProfiles=resolve;});
   const page = await context.newPage();
   const failures = [];
@@ -32,6 +33,15 @@ export async function exerciseInstalledBrowserPicker({chrome, env, cookie, dashb
     })));
     page.setDefaultTimeout(30000);
     let delayedRequests=0;
+    let delayedBuildRequests=0;
+    let delayBuilds=false;
+    await page.route('**/api/dashboard/browser-launch?part=builds', async route=>{
+      if(delayBuilds) {
+        delayedBuildRequests++;
+        await holdBuilds;
+      }
+      await route.continue().catch(()=>{});
+    });
     await page.route('**/api/dashboard/browser-launch?part=profiles', async route=>{
       delayedRequests++;
       await holdProfiles;
@@ -41,19 +51,39 @@ export async function exerciseInstalledBrowserPicker({chrome, env, cookie, dashb
     const open = page.getByRole('button',{name:'Open browser',exact:true});
     const brave = page.getByRole('button',{name:'Open Brave',exact:true});
     await open.waitFor();
+    // Measure from the actual button event to the first painted, enabled Brave
+    // control independently of Playwright click actionability and IPC.
+    await page.evaluate(()=>{
+      window.pickerPaints=[];
+      document.addEventListener('click',event=>{
+        if(!event.target.closest('button[aria-label="Open browser"]'))return;
+        const started=performance.now();
+        function observe() {
+          const button=document.querySelector('button[aria-label="Open Brave"]');
+          if(!button || button.disabled || !button.getClientRects().length) return requestAnimationFrame(observe);
+          requestAnimationFrame(()=>window.pickerPaints.push(Math.round(performance.now()-started)));
+        }
+        requestAnimationFrame(observe);
+      },true);
+    });
     const beforeCold=await stableObservation();
     const cold=stamp();
     await open.click(); await brave.waitFor();
     assert(await brave.isEnabled());
     const firstSelectionMs=ms(cold);
     const firstSelectionUpperMs=stableUpperMs(beforeCold,await stableObservation());
+    await page.waitForFunction(()=>window.pickerPaints.length===1);
     await page.keyboard.press('Escape');
+    delayBuilds=true;
     const beforeWarm=await stableObservation();
     const warm=stamp();
     await open.click(); await brave.waitFor();
     assert(await brave.isEnabled());
     const cachedSelectionMs=ms(warm);
     const cachedSelectionUpperMs=stableUpperMs(beforeWarm,await stableObservation());
+    await page.waitForFunction(()=>window.pickerPaints.length===2);
+    const [coldClickToPaintMs,cachedClickToPaintMs]=await page.evaluate(()=>window.pickerPaints);
+    assert(delayedBuildRequests>0 && delayedRequests>0,'cached Brave must be usable while both reads remain held');
     await page.getByLabel('Starting URL').fill('http://127.0.0.1:55448/');
     assert.equal(await page.getByLabel('Connection mode').inputValue(),'cdp_free');
     const response=page.waitForResponse(r=>r.request().method()==='POST' && new URL(r.url()).pathname==='/api/dashboard/browser-launch',{timeout:65000});
@@ -62,6 +92,7 @@ export async function exerciseInstalledBrowserPicker({chrome, env, cookie, dashb
     await brave.click();
     const reply=await (await response).json();
     assert(reply.success,JSON.stringify(reply));
+    const launchResponseMs=ms(selection);
     onAllocated(reply.data);
     assert(delayedRequests>0);
     const ownedBrave=processes().filter(pid=>{
@@ -84,6 +115,7 @@ export async function exerciseInstalledBrowserPicker({chrome, env, cookie, dashb
       for(let i=0;i<pixels.length;i+=32)if(Math.abs(pixels[i]-44)<8 && Math.abs(pixels[i+1]-97)<8 && Math.abs(pixels[i+2]-76)<8 && ++matches>=100)return true;
       return false;
     }),{},{timeout:30000});
+    const launchToViewerPaintMs=ms(selection);
     const eye=frame.locator('#view-only');
     if(await eye.getAttribute('aria-pressed')==='true') {
       page.once('dialog', async dialog => {
@@ -100,6 +132,7 @@ export async function exerciseInstalledBrowserPicker({chrome, env, cookie, dashb
     assert.deepEqual(probe.events.map(event=>[event.type,event.brave]),[['click',true]]);
     return {firstSelectionMs,firstSelectionUpperMs,cachedSelectionMs,cachedSelectionUpperMs,
       selectionToInputMs:ms(selection,probe.events[0].received),selectionToInputUpperMs:stableUpperMs(beforeLaunch,await stableObservation()),
+      coldClickToPaintMs,cachedClickToPaintMs,launchResponseMs,launchToViewerPaintMs,delayedBuildRequests,
       delayedProfileRequests:delayedRequests,braveBrowserCount:ownedBrave.length,trustedNativeClick:true};
   } catch (error) {
     console.error('Picker fixture state', JSON.stringify({
@@ -109,6 +142,6 @@ export async function exerciseInstalledBrowserPicker({chrome, env, cookie, dashb
     }));
     throw error;
   } finally {
-    releaseProfiles(); await browser.close();
+    releaseBuilds(); releaseProfiles(); await browser.close();
   }
 }
