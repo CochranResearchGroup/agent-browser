@@ -136,6 +136,7 @@ export function isViewerInputPresentationSurface(file) {
 function isServiceClient(file) {
   if (isViewerInputPresentationSurface(file)) return true;
   if ([
+    'scripts/test-p157-contract-oracle.js',
     'scripts/lib/fixture-admission-store.py',
     'scripts/lib/fixture-handoff-admission.js',
     'scripts/lib/fixture-reply-loss.js',
@@ -150,6 +151,7 @@ function isServiceClient(file) {
     'scripts/lib/p237_native_provider_fixture.py',
     'scripts/lib/p237_runtime_host_fixture.py',
     'scripts/lib/p571_human_handoff_fixture.py',
+    'scripts/test-p237-native-selection.py',
     'scripts/lib/p904_mode_relaunch_fixture.py',
     'scripts/viewer-fixture-signals.py',
     'scripts/viewer-fixture-worker.py',
