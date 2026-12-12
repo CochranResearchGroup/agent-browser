@@ -12,18 +12,18 @@ Integration branch p314/integration, base 7ada2e3ced0f549d6ff94a31d6f9381041a6d5
 
 | Ticket | State | Owner and write scope |
 | --- | --- | --- |
-| 896 | CDP and native physical expiry passed, PR 915 open | expiry896, p314/896, launch policy and expiry |
-| 897 | mounted rail and restart model passed, owner test running | build903, tab retention rail |
-| 898 | integrated, final-tab physical regression under test | rail898, session Close |
+| 896 | validated and closed in PR 915 | expiry896, p314/896, launch policy and expiry |
+| 897 | mounted rail, persistent owner and restart model passed | build903, tab retention rail |
+| 898 | human-held physical Close and sibling interaction passed | rail898, session Close |
 | 899 | validated and closed | Coordinator, native health source and drawer |
 | 900 | validated and closed | diagnostics900, Remote View PR 1108 |
-| 901 | Brave physical acceptance passed, fresh catalog regression under test | picker901, PR 914 |
+| 901 | validated and closed in PR 914 | picker901, PR 914 |
 | 902 | mounted and physical lost-response acceptance passed, awaiting integration merge | launch902, pending launch |
-| 903 | integrated, HTTP regression pending | build903, host executable and build switching |
-| 904 | integrated, physical relaunch under test | build903, CDP relaunch |
+| 903 | mounted chooser and authenticated owner regression passed | build903, host executable and build switching |
+| 904 | both physical relaunch directions passed with automation disabled | build903, CDP relaunch |
 | 905 | validated and closed in PR 913 | teach905, recording integration |
 | 906 | actual model and retry acceptance passed | interpret906, recording interpretation |
-| 907 | integrated, fresh-agent physical acceptance running | expiry896, guide discovery and revision |
+| 907 | fresh agent downloaded the expected CSV; final narrated reteach replay running | expiry896, guide discovery and revision |
 
 Worker checkouts use /var/tmp/p314-N. Coordinator owns shared integration and cross-ticket validation. Tracker closure follows acceptance.
 
