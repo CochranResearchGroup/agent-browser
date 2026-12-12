@@ -12,16 +12,16 @@ Integration branch p314/integration, base 7ada2e3ced0f549d6ff94a31d6f9381041a6d5
 
 | Ticket | State | Owner and write scope |
 | --- | --- | --- |
-| 896 | integrated, physical acceptance running | expiry896, p314/896, launch policy and expiry |
-| 897 | in progress | build903, tab retention rail |
+| 896 | CDP physical expiry passed, native expiry under test | expiry896, p314/896, launch policy and expiry |
+| 897 | mounted rail passed, persistent owner and model tests running | build903, tab retention rail |
 | 898 | integrated, final-tab physical regression under test | rail898, session Close |
 | 899 | validated and closed | Coordinator, native health source and drawer |
 | 900 | validated and closed | diagnostics900, Remote View PR 1108 |
 | 901 | Brave physical acceptance passed, fresh catalog regression under test | picker901, PR 914 |
 | 902 | mounted and physical lost-response acceptance passed, awaiting integration merge | launch902, pending launch |
 | 903 | integrated, HTTP regression pending | build903, host executable and build switching |
-| 904 | pending | CDP relaunch |
-| 905 | capture validated, PR 913 open | teach905, recording integration |
+| 904 | integrated, physical relaunch under test | build903, CDP relaunch |
+| 905 | validated and closed in PR 913 | teach905, recording integration |
 | 906 | integrated, worker acceptance running | interpret906, recording interpretation |
 | 907 | pending | Depends on 906, guide discovery and revision |
 
