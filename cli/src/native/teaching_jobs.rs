@@ -11,34 +11,36 @@ mod media;
 pub(crate) mod revisions;
 
 pub(super) fn initialize(db: &Connection) -> Result<(), String> {
+    let version: i64 = db
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if version >= 2 {
+        return Ok(());
+    }
+    // Upgrade attachments predating the queue once. Table creation, pending
+    // jobs and the marker survive or roll back together on a process restart.
+    if version == 0 {
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS teaching_jobs(
-        draft TEXT PRIMARY KEY REFERENCES teaching_captures(id),
-        status TEXT NOT NULL DEFAULT 'processing', guide TEXT, question TEXT,
-        answers TEXT NOT NULL DEFAULT '[]', failure TEXT);
+        "BEGIN IMMEDIATE;
+         CREATE TABLE IF NOT EXISTS teaching_jobs(
+           draft TEXT PRIMARY KEY REFERENCES teaching_captures(id),
+           status TEXT NOT NULL DEFAULT 'processing', guide TEXT, question TEXT,
+           answers TEXT NOT NULL DEFAULT '[]', failure TEXT);
+         CREATE INDEX IF NOT EXISTS teaching_captures_actor ON teaching_captures(actor,id);
+         CREATE INDEX IF NOT EXISTS teaching_jobs_status ON teaching_jobs(status);
+         CREATE TRIGGER IF NOT EXISTS enqueue_teaching_interpretation
+           AFTER UPDATE OF media ON teaching_captures WHEN OLD.media IS NULL AND NEW.media IS NOT NULL
+           BEGIN INSERT OR IGNORE INTO teaching_jobs(draft) VALUES(NEW.id); END;
+         INSERT OR IGNORE INTO teaching_jobs(draft) SELECT id FROM teaching_captures WHERE media IS NOT NULL;
+         PRAGMA user_version=1;
+         COMMIT;"
+    ).map_err(|e|e.to_string())?;
+    }
+    db.execute_batch("BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS teaching_revisions(root TEXT NOT NULL,revision INTEGER NOT NULL,guide TEXT NOT NULL,actor TEXT NOT NULL,PRIMARY KEY(root,revision));
         CREATE TABLE IF NOT EXISTS teaching_conflicts(draft TEXT PRIMARY KEY,base_revision INTEGER NOT NULL);
-        CREATE INDEX IF NOT EXISTS teaching_captures_actor ON teaching_captures(actor,id);
-        CREATE INDEX IF NOT EXISTS teaching_jobs_status ON teaching_jobs(status);
-        CREATE TRIGGER IF NOT EXISTS enqueue_teaching_interpretation
-        AFTER UPDATE OF media ON teaching_captures WHEN OLD.media IS NULL AND NEW.media IS NOT NULL
-        BEGIN INSERT OR IGNORE INTO teaching_jobs(draft) VALUES(NEW.id); END;
-",
-    )
-    .map_err(|e| e.to_string())?;
-    // Upgrade earlier private capture databases exactly once. A crash leaves
-    // both the migration and its version marker uncommitted.
-    if db
-        .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
-        .map_err(|e| e.to_string())?
-        == 0
-    {
-        db.execute_batch("BEGIN IMMEDIATE;
-            INSERT OR IGNORE INTO teaching_jobs(draft) SELECT id FROM teaching_captures WHERE media IS NOT NULL;
-            PRAGMA user_version=1;
-            COMMIT;").map_err(|e|e.to_string())?;
-    }
-    Ok(())
+        PRAGMA user_version=2;
+        COMMIT;").map_err(|e|e.to_string())
 }
 
 fn parse(s: &str) -> Result<Value, String> {
