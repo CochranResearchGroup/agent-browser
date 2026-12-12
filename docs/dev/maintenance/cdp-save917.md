@@ -3,14 +3,14 @@
 Product lane: PL-BUGFIX
 Work item: https://github.com/CochranResearchGroup/agent-browser/issues/917
 Branch: fix/cdp-mode-save-failure
-State: OPEN, diagnosis Phase 1
+State: OPEN, actual-path failure reproduced; diagnosis incomplete
 
 The reported CDP-free to CDP restart closes its original browser, then stalls at
 `launch_dispatched` with `browser_runtime_document_save_failed`. Same-operation
 reconciliation and explicit relaunch recover the browser. They do not establish
 or repair the underlying persistence failure. Runtime identities stay private.
 
-The existing17 coordinator tests pass using a synthetic runtime. They do not
+The existing 17 coordinator tests pass using a synthetic runtime. They do not
 exercise the failing SQLite publication. Follow diagnosing-bugs: build a tight,
 red-capable real-path loop before generating hypotheses. The retained operation
 and failure journal omit SQLite details, so the operator authorized temporary
@@ -32,3 +32,18 @@ qualify the original scenario before claiming the underlying bug fixed.
 Reuse the clean, merged844 checkout at fresh canonical main. Preserve the dirty
 primary checkout and every unrelated lane. Source readiness, installed identity,
 disposable workflow proof and original consumer acceptance remain distinct.
+
+The first bounded installed run reproduced the exact failure on its third
+CDP-free to CDP conversion with an empty named profile and `about:blank`.
+The browser exited, no same-profile root remained, and the original operation
+retained `launch_dispatched`, one launch attempt and the save-failed code.
+No website data or original profile bytes were needed. Further reproducibility
+and minimization remain open; do not infer the underlying SQLite cause yet.
+
+The first numeric stderr hook was not observable because the managed supervisor
+redirects stderr to null. Its installed executable digest was verified, so this
+was a sink failure rather than evidence that the diagnostic binary was absent.
+Refine the temporary hook to an append-only, numeric-only private file beside
+the runtime database. Test trigger-message exclusion, private permissions and
+symlink refusal before publication. Keep the failed operation until supported
+reconciliation establishes exact process absence. No broad debug logging.

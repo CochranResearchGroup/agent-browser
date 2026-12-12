@@ -2018,8 +2018,30 @@ fn document_save_diagnostic(phase: &str, error: &rusqlite::Error) -> String {
     }
 }
 
-fn document_save_error(phase: &str, error: &rusqlite::Error) -> String {
-    eprintln!("{}", document_save_diagnostic(phase, error));
+fn record_document_save_diagnostic(connection: &Connection, phase: &str, error: &rusqlite::Error) {
+    let diagnostic = document_save_diagnostic(phase, error);
+    eprintln!("{diagnostic}");
+    // Managed supervisors intentionally discard stderr. Keep this temporary sink
+    // beside the private runtime database, never in the product checkout.
+    let Some(path) = connection.path().filter(|path| !path.is_empty()) else {
+        return;
+    };
+    let path = std::path::Path::new(path).with_extension("cdp-save917.log");
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    if let Ok(mut file) = options.open(path) {
+        use std::io::Write;
+        let _ = writeln!(file, "{diagnostic}");
+    }
+}
+
+fn document_save_error(connection: &Connection, phase: &str, error: &rusqlite::Error) -> String {
+    record_document_save_diagnostic(connection, phase, error);
     format!("browser_runtime_document_save_failed:{error}")
 }
 
@@ -2038,7 +2060,7 @@ pub(super) fn save_document(
     if session {
         connection
             .execute_batch("SAVEPOINT qualified_handoff_session_document")
-            .map_err(|error| document_save_error("savepoint", &error))?;
+            .map_err(|error| document_save_error(connection, "savepoint", &error))?;
     }
     let result: Result<(), String> = (|| {
         let json = if session {
@@ -2063,7 +2085,9 @@ pub(super) fn save_document(
                 if has_retention_authority {
                     connection
                         .pragma_update(None, "user_version", 8)
-                        .map_err(|error| document_save_error("schema_promotion", &error))?;
+                        .map_err(|error| {
+                            document_save_error(connection, "schema_promotion", &error)
+                        })?;
                 }
             }
         }
@@ -2071,18 +2095,18 @@ pub(super) fn save_document(
             "INSERT INTO state_documents(kind, schema_version, json) VALUES (?1, ?2, ?3)
              ON CONFLICT(kind) DO UPDATE SET schema_version=excluded.schema_version, json=excluded.json",
             params![kind, schema_version, json],
-        ).map_err(|error| document_save_error(if session { "session_upsert" } else { "other_document_upsert" }, &error))?;
+        ).map_err(|error| document_save_error(connection, if session { "session_upsert" } else { "other_document_upsert" }, &error))?;
         if session {
             connection
                 .execute_batch("RELEASE qualified_handoff_session_document")
-                .map_err(|error| document_save_error("savepoint_release", &error))?;
+                .map_err(|error| document_save_error(connection, "savepoint_release", &error))?;
         }
         Ok(())
     })();
     if session && result.is_err() {
         connection.execute_batch("ROLLBACK TO qualified_handoff_session_document; RELEASE qualified_handoff_session_document")
             .map_err(|error| {
-                eprintln!("{}", document_save_diagnostic("savepoint_rollback", &error));
+                record_document_save_diagnostic(connection, "savepoint_rollback", &error);
                 format!("browser_runtime_document_save_failed:rollback_failed:{error}")
             })?;
     }
@@ -2483,6 +2507,47 @@ mod tests {
             document_save_diagnostic("session_upsert", &error),
             "[DEBUG-cdp-save] phase=session_upsert sqlite_primary=19 sqlite_extended=1811"
         );
+    }
+
+    #[test]
+    fn temporary_save_diagnostic_private_sink_survives_discarded_stderr() {
+        let directory = TempDirectory::new("numeric-save-diagnostic");
+        let database = directory.0.join("runtime.sqlite3");
+        let connection = Connection::open(&database).unwrap();
+        connection.execute_batch("CREATE TABLE sample(value TEXT); CREATE TRIGGER reject_sample BEFORE INSERT ON sample BEGIN SELECT RAISE(ABORT, 'private-value-must-not-appear'); END;").unwrap();
+        let error = connection
+            .execute("INSERT INTO sample VALUES ('private-input')", [])
+            .unwrap_err();
+        record_document_save_diagnostic(&connection, "other_document_upsert", &error);
+        let diagnostic = database.with_extension("cdp-save917.log");
+        assert_eq!(
+            fs::read_to_string(&diagnostic).unwrap(),
+            "[DEBUG-cdp-save] phase=other_document_upsert sqlite_primary=19 sqlite_extended=1811\n"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(diagnostic).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temporary_save_diagnostic_refuses_symlink_sink() {
+        let directory = TempDirectory::new("numeric-save-symlink");
+        let database = directory.0.join("runtime.sqlite3");
+        let connection = Connection::open(&database).unwrap();
+        let target = directory.0.join("untouched");
+        fs::write(&target, "unchanged").unwrap();
+        std::os::unix::fs::symlink(&target, database.with_extension("cdp-save917.log")).unwrap();
+        let error = connection
+            .execute("INSERT INTO missing VALUES (1)", [])
+            .unwrap_err();
+        record_document_save_diagnostic(&connection, "other_document_upsert", &error);
+        assert_eq!(fs::read_to_string(target).unwrap(), "unchanged");
     }
 
     #[test]
