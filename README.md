@@ -4111,6 +4111,8 @@ For global headers (all domains), use `set headers`:
 agent-browser set headers '{"X-Custom-Header": "value"}'
 ```
 
+In the dashboard rail, a green line shows how much inactivity time remains for an open tab. Focus or hover over the tab for its deadline or hold reason. **Use normal expiry** previews overdue tabs and applies only to your selection.
+
 ## Custom Browser Executable
 
 In the dashboard, open **Custom browser** to browse install folders on the browser host or paste an absolute executable path. Inspect its name and version before opening. For an existing profile, compare the configured build with the selected build, check the affected tabs, and choose whether to test a copy or use the original profile. Fresh disposable launches open directly.

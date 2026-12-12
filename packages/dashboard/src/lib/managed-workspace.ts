@@ -127,6 +127,7 @@ export function managedWorkspaceSources(workspace?: DashboardManagedWorkspace, c
         ? 'absent' : current && browser?.presence?.state === 'live' && tab.presence?.state === 'live' ? 'live' : 'unknown';
       return {
         managedTask: true,
+        lifetime: tab.lifetime,
         id: tab.id, browserId: tab.browserId, targetId: tab.targetId,
         sessionId: tab.sessionId, ownerSessionId: workspace.sessions[tab.sessionId]?.name ?? null,
         presence: { state: presence },

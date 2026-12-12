@@ -5854,3 +5854,10 @@ button {
 .build-comparison { display: grid; gap: .7rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .build-comparison > div { border: 1px solid currentColor; border-radius: .35rem; padding: .55rem; }
 .build-comparison small { flex-basis: 100%; }
+
+.tab-expiry-status { position: relative; flex: 1; min-width: 0; }
+.tab-expiry-status > svg { position: absolute; left: 1.4rem; top: .55rem; pointer-events: none; }
+.tab-expiry-status [role=tooltip] { pointer-events: none; display: none; position: absolute; top: 100%; left: .5rem; z-index: 3; background: #202128; color: #fff; border-radius: .3rem; padding: .35rem .5rem; font-size: .75rem; }
+.tab-expiry-status:hover [role=tooltip], .tab-expiry-status:focus-within [role=tooltip] { display: block; }
+.tab-expiry-line { position: absolute; bottom: 0; left: 0; right: 0; height: 2px; background: #54ff61; transform-origin: left; animation: tab-inactivity-countdown linear both; pointer-events: none; }
+@keyframes tab-inactivity-countdown { from { transform: scaleX(var(--expiry-fraction)); } to { transform: scaleX(0); } }
