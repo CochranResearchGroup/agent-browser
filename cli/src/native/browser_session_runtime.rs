@@ -2409,7 +2409,7 @@ fn run_browser_worker(
                             &command,
                         )?;
                         let data = manager
-                            .tab_close_target_id_for_release(&tab.target_id)
+                            .close_operator_owned_target(&tab.target_id)
                             .await?;
                         if let Some(targets) = shared_browser_tabs.get_mut(&browser.id) {
                             targets.remove(&tab.target_id);

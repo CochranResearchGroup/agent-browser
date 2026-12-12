@@ -75,6 +75,7 @@ export const railRegressionChecks = new Map([
   ['scripts/fixtures/subsystem-health.tsx', 'test:dashboard-subsystem-health'],
   ['scripts/test-dashboard-subsystem-health.cjs', 'test:dashboard-subsystem-health'],
   ['scripts/test-dashboard-managed-workspace.ts', 'test:dashboard-managed-workspace'],
+  ['scripts/fixtures/manual-browser-launch.tsx', 'test:manual-browser-launch'],
   ['scripts/test-manual-browser-launch.cjs', 'test:manual-browser-launch'],
   ['scripts/lib/fixture-installed-browser-picker.js', 'test:manual-browser-launch'],
   ['scripts/fixtures/teach-desktop.tsx', 'test:teach-desktop'],
