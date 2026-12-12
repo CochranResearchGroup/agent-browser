@@ -22,6 +22,7 @@ def main():
     parser.add_argument('--owner-port', type=int, default=55445)
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument('--dashboard-selection', action='store_true')
+    scenario.add_argument('--browser-picker', action='store_true', help='Launch installed Brave while saved profiles are delayed and verify native input')
     scenario.add_argument('--handoff-admission', action='store_true', help='Verify exact-task admission recovery and retain original unknown input')
     scenario.add_argument('--matched-input', action='store_true', help='Measure direct and managed windows on the same connected native viewer')
     args = parser.parse_args()
@@ -79,24 +80,27 @@ desktop_control = { adapter = "native_x11", fallback_to_xdotool = false }''')
                 'AGENT_BROWSER_SMOKE_OWNER_PORT': str(args.owner_port),
                 'AGENT_BROWSER_SMOKE_TIME_OBSERVER': str(tests / 'administrator_time_observation.py'),
             }
-            if not args.dashboard_selection:
+            if not (args.dashboard_selection or args.browser_picker):
                 env['AGENT_BROWSER_SMOKE_OPERATOR_DISPLAY'] = '1'
             if args.matched_input:
                 env['AGENT_BROWSER_SMOKE_MATCHED_INPUT'] = '1'
             if args.dashboard_selection:
                 env['AGENT_BROWSER_SMOKE_DASHBOARD_SELECTION'] = '1'
+            if args.browser_picker:
+                env['AGENT_BROWSER_SMOKE_BROWSER_PICKER'] = '1'
             if args.handoff_admission:
                 env['AGENT_BROWSER_SMOKE_HANDOFF_ADMISSION'] = '1'
-            single_case = args.dashboard_selection or args.handoff_admission
+            single_case = args.dashboard_selection or args.handoff_admission or args.browser_picker
             failed_paint = []
-            for mode in (('cdp',) if single_case else ('cdp', 'cdp_free')):
+            modes = ('cdp_free',) if args.browser_picker else ('cdp',) if single_case else ('cdp', 'cdp_free')
+            for mode in modes:
                 for transport in (('websocket',) if single_case else ('websocket', 'http')):
                     label = f'{mode}-{transport}'
                     env['AGENT_BROWSER_SMOKE_CDP_FREE'] = '1' if mode == 'cdp_free' else '0'
                     env['AGENT_BROWSER_SMOKE_FORCE_HTTP'] = '1' if transport == 'http' else '0'
                     with (args.results / (label + '.log')).open('w') as output:
                         command = ['node', 'scripts/smoke-mcp-workflow-handoff.js']
-                        if not args.dashboard_selection:
+                        if not (args.dashboard_selection or args.browser_picker):
                             # Give the operator browser its own authenticated X server so a
                             # second process can observe the actual composited viewer pixel.
                             command = ['--operator-display', *command]
@@ -116,7 +120,9 @@ desktop_control = { adapter = "native_x11", fallback_to_xdotool = false }''')
                         raise RuntimeError(f'{label} failed, see private log in {args.results}')
                     receipt = args.results / f'bound-outage-{mode}-{int(worker_pid)}.json'
                     observations = json.loads(receipt.read_text())
-                    if args.dashboard_selection:
+                    if args.browser_picker:
+                        assert observations['browserPicker']['trustedNativeClick']
+                    elif args.dashboard_selection:
                         assert observations['dashboardSelection']['status'] == 0
                     elif args.handoff_admission:
                         assert observations['handoffAdmission']['operatorSawOriginalPage']

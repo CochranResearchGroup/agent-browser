@@ -26,6 +26,8 @@ Authelia supplies access; dashboard login, enrollment and roles are disabled.
 If a dashboard startup script fails to load during an upgrade, the page reloads once.
 If it still fails, use Reload dashboard to retry.
 
+In the workspace Open browser dialog, select the desired profile and CDP mode, then click the installed browser to launch. Known builds are selectable while saved profiles load. Installed Brave and alternate builds are grouped by browser.
+
 For enrolled Im Receipts profiles, use Open browser for viewing. Take control is available in the Browsers profile details and when you choose an existing profile in the Open browser dialog.
 
 [Control and credentials](references/cli-and-service.md).

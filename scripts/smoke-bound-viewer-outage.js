@@ -192,7 +192,7 @@ export function createBoundViewerOutageProbe() {
   const receiver = createServer((request, response) => {
     const url = new URL(request.url, 'http://localhost');
     if (request.method === 'POST' && ['/click', '/key'].includes(url.pathname)) {
-      events.push({ type: url.pathname.slice(1), source: url.searchParams.get('source') || 'managed', received: process.hrtime.bigint() });
+      events.push({ type: url.pathname.slice(1), source: url.searchParams.get('source') || 'managed', brave: request.headers['x-fixture-brave'] === 'true', received: process.hrtime.bigint() });
       response.writeHead(204).end();
       return;
     }
@@ -202,7 +202,7 @@ export function createBoundViewerOutageProbe() {
       `<title>Handoff input receiver${url.searchParams.get('direct') === '1' ? ' direct' : ''}</title><body style="background:#2c614c;height:100vh;margin:0" tabindex="0">
       <script>for (const [event, path, color] of [['click','click','#198746'],['keydown','key','#7837ae']]) {
         document.addEventListener(event, e => { if (!e.isTrusted) return;
-          document.body.style.background = color; fetch('/'+path+(location.search==='?direct=1'?'?source=direct':''),{method:'POST'});
+          document.body.style.background = color; fetch('/'+path+(location.search==='?direct=1'?'?source=direct':''),{method:'POST',headers:{'X-Fixture-Brave':String(!!navigator.brave)}});
         });
       }</script></body>`,
     );

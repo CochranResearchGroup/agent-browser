@@ -4,10 +4,23 @@ export type ManualProfile = {id:string;name:string;mode?:'cdp'|'cdp_free';family
 export type ManualBrowserCatalog = {schemaVersion:'agent-browser.workspace-browser-catalog.v1';builds:BrowserBuildEvidence[];profiles:ManualProfile[]};
 export type ManualBrowserOpened = {schemaVersion:'agent-browser.workspace-browser-launch.v1';operationId:string;state:'ready';warning?:string;initialNavigation?:'unconfirmed';taskId:string;sessionName:string;profileId:string;browserId:string;tabId:string};
 export type ManualBrowserIntent = {operationId:string;profileMode:'disposable'|'persistent'|'existing';profileId?:string;profileName?:string;mode:'cdp'|'cdp_free';url:string;leaveOpen?:boolean;confirmProfileBuildChange?:boolean;buildSelection:BrowserBuildEvidence['selection']};
-export class ManualBrowserLaunchRefusal extends Error {}
+export class ManualBrowserLaunchRefusal extends Error {buildUnavailable = false;}
 const endpoint='/api/dashboard/browser-launch';
-export async function loadManualBrowserCatalog():Promise<ManualBrowserCatalog>{
- const r=await fetch(endpoint,{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(15000)});const p=await r.json();
+const inventoryKey = 'agent-browser-installed-builds.v1';
+/** Save only host inventory. Profile choices remain scoped to the authenticated request. */
+export function knownManualBuilds(): BrowserBuildEvidence[] {
+  try {
+    const builds: unknown = JSON.parse(localStorage.getItem(inventoryKey) ?? '[]');
+    return Array.isArray(builds) ? builds.filter(b => b && typeof b.id === 'string' && b.available && typeof b.selection?.expectedSha256 === 'string') : [];
+  } catch { return []; }
+}
+
+export function rememberManualBuilds(builds: BrowserBuildEvidence[]) {
+  try { localStorage.setItem(inventoryKey, JSON.stringify(builds)); } catch { /* Private browsing may disable storage. */ }
+}
+
+export async function loadManualBrowserCatalog(part?: 'builds' | 'profiles'):Promise<ManualBrowserCatalog>{
+ const r=await fetch(part ? endpoint+'?part='+part : endpoint,{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(15000)});const p=await r.json();
  if(!r.ok||p.success!==true||responseFailureMetadata(p)||p.data?.schemaVersion!=='agent-browser.workspace-browser-catalog.v1'||!Array.isArray(p.data.builds)||!Array.isArray(p.data.profiles))throw dashboardResponseFailureError(p,'browser_choices_unconfirmed');
  return p.data;
 }
@@ -17,4 +30,4 @@ export async function openManualBrowser(intent:ManualBrowserIntent):Promise<Manu
 export async function inspectManualBrowserLaunch(operationId:string):Promise<ManualBrowserOpened>{
  const r=await fetch(endpoint+'?operationId='+encodeURIComponent(operationId),{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(15000)});return readOpened(r,operationId);
 }
-async function readOpened(r:Response,id:string):Promise<ManualBrowserOpened>{const p=await r.json(),d=p.data;if(!r.ok&&p.outcome==='refused_no_effect')throw Object.assign(new ManualBrowserLaunchRefusal('No browser was created. Review the choices before trying again.'),dashboardResponseFailureError(p,'manual_browser_launch_refused_no_effect'));if(!r.ok||p.success!==true||responseFailureMetadata(p)||d?.schemaVersion!=='agent-browser.workspace-browser-launch.v1'||d.operationId!==id||d.state!=='ready'||['taskId','sessionName','profileId','browserId','tabId'].some(k=>typeof d[k]!=='string'||!d[k]))throw dashboardResponseFailureError(p,'manual_browser_launch_unconfirmed_inspect_original');return d;}
+async function readOpened(r:Response,id:string):Promise<ManualBrowserOpened>{const p=await r.json(),d=p.data;if(!r.ok&&p.outcome==='refused_no_effect')throw Object.assign(new ManualBrowserLaunchRefusal('No browser was created. Review the choices before trying again.'),dashboardResponseFailureError(p,'manual_browser_launch_refused_no_effect'), {buildUnavailable: typeof p.error === 'string' && /browser_build_(?:unavailable|changed)/.test(p.error)});if(!r.ok||p.success!==true||responseFailureMetadata(p)||d?.schemaVersion!=='agent-browser.workspace-browser-launch.v1'||d.operationId!==id||d.state!=='ready'||['taskId','sessionName','profileId','browserId','tabId'].some(k=>typeof d[k]!=='string'||!d[k]))throw dashboardResponseFailureError(p,'manual_browser_launch_unconfirmed_inspect_original');return d;}
