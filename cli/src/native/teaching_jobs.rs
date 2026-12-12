@@ -76,6 +76,9 @@ fn published(db: &Connection) -> Result<Vec<Value>, String> {
 pub(super) fn operation(input: &Value, actor: &str) -> Result<Value, String> {
     let path = store_path()?;
     let mut db = open(&path)?;
+    if input["operation"] == "answer_capture" && input["question"] == revisions::SITE_QUESTION {
+        return revisions::supply_site(&mut db, input, actor);
+    }
     if matches!(
         input["operation"].as_str(),
         Some("inspect_taught" | "correct_taught" | "recover_taught" | "resolve_taught")
@@ -289,7 +292,16 @@ fn procedure(target: &Value, result: &Value) -> Result<(Value, Option<String>), 
     } else {
         Some(field(result, "question")?)
     };
-    let guide = json!({"guideId":format!("taught-{}",target["draftId"].as_str().ok_or(failure)?),"name":name,"goal":goal,"allowedOrigins":target["site"].as_str().into_iter().collect::<Vec<_>>(),"steps":steps,"revision":1});
+    let origin = target["site"]
+        .as_str()
+        .or(result["site"].as_str())
+        .and_then(revisions::site_origin);
+    let question = question.or_else(|| {
+        origin
+            .is_none()
+            .then(|| revisions::SITE_QUESTION.to_string())
+    });
+    let guide = json!({"guideId":format!("taught-{}",target["draftId"].as_str().ok_or(failure)?),"name":name,"goal":goal,"allowedOrigins":origin.into_iter().collect::<Vec<_>>(),"steps":steps,"revision":1});
     Ok((guide, question))
 }
 

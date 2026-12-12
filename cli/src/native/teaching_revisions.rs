@@ -2,6 +2,52 @@
 use super::*;
 use std::collections::BTreeSet;
 
+pub(super) const SITE_QUESTION: &str =
+    "Which website is this procedure for? Enter its URL so agents can find it.";
+
+pub(super) fn site_origin(input: &str) -> Option<String> {
+    let url = url::Url::parse(input.trim()).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then(|| url.origin().ascii_serialization())
+}
+
+pub(super) fn supply_site(
+    db: &mut Connection,
+    input: &Value,
+    actor: &str,
+) -> Result<Value, String> {
+    let id = input["draftId"].as_str().ok_or("Select a teaching job")?;
+    let raw = input["answer"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| s.len() <= 2048)
+        .ok_or("Enter the website URL")?;
+    let origin = site_origin(raw)
+        .or_else(|| {
+            ((raw.contains('.') || raw.starts_with("localhost")) && !raw.contains("://"))
+                .then(|| site_origin(&format!("https://{raw}")))
+                .flatten()
+        })
+        .ok_or("Enter an HTTP or HTTPS website URL")?;
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let data:String=tx.query_row("SELECT guide FROM teaching_jobs JOIN teaching_captures ON id=draft WHERE actor=? AND id=? AND status='needs_answer' AND question=?",params![actor,id,SITE_QUESTION],|r|r.get(0)).map_err(|_|"Open the current question for your teaching job")?;
+    let mut guide = parse(&data)?;
+    guide["allowedOrigins"] = json!([origin]);
+    store_revision(&tx, id, &guide)?;
+    tx.execute(
+        "UPDATE teaching_jobs SET guide=?,question=NULL,status='ready' WHERE draft=?",
+        params![guide.to_string(), id],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(json!({"status":"ready"}))
+}
+
 pub(in crate::native) fn current(db: &Connection, id: &str, actor: &str) -> Result<Value, String> {
     let raw:String=db.query_row("SELECT guide FROM teaching_jobs JOIN teaching_captures ON id=draft WHERE actor=?1 AND status='ready' AND json_extract(guide,'$.guideId')=?2 ORDER BY CAST(json_extract(guide,'$.revision') AS INTEGER) DESC LIMIT 1",params![actor,id],|r|r.get(0)).map_err(|_|"The selected working procedure is unavailable".to_owned())?;
     parse(&raw)
@@ -239,7 +285,19 @@ pub(super) fn manage(db: &mut Connection, input: &Value, actor: &str) -> Result<
             _ => return Err("Unsupported guide revision operation".into()),
         };
         let mut next = next;
-        next["allowedOrigins"] = prior["allowedOrigins"].clone();
+        next["allowedOrigins"] = if op == "correct_taught"
+            && prior["allowedOrigins"]
+                .as_array()
+                .is_some_and(|origins| origins.is_empty())
+        {
+            let site = input["guide"]["allowedOrigins"][0]
+                .as_str()
+                .and_then(site_origin)
+                .ok_or("Enter the website URL so agents can find this procedure")?;
+            json!([site])
+        } else {
+            prior["allowedOrigins"].clone()
+        };
         let guide = publish(&tx, id, next, &prior, actor)?;
         tx.execute("DELETE FROM teaching_conflicts WHERE draft=?", [id])
             .map_err(|e| e.to_string())?;
@@ -296,6 +354,43 @@ pub(crate) fn discover(site: &str, task: &str) -> Result<Vec<Value>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn teaching_jobs_missing_site_uses_visible_origin_or_one_operator_answer() {
+        let root = std::env::temp_dir().join(format!("guide-site-{}", uuid::Uuid::new_v4()));
+        let path = root.join("drafts.sqlite3");
+        let id = uuid::Uuid::new_v4().to_string();
+        let target = json!({"draftId":id,"site":null});
+        let mut content = json!({"name":"Check report","goal":"Inspect report","steps":[{"action":"Open","expectedResult":"Report appears"}]});
+        content["site"] = json!("https://reports.test/path?token=private");
+        let (observed, question) = procedure(&target, &content).unwrap();
+        assert_eq!(observed["allowedOrigins"], json!(["https://reports.test"]));
+        assert!(question.is_none());
+        content["site"] = Value::Null;
+        let (guide, question) = procedure(&target, &content).unwrap();
+        assert_eq!(question.as_deref(), Some(SITE_QUESTION));
+        let mut db = open(&path).unwrap();
+        db.execute(
+            "INSERT INTO teaching_captures(id,actor,target) VALUES(?,?,?)",
+            params![id, "teacher", target.to_string()],
+        )
+        .unwrap();
+        db.execute("INSERT INTO teaching_jobs(draft) VALUES(?)", [&id])
+            .unwrap();
+        complete(&mut db, &id, &target, &guide, question.as_deref(), false).unwrap();
+        let input = json!({"draftId":id,"question":SITE_QUESTION,"answer":"reports.test/private?token=secret"});
+        assert!(supply_site(&mut db, &input, "other").is_err());
+        assert_eq!(
+            supply_site(&mut db, &input, "teacher").unwrap()["status"],
+            "ready"
+        );
+        assert_eq!(
+            published(&db).unwrap()[0]["allowedOrigins"],
+            json!(["https://reports.test"])
+        );
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn teaching_jobs_upgrade_reteach_correct_and_recover_a_working_procedure() {

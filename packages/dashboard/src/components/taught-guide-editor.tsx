@@ -12,6 +12,7 @@ export function TaughtGuideEditor({ draftId, transport, onChange }: {
   draftId: string; transport: SiteGuidesTransport; onChange(): void;
 }) {
   const [guide, setGuide] = useState<Guide | null>(null);
+  const [needsSite,setNeedsSite] = useState(false);
   const [history, setHistory] = useState<number[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -19,7 +20,7 @@ export function TaughtGuideEditor({ draftId, transport, onChange }: {
     setBusy(true); setMessage('');
     try {
       const result = await transport({ operation, draftId, expectedRevision: guide?.revision, ...extra });
-      setGuide(result.guide);
+      setGuide(result.guide);setNeedsSite(!result.guide.allowedOrigins.length);
       if (result.history) setHistory(result.history);
       else { setHistory(prior => [result.guide.revision, ...prior]); onChange(); }
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Reopen the current revision and try again.'); }
@@ -33,6 +34,7 @@ export function TaughtGuideEditor({ draftId, transport, onChange }: {
     {guide && <div className="space-y-2">
       <p>Working revision {guide.revision}</p>
       <label className="block">Name<input className="block w-full border" value={guide.name} onChange={e => setGuide({ ...guide, name: e.target.value })} /></label>
+      {needsSite && <label className="block">Website URL<input className="block w-full border" type="url" value={guide.allowedOrigins[0] || ''} onChange={e => setGuide({ ...guide, allowedOrigins: [e.target.value] })} /></label>}
       <label className="block">Task<input className="block w-full border" value={guide.goal} onChange={e => setGuide({ ...guide, goal: e.target.value })} /></label>
       <ol className="space-y-2">{guide.steps.map((item, i) => <li key={i}>
         <label className="block">Step {i + 1}<textarea aria-label={`Step ${i + 1}`} className="block w-full border" value={item.action} onChange={e => step(i, 'action', e.target.value)} /></label>
