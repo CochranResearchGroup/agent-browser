@@ -3416,9 +3416,14 @@ the actual desktop, native input and recording controls.
 Open browser on an enrolled Im Receipts Google profile opens its verified live window directly in Remote View with view-only access. Select **Take control** in the profile details or after choosing an existing profile in the Open browser dialog. Remote View enables input after Im Receipts verifies the ownership transfer.
 
 The workspace shows the opening browser in the rail. Retry checks the original launch after a lost response. Manual tabs follow the configured inactivity lifetime, including while the dashboard is closed. Select **Keep open after inactivity** to retain the task until explicit closure. An existing compatible connected profile gets a separate task/tab.
+Manual tabs follow the configured inactivity lifetime, including while the dashboard is closed. Select **Keep open after inactivity** to retain the task until explicit closure. An existing compatible connected profile gets a separate task/tab.
+For a CDP-free workspace, the owner asks Remote View to press the original tab’s close button when its timer expires. If automation is disabled or a different window has focus, the tab stays open. Close it yourself, or activate its window and enable automation to let the owner finish.
+
 A CDP-free profile has one owned window: return to that task, choose another
 profile, or duplicate and test in Profile Lab. Changing a closed original
 profile's build requires explicit migration/sign-in risk confirmation.
+
+To reproduce native tab expiry on Linux, set `AGENT_BROWSER_REMOTE_VIEW_ACCESSIBILITY_HELPER` to the absolute path of Remote View’s `tools/desktop_accessibility.py` and run `pnpm test:native-tab-expiry`. The fixture requires stock Google Chrome, Xvfb, xauth, Openbox, xdotool, xwininfo, D-Bus and the system Python AT-SPI bindings. It creates its own display, session bus and disposable profile. Set `AGENT_BROWSER_EXECUTABLE_PATH` if the Chrome executable is outside the standard installation.
 
 The launcher retains its original operation across lost replies. Inspect that
 operation before creating another browser. A confirmed refusal with no effects

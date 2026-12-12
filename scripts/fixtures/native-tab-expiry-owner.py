@@ -78,6 +78,7 @@ class Handler(BaseHTTPRequestHandler):
                                   input=json.dumps(payload), text=True, capture_output=True,
                                   timeout=10, check=True)
             result = json.loads(proc.stdout)
+            print(f"{operation}: {result.get('state', result.get('error'))}", flush=True)
             if result.get("error"):
                 self.respond(409, {"code": result["error"]})
                 return

@@ -3,7 +3,7 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 
-import { railRegressionChecks, classifyValidationSelection, isAuthCompositionSurface, isViewerInputPresentationSurface } from '../lib/validation-selection.js';
+import { nativeTabExpiryFixtures, railRegressionChecks, classifyValidationSelection, isAuthCompositionSurface, isViewerInputPresentationSurface } from '../lib/validation-selection.js';
 
 const args = process.argv.slice(2);
 const baseArgIndex = args.findIndex((arg) => arg === '--base');
@@ -307,6 +307,10 @@ function selectRecommendations(files, base) {
 
   if (files.some((file) => file.startsWith('docs/src/app/') || file.startsWith('docs/src/components/') || file === 'docs/package.json')) {
     add('pnpm --dir docs build', 'docs site changed');
+  }
+
+  if (files.some((file) => nativeTabExpiryFixtures.has(file) || file.includes("browser_session_runtime/native_tab") || file.endsWith("/chromium_tab_strip.py") || file.endsWith("/workspace_tab_expiry_tests.rs"))) {
+    add("pnpm test:native-tab-expiry", "native tab retirement or its physical fixture changed");
   }
 
   for (const file of files) {

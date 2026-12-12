@@ -178,7 +178,8 @@ function isRepositoryTooling(file) {
 function isWorkstationOrRelease(file) {
   return file.startsWith('cli/assets/workstation/') || file.startsWith('scripts/release/') || file.startsWith('scripts/vm/') || file.startsWith('scripts/test-workstation-') || file.startsWith('scripts/smoke-install-workstation-') || file === 'cli/src/install.rs' || file === 'cli/src/workstation_install.rs' || file.startsWith('cli/src/workstation_install/') || file === 'scripts/test-fresh-workstation-vm-harness.js' || file === 'scripts/test-guacamole-postgres-durability.js' || file === 'scripts/test-rdp-guac-postgres-hardening.js' || file === 'scripts/test-rdp-guac-route-specific-user-sync.js' || file === 'CHANGELOG.md' || file === '.github/workflows/release.yml';
 }
-function isRustSource(file) { return file.startsWith('cli/src/') || file.startsWith('cli/tests/') || file.startsWith('crates/'); }
+export const nativeTabExpiryFixtures = new Set(['scripts/test-native-tab-expiry.sh', 'scripts/fixtures/native-tab-expiry-owner.py']);
+function isRustSource(file) { return nativeTabExpiryFixtures.has(file) || file.startsWith('cli/src/') || file.startsWith('cli/tests/') || file.startsWith('crates/'); }
 function isServiceSmokeSurface(file) {
   return file.startsWith('cli/src/native/service_') || file.startsWith('cli/src/native/mcp') || file === 'cli/src/native/stream/http.rs' || file === 'cli/src/mcp.rs';
 }
