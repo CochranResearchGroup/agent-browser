@@ -158,6 +158,9 @@ If browser_open is absent, report missing MCP integration and use installed CLI 
 
 ## SiteGuide routines
 
+Given a site and task, first call `browser_discover` with `category:"playbooks"`, the site URL in `site`, and the requested work in `task`. Compare the returned goals, then follow the matching working revision’s steps and check its expected results against the browser. Discovery works before opening a browser and needs no guide ID. A human can correct or reteach the procedure in SiteGuides while the current revision remains available.
+
+
 For Outlook Online mail search or composition, calendar and Teams meetings,
 Groups and membership, or contact lists, read the
 [Outlook Online SiteGuide](references/outlook-online.md).

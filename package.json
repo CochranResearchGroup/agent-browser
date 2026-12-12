@@ -372,6 +372,7 @@
     "test:workspace-siteguides-installed": "node scripts/test-workspace-siteguides-installed.mjs",
     "test:dashboard-siteguides": "node scripts/test-dashboard-siteguides.cjs",
     "test:teaching-agent-submission": "node scripts/test-teaching-agent-submission.mjs",
+    "test:taught-guide-discovery": "node scripts/test-taught-guide-discovery.mjs",
     "test:workspace-siteguides-agent": "node scripts/test-workspace-siteguides-agent.mjs",
     "test:workspace-siteguides-receipts": "node scripts/test-workspace-siteguides-receipts.mjs",
     "test:teaching-job-workflow": "node scripts/test-teaching-job-workflow.cjs",
