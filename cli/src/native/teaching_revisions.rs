@@ -171,11 +171,20 @@ pub(super) fn manage(db: &mut Connection, input: &Value, actor: &str) -> Result<
         let mut q=tx.prepare("SELECT revision FROM teaching_revisions WHERE root=? AND actor=? UNION SELECT ? ORDER BY revision DESC").map_err(|e|e.to_string())?;
         let history = q
             .query_map(params![root, actor, prior["revision"].as_i64()], |r| {
-                r.get::<_, u64>(0)
+                r.get::<_, i64>(0)
             })
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
+        let history = history
+            .into_iter()
+            .map(|revision| {
+                u64::try_from(revision)
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or("Invalid stored guide revision")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         json!({"guide":prior,"history":history})
     } else {
         if input["expectedRevision"] != prior["revision"] {
