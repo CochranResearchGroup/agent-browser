@@ -51,6 +51,24 @@ pub(super) fn schema(operation: &str) -> Result<Value, JsonRpcError> {
 }
 
 pub(super) fn discover(arguments: &Value, session: &str) -> Result<Value, JsonRpcError> {
+    let site = super::optional_string_argument(arguments, "site")?;
+    let task = super::optional_string_argument(arguments, "task")?;
+    if site.is_some() || task.is_some() {
+        let (Some(site), Some(task)) = (site, task) else {
+            return Err(JsonRpcError::invalid_params(
+                "Supply both the site URL and task description",
+            ));
+        };
+        let guides = crate::native::teaching_jobs::revisions::discover(site, task)
+            .map_err(|error| JsonRpcError::invalid_params(&error))?;
+        return Ok(super::tool_response_from_payload(
+            "browser_discover",
+            session,
+            json!({}),
+            json!({"guides":guides}),
+            false,
+        ));
+    }
     let data = match super::optional_string_argument(arguments, "operation")? {
         Some(operation) => json!({"category":"playbooks","operation":operation,
             "inputSchema":schema(operation)?,

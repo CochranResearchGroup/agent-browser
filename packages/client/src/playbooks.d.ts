@@ -41,6 +41,7 @@ export function createPlaybookClient(callTool: CallTool): {
   listTabs(taskId:string):Promise<{taskId:string;currentTabId:string;tabs:Array<{tabId:string}>}>;
   selectTab(taskId:string,tabId:string):Promise<unknown>;
   discover(operation?: 'siteguides' | 'inspect_guide' | 'verify_login' | 'prepare_login' | 'validate_plan'|'collect_posts'): Promise<unknown>;
+  findProcedures(site: string, task: string): Promise<{guides: Array<{guideId:string;revision:number;name:string;goal:string;allowedOrigins:string[];steps:Array<{action:string;expectedResult:string}>}>}>;
   listGuides(taskId: string): Promise<{guides: string[]}>;
   inspectGuide(taskId: string, guideId: string): Promise<unknown>;
   inspectTeachingDraft(taskId: string, guideId: string): Promise<import('./teaching-draft.js').TeachingSiteGuide>;

@@ -42,6 +42,7 @@ export function createPlaybookClient(callTool) {
       category: 'playbooks', ...(operation ? {operation} : {}),
     }),
     /** @param {string} taskId */
+    findProcedures: (site, task) => invoke(callTool,'browser_discover',{category:'playbooks',site,task}),
     listGuides: taskId => run(taskId, 'siteguides'),
     /** @param {string} taskId @param {string} guideId */
     inspectGuide: (taskId, guideId) => run(taskId, 'inspect_guide', {guideId}),
