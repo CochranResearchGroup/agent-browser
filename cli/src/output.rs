@@ -7499,7 +7499,9 @@ Commands:
   Missing selected browsers: inspect browser_build for recovery.options[].cli.
   Explicit recovery uses the current ChromiumQ manifest and preserves retained tasks.
   Inspect original outcomes before selecting; profile reset is unnecessary.
-  Workspace Open browser: compact toolbar; disposable CDP-free is the default.
+  Workspace Open browser: rail header; disposable CDP-free is the default.
+  The rail header also offers SiteGuides and health. Select a session for Teach and CDP.
+  Close beside a session name ends that session and its tabs, preserving siblings.
   Set the profile, CDP mode and optional URL, then choose an installed browser.
   Installed Brave and alternate versions appear alongside Chrome and Chromium.
   Durable profiles retain data. Manual tabs use normal expiry unless Keep open is selected.
