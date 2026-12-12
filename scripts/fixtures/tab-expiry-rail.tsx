@@ -7,7 +7,7 @@ const node={id:'browser:fixture',browserId:'fixture',label:'Fixture browser',liv
 const now=Date.now();
 const tabs:WorkspaceServiceTab[]=['Timed','Held one','Held two'].map((title,index)=>({
   id:'tab-'+index,browserId:'fixture',targetId:'target-'+index,sessionId:'session',ownerSessionId:'operator',managedTask:true,
-  title,presence:{state:'live'},lifetime:index===0?{activityObservedAtMs:now-1000,deadlineAtMs:now+59000,inactivityMs:60000}:{holdReason:'leave_open',canUseNormalExpiry:true},
+  title,presence:{state:'live'},lifetime:index===0?{activityObservedAtMs:now-1000,deadlineAtMs:now+59000,inactivityMs:60000,holds:[{reason:'retention_claim',untilMs:now-2000}]}:{holdReason:'leave_open',canUseNormalExpiry:true},
 }));
 function Fixture(){
   const [revision,refresh]=useState(0);

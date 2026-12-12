@@ -1659,18 +1659,25 @@ fn workspace_projection(
                     "state":if managed.idle_closed_browsers.contains_key(id) { "sleeping" } else { "reported" }
                 }))
             }).collect();
-    let claimed_sessions:std::collections::BTreeSet<_>=managed.retention_claims.values().filter(|claim|!claim.released).map(|claim|claim.session_id.as_str()).collect();
+    let claimed_sessions = managed.current_claim_deadlines();
     let tabs: std::collections::BTreeMap<_, _> = managed.tabs.iter().map(|(id, tab)| {
                 let mut lifetime = BrowserSessionSqliteStore::describe_tab_lifetime(managed,id,None).unwrap_or_else(||serde_json::json!({}));
-                let reason = if managed.tab_is_kept_open(tab) { Some("leave_open") }
-                    else if managed.pending_human_tabs.contains_key(id) {Some("pending_human")}
-                    else if managed.sessions.get(&tab.session_id).is_some_and(|s|managed.profile_operation_ids.contains_key(&s.profile_id)){Some("profile_operation")}
-                    else if claimed_sessions.contains(tab.session_id.as_str()){Some("retention_claim")}
+                let reason=if managed.tab_is_kept_open(tab){Some("leave_open")}
                     else if managed.tab_lifetimes.get(id).is_some_and(|policy|policy.inactivity_ms.is_none()){Some("perpetual")}
                     else {None};
                 lifetime["holdReason"]=serde_json::json!(reason);
-                lifetime["canUseNormalExpiry"]=serde_json::json!(matches!(reason, Some("leave_open"|"perpetual")));
-
+                lifetime["canUseNormalExpiry"]=serde_json::json!(reason.is_some());
+                let mut holds=Vec::new();
+                if let Some(hold)=managed.pending_human_tabs.get(id) {
+                    holds.push(serde_json::json!({"reason":"pending_human","untilMs":managed.pending_human_deadline(id,hold)}));
+                }
+                if managed.sessions.get(&tab.session_id).is_some_and(|s|managed.profile_operation_ids.contains_key(&s.profile_id)){
+                    holds.push(serde_json::json!({"reason":"profile_operation","untilMs":null}));
+                }
+                if let Some(deadline)=claimed_sessions.get(tab.session_id.as_str()) {
+                    holds.push(serde_json::json!({"reason":"retention_claim","untilMs":deadline}));
+                }
+                if !holds.is_empty(){lifetime["holds"]=serde_json::json!(holds);}
                 let destination = managed.navigation_history.iter().filter(|entry| entry.tab_id == *id)
                     .max_by_key(|entry| entry.visited_at_ms).map(|entry| entry.url.as_str());
                 let metadata = managed.tab_metadata.get(id).or_else(|| {

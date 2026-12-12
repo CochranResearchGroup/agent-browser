@@ -23,9 +23,12 @@ function remainingLabel(ms:number) {
 
 /** Read the owner snapshot only. CSS animates the strip between inventory updates. */
 export function TabExpiryStatus({tab,children}:{tab:WorkspaceServiceTab;children:ReactNode}) {
-  const [now,setNow]=useState(()=>Date.now());
+  const [,setNow]=useState(0);
+  const now=Date.now();
   const lifetime=tab.lifetime;
-  const {inactivityMs,deadlineAtMs,activityObservedAtMs,holdReason}=lifetime??{};
+  const {inactivityMs,deadlineAtMs,activityObservedAtMs}=lifetime??{};
+  const activeHold=lifetime?.holds?.find(hold=>hold.untilMs==null||hold.untilMs>now);
+  const holdReason=lifetime?.holdReason??activeHold?.reason??(inactivityMs===null?'perpetual':null);
   const timed=!holdReason && typeof inactivityMs==='number' && inactivityMs>0 && typeof deadlineAtMs==='number' && typeof activityObservedAtMs==='number';
   const label=holdReason?(reasons[holdReason]??holdReason):timed?remainingLabel(deadlineAtMs-now):'Tab expiry has not been observed.';
   const duration=timed?Math.max(0,deadlineAtMs-now):0;

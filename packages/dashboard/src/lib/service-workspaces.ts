@@ -365,6 +365,7 @@ export type TabExpiry = {
   deadlineAtMs?: number | null;
   holdReason?: string | null;
   canUseNormalExpiry?: boolean;
+  holds?: {reason:string;untilMs:number|null}[];
 };
 
 export type WorkspaceServiceTab = {
