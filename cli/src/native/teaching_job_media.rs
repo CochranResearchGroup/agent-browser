@@ -37,8 +37,14 @@ async fn retain(
     sha: &str,
 ) -> Result<PathBuf, String> {
     let dest = dir.join(artifact);
-    if dest.exists() && hash_file(&dest)? == sha {
-        return Ok(dest);
+    if dest.is_file() {
+        let existing = dest.clone();
+        let hash = tokio::task::spawn_blocking(move || hash_file(&existing))
+            .await
+            .map_err(|e| e.to_string())??;
+        if hash == sha {
+            return Ok(dest);
+        }
     }
     let token = grant.ok_or(
         "Reopen the recorded desktop and save the recording again to renew its read grant.",
@@ -96,8 +102,9 @@ async fn retain(
     if hex::encode(hash.finalize()) != sha {
         return Err(invalid.into());
     }
-    writer.sync_all().map_err(io_error)?;
-    drop(writer);
+    tokio::task::spawn_blocking(move || writer.sync_all().map_err(io_error))
+        .await
+        .map_err(|e| e.to_string())??;
     std::fs::rename(tmp, &dest).map_err(io_error)?;
     Ok(dest)
 }
@@ -139,6 +146,8 @@ async fn frames(dir: &Path, video: &Path) -> Result<Vec<PathBuf>, String> {
                 "error",
                 "-protocol_whitelist",
                 "file,pipe",
+                "-f",
+                "matroska",
                 "-i",
             ])
             .arg(video)
@@ -299,5 +308,5 @@ pub(super) async fn interpret(
 }
 
 async fn model(system: &str, content: Vec<Value>) -> Result<Value, String> {
-    request_interpretation(system,content).await.map_err(|error|format!("The teaching agent could not finish ({error}). Check the configured chat gateway and retry."))
+    request_interpretation(system,content,Duration::from_secs(600)).await.map_err(|error|format!("The teaching agent could not finish ({error}). Check the configured chat gateway and retry."))
 }

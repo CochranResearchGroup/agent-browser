@@ -65,12 +65,13 @@ fn gateway_configuration() -> Result<(String, String, String), String> {
 pub(crate) async fn request_interpretation(
     system: &str,
     content: Vec<Value>,
+    timeout: Duration,
 ) -> Result<Value, String> {
     let (base, api_key, model) = gateway_configuration()?;
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(120))
+        .timeout(timeout)
         .build()
         .map_err(|_| "teaching_agent_unavailable:transport")?;
     let mut response=client.post(format!("{}/v1/chat/completions",base.trim_end_matches('/'))).bearer_auth(api_key).json(&json!({"model":model,"stream":false,"tool_choice":"none","max_tokens":8192,"messages":[{"role":"system","content":system},{"role":"user","content":content}]})).send().await.map_err(|_|"teaching_agent_outcome_unknown")?;
@@ -293,7 +294,7 @@ pub(crate) async fn interpret_teaching_packet(packet: &Value) -> Result<Value, S
     }
     let mut content = vec![json!({"type":"text","text":model_packet.to_string()})];
     content.extend(images);
-    let result = request_interpretation(SYSTEM, content).await?;
+    let result = request_interpretation(SYSTEM, content, Duration::from_secs(120)).await?;
     let guide = &result["guide"];
     let teaching = &guide["teaching"];
     let response_origins: BTreeSet<_> = guide["allowedOrigins"]

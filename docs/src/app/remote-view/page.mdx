@@ -1462,10 +1462,10 @@ one hour to retrieve the artifacts. Use the stored bearer with the configured
 Remote View control origin's `POST /v1/recording-access`, specifying
 `recordingId`, `artifact` (`video.webm` or `audio.webm`), `offset` and
 `length` (up to 65,536 bytes). Advance to `nextOffset` until `eof` and verify
-the assembled bytes against the saved hash before interpretation.
+the assembled bytes against the saved hash before interpretation. A successful attachment clears the temporary grant after retaining both tracks.
 
 The dashboard confirms **Recording saved** once it retains and verifies the original WebM files. The worker
-then uses ffmpeg to sample the visual timeline and OpenAI Whisper's local
+uses ffmpeg to sample the visual timeline and OpenAI Whisper's local
 `whisper` executable with the `turbo` model to transcribe optional narration.
 Install both programs on the backend and prepopulate the Whisper model for
 offline operation. Chronological image batches go to the configured
