@@ -189,6 +189,19 @@ def main():
         env.update({'P237_NATIVE_SELECTION_ROOT': str(root),
                     'P237_NATIVE_SELECTION_CHROME': args.chrome,
                     'RUST_MIN_STACK': '16777216'})
+        xauth_args = []
+        if env.get('P904_MODE_RELAUNCH') == '1':
+            # Xvfb assigns the display number. A wildcard record binds this
+            # ephemeral cookie to clients in the fixture's private namespace.
+            authority = root / 'mode-xauthority'
+            fields = [b'', b'', b'MIT-MAGIC-COOKIE-1', os.urandom(16)]
+            with authority.open('xb') as output:
+                authority.chmod(0o600)
+                output.write(b'\xff\xff')
+                for field in fields:
+                    output.write(len(field).to_bytes(2, 'big') + field)
+            env['XAUTHORITY'] = str(authority)
+            xauth_args = ['-auth', str(authority)]
         if args.multi_window:
             env['P237_NATIVE_SELECTION_MULTI_WINDOW'] = '1'
         if args.ui_runner:
@@ -208,7 +221,7 @@ def main():
                     read_fd, write_fd = os.pipe()
                     try:
                         xvfb = spawn(['Xvfb', '-displayfd', str(write_fd), '-screen', '0',
-                                      '1280x800x24', '-nolisten', 'tcp'],
+                                      '1280x800x24', '-nolisten', 'tcp', *xauth_args],
                                      pass_fds=(write_fd,), stdout=desktop_log, stderr=desktop_log)
                         os.close(write_fd)
                         write_fd = None

@@ -25,11 +25,16 @@ def start_native_provider_fixture(env, artifacts):
     operation_lock = threading.Lock()
     observations = {}
     automation = {}
-    authority = artifacts / 'synthetic-xauthority'
+    authority = Path(env['XAUTHORITY']) if env.get('XAUTHORITY') else artifacts / 'synthetic-xauthority'
     authority.touch(mode=0o600)
     callback_token = Path(env['HOME']) / 'p237-native-callback.token'
     callback_token.write_text(secrets.token_hex(32))
     callback_token.chmod(0o600)
+    if env.get('P904_MODE_RELAUNCH') == '1':
+        control_token = Path(env['HOME']) / 'p904-control.token'
+        control_token.write_text(secrets.token_hex(32))
+        control_token.chmod(0o600)
+        env['AGENT_BROWSER_REMOTE_VIEW_CONTROL_TOKEN_FILE'] = str(control_token)
     env['AGENT_BROWSER_NATIVE_HANDOFF_TOKEN_FILE'] = str(callback_token)
 
     def current_viewing_generation():
@@ -40,6 +45,17 @@ def start_native_provider_fixture(env, artifacts):
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
+            target = wire['assignmentObservation']['target']
+            if self.path == f"/v1/desktops/{target['desktopId']}":
+                body = json.dumps({'schemaVersion': 1, 'desktop': {'desktopId': target['desktopId'],
+                                   'generation': target['lifecycleGeneration'], 'state': 'ready'},
+                                   'inputCapability': {'policyState': 'enabled'}}).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if self.path != '/api/authz/forward-auth':
                 self.send_error(404)
                 return
@@ -55,6 +71,14 @@ def start_native_provider_fixture(env, artifacts):
 
         def do_POST(self):
             envelope = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            if self.path == '/v1/agent-desktop/input' and not automation.get(current_viewing_generation(), True):
+                body = json.dumps({'error': {'code': 'automation_input_blocked'}}).encode()
+                self.send_response(409)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if self.path == '/v1/agent-desktop/observe':
                 target = wire['assignmentObservation']['target']
                 desktop, generation = target['viewingDesktopId'], current_viewing_generation()
@@ -81,7 +105,9 @@ def start_native_provider_fixture(env, artifacts):
                         })
                     except (OSError, ValueError, KeyError, IndexError):
                         continue
+                width, height = map(int, xdo('getdisplaygeometry').split())
                 body = json.dumps({'desktopId': desktop, 'generation': generation,
+                                   'geometry': {'current': {'width': width, 'height': height}},
                                    'windows': {'windows': windows}}).encode()
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
