@@ -360,9 +360,10 @@ fn inspect_allocation(
     key: &str,
     operation: &str,
 ) -> Result<Value, String> {
-    let row = state.managed_tab_requests.get(key).ok_or(
-        "workspace_launch_unknown: inspect the original request; no creation replay is permitted",
-    )?;
+    let row = state
+        .managed_tab_requests
+        .get(key)
+        .ok_or("workspace_launch_operation_not_recorded")?;
     if let Some(response) = &row.response {
         return Ok(response.clone());
     }

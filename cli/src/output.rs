@@ -7504,7 +7504,7 @@ Commands:
   Close beside a session name ends that session and its tabs, preserving siblings.
   Set the profile, CDP mode and optional URL, then choose an installed browser.
   Installed Brave and alternate versions appear alongside Chrome and Chromium.
-  Durable profiles retain data. Manual tabs use normal expiry unless Keep open is selected.
+The workspace shows the opening browser in the rail. Retry checks the original launch after a lost response.   Durable profiles retain data. Manual tabs use normal expiry unless Keep open is selected.
   Compatible connected profiles get an independent task/tab; conflicts need a choice.
   Lost launch replies retain the original operation; inspect before another creation.
   Unrelated session metadata does not block activity on an unchanged browser.

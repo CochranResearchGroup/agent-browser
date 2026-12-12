@@ -69,6 +69,8 @@ Open workspace health for ready and intentionally stopped desktop counts, a fail
 
 The dashboard rail lists browser windows and tabs while session labels load. Select a tab to connect its known native desktop immediately. Focus and background inventory updates preserve the open viewer. The dashboard renews an expired signed focus request once while the same tab is selected. The daemon owns session attachment and tab expiry. Use Reconnect to desktop on a failed tile and the toolbar refresh for inventory.
 
+The dashboard shows the opening browser in the rail. Retry checks the original launch after a lost response.
+
 ## MCP task workflow
 
 New Chromium launches retain normal popup blocking. Trigger expected popup

@@ -19,6 +19,8 @@ import { BrowserModeButton } from "@/components/browser-mode-button";
 import { NativeTabActions } from "@/components/native-tab-actions";
 import type { NativeBrowserWindow } from "@/lib/native-window-inventory";
 
+import { WorkspaceLaunchRow } from "@/components/workspace-launch-row";
+import { useWorkspaceLaunch } from "@/hooks/use-workspace-launch";
 import { ManualBrowserLaunchDialog } from "@/components/manual-browser-launch-dialog";
 import type { ProfileLabSource } from "@/components/profile-lab";
 import { WorkspaceLibraryDialog } from "@/components/workspace-library-dialog";
@@ -164,6 +166,7 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
     return !current;
   });
   const selectTab = (node: NativeRailBrowser, tab: WorkspaceServiceTab) => {
+    launch.leave();
     // Clear all prior target identity together; never retain a peer session/job.
     const url = new URL(window.location.href);
     url.searchParams.delete("native-window");
@@ -177,9 +180,9 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
     window.dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
     // writeDashboardWorkspaceUrlSelection dispatches the canonical selection event.
   };
-  const selectManualTask = async (result: {browserId: string; taskId: string; tabId: string; profileId: string; warning?: string}) => {
+  const selectManualTask = async (result: {browserId: string; taskId: string; tabId: string; profileId: string; warning?: string}, follow = true) => {
+    if (follow) {
         setLaunchNotice(result.warning || null);
-        await onRefresh();
         const url = new URL(window.location.href);
         url.searchParams.delete("native-window");
         url.searchParams.set("view", "workspace:control");
@@ -188,9 +191,38 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
         // qualifies foreground visibility and supplies all desktop controls.
         writeDashboardWorkspaceUrlSelection({ workspaceId: null, browserId: result.browserId, sessionId: result.taskId, tabId: result.tabId, profileId: result.profileId, jobId: null });
         window.dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
+    }
+    void onRefresh().catch(error => reportDashboardComponentFailure(error,"compact-native-workspace.tsx"));
+  };
+  const launch = useWorkspaceLaunch(userLabel, selectManualTask);
+  const launchRow = launch.row;
+  const readyTabId = launchRow?.result?.tabId;
+  const observedReady = useRef<string | null>(null);
+  const readyTab = readyTabId ? tabs.find(tab => tab.id === readyTabId || tab.targetId === readyTabId) : undefined;
+  useEffect(() => {
+    if (!readyTabId) return;
+    if (readyTab?.presence?.state === "absent" || closedTabs.has(readyTabId) ||
+        (observedReady.current === readyTabId && !readyTab)) launch.clearReady();
+    else if (readyTab) observedReady.current = readyTabId;
+  }, [readyTab, readyTabId, closedTabs, launch]);
+  const focusLaunch = () => {
+    launch.follow();
+    setCollapsed(false);
+    requestAnimationFrame(() => root.current?.querySelector<HTMLElement>("[data-launch-operation]")?.focus());
+  };
+  const openPicker = (profile?: string) => {
+    if (launchRow?.phase === "opening" || launchRow?.phase === "uncertain") {
+      focusLaunch();
+      return;
+    }
+    setLaunchProfile(profile);
+    setLaunchOpen(true);
   };
   const search = query.trim().toLowerCase();
   const { groups, browserCount, unverifiedTabs } = useMemo(() => buildNativeRailGroups(nodes, liveTabs, closedTabs, query), [nodes, liveTabs, closedTabs, query]);
+  const launchGroup = readyTab && groups.find(group => group.visibleTabs.some(tab => tab.id === readyTab.id));
+  const showLaunchRow = launchRow && !launchGroup && (!readyTab || !search);
+  const railGroups = showLaunchRow ? [null, ...groups] : groups;
   const nativeGroups = useMemo(() => {
     const result = new Map<string, NativeBrowserWindow[]>();
     for (const window of nativeWindows) {
@@ -210,7 +242,7 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
             {collapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
           </button>
         </div>
-        <header className="native-workspace-toolbar"><button type="button" aria-label="SiteGuides" title="SiteGuides" onClick={() => {setLabSource(null);setLibrarySection("guides");setLibraryOpen(true)}}><BookOpen size={14} /></button><SubsystemHealthIndicator inventoryIssue={error} nativeIssue={nativeIssue} loading={loading} /><button type="button" aria-label="Open browser" title="Open browser" onClick={() => {setLaunchProfile(undefined);setLaunchOpen(true)}}><Plus size={14} /></button><button type="button" aria-label="Profiles and SiteGuides" title="Profiles and SiteGuides" onClick={() => {setLabSource(null);setLibrarySection("profiles");setLibraryOpen(true)}}><Wrench size={14} /></button><button type="button" aria-label="Refresh browsers" title="Refresh browsers" onClick={() => void onRefresh()}><RefreshCw size={14} /></button>{canEndLocalSession && <button type="button" aria-label="End local session" title="End local session" onClick={onLogout}><LogOut size={14} /></button>}<button type="button" aria-label="Handoffs" title="Handoffs" onClick={event => { shareFocus.current = event.currentTarget; setHandoffsOpen(true); }}><Link2 size={15} /></button></header>
+        <header className="native-workspace-toolbar"><button type="button" aria-label="SiteGuides" title="SiteGuides" onClick={() => {setLabSource(null);setLibrarySection("guides");setLibraryOpen(true)}}><BookOpen size={14} /></button><SubsystemHealthIndicator inventoryIssue={error} nativeIssue={nativeIssue} loading={loading} /><button type="button" aria-label="Open browser" title="Open browser" onClick={() => openPicker()}><Plus size={14} /></button><button type="button" aria-label="Profiles and SiteGuides" title="Profiles and SiteGuides" onClick={() => {setLabSource(null);setLibrarySection("profiles");setLibraryOpen(true)}}><Wrench size={14} /></button><button type="button" aria-label="Refresh browsers" title="Refresh browsers" onClick={() => void onRefresh()}><RefreshCw size={14} /></button>{canEndLocalSession && <button type="button" aria-label="End local session" title="End local session" onClick={onLogout}><LogOut size={14} /></button>}<button type="button" aria-label="Handoffs" title="Handoffs" onClick={event => { shareFocus.current = event.currentTarget; setHandoffsOpen(true); }}><Link2 size={15} /></button></header>
         <div className="native-workspace-session-context" role="group" aria-label={teachingWindow?.title || selectedTask?.ownerSessionId || "Selected session"}>
           <TeachDesktop target={teachingSelection} findFrame={() => root.current?.querySelector<HTMLIFrameElement>("iframe[data-native-viewer-state]") ?? null} />
           {selectedTask && <BrowserModeButton label={selectedTask.ownerSessionId || selectedTask.sessionId!} profileId={selectedTask.profileId} taskId={selectedTask.sessionId} sessionName={selectedTask.ownerSessionId} inspection={nodes.find(node => node.browserId === selectedTask.browserId)?.browserMode} onRefresh={onRefresh} />}
@@ -218,10 +250,18 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
         {!collapsed && <>
           <label className="native-workspace-search"><Search size={13} /><input type="search" aria-label="Search browsers and tabs" placeholder="Find browser or tab" value={query} onChange={event => setQuery(event.target.value)} /></label>
           <nav className="native-workspace-inventory" aria-label="Browser inventory">
-            {groups.map(({ node, browserTabs, visibleTabs }) => {
+            {railGroups.map(group => {
+              if (!group && launchRow) return <section key={launchRow.operationId} tabIndex={-1} data-launch-operation={launchRow.operationId}>
+                <WorkspaceLaunchRow row={launchRow} retry={launch.retry} choose={() => openPicker()} select={() => {
+                  launch.follow();
+                  if (launchRow.result) void selectManualTask(launchRow.result);
+                }}/>
+              </section>;
+              if (!group) return null;
+              const { node, browserTabs, visibleTabs } = group;
               const open = search ? true : !closedGroups.has(node.id);
               const visibleSessionIds = new Set<string>();
-              return <section key={node.id}>
+              return <section key={group === launchGroup ? launchRow?.operationId : node.id} tabIndex={group === launchGroup ? -1 : undefined} data-launch-operation={group === launchGroup ? launchRow?.operationId : undefined}>
                 <BrowserModeButton label={node.label} profileId={node.profileId} taskId={browserTabs.find(tab => tab.managedTask && tab.sessionId && tab.ownerSessionId)?.sessionId} sessionName={browserTabs.find(tab => tab.managedTask && tab.sessionId && tab.ownerSessionId)?.ownerSessionId} inspection={node.browserMode} onRefresh={onRefresh}>
                 <button type="button" className="native-workspace-browser" aria-expanded={open} onClick={() => setClosedGroups(current => {
                   const next = new Set(current); if (next.has(node.id)) next.delete(node.id); else next.add(node.id); return next;
@@ -238,11 +278,11 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
               const open = search ? true : !closedGroups.has(`native:${id}`);
               return <section key={`native:${id}`}>
                 <button type="button" className="native-workspace-browser" aria-expanded={open} onClick={() => setClosedGroups(current => { const next = new Set(current); if (next.has(`native:${id}`)) next.delete(`native:${id}`); else next.add(`native:${id}`); return next; })}><ChevronDown size={12} style={{ transform: open ? undefined : "rotate(-90deg)" }} /><Monitor size={13} /><span>{windows[0].displayName}<small>Desktop {windows[0].slot} · Remote View</small></span><small>{windows.length}</small></button>
-                {open && windows.map(window => <div key={window.key} className="native-workspace-browser-row"><button type="button" className="native-workspace-tab" aria-label={window.title} aria-current={nativeSelection === window.key ? "page" : undefined} title="Observed native browser window; managed task actions are unavailable" onClick={() => onSelectNativeWindow?.(window)}><span>{window.title}</span>{window.sessionLabel && <small>{window.sessionLabel}</small>}{window.lastKnown && <LastSeen at={window.observedAtMs} />}</button><BrowserModeButton label={window.title} observed onRefresh={onRefresh} /></div>)}
+                {open && windows.map(window => <div key={window.key} className="native-workspace-browser-row"><button type="button" className="native-workspace-tab" aria-label={window.title} aria-current={nativeSelection === window.key ? "page" : undefined} title="Observed native browser window; managed task actions are unavailable" onClick={() => {launch.leave();onSelectNativeWindow?.(window)}}><span>{window.title}</span>{window.sessionLabel && <small>{window.sessionLabel}</small>}{window.lastKnown && <LastSeen at={window.observedAtMs} />}</button><BrowserModeButton label={window.title} observed onRefresh={onRefresh} /></div>)}
               </section>;
             })}
             {search && (browserCount > 0 || nativeWindows.length > 0) && !groups.length && !nativeGroups.length && <p role="status" className="native-workspace-empty">No matching browsers or tabs</p>}
-            {!groups.length && !nativeGroups.length && !search && <p className="native-workspace-empty">{loading ? "Loading browsers…" : unverifiedTabs || nativeIssue || error ? "Browser presence could not be verified. Refresh browsers to check again." : "No active browsers"}</p>}
+            {!showLaunchRow && !groups.length && !nativeGroups.length && !search && <p className="native-workspace-empty">{loading ? "Loading browsers…" : unverifiedTabs || nativeIssue || error ? "Browser presence could not be verified. Refresh browsers to check again." : "No active browsers"}</p>}
             {nativeIssue && <p role="status" className="native-workspace-empty">{nativeIssue}</p>}
           </nav>
         </>}
@@ -258,11 +298,11 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
         {error && <div role="alert" className="native-workspace-error">{error}</div>}
         <div className="native-workspace-desktop">{selection.tabId && closedTabs.has(selection.tabId) ? <p role="status" className="native-task-message">The selected tab was closed. Select another tab to continue.</p> : children}</div>
       </section>
-      <ManualBrowserLaunchDialog initialProfileId={launchProfile} open={launchOpen} onOpenChange={setLaunchOpen} userLabel={userLabel} onOpened={selectManualTask} onReturnTask={async profile => {
+      <ManualBrowserLaunchDialog initialProfileId={launchProfile} open={launchOpen} onOpenChange={setLaunchOpen} userLabel={userLabel} onLaunch={(intent,browser,version) => {setCollapsed(false);launch.start(intent,browser,version)}} onReturnTask={async profile => {
         if (!profile.browserId || !profile.taskId || !profile.tabId) throw dashboardLocalFailure(new Error("workspace_task_unknown"),"workspace_task_unknown","packages/dashboard/src/components/compact-native-workspace.tsx","CompactNativeWorkspace");
         await selectManualTask({browserId: profile.browserId, taskId: profile.taskId, tabId: profile.tabId, profileId: profile.id});
       }} onCopyProfile={profile => {setLabSource({id:profile.id,name:profile.name,taskId:profile.taskId,sessionName:profile.sessionName,browserId:profile.browserId});setLibrarySection("lab");setLibraryOpen(true)}} />
-      <WorkspaceLibraryDialog open={libraryOpen} onOpenChange={setLibraryOpen} initialSection={librarySection} source={labSource} task={selectedTask?.sessionId && (selectedTask.profileId || nodes.find(node=>node.browserId===selectedTask.browserId)?.profileId) ? {taskId:selectedTask.sessionId,profileId:(selectedTask.profileId || nodes.find(node=>node.browserId===selectedTask.browserId)?.profileId)!} : null} onRefresh={onRefresh} diagnosticsHref={diagnosticsHref} onOpenProfile={profileId=>{setLibraryOpen(false);setLaunchProfile(profileId);setLaunchOpen(true)}} />
+      <WorkspaceLibraryDialog open={libraryOpen} onOpenChange={setLibraryOpen} initialSection={librarySection} source={labSource} task={selectedTask?.sessionId && (selectedTask.profileId || nodes.find(node=>node.browserId===selectedTask.browserId)?.profileId) ? {taskId:selectedTask.sessionId,profileId:(selectedTask.profileId || nodes.find(node=>node.browserId===selectedTask.browserId)?.profileId)!} : null} onRefresh={onRefresh} diagnosticsHref={diagnosticsHref} onOpenProfile={profileId=>{setLibraryOpen(false);openPicker(profileId)}} />
       <NativeHandoffDrawer open={handoffsOpen} onOpenChange={setHandoffsOpen} busy={shareBusy} error={shareError} sharedLink={sharedLink}
         railWidth={collapsed ? 40 : width} loadRecords={loadHandoffs} records={handoffs} inventoryLoading={!loadHandoffs && loading} inventoryError={!loadHandoffs && error ? "Could not refresh handoffs. Showing the last reported records." : null} onRefresh={onRefresh}
         onReturnFocus={() => shareFocus.current?.focus()} />

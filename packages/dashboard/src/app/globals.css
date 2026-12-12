@@ -5832,3 +5832,8 @@ button {
 .native-session-heading { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 1px 4px 1px 20px; color: var(--muted-foreground); }
 .native-session-heading span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .native-session-heading button { display: grid; place-items: center; flex: 0 0 24px; height: 24px; border-radius: 4px; }
+
+.workspace-launch-operation { padding: 6px; }
+.workspace-launch-operation [role="status"], .workspace-launch-operation button { display: inline-flex; align-items: center; gap: 5px; }
+.workspace-launch-operation p { margin: 4px 0; overflow-wrap: anywhere; }
+.workspace-launch-operation button { margin-right: 6px; padding: 3px 4px; }
