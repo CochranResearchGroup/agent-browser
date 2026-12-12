@@ -173,6 +173,12 @@ For an operator-requested fresh start, [runtime reset](references/cli-and-servic
 ends production tasks and unsaved pages. Read its preview and recovery procedure before applying it.
 For a human demonstration, select the live desktop and choose **Teach this site** in the rail. Remote View captures optional narration and attaches the recording when the operator stops.
 
+Stopping a dashboard teaching recording automatically queues a background job.
+You can leave the dashboard. SiteGuides shows **Processing**, **Needs your
+answer**, **Ready for agents**, or **Failed** with **Retry**. If the agent
+asks which procedure to follow, answer the question in SiteGuides. Retry uses
+the same saved media. A completed guide becomes available to agents immediately.
+
 Read [builds, modes, teaching and owner waits](references/cli-and-service.md#browser-mode-and-builds)
 before those operations. Copies do not prove login; never replay pending or uncertain input.
 

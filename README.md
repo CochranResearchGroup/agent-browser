@@ -8060,6 +8060,12 @@ finalized the media and Agent Browser attached its video and optional narration
 to the teaching draft. The draft retains its starting tab and site. Operators
 can teach a live browser even when inventory lacks a managed task label.
 
+Stopping a dashboard teaching recording automatically queues a background job.
+You can leave the dashboard. SiteGuides shows **Processing**, **Needs your
+answer**, **Ready for agents**, or **Failed** with **Retry**. If the agent
+asks which procedure to follow, answer the question in SiteGuides. Retry uses
+the same saved media. A completed guide becomes available to agents immediately.
+
 The installed teaching support uses Node 18 or later and ffmpeg to consume
 bounded visual samples from authorized finalized video. The configured chat
 gateway receives those images and all selected human transcript segments. Its

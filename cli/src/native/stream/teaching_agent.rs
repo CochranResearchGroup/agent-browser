@@ -61,6 +61,57 @@ fn gateway_configuration() -> Result<(String, String, String), String> {
     Ok((base, api_key, model))
 }
 
+/// Both teaching flows use the same inert, authenticated multimodal gateway.
+pub(crate) async fn request_interpretation(
+    system: &str,
+    content: Vec<Value>,
+) -> Result<Value, String> {
+    let (base, api_key, model) = gateway_configuration()?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|_| "teaching_agent_unavailable:transport")?;
+    let mut response=client.post(format!("{}/v1/chat/completions",base.trim_end_matches('/'))).bearer_auth(api_key).json(&json!({"model":model,"stream":false,"tool_choice":"none","max_tokens":8192,"messages":[{"role":"system","content":system},{"role":"user","content":content}]})).send().await.map_err(|_|"teaching_agent_outcome_unknown")?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "teaching_agent_rejected:{}",
+            response.status().as_u16()
+        ));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "teaching_agent_outcome_unknown")?
+    {
+        if body.len() + chunk.len() > 512 * 1024 {
+            return Err("teaching_agent_response_limit".into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let response: Value =
+        serde_json::from_slice(&body).map_err(|_| "teaching_agent_response_invalid")?;
+    let message = &response["choices"][0]["message"];
+    if message["tool_calls"]
+        .as_array()
+        .is_some_and(|a| !a.is_empty())
+    {
+        return Err("teaching_agent_tools_refused".into());
+    }
+    let raw = message["content"]
+        .as_str()
+        .ok_or("teaching_agent_response_invalid")?
+        .trim();
+    let raw = raw
+        .strip_prefix("```json\n")
+        .and_then(|s| s.strip_suffix("\n```"))
+        .unwrap_or(raw);
+    let result: Value = serde_json::from_str(raw).map_err(|_| "teaching_agent_response_invalid")?;
+    Ok(result)
+}
+
 /// Read configuration only; never mark intent or call a provider.
 pub(crate) fn teaching_agent_preflight() -> Result<(), String> {
     gateway_configuration().map(|_| ())
@@ -242,49 +293,7 @@ pub(crate) async fn interpret_teaching_packet(packet: &Value) -> Result<Value, S
     }
     let mut content = vec![json!({"type":"text","text":model_packet.to_string()})];
     content.extend(images);
-    let (base, api_key, model) = gateway_configuration()?;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(120))
-        .build()
-        .map_err(|_| "teaching_agent_unavailable:transport")?;
-    let mut response=client.post(format!("{}/v1/chat/completions",base.trim_end_matches('/'))).bearer_auth(api_key).json(&json!({"model":model,"stream":false,"tool_choice":"none","max_tokens":8192,"messages":[{"role":"system","content":SYSTEM},{"role":"user","content":content}]})).send().await.map_err(|_|"teaching_agent_outcome_unknown")?;
-    if !response.status().is_success() {
-        return Err(format!(
-            "teaching_agent_rejected:{}",
-            response.status().as_u16()
-        ));
-    }
-    let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| "teaching_agent_outcome_unknown")?
-    {
-        if body.len() + chunk.len() > 512 * 1024 {
-            return Err("teaching_agent_response_limit".into());
-        }
-        body.extend_from_slice(&chunk);
-    }
-    let response: Value =
-        serde_json::from_slice(&body).map_err(|_| "teaching_agent_response_invalid")?;
-    let message = &response["choices"][0]["message"];
-    if message["tool_calls"]
-        .as_array()
-        .is_some_and(|a| !a.is_empty())
-    {
-        return Err("teaching_agent_tools_refused".into());
-    }
-    let raw = message["content"]
-        .as_str()
-        .ok_or("teaching_agent_response_invalid")?
-        .trim();
-    let raw = raw
-        .strip_prefix("```json\n")
-        .and_then(|s| s.strip_suffix("\n```"))
-        .unwrap_or(raw);
-    let result: Value = serde_json::from_str(raw).map_err(|_| "teaching_agent_response_invalid")?;
+    let result = request_interpretation(SYSTEM, content).await?;
     let guide = &result["guide"];
     let teaching = &guide["teaching"];
     let response_origins: BTreeSet<_> = guide["allowedOrigins"]

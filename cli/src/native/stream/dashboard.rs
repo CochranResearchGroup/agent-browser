@@ -241,6 +241,11 @@ pub async fn run_dashboard_server(port: u16) {
         }
     };
 
+    if let Ok(path) = super::super::teaching_capture::store_path() {
+        if path.is_file() {
+            super::super::teaching_jobs::wake(path);
+        }
+    }
     loop {
         let Ok((stream, _addr)) = listener.accept().await else {
             break;
