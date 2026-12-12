@@ -1164,6 +1164,23 @@ impl BrowserSessionSqliteStore {
         Ok((state, catalog))
     }
 
+    /// The launch URL belongs to the saved profile or the current disposable
+    /// allocation. Read both from the same history-free snapshot across promotion.
+    pub(super) fn manual_login_requested_url(&self, profile_id: &str) -> Result<String, String> {
+        let (state, catalog) = self.load_rail_snapshot()?;
+        catalog
+            .profiles
+            .get(profile_id)
+            .or_else(|| {
+                state
+                    .disposable_profiles
+                    .get(profile_id)
+                    .map(|entry| &entry.profile)
+            })
+            .and_then(|entry| entry.manual_login_url.clone())
+            .ok_or_else(|| "manual_login_profile_mode_missing".to_owned())
+    }
+
     /// One read transaction prevents profile promotion from splitting display state.
     pub(crate) fn load_workspace_snapshot(
         &self,
@@ -2989,6 +3006,42 @@ mod tests {
         assert!(
             workspace_projection(&state, &catalog).unwrap()["tabs"]["tab-a"]["taskMetadata"]
                 .is_null()
+        );
+    }
+
+    #[test]
+    fn disposable_manual_launch_url_survives_catalog_absence() {
+        use agent_browser_service_model::{BrowserProfileCatalogEntry, ManagedDisposableProfile};
+        let connection = Connection::open_in_memory().unwrap();
+        initialize_runtime_schema(&connection).unwrap();
+        let store = BrowserSessionSqliteStore { connection };
+        let mut state = BrowserSessionState::default();
+        state.disposable_profiles.insert(
+            "fixture".into(),
+            ManagedDisposableProfile {
+                profile: BrowserProfileCatalogEntry {
+                    id: "fixture".into(),
+                    name: "Fixture".into(),
+                    kind: BrowserProfileKind::Disposable,
+                    user_data_dir: "/tmp/fixture".into(),
+                    manual_login_url: Some("https://fixture.example/start".into()),
+                },
+                policy_id: "default".into(),
+                session_name: "task".into(),
+                user_data_root: "/tmp".into(),
+                created_at_ms: 1,
+                cleanup_delay_ms: 1,
+                cleanup_eligible_at_ms: None,
+            },
+        );
+        store.save_session_state(&state).unwrap();
+        assert_eq!(
+            store.manual_login_requested_url("fixture").unwrap(),
+            "https://fixture.example/start"
+        );
+        assert_eq!(
+            store.manual_login_requested_url("missing").unwrap_err(),
+            "manual_login_profile_mode_missing"
         );
     }
 
