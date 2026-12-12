@@ -12,12 +12,12 @@ Integration branch p314/integration, base 7ada2e3ced0f549d6ff94a31d6f9381041a6d5
 
 | Ticket | State | Owner and write scope |
 | --- | --- | --- |
-| 896 | running | expiry896, p314/896, launch policy and expiry |
+| 896 | integrated, physical acceptance running | expiry896, p314/896, launch policy and expiry |
 | 897 | pending | Tab retention rail |
 | 898 | pending | Rail actions |
 | 899 | running | Coordinator, native health source and drawer |
 | 900 | pending | Remote View diagnostics overflow |
-| 901 | running | picker901, p314/901, installed picker and build discovery |
+| 901 | integrated, physical acceptance running | picker901, p314/901, installed picker and build discovery |
 | 902 | pending | Pending launch |
 | 903 | pending | Custom executable and build switching |
 | 904 | pending | CDP relaunch |
@@ -35,3 +35,5 @@ Integration PR: https://github.com/CochranResearchGroup/agent-browser/pull/911
 Physical-slot provider PR: https://github.com/CochranResearchGroup/remote-view/pull/1106
 
 The tracker dependency API confirms 896 through 905 are independent. 906 requires 905, and 907 requires 906. Three worker slots are available. Start each queued issue in its own checkout as a slot opens. For 904, include Brave in actual mode verification: the existing browser_mode_inspection executable-name filter covers Chrome and Chromium. For 902, coordinate picker invocation with the 901 worker. For 898, retain the context-bound Teach and mode actions as toolbar ownership moves to the rail. For 900, the implementation belongs in Remote View.
+
+Manual expiry worker commit e279b499e integrated as a38d504a4. Picker worker commit eaf7573cf integrated as ece10b87d, with receiver timing follow-up 093c7dd82 integrated as 86c2377c0. The combined launcher sends the explicit retention choice with the clicked build. Both mounted manual-launch and toolbar suites passed after resolving the shared UI and fixture conflicts.
