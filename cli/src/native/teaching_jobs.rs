@@ -20,7 +20,7 @@ pub(super) fn initialize(db: &Connection) -> Result<(), String> {
     // Upgrade attachments predating the queue once. Table creation, pending
     // jobs and the marker survive or roll back together on a process restart.
     if version == 0 {
-    db.execute_batch(
+        db.execute_batch(
         "BEGIN IMMEDIATE;
          CREATE TABLE IF NOT EXISTS teaching_jobs(
            draft TEXT PRIMARY KEY REFERENCES teaching_captures(id),
