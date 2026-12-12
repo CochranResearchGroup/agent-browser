@@ -10,13 +10,13 @@ lanes:
     target: main
     accountable_owner: ecochran76
     work_items: [CochranResearchGroup/agent-browser#895]
-    plan_state: OPEN
-    custody_state: ACTIVE_WORKTREE
+    plan_state: CLOSED
+    custody_state: MERGED_RETAINED
     dependencies: []
     overlaps: []
     reconciled_overlaps: ["Coordinator integrates shared rail, launcher and teaching contracts."]
-    validation_status: "Ticket status and focused acceptance are recorded in P314."
-    updated_at: 2026-12-11
+    validation_status: "Parent and twelve delivery tickets closed. P314 records workflow evidence and the post-closure review."
+    updated_at: 2026-12-12
   - id: LIVE-RAIL-869
     product_lane: PL-BUGFIX
     objective: Display live browsers and connect the selected desktop immediately
