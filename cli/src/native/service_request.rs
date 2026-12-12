@@ -816,6 +816,7 @@ pub(crate) fn normalize_service_request(
                     | "profileChildAccess"
                     | "operatorFocusProofToken"
                     | "operatorTabCloseProofToken"
+                    | "operatorSessionCloseProof"
                     | "openRequestId"
                     | "initialOpenCallerScope"
                     | "initialOpenIntentFingerprint"

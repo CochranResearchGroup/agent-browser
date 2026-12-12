@@ -75,15 +75,22 @@ export const railRegressionChecks = new Map([
   ['scripts/fixtures/subsystem-health.tsx', 'test:dashboard-subsystem-health'],
   ['scripts/test-dashboard-subsystem-health.cjs', 'test:dashboard-subsystem-health'],
   ['scripts/test-dashboard-managed-workspace.ts', 'test:dashboard-managed-workspace'],
-  ['scripts/test-manual-browser-launch.cjs', 'test:manual-browser-launch'],
+  ['scripts/fixtures/tab-expiry-rail.tsx', 'test:tab-expiry-rail'],
+  ['scripts/test-tab-expiry-rail.cjs', 'test:tab-expiry-rail'],
   ['scripts/fixtures/manual-browser-launch.tsx', 'test:manual-browser-launch'],
+  ['scripts/test-manual-browser-launch.cjs', 'test:manual-browser-launch'],
   ['scripts/lib/fixture-installed-browser-picker.js', 'test:manual-browser-launch'],
   ['scripts/fixtures/teach-desktop.tsx', 'test:teach-desktop'],
   ['scripts/test-teach-desktop.cjs', 'test:teach-desktop'],
   ['packages/dashboard/src/components/teach-desktop.tsx', 'test:teach-desktop'],
   ['packages/dashboard/src/lib/native-teaching-capture.ts', 'test:teach-desktop'],
+  ['scripts/test-browser-mode-inspection.cjs', 'test:browser-mode-inspection'],
+  ['scripts/test-taught-guide-discovery.mjs', 'test:taught-guide-discovery'],
+  ['scripts/test-teaching-job-workflow.cjs', 'test:teaching-job-workflow'],
+  ['scripts/test-dashboard-siteguides.cjs', 'test:dashboard-siteguides'],
   ['scripts/test-workspace-toolbar.cjs', 'test:workspace-toolbar'],
   ['scripts/test-dashboard-subsystem-health.ts', 'test:dashboard-subsystem-health'],
+  ['scripts/test-dashboard-subsystem-health.cjs', 'test:dashboard-subsystem-health'],
   ['packages/dashboard/src/components/subsystem-health.tsx', 'test:dashboard-subsystem-health'],
   ['packages/dashboard/src/lib/subsystem-health.ts', 'test:dashboard-subsystem-health'],
   ['scripts/test-native-browser-windows.cjs', 'test:native-browser-windows'],
@@ -129,13 +136,14 @@ export function isViewerInputPresentationSurface(file) {
 function isServiceClient(file) {
   if (isViewerInputPresentationSurface(file)) return true;
   if ([
+    'scripts/test-p157-contract-oracle.js',
     'scripts/lib/fixture-admission-store.py',
     'scripts/lib/fixture-handoff-admission.js',
     'scripts/lib/fixture-reply-loss.js',
     'scripts/smoke-task-operation-recovery.mjs',
   ].includes(file)) return true;
   if (['scripts/test-login-playbook.js', 'scripts/test-login-playbook-hosted.js', 'scripts/test-native-receiving-browser.js'].includes(file)) return true;
-  if (['scripts/test-native-image-challenge.js', 'scripts/test-task-briefing-client.js', 'scripts/test-teaching-draft.js', 'scripts/test-teaching-evidence.js', 'scripts/test-teaching-review.js', 'scripts/test-workspace-siteguides.mjs'].includes(file)) return true;
+  if (['scripts/test-taught-guide-discovery.mjs', 'scripts/test-native-image-challenge.js', 'scripts/test-task-briefing-client.js', 'scripts/test-teaching-draft.js', 'scripts/test-teaching-evidence.js', 'scripts/test-teaching-review.js', 'scripts/test-workspace-siteguides.mjs'].includes(file)) return true;
   if ([
     'scripts/lib/p47-viewer-client.js',
     'scripts/lib/p237_managed_operator_fixture.py',
@@ -143,6 +151,8 @@ function isServiceClient(file) {
     'scripts/lib/p237_native_provider_fixture.py',
     'scripts/lib/p237_runtime_host_fixture.py',
     'scripts/lib/p571_human_handoff_fixture.py',
+    'scripts/test-p237-native-selection.py',
+    'scripts/lib/p904_mode_relaunch_fixture.py',
     'scripts/viewer-fixture-signals.py',
     'scripts/viewer-fixture-worker.py',
     'scripts/test-viewer-fixture-signals.py',

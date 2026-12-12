@@ -26,6 +26,8 @@ Authelia supplies access; dashboard login, enrollment and roles are disabled.
 If a dashboard startup script fails to load during an upgrade, the page reloads once.
 If it still fails, use Reload dashboard to retry.
 
+The dashboard rail header offers Open browser, SiteGuides and health. The selected session has Teach and CDP controls. The X beside a session name closes that session and its tabs while preserving siblings.
+
 In the workspace Open browser dialog, select the desired profile and CDP mode, then click the installed browser to launch. Known builds are selectable while saved profiles load. Installed Brave and alternate builds are grouped by browser.
 
 For enrolled Im Receipts profiles, use Open browser for viewing. Take control is available in the Browsers profile details and when you choose an existing profile in the Open browser dialog.
@@ -56,6 +58,8 @@ New disposable-profile handoffs expire after seven days by default. Include the 
 handoff expiry when sharing the link. Durable-profile links default to perpetual validity.
 The Handoffs drawer lets the operator extend a link or keep it indefinitely.
 
+In **Open browser**, expand **Custom browser** to browse folders on the browser host or paste an absolute executable path. Inspect the browser and version, then open it. A fresh disposable launch skips migration review. In **Choose browser build**, compare the current configuration and selected build, check the affected tabs, and choose **Test with a copy** or **Use original profile**.
+
 ## Handoff creator context
 
 A compatible Remote View gateway can open an administrator handoff directly on its verified desktop generation. Browser focus and usage registration are unnecessary for this redirect. Opening the desktop alone does not record first human use.
@@ -66,6 +70,8 @@ Immutable `serviceName`, `agentName` and concrete `taskName` attribute creation;
 Open workspace health for ready and intentionally stopped desktop counts, a failed operation and its recovery action, or the selected viewer’s connection status.
 
 The dashboard rail lists browser windows and tabs while session labels load. Select a tab to connect its known native desktop immediately. Focus and background inventory updates preserve the open viewer. The dashboard renews an expired signed focus request once while the same tab is selected. The daemon owns session attachment and tab expiry. Use Reconnect to desktop on a failed tile and the toolbar refresh for inventory.
+
+The dashboard shows the opening browser in the rail. Retry checks the original launch after a lost response.
 
 ## MCP task workflow
 
@@ -125,6 +131,10 @@ Page actions require `taskId`; retries keep the same task and request identity.
 
 Read [Workspace](references/cli-and-service.md#operator-workspace) for tabs, sharing and handoffs. Focus needs an owned tab; reviews are opt-in. Rail catches up once. Remote View owns view/auth. Terminal pool replay retains history. Inspect diagnostic age, byte budgets and background reclamation with `agent-browser runtime history retention --json`.
 
+Use **Use normal expiry** in the dashboard rail to preview and restore selected held tabs. A green line shows the remaining lifetime of each timed tab. Hover or focus the row for its expiry or hold reason.
+
+Use the code-brackets control on a selected browser to inspect the observed CDP setting or request a relaunch. Review affected tabs and unsaved changes first. Remote View keeps the operator’s automation-input setting for that desktop.
+
 Manual workspace tabs use normal inactivity expiry unless the operator selects **Keep open after inactivity**.
 
 [Manual login](references/cli-and-service.md#manual-login) is CDP-free. For CDP, end the process with browser scope and actor/reason, then reopen that profile.
@@ -148,6 +158,9 @@ If browser_open is absent, report missing MCP integration and use installed CLI 
 
 ## SiteGuide routines
 
+Given a site and task, first call `browser_discover` with `category:"playbooks"`, the site URL in `site`, and the requested work in `task`. Compare the returned goals, then follow the matching working revision’s steps and check its expected results against the browser. Discovery works before opening a browser and needs no guide ID. A human can correct or reteach the procedure in SiteGuides while the current revision remains available.
+
+
 For Outlook Online mail search or composition, calendar and Teams meetings,
 Groups and membership, or contact lists, read the
 [Outlook Online SiteGuide](references/outlook-online.md).
@@ -166,6 +179,12 @@ and [diagnostics](references/cli-and-service.md#dashboard-summary-diagnostics).
 For an operator-requested fresh start, [runtime reset](references/cli-and-service.md#explicit-runtime-reset)
 ends production tasks and unsaved pages. Read its preview and recovery procedure before applying it.
 For a human demonstration, select the live desktop and choose **Teach this site** in the rail. Remote View captures optional narration and attaches the recording when the operator stops.
+
+Stopping a dashboard teaching recording automatically queues a background job.
+You can leave the dashboard. SiteGuides shows **Processing**, **Needs your
+answer**, **Ready for agents**, or **Failed** with **Retry**. If the agent
+asks which procedure to follow, answer the question in SiteGuides. Retry uses
+the same saved media. A completed guide becomes available to agents immediately.
 
 Read [builds, modes, teaching and owner waits](references/cli-and-service.md#browser-mode-and-builds)
 before those operations. Copies do not prove login; never replay pending or uncertain input.

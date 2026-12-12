@@ -3404,7 +3404,7 @@ Ordinary task updates do not consult malformed launch history or unchanged peer 
 
 ## Observability Dashboard
 
-The compact top toolbar contains **Open browser** and **Profiles and SiteGuides**.
+The browser rail header contains **Open browser**, **SiteGuides**, profiles and health. Select a tab to reach its Teach and CDP controls. Use the X beside a session name to close that session and its tabs. Sibling sessions in a shared browser stay open.
 Open browser starts with a disposable profile, CDP-free mode and a blank page.
 Set the profile and CDP mode, then select an installed browser to launch it.
 The picker includes Brave when installed and groups alternate versions under
@@ -3415,6 +3415,7 @@ the actual desktop, native input and recording controls.
 
 Open browser on an enrolled Im Receipts Google profile opens its verified live window directly in Remote View with view-only access. Select **Take control** in the profile details or after choosing an existing profile in the Open browser dialog. Remote View enables input after Im Receipts verifies the ownership transfer.
 
+The workspace shows the opening browser in the rail. Retry checks the original launch after a lost response. Manual tabs follow the configured inactivity lifetime, including while the dashboard is closed. Select **Keep open after inactivity** to retain the task until explicit closure. An existing compatible connected profile gets a separate task/tab.
 Manual tabs follow the configured inactivity lifetime, including while the dashboard is closed. Select **Keep open after inactivity** to retain the task until explicit closure. An existing compatible connected profile gets a separate task/tab.
 For a CDP-free workspace, the owner asks Remote View to press the original tab’s close button when its timer expires. If automation is disabled or a different window has focus, the tab stays open. Close it yourself, or activate its window and enable automation to let the owner finish.
 
@@ -4115,7 +4116,13 @@ For global headers (all domains), use `set headers`:
 agent-browser set headers '{"X-Custom-Header": "value"}'
 ```
 
+In the dashboard rail, a green line shows how much inactivity time remains for an open tab. Focus or hover over the tab for its deadline or hold reason. **Use normal expiry** previews overdue tabs and applies only to your selection.
+
+The code-brackets control in the rail reports the selected browser’s observed CDP mode. Choose **Relaunch with CDP** or **Relaunch without CDP** to review all affected tabs and the risk to unsaved work. The workspace returns to the selected logical tab after the owner verifies the replacement. Remote View retains the desktop’s automation-input setting.
+
 ## Custom Browser Executable
+
+In the dashboard, open **Custom browser** to browse install folders on the browser host or paste an absolute executable path. Inspect its name and version before opening. For an existing profile, compare the configured build with the selected build, check the affected tabs, and choose whether to test a copy or use the original profile. Fresh disposable launches open directly.
 
 Use a custom browser executable instead of the bundled Chromium. This is useful for:
 
@@ -8050,6 +8057,13 @@ repository tooling does not merge, deploy or authorize live browser effects.
 
 ## Teaching from the workspace
 
+Agents can find a working procedure before opening a browser. Call `browser_discover` with `{"category":"playbooks","site":"https://example.com","task":"Export the warehouse overdue receivables report"}`. The result contains the current instructions for that site, ranked by the task description. Choose the matching goal and follow its steps in the browser. The client equivalent is `findProcedures(site, task)`.
+
+In **SiteGuides**, choose **Inspect instructions** to edit steps or restore an earlier revision. Choose **Reteach this procedure**, return to its site and select **Reteach** on the browser rail. The working revision stays available during recording and interpretation. Clear demonstrations update the working revision automatically. If the recording leaves a material contradiction unresolved, choose the working or recorded instructions. When the recording does not identify the site, enter its URL once so agents can find the guide.
+
+For the physical discovery test, set `AGENT_BROWSER_BIN` to the candidate executable and `AGENT_BROWSER_TEST_AGENT_MODEL` to an installed local Ollama chat model, then run `pnpm test:taught-guide-discovery`. The test starts a private loopback site, real Chrome, a fresh model conversation and a fresh MCP server. It verifies the downloaded report against the selected procedure’s assigned source.
+
+
 Select a live tab and choose **Teach this site** in the browser rail. The
 dashboard keeps the selected desktop visible and prepares its native Remote
 View recorder. Narration uses the selected microphone or system default.
@@ -8061,6 +8075,22 @@ to mute narration or stop. **Recording saved** confirms that Remote View
 finalized the media and Agent Browser attached its video and optional narration
 to the teaching draft. The draft retains its starting tab and site. Operators
 can teach a live browser even when inventory lacks a managed task label.
+
+Stopping a dashboard teaching recording automatically queues a background job.
+You can leave the dashboard. SiteGuides shows **Processing**, **Needs your
+answer**, **Ready for agents**, or **Failed** with **Retry**. If the agent
+asks which procedure to follow, answer the question in SiteGuides. Retry uses
+the same saved media. A completed guide becomes available to agents immediately.
+
+For dashboard interpretation, configure the backend’s vision-capable chat gateway
+with `AI_GATEWAY_URL`, `AI_GATEWAY_API_KEY` and `AI_GATEWAY_MODEL`. Install
+ffmpeg and ffprobe for the visual timeline. Narrated recordings also require the local
+OpenAI Whisper `whisper` executable and its `turbo` model. Source video and
+audio stay in the private service directory. The interpreter receives
+timestamped images and the transcript. A gateway or transcription failure
+appears on the saved job with a retry action.
+
+### Manually staged teaching candidates
 
 The installed teaching support uses Node 18 or later and ffmpeg to consume
 bounded visual samples from authorized finalized video. The configured chat

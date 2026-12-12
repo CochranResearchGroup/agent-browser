@@ -2,9 +2,10 @@
 import {dashboardLocalFailure} from "@/lib/response-failure";
 import {reportDashboardComponentFailure} from "@/lib/failure-observation";
 
-import {useEffect,useState} from 'react';
+import {useEffect,useState,type ReactNode} from 'react';
 import type {LibraryProfile} from '@/lib/workspace-profile-library';
 import {Button} from '@/components/ui/button';
+import {TeachingJobs} from '@/components/teaching-jobs';
 import {requestSiteGuides,confirmTeachingReceipt,teachingOperationId,type SiteGuideSummary,type TeachingContext,type TeachingView,type SiteGuidesTransport} from '@/lib/workspace-siteguides';
 // Descriptive original-operation references only. These client records never
 // establish receipt authority and never authorize replay after an unknown result.
@@ -29,7 +30,24 @@ export interface SiteGuidesLibraryProps {
   * inert candidate through the public owner. No response means awaiting agent. */
  onInterpret?:(packet:Record<string,unknown>&{agentRequest:Record<string,unknown>})=>Promise<TeachingInterpretationResult|void>;
 }
-export function SiteGuidesLibrary({context,profiles=[],sitePolicyId,onProfile,transport=requestSiteGuides,onNativeView,onInterpret}:SiteGuidesLibraryProps) {
+export function SiteGuidesLibrary(props: SiteGuidesLibraryProps & {
+ contextControls?: ReactNode; onLegacyChange?: (open: boolean) => void;
+}) {
+ const [legacy, setLegacy] = useState(false);
+ return <section aria-label="SiteGuides library" className="space-y-4">
+   <h2>SiteGuides</h2>
+   <TeachingJobs transport={props.transport ?? requestSiteGuides} />
+   <details onToggle={event => {
+     const open = event.currentTarget.open;
+     setLegacy(open);
+     props.onLegacyChange?.(open);
+   }}>
+     <summary>Previously staged guides</summary>
+     {legacy && <>{props.contextControls}<StagedGuides {...props} /></>}
+   </details>
+ </section>;
+}
+function StagedGuides({context,profiles=[],sitePolicyId,onProfile,transport=requestSiteGuides,onNativeView,onInterpret}:SiteGuidesLibraryProps) {
  const [guides,setGuides]=useState<SiteGuideSummary[]>([]),[view,setView]=useState<TeachingView|null>(null),[history,setHistory]=useState<SiteGuideSummary['history']>([]);
  const [ordinary,setOrdinary]=useState<{guide:Record<string,any>;sha256:string}|null>(null);
  const [priorGuideId,setPriorGuideId]=useState('');
@@ -86,8 +104,7 @@ export function SiteGuidesLibrary({context,profiles=[],sitePolicyId,onProfile,tr
   setMessage(result.status==='saved'?'Original operation recovered.':'Original operation not observed or remains pending. Retry authority is not inferred.');
   if(result.status==='saved'){setPending(null);const sourceTask=String(pending.sourceTaskId??pending.taskId);await open(sourceTask,result.guideId);await load();}
  }
- return <section aria-label="SiteGuides library" className="space-y-4">
-  <div><h2>SiteGuides</h2><p>Review reusable site knowledge, exact evidence, focused questions and fresh-repeat progress.</p></div>
+ return <section aria-label="Previously staged SiteGuides" className="space-y-4">
   <input aria-label="Search SiteGuides" value={query} onChange={event=>setQuery(event.target.value)} placeholder="Search purpose or site"/>
   <TeachSite priorGuideId={priorGuideId} context={context} transport={transport} onNativeView={onNativeView} onInterpret={onInterpret} onCandidate={async guideId=>{if(context)await run(async()=>{await open(context.taskId,guideId);await load();});}}/>
   <section aria-label="Suitable intended profiles"><h3>Intended profiles for this site</h3><p>Choose an explicit profile association. These intended labels do not verify the current login.</p>

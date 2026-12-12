@@ -1783,10 +1783,9 @@ impl<
         browser: &ManagedBrowserInstance,
     ) -> Result<(), String> {
         self.require_operation()?;
-        if !browser.cdp_endpoint.is_empty() {
-            return Err("browser_graceful_close_dispatch_unsupported".into());
+        if browser.cdp_endpoint.is_empty() {
+            self.refresh_manual_native_context(browser)?;
         }
-        self.refresh_manual_native_context(browser)?;
         self.effects.dispatch_graceful_browser_close(browser)
     }
     fn close_browser_for_operator(

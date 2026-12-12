@@ -2078,6 +2078,13 @@ impl BrowserManager {
         self.close_target_with_readback(target_id, false).await
     }
 
+    pub(super) async fn close_operator_owned_target(
+        &mut self,
+        target_id: &str,
+    ) -> Result<Value, String> {
+        self.close_target_with_readback(target_id, true).await
+    }
+
     pub(super) async fn expire_owned_target(&mut self, target_id: &str) -> Result<(), String> {
         self.close_target_with_readback(target_id, true)
             .await
@@ -2087,10 +2094,10 @@ impl BrowserManager {
     async fn close_target_with_readback(
         &mut self,
         target_id: &str,
-        owned_expiry: bool,
+        allow_last_owned_target: bool,
     ) -> Result<Value, String> {
         let target_index = page_index_for_target_id(&self.pages, target_id);
-        if target_index.is_none() && !owned_expiry {
+        if target_index.is_none() && !allow_last_owned_target {
             return Err(format!(
                 "Target ID {target_id} was not found in the attached tab list"
             ));
@@ -2104,7 +2111,7 @@ impl BrowserManager {
                 "tab_close_target_missing: requested target is absent; no close sent".to_string(),
             );
         }
-        if before.len() <= 1 && !owned_expiry {
+        if before.len() <= 1 && !allow_last_owned_target {
             return Err("Cannot close the last tab".to_string());
         }
         let acknowledgement: Value = tokio::time::timeout(

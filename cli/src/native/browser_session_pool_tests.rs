@@ -12895,3 +12895,55 @@ fn ordinary_page_read_does_not_observe_peer_profile_activity() {
         .collect::<Vec<_>>();
     assert_eq!(peer_after, peer_before);
 }
+
+#[test]
+fn workspace_normal_expiry_preview_is_passive_and_rechecks_overdue_before_apply() {
+    use crate::connection::stable_time;
+    let fixture = Fixture::new();
+    let now = Rc::new(Cell::new(10_000));
+    let clock = now.clone();
+    let _time =
+        stable_time::Fixture::observe_with(move || Ok(stable_time::fixture_stamp(clock.get())));
+    let mut host = host(
+        &fixture,
+        Rc::new(RefCell::new(Provider::default())),
+        Rc::new(Cell::new(0)),
+    );
+    let opened=host.handle_command(&serde_json::json!({"action":"browser_session_open","sessionName":"legacy-held","url":"about:blank","manualLogin":true,"leaveOpen":true,"activityAtMs":100}));
+    assert_eq!(opened["success"], true, "{opened}");
+    let session_id = opened["data"]["sessionId"].as_str().unwrap();
+    let acquired = host.tab_for_navigation(session_id, 100).unwrap();
+    let sibling = host.new_tab(session_id, 100).unwrap();
+    let mut state = fixture.store(false).load_session_state().unwrap();
+    let first = state.tabs[&acquired.tab_id].clone();
+    let other = state.tabs[&sibling.tab_id].clone();
+    state.observe_expiry_sources(&stable_time::fixture_stamp(10_000).service_origin().unwrap());
+    fixture.store(false).save_session_state(&state).unwrap();
+    let mut command = serde_json::json!({"action":"browser_session_workspace_expiry","operation":"preview","tabIds":[first.id]});
+    let initial = host.handle_command(&command);
+    assert_eq!(initial["success"], true, "{initial}");
+    assert_eq!(initial["data"]["tabs"][0]["overdue"], false);
+    assert_eq!(fixture.store(false).load_session_state().unwrap(), state);
+    now.set(410_000);
+    command["operation"] = serde_json::json!("apply");
+    command["preview"] = initial["data"]["tabs"].clone();
+    let changed = host.handle_command(&command);
+    assert_eq!(changed["data"]["state"], "preview_changed", "{changed}");
+    assert_eq!(changed["data"]["tabs"][0]["overdue"], true);
+    assert_eq!(fixture.store(false).load_session_state().unwrap(), state);
+    command["preview"] = changed["data"]["tabs"].clone();
+    let applied = host.handle_command(&command);
+    assert_eq!(applied["data"]["state"], "applied", "{applied}");
+    let durable = fixture.store(false).load_session_state().unwrap();
+    assert_eq!(durable.tabs[&first.id], first);
+    assert!(!durable.tab_is_kept_open(&first));
+    assert!(durable.tab_is_kept_open(&other));
+    assert_eq!(
+        durable.tab_lifetimes[&first.id].inactivity_ms,
+        Some(300_000)
+    );
+    assert_eq!(
+        durable.tab_lifetimes.get(&other.id),
+        state.tab_lifetimes.get(&other.id)
+    );
+}

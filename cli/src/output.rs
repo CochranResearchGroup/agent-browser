@@ -7461,7 +7461,7 @@ Commands:
   Optional maxDurationMs qualifies dispatch intervals with StableTime; inspect/history stay available
   Recovery never replays original input; record_resume verifies exact owner ACK, not website/task completion
   Teaching evidence: client teaching-evidence / teaching-evidence-http; recheck Saved provenance before Speech ranges
-  Teaching drafts: inspect_guide / client inspectTeachingDraft; inert until reviewed
+  Manually staged teaching drafts: inspect_guide / client inspectTeachingDraft; inert until reviewed
   Teaching review: client teaching-review edits/reviews; MCP candidate validation stays inert
   Teaching capacity(): live maximumLineageRevisions/maximumRetainedContexts/maximumCatalogEntries; defaults 256/4096/4096
   Client options and trusted host JSON teachingCapacity preserve append-only originals and permissions
@@ -7499,16 +7499,21 @@ Commands:
   Missing selected browsers: inspect browser_build for recovery.options[].cli.
   Explicit recovery uses the current ChromiumQ manifest and preserves retained tasks.
   Inspect original outcomes before selecting; profile reset is unnecessary.
-  Workspace Open browser: compact toolbar; disposable CDP-free is the default.
+  Workspace Open browser: rail header; disposable CDP-free is the default.
+  The rail header also offers SiteGuides and health. Select a session for Teach and CDP.
+  Close beside a session name ends that session and its tabs, preserving siblings.
   Set the profile, CDP mode and optional URL, then choose an installed browser.
   Installed Brave and alternate versions appear alongside Chrome and Chromium.
   Durable profiles retain data. Manual tabs use normal expiry unless Keep open is selected.
   Compatible connected profiles get an independent task/tab; conflicts need a choice.
-  Lost launch replies retain the original operation; inspect before another creation.
+  The rail shows the opening browser. Retry checks the original launch after a lost reply.
   Unrelated session metadata does not block activity on an unchanged browser.
   Profiles and SiteGuides manages intended site/account/workspace associations.
   Teach this site in the browser rail records the selected desktop and optional microphone.
+  Stop queues interpretation. See SiteGuides for progress, questions and Retry.
   Stop attaches finalized Remote View media to the teaching draft.
+  Agents find working instructions using browser_discover with category playbooks, site and task.
+  Open SiteGuides to inspect, correct, reteach or restore a procedure.
   Choose exact task/profile/site and intended identity; labels are not login proof.
   Scoped recording references require private server configuration; no automatic
   Remote View source discovery or new viewer/recording controls are introduced.
@@ -7517,6 +7522,9 @@ Commands:
   and require a distinct receiving-verifier fresh repeat before acceptance.
   Intended labels, observed identity and authentication freshness remain distinct.
   profile-duplicate JSON Copy/inspect; retry_launch or finish_without_opening
+  Tab expiry: hover or focus a rail tab to see its timer or hold. Use normal expiry previews selected held tabs.
+  Browser mode: the rail code-brackets control shows observed CDP mode and reviews affected tabs before relaunch.
+  Custom browser: browse the host or paste an executable path to inspect its browser and version.
   Profile Lab: Profiles and SiteGuides; choose source, target build/mode and copy name.
   Review affected source work; clean-source closure requires explicit confirmation.
   Owned manual copies close without desktop agent input. Inspect uncertain closes;

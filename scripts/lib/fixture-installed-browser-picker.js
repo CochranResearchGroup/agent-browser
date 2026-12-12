@@ -86,14 +86,43 @@ export async function exerciseInstalledBrowserPicker({chrome, env, cookie, dashb
     assert(delayedBuildRequests>0 && delayedRequests>0,'cached Brave must be usable while both reads remain held');
     await page.getByLabel('Starting URL').fill('http://127.0.0.1:55448/');
     assert.equal(await page.getByLabel('Connection mode').inputValue(),'cdp_free');
-    const response=page.waitForResponse(r=>r.request().method()==='POST' && new URL(r.url()).pathname==='/api/dashboard/browser-launch',{timeout:65000});
+    const loseResponse=process.env.AGENT_BROWSER_SMOKE_LOST_LAUNCH_RESPONSE==='1';
+    let submitted=0, original;
+    if(loseResponse) {
+      await page.exposeFunction('reportAllocatedLaunch',reply=>{
+        submitted++;
+        original=reply;
+        if(reply.success) onAllocated(reply.data);
+      });
+      await page.evaluate(()=>{
+        const fetch=window.fetch;
+        window.fetch=async function(input,init) {
+          const reply=await fetch.call(this,input,init);
+          if(init?.method==='POST' && new URL(reply.url).pathname==='/api/dashboard/browser-launch') {
+            await window.reportAllocatedLaunch(await reply.clone().json());
+            throw new TypeError('Fixture dropped the completed launch response');
+          }
+          return reply;
+        };
+      });
+    }
+    const response=page.waitForResponse(r=>{
+      const url=new URL(r.url());
+      return url.pathname==='/api/dashboard/browser-launch' && (loseResponse
+        ? r.request().method()==='GET' && url.searchParams.has('operationId')
+        : r.request().method()==='POST');
+    },{timeout:65000});
     const beforeLaunch=await stableObservation();
     const selection=stamp();
     await brave.click();
     const reply=await (await response).json();
     assert(reply.success,JSON.stringify(reply));
     const launchResponseMs=ms(selection);
-    onAllocated(reply.data);
+    if(loseResponse) {
+      assert.equal(submitted,1);
+      assert(original?.success,'real owner must allocate before losing the response');
+      for(const key of ['operationId','browserId','taskId','tabId'])assert.equal(reply.data[key],original.data[key],key);
+    } else onAllocated(reply.data);
     assert(delayedRequests>0);
     const ownedBrave=processes().filter(pid=>{
       try {
@@ -133,7 +162,7 @@ export async function exerciseInstalledBrowserPicker({chrome, env, cookie, dashb
     return {firstSelectionMs,firstSelectionUpperMs,cachedSelectionMs,cachedSelectionUpperMs,
       selectionToInputMs:ms(selection,probe.events[0].received),selectionToInputUpperMs:stableUpperMs(beforeLaunch,await stableObservation()),
       coldClickToPaintMs,cachedClickToPaintMs,launchResponseMs,launchToViewerPaintMs,delayedBuildRequests,
-      delayedProfileRequests:delayedRequests,braveBrowserCount:ownedBrave.length,trustedNativeClick:true};
+      delayedProfileRequests:delayedRequests,braveBrowserCount:ownedBrave.length,trustedNativeClick:true,recoveredLostResponse:loseResponse};
   } catch (error) {
     console.error('Picker fixture state', JSON.stringify({
       receiverPageLoads:probe.pageLoads.length, failures:failures.slice(-15),

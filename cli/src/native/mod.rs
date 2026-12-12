@@ -255,4 +255,5 @@ mod parity_tests;
 mod workspace_profile_library;
 
 mod teaching_capture;
+pub(crate) mod teaching_jobs;
 mod workspace_siteguides;

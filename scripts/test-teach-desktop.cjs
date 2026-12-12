@@ -65,6 +65,7 @@ const captureWindow = `<!doctype html><body id="viewer" data-slot="7" data-gener
         const body=route.request().postDataJSON();seen.push(body);
         if(body.operation==='begin_capture') {
           assert.equal(body.site,'https://example.test');
+          assert.equal(body.priorGuideId,mode==='first-use'?'taught-working':undefined);
           return route.fulfill({json:{success:true,data:{...body,taskId:body.draftId}}});
         }
         assert.equal(body.operation,'attach_capture');assert.equal(body.recordingId,recordingId);
@@ -76,8 +77,9 @@ const captureWindow = `<!doctype html><body id="viewer" data-slot="7" data-gener
         return r.fulfill({json:{state:'complete'}});
       });
       await page.route('**/api/v1/recordings/*/grant',r=>r.fulfill({json:{accessToken:'synthetic'}}));
+      if (mode !== 'denied') await context.addInitScript(({mode})=>sessionStorage.setItem('siteguides.reteach',JSON.stringify({guideId:'taught-working',name:'Sales export',origin:mode==='first-use'?'https://example.test':'https://other.test'})),{mode});
       await page.goto(`http://127.0.0.1:${server.address().port}/?mode=${mode}`);
-      await page.getByRole('button',{name:'Teach this site'}).click();
+      await page.getByRole('button',{name:mode==='first-use'?'Reteach Sales export':'Teach this site'}).click();
       if(mode==='denied') {
         await page.getByRole('button',{name:'Retry microphone'}).waitFor();
         assert.equal(await page.evaluate(()=>fixture.starts),0);

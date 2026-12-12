@@ -73,6 +73,7 @@ impl Fixture {
             tab: target.tab,
             original: original.clone(),
             original_mode: Mode::Cdp,
+            affected_tabs: vec![String::from("tab")],
             selected_build: None,
             previous_build: None,
             profile_data_version: None,

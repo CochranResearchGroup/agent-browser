@@ -41,6 +41,8 @@ export function createPlaybookClient(callTool) {
     discover: operation => invoke(callTool, 'browser_discover', {
       category: 'playbooks', ...(operation ? {operation} : {}),
     }),
+    /** Find ready procedures before opening a browser. @param {string} site @param {string} task */
+    findProcedures: (site, task) => invoke(callTool, 'browser_discover', {category: 'playbooks', site, task}),
     /** @param {string} taskId */
     listGuides: taskId => run(taskId, 'siteguides'),
     /** @param {string} taskId @param {string} guideId */

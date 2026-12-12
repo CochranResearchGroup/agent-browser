@@ -1,0 +1,518 @@
+//! Interpretation continues on the dashboard backend after the recording tab closes.
+//! One locked worker per draft, with all user-visible transitions committed to SQLite.
+use super::teaching_capture::{open, store_path};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+#[path = "teaching_job_media.rs"]
+mod media;
+#[path = "teaching_revisions.rs"]
+pub(crate) mod revisions;
+
+pub(super) fn initialize(db: &Connection) -> Result<(), String> {
+    let version: i64 = db
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if version >= 2 {
+        return Ok(());
+    }
+    // Upgrade attachments predating the queue once. Table creation, pending
+    // jobs and the marker survive or roll back together on a process restart.
+    if version == 0 {
+        db.execute_batch(
+        "BEGIN IMMEDIATE;
+         CREATE TABLE IF NOT EXISTS teaching_jobs(
+           draft TEXT PRIMARY KEY REFERENCES teaching_captures(id),
+           status TEXT NOT NULL DEFAULT 'processing', guide TEXT, question TEXT,
+           answers TEXT NOT NULL DEFAULT '[]', failure TEXT);
+         CREATE INDEX IF NOT EXISTS teaching_captures_actor ON teaching_captures(actor,id);
+         CREATE INDEX IF NOT EXISTS teaching_jobs_status ON teaching_jobs(status);
+         CREATE TRIGGER IF NOT EXISTS enqueue_teaching_interpretation
+           AFTER UPDATE OF media ON teaching_captures WHEN OLD.media IS NULL AND NEW.media IS NOT NULL
+           BEGIN INSERT OR IGNORE INTO teaching_jobs(draft) VALUES(NEW.id); END;
+         INSERT OR IGNORE INTO teaching_jobs(draft) SELECT id FROM teaching_captures WHERE media IS NOT NULL;
+         PRAGMA user_version=1;
+         COMMIT;"
+    ).map_err(|e|e.to_string())?;
+    }
+    db.execute_batch("BEGIN IMMEDIATE;
+        CREATE TABLE IF NOT EXISTS teaching_revisions(root TEXT NOT NULL,revision INTEGER NOT NULL,guide TEXT NOT NULL,actor TEXT NOT NULL,PRIMARY KEY(root,revision));
+        CREATE TABLE IF NOT EXISTS teaching_conflicts(draft TEXT PRIMARY KEY,base_revision INTEGER NOT NULL);
+        PRAGMA user_version=2;
+        COMMIT;").map_err(|e|e.to_string())
+}
+
+fn parse(s: &str) -> Result<Value, String> {
+    serde_json::from_str(s).map_err(|e| e.to_string())
+}
+
+/// Published procedure content only. Private capture, question history, and grants stay local.
+pub(crate) fn ready_guides() -> Result<Vec<Value>, String> {
+    let path = store_path()?;
+    if !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    let initialized: bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='teaching_jobs')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if !initialized {
+        return Ok(Vec::new());
+    }
+    published(&db)
+}
+
+fn published(db: &Connection) -> Result<Vec<Value>, String> {
+    let mut q = db
+        .prepare("SELECT guide FROM (SELECT guide,draft,row_number() OVER(PARTITION BY json_extract(guide,'$.guideId') ORDER BY CAST(json_extract(guide,'$.revision') AS INTEGER) DESC) AS rank FROM teaching_jobs WHERE status='ready') WHERE rank=1 ORDER BY draft")
+        .map_err(|e| e.to_string())?;
+    let rows = q
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+    rows.map(|s| parse(&s.map_err(|e| e.to_string())?))
+        .collect()
+}
+
+pub(super) fn operation(input: &Value, actor: &str) -> Result<Value, String> {
+    let path = store_path()?;
+    let mut db = open(&path)?;
+    if input["operation"] == "answer_capture" && input["question"] == revisions::SITE_QUESTION {
+        return revisions::supply_site(&mut db, input, actor);
+    }
+    if matches!(
+        input["operation"].as_str(),
+        Some("inspect_taught" | "correct_taught" | "recover_taught" | "resolve_taught")
+    ) {
+        return revisions::manage(&mut db, input, actor);
+    }
+    if input["operation"] == "list_capture_jobs" {
+        return list(&db, actor);
+    }
+    update(&db, input, actor)?;
+    start(
+        path,
+        input["draftId"].as_str().unwrap_or_default().to_owned(),
+    );
+    Ok(json!({"status":"processing"}))
+}
+
+fn list(db: &Connection, actor: &str) -> Result<Value, String> {
+    let mut q = db
+        .prepare(
+            "WITH owned AS (
+                 SELECT draft,status,target,guide,question,failure,teaching_jobs.rowid AS sequence,
+                     row_number() OVER (
+                         PARTITION BY CASE status WHEN 'ready' THEN json_extract(guide,'$.guideId') ELSE draft END
+                         ORDER BY json_extract(guide,'$.revision') DESC,teaching_jobs.rowid DESC
+                     ) AS version_rank
+                 FROM teaching_jobs JOIN teaching_captures ON id=draft WHERE actor=?
+             )
+             SELECT draft,status,json_extract(target,'$.site'),json_extract(guide,'$.name'),
+                    json_extract(guide,'$.guideId'),question,failure,
+                    EXISTS(SELECT 1 FROM teaching_conflicts WHERE teaching_conflicts.draft=owned.draft)
+             FROM owned WHERE version_rank=1 ORDER BY sequence DESC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = q
+        .query_map([actor], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, bool>(7)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut jobs = Vec::new();
+    for row in rows {
+        let (id, status, site, name, guide_id, question, failure, conflict) =
+            row.map_err(|e| e.to_string())?;
+        jobs.push(json!({"draftId":id,"status":status,"site":site,"name":name,
+            "guideId":guide_id,"question":question,"failure":failure,"conflict":conflict}));
+    }
+    Ok(json!({"jobs":jobs}))
+}
+
+fn update(db: &Connection, input: &Value, actor: &str) -> Result<(), String> {
+    let id = input["draftId"].as_str().ok_or("Select a teaching job")?;
+    let count=if input["operation"]=="retry_capture" {
+        db.execute("UPDATE teaching_jobs SET status='processing',failure=NULL WHERE draft=? AND status='failed' AND draft IN(SELECT id FROM teaching_captures WHERE actor=?)",params![id,actor])
+    } else {
+        let answer=input["answer"].as_str().map(str::trim).filter(|s|!s.is_empty()&&s.len()<=4000).ok_or("Enter a short answer")?;
+        let question=input["question"].as_str().ok_or("Select the current question")?;
+        db.execute("UPDATE teaching_jobs SET status='processing',answers=json_insert(answers,'$[#]',json_object('question',question,'answer',?)),question=NULL WHERE draft=? AND status='needs_answer' AND question=? AND NOT EXISTS(SELECT 1 FROM teaching_conflicts WHERE teaching_conflicts.draft=teaching_jobs.draft) AND draft IN(SELECT id FROM teaching_captures WHERE actor=?)",params![answer,id,question,actor])
+    }.map_err(|e|e.to_string())?;
+    if count != 1 {
+        return Err("The teaching job changed. Reopen it to see its current status.".into());
+    }
+    Ok(())
+}
+
+/// A successful Stop acknowledges durable bytes. Model work can take minutes
+/// and runs independently after this acknowledgment.
+pub(super) async fn retain_and_start(
+    path: &Path,
+    id: &str,
+    recording: &Value,
+    grant: &str,
+) -> Result<(), String> {
+    let dir = path.with_file_name(id);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    if let Err(error) = media::sources(&dir, recording, Some(grant)).await {
+        open(path)?.execute("UPDATE teaching_jobs SET status='failed',failure=? WHERE draft=? AND status='processing'",params![error,id]).map_err(|e|e.to_string())?;
+        return Err(error);
+    }
+    open(path)?
+        .execute(
+            "UPDATE teaching_captures SET read_grant=NULL WHERE id=? AND read_grant=?",
+            params![id, grant],
+        )
+        .map_err(|e| e.to_string())?;
+    start(path.to_owned(), id.to_owned());
+    Ok(())
+}
+
+pub(super) fn start(path: PathBuf, id: String) {
+    tokio::spawn(async move {
+        run_and_record_failure(&path, &id).await;
+    });
+}
+
+pub(super) fn wake(path: PathBuf) {
+    tokio::spawn(async move {
+        if let Err(e) = drain(&path).await {
+            eprintln!("Could not resume teaching jobs: {e}");
+        }
+    });
+}
+
+async fn drain(path: &Path) -> Result<(), String> {
+    let ids = {
+        let db = open(path)?;
+        let mut q = db
+            .prepare("SELECT draft FROM teaching_jobs WHERE status='processing' ORDER BY rowid")
+            .map_err(|e| e.to_string())?;
+        let rows = q
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?
+    };
+    for id in ids {
+        start(path.to_owned(), id);
+    }
+    Ok(())
+}
+
+async fn run_and_record_failure(path: &Path, id: &str) {
+    if let Err(error) = run(path, id).await {
+        let message = format!(
+            "Could not resume interpretation. Check the service state directory and retry. {error}"
+        );
+        if let Err(error) = open(path).and_then(|db| {
+            db.execute("UPDATE teaching_jobs SET status='failed',failure=? WHERE draft=? AND status='processing'",params![message,id]).map_err(|e|e.to_string())
+        }) {
+            eprintln!("Could not save teaching job status: {error}");
+        }
+    }
+}
+
+async fn run(path: &Path, id: &str) -> Result<(), String> {
+    uuid::Uuid::parse_str(id).map_err(|_| "Invalid stored draft ID")?;
+    let dir = path.with_file_name(id);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("worker.lock"))
+        .map_err(|e| e.to_string())?;
+    let _owner = tokio::task::spawn_blocking(move || {
+        lock.lock().map_err(|e| e.to_string())?;
+        Ok::<_, String>(lock)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let row=open(path)?.query_row("SELECT target,media,read_grant,guide,answers FROM teaching_captures JOIN teaching_jobs ON id=draft WHERE draft=? AND status='processing'",[id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,String>(4)?))).optional().map_err(|e|e.to_string())?;
+    let Some((target, recording, grant, prior, answers)) = row else {
+        return Ok(());
+    };
+    let mut target = parse(&target)?;
+    if let Some(root) = target["priorGuideId"].as_str() {
+        let db = open(path)?;
+        target["workingProcedure"] =
+            revisions::current(&db, root, &revisions::actor_for(&db, id)?)?;
+    }
+    let result = media::interpret(
+        &dir,
+        &target,
+        &parse(&recording)?,
+        grant.as_deref(),
+        prior.as_deref(),
+        &parse(&answers)?,
+    )
+    .await;
+    let mut db = open(path)?;
+    match result.and_then(|value| {
+        let conflict = value["materialConflict"].as_bool() == Some(true);
+        procedure(&target, &value).map(|(guide, question)| (guide, question, conflict))
+    }) {
+        Ok((guide, question, conflict)) => {
+            revisions::complete(&mut db, id, &target, &guide, question.as_deref(), conflict)?
+        }
+        Err(error) => {
+            db.execute(
+                "UPDATE teaching_jobs SET status='failed',failure=? WHERE draft=?",
+                params![error, id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn procedure(target: &Value, result: &Value) -> Result<(Value, Option<String>), String> {
+    let failure = "The interpretation was incomplete. Retry to use the saved recording.";
+    let field = |v: &Value, k: &str| {
+        v[k].as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 8000)
+            .map(str::to_owned)
+            .ok_or_else(|| failure.to_string())
+    };
+    let name = field(result, "name")?;
+    let goal = field(result, "goal")?;
+    let steps = result["steps"]
+        .as_array()
+        .filter(|s| !s.is_empty() && s.len() <= 256)
+        .ok_or(failure)?
+        .iter()
+        .map(|s| {
+            Ok(json!({"action":field(s,"action")?,"expectedResult":field(s,"expectedResult")?}))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let question = if result["question"].is_null() {
+        None
+    } else {
+        Some(field(result, "question")?)
+    };
+    let origin = target["site"]
+        .as_str()
+        .or(result["site"].as_str())
+        .and_then(revisions::site_origin);
+    let question = question.or_else(|| {
+        origin
+            .is_none()
+            .then(|| revisions::SITE_QUESTION.to_string())
+    });
+    let guide = json!({"guideId":format!("taught-{}",target["draftId"].as_str().ok_or(failure)?),"name":name,"goal":goal,"allowedOrigins":origin.into_iter().collect::<Vec<_>>(),"steps":steps,"revision":1});
+    Ok((guide, question))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn teaching_jobs_keep_prior_work_private_until_the_answer_is_resolved() {
+        let dir = std::env::temp_dir().join(format!("teaching-job-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("drafts.sqlite3");
+        let id = uuid::Uuid::new_v4().to_string();
+        let target = json!({"draftId":id,"site":"https://example.test"});
+        let db = open(&path).unwrap();
+        db.execute(
+            "INSERT INTO teaching_captures(id,actor,target) VALUES(?,?,?)",
+            params![id, "operator", target.to_string()],
+        )
+        .unwrap();
+        assert!(list(&db, "operator").unwrap()["jobs"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        db.execute("UPDATE teaching_captures SET media='{}' WHERE id=?", [&id])
+            .unwrap();
+        drop(db);
+        let db = open(&path).unwrap();
+        assert_eq!(
+            list(&db, "operator").unwrap()["jobs"][0]["status"],
+            "processing"
+        );
+        assert_eq!(list(&db, "other").unwrap()["jobs"], json!([]));
+        let result = json!({"name":"Reports","goal":"Read a report","steps":[{"action":"Open Reports","expectedResult":"Reports appear"}],"question":"Which report?"});
+        let (guide, question) = procedure(&target, &result).unwrap();
+        db.execute(
+            "UPDATE teaching_jobs SET guide=?,status='needs_answer',question=? WHERE draft=?",
+            params![guide.to_string(), question, id],
+        )
+        .unwrap();
+        assert!(published(&db).unwrap().is_empty());
+        let answer = json!({"operation":"answer_capture","draftId":id,"question":question,"answer":"Open the newest unpaid invoice"});
+        assert!(update(&db, &answer, "other").is_err());
+        update(&db, &answer, "operator").unwrap();
+        assert!(update(&db, &answer, "operator").is_err());
+        let (stored, answers): (String, String) = db
+            .query_row(
+                "SELECT guide,answers FROM teaching_jobs WHERE draft=?",
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(parse(&stored).unwrap(), guide);
+        assert_eq!(parse(&answers).unwrap()[0]["answer"], answer["answer"]);
+        db.execute(
+            "UPDATE teaching_jobs SET status='failed',failure='Gateway unavailable' WHERE draft=?",
+            [&id],
+        )
+        .unwrap();
+        let retry = json!({"operation":"retry_capture","draftId":id});
+        assert!(update(&db, &retry, "other").is_err());
+        update(&db, &retry, "operator").unwrap();
+        db.execute(
+            "UPDATE teaching_jobs SET status='ready' WHERE draft=?",
+            [&id],
+        )
+        .unwrap();
+        assert_eq!(published(&db).unwrap(), vec![guide]);
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Exercises the actual capture dispatch, backend wakeup, private fetch,
+    /// decoder, transcriber, gateway request, recovery and registry. The
+    /// external fixture serves only synthetic owner media and gateway traffic.
+    #[tokio::test]
+    #[ignore = "requires synthetic recording owner and test gateway"]
+    async fn teaching_jobs_workflow_from_stop_with_narration_failure_and_answer() {
+        assert_ne!(
+            std::env::var("AGENT_BROWSER_TEST_ALLOW_LIVE_HOME").as_deref(),
+            Ok("1")
+        );
+        let input: Value = serde_json::from_slice(
+            &std::fs::read(
+                std::env::var_os("AGENT_BROWSER_TEST_TEACH_JOB")
+                    .expect("fixture descriptor required"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let actor = "teaching-test-operator";
+        let dispatch = super::super::workspace_siteguides::handle_workspace_siteguides;
+        let mut draft = input["begin"].clone();
+        let reteach = std::env::var_os("AGENT_BROWSER_TEST_TEACH_RETEACH").is_some();
+        if reteach {
+            let original = uuid::Uuid::new_v4().to_string();
+            let target = json!({"draftId":original,"site":"https://example.test"});
+            let mut db = open(&store_path().unwrap()).unwrap();
+            db.execute(
+                "INSERT INTO teaching_captures(id,actor,target) VALUES(?,?,?)",
+                params![original, actor, target.to_string()],
+            )
+            .unwrap();
+            db.execute("INSERT INTO teaching_jobs(draft) VALUES(?)", [&original])
+                .unwrap();
+            let (working,_)=procedure(&target,&json!({"name":"Choose result tab","goal":"Open the result tab","steps":[{"action":"Choose the red tab","expectedResult":"Red page appears"}]})).unwrap();
+            revisions::complete(&mut db, &original, &target, &working, None, false).unwrap();
+            draft["priorGuideId"] = working["guideId"].clone();
+        }
+        let id = draft["draftId"].as_str().unwrap();
+        let begun = dispatch(&draft, actor, None).await.unwrap();
+        if reteach {
+            assert_eq!(begun["baseRevision"], 1);
+            assert_eq!(begun["priorGuideId"], draft["priorGuideId"]);
+        }
+        let saved = dispatch(&input["attach"], actor, None).await.unwrap();
+        assert_eq!(saved["media"]["narrated"], true);
+        // The dashboard closes here: no client calls drive the background work.
+        let path = store_path().unwrap();
+        async fn wait(path: &Path, actor: &str, want: &str) -> Value {
+            tokio::time::timeout(std::time::Duration::from_secs(1500), async {
+                loop {
+                    let row = list(&open(path).unwrap(), actor).unwrap()["jobs"][0].clone();
+                    if row["status"] == want {
+                        return row;
+                    }
+                    assert_eq!(
+                        row["status"], "processing",
+                        "unexpected teaching state: {row}"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .unwrap()
+        }
+        if reteach {
+            let active = ready_guides().unwrap();
+            assert_eq!(active.len(), 1);
+            assert_eq!(active[0]["revision"], 1);
+            let q = wait(&path, actor, "needs_answer").await;
+            assert_eq!(q["conflict"], true, "{q}");
+            assert_eq!(ready_guides().unwrap(), active);
+            let resolved=dispatch(&json!({"operation":"resolve_taught","draftId":id,"question":q["question"],"choice":"recorded","expectedRevision":1}),actor,None).await.unwrap();
+            assert_eq!(resolved["guide"]["revision"], 2);
+            let current = ready_guides().unwrap();
+            assert_eq!(current.len(), 1);
+            assert_eq!(current[0]["guideId"], active[0]["guideId"]);
+            assert!(current[0]["steps"]
+                .to_string()
+                .to_lowercase()
+                .contains("green"));
+            let restored=dispatch(&json!({"operation":"recover_taught","draftId":id,"expectedRevision":2,"revision":1}),actor,None).await.unwrap();
+            assert_eq!(restored["guide"]["steps"], active[0]["steps"]);
+            println!("Active guide stayed ready throughout narrated reteaching; the origin-bound capture retained lineage, a focused answer activated the green procedure, and recovery restored the red steps.");
+            return;
+        }
+        if std::env::var("AGENT_BROWSER_TEST_TEACH_REAL_MODEL").as_deref() == Ok("1") {
+            let ready = wait(&path, actor, "ready").await;
+            let guides = ready_guides().unwrap();
+            assert_eq!(guides.len(), 1);
+            assert!(guides[0]["steps"]
+                .to_string()
+                .to_lowercase()
+                .contains("green"));
+            println!(
+                "Real interpreter published {} with {} steps",
+                ready["name"],
+                guides[0]["steps"].as_array().unwrap().len()
+            );
+            return;
+        }
+        let failure = wait(&path, actor, "failed").await;
+        assert!(
+            failure["failure"].as_str().unwrap().contains("503"),
+            "{failure}"
+        );
+        let db = open(&path).unwrap();
+        db.execute(
+            "UPDATE teaching_captures SET read_grant=NULL WHERE id=?",
+            [id],
+        )
+        .unwrap();
+        drop(db);
+        dispatch(
+            &json!({"operation":"retry_capture","draftId":id}),
+            actor,
+            None,
+        )
+        .await
+        .unwrap();
+        let question = wait(&path, actor, "needs_answer").await;
+        assert!(ready_guides().unwrap().is_empty());
+        assert_eq!(
+            dispatch(&json!({"operation":"list_capture_jobs"}), "other", None)
+                .await
+                .unwrap()["jobs"],
+            json!([])
+        );
+        dispatch(&json!({"operation":"answer_capture","draftId":id,"question":question["question"],"answer":"Use the green tab."}),actor,None).await.unwrap();
+        wait(&path, actor, "ready").await;
+        let guides = ready_guides().unwrap();
+        assert_eq!(guides.len(), 1);
+        assert!(guides[0]["steps"].to_string().contains("green"));
+        println!("Stop queued the job, retained both tracks, recovered from HTTP 503 without a grant, resumed the focused answer, and published the procedure.");
+    }
+}

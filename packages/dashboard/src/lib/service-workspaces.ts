@@ -359,7 +359,17 @@ export type WorkspaceServiceSession = {
   expiresAt?: string | null;
 };
 
+export type TabExpiry = {
+  inactivityMs?: number | null;
+  activityObservedAtMs?: number | null;
+  deadlineAtMs?: number | null;
+  holdReason?: string | null;
+  canUseNormalExpiry?: boolean;
+  holds?: {reason:string;untilMs:number|null}[];
+};
+
 export type WorkspaceServiceTab = {
+  lifetime?: TabExpiry | null;
   /** Owner-published managed task; operator close still needs current server authority. */
   managedTask?: boolean;
   /** Observed browser/tab presence is separate from retained task identity. */

@@ -5826,3 +5826,38 @@ button {
 .teach-desktop button:hover { background: #35353b; }
 .teach-desktop [role="alert"] { flex-basis: 100%; }
 .teach-desktop[data-teach-phase="recording"] [role="status"] { color: #fca5a5; }
+
+.native-workspace-rail .native-workspace-toolbar { height: auto; flex-wrap: wrap; gap: 1px; padding: 2px 5px; }
+.native-workspace-session-context { display: flex; align-items: center; flex-wrap: wrap; }
+.native-session-heading { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 1px 4px 1px 20px; color: var(--muted-foreground); }
+.native-session-heading span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.native-session-heading button { display: grid; place-items: center; flex: 0 0 24px; height: 24px; border-radius: 4px; }
+
+.workspace-launch-operation { padding: 6px; }
+.workspace-launch-operation [role="status"], .workspace-launch-operation button { display: inline-flex; align-items: center; gap: 5px; }
+.workspace-launch-operation p { margin: 4px 0; overflow-wrap: anywhere; }
+.workspace-launch-operation button { margin-right: 6px; padding: 3px 4px; }
+
+.profile-build-picker, .custom-browser-picker[open], .host-browser-files {
+  display: grid;
+  gap: .7rem;
+}
+.profile-build-picker button, .custom-browser-picker button, .installed-build-options label,
+.custom-browser-picker summary, .build-actions, .build-comparison > div {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+}
+.build-actions, .build-comparison > div { flex-wrap: wrap; }
+.installed-build-options, .host-browser-files { max-height: 14rem; overflow-y: auto; }
+.installed-build-options label, .host-browser-files button { padding: .35rem; }
+.build-comparison { display: grid; gap: .7rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.build-comparison > div { border: 1px solid currentColor; border-radius: .35rem; padding: .55rem; }
+.build-comparison small { flex-basis: 100%; }
+
+.tab-expiry-status { position: relative; flex: 1; min-width: 0; }
+.tab-expiry-status > svg { position: absolute; left: 1.4rem; top: .55rem; pointer-events: none; }
+.tab-expiry-status [role=tooltip] { pointer-events: none; display: none; position: absolute; top: 100%; left: .5rem; z-index: 3; background: #202128; color: #fff; border-radius: .3rem; padding: .35rem .5rem; font-size: .75rem; }
+.tab-expiry-status:hover [role=tooltip], .tab-expiry-status:focus-within [role=tooltip] { display: block; }
+.tab-expiry-line { position: absolute; bottom: 0; left: 0; right: 0; height: 2px; background: #54ff61; transform-origin: left; animation: tab-inactivity-countdown linear both; pointer-events: none; }
+@keyframes tab-inactivity-countdown { from { transform: scaleX(var(--expiry-fraction)); } to { transform: scaleX(0); } }

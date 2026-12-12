@@ -1,6 +1,8 @@
 #[path = "teaching_agent.rs"]
 mod teaching_agent;
-pub(crate) use teaching_agent::{interpret_teaching_packet, teaching_agent_preflight};
+pub(crate) use teaching_agent::{
+    interpret_teaching_packet, request_interpretation, teaching_agent_preflight,
+};
 
 use std::sync::OnceLock;
 

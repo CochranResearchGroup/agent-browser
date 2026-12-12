@@ -8,6 +8,57 @@ use sha2::{Digest, Sha256};
 impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserCommandEffects>
     BrowserSessionHost<P, E>
 {
+    /// Preview and apply use the same selection and qualified inactivity generation.
+    /// Neither action observes new tab activity or performs the reaper's close.
+    pub(super) fn workspace_tab_expiry(&mut self, command: &Value) -> Result<Value, String> {
+        self.refresh_before_ordinary_command()?;
+        let ids = command["tabIds"]
+            .as_array()
+            .ok_or("Select tabs to restore normal expiry.")?
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or("Invalid tab selection.")
+            })
+            .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+        if ids.is_empty() {
+            return Err("Select tabs to restore normal expiry.".into());
+        }
+        let duration = self.manager_config.session_idle_timeout_ms;
+        let now = crate::connection::stable_time::authority_now()
+            .and_then(|time| time.service_origin())
+            .ok()
+            .map(|time| time.earliest_utc_ms);
+        let mut rows = Vec::new();
+        for id in &ids {
+            let tab = self
+                .state
+                .tabs
+                .get(id)
+                .ok_or("A selected tab has closed. Refresh the selection.")?;
+            let deadline = self
+                .state
+                .tab_inactivity_window_ms(id, duration)
+                .map(|(_, deadline)| deadline);
+            let overdue = deadline.zip(now).map(|(deadline, now)| deadline <= now);
+            rows.push(json!({"tabId":id,"sessionId":tab.session_id,"browserId":tab.browser_id,"deadlineAtMs":deadline,"overdue":overdue}));
+        }
+        let mut state = "preview";
+        if command["operation"] == "apply" {
+            if command["preview"] != json!(rows) {
+                state = "preview_changed";
+            } else {
+                self.state.restore_normal_tab_expiry(&ids, duration)?;
+                self.commit_state()?;
+                state = "applied";
+            }
+        } else if command["operation"] != "preview" {
+            return Err("Choose preview or apply.".into());
+        }
+        Ok(json!({"state":state,"tabs":rows,"inactivityMs":duration}))
+    }
+
     pub(super) fn workspace_browser_launch(&mut self, command: &Value) -> Result<Value, String> {
         let result = self.workspace_browser_launch_inner(command);
         if command["operation"] == "inspect" || result.is_ok() {
@@ -360,9 +411,10 @@ fn inspect_allocation(
     key: &str,
     operation: &str,
 ) -> Result<Value, String> {
-    let row = state.managed_tab_requests.get(key).ok_or(
-        "workspace_launch_unknown: inspect the original request; no creation replay is permitted",
-    )?;
+    let row = state
+        .managed_tab_requests
+        .get(key)
+        .ok_or("workspace_launch_operation_not_recorded")?;
     if let Some(response) = &row.response {
         return Ok(response.clone());
     }

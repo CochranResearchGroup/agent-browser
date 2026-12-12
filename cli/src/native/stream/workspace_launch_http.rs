@@ -54,6 +54,19 @@ pub(super) async fn handle(
             return Ok(json!({"schemaVersion":"agent-browser.workspace-browser-catalog.v1","builds":builds,"profiles":profiles}));
         }
         let intent:Value=serde_json::from_str(body).map_err(|_|"workspace_launch_body_invalid")?;
+        if let Some(action @ ("browse_build_directory" | "inspect_build_path")) = intent["action"].as_str() {
+            let path = intent["path"].as_str().unwrap_or_default().to_owned();
+            let browse = action == "browse_build_directory";
+            return tokio::task::spawn_blocking(move || crate::native::browser_session_host::browser_build_selection::custom_build_path(&path,browse)).await.map_err(|_|"browser_host_read_failed".to_string())?;
+        }
+        if intent["action"]=="normal_tab_expiry" {
+            let cmd=json!({"action":"browser_session_workspace_expiry","operation":intent["operation"],"tabIds":intent["tabIds"],"preview":intent["preview"]});
+            ensure_service_daemon_session(DASHBOARD_SERVICE_BACKEND_SESSION,Some(&cmd)).await?;
+            let raw=relay_command_to_daemon(DASHBOARD_SERVICE_BACKEND_SESSION,&cmd.to_string()).await?;
+            let reply:Value=serde_json::from_str(&raw).map_err(|_|"Could not read tab expiry.")?;
+            if reply["success"]!=true {return Err(reply["error"].as_str().unwrap_or("Could not update tab expiry.").into());}
+            return Ok(reply["data"].clone());
+        }
         let operation=intent["operationId"].as_str().ok_or("workspace_launch_id_required")?;
         uuid::Uuid::parse_str(operation).map_err(|_|"workspace_launch_id_invalid")?;
         if intent["profileMode"]=="existing" {
@@ -144,6 +157,37 @@ mod tests {
             assert!(profile_status.contains("200"),"{profile_status} {profiles}");
             assert!(profiles["data"]["profiles"].as_array().unwrap().is_empty());
             assert!(exchange("GET",endpoint,"",Value::Null).await.0.contains("401"),"caller header is not identity");
+            let browse=json!({"action":"browse_build_directory","path":std::env::var("HOME").unwrap()});
+            assert!(exchange("POST",endpoint,"",browse.clone()).await.0.contains("401"));
+            let(status,directory)=exchange("POST",endpoint,cookie,browse).await;
+            assert!(status.contains("200"),"{status} {directory}");
+            assert_eq!(directory["data"]["directory"],std::env::var("HOME").unwrap());
+            assert!(!directory["data"]["entries"].as_array().unwrap().iter().any(|row|row["name"]=="config.json"));
+            let(status,missing)=exchange("POST",endpoint,cookie,json!({"action":"inspect_build_path","path":"relative"})).await;
+            assert!(status.contains("409"));
+            assert!(missing["error"].as_str().unwrap().contains("absolute path"));
+            #[cfg(target_os="linux")]
+            {
+                let root=std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+                let source=root.join("version.c");
+                let executable=root.join("custom-chromium");
+                std::fs::write(&source,r#"#include <stdio.h>
+#include <string.h>
+int main(int argc, char **argv) {
+  if (argc < 2 || strcmp(argv[1], "--version")) return 1;
+  return puts("Chromium 152.4.3.1") < 0;
+}
+"#).unwrap();
+                assert!(std::process::Command::new("cc").arg(&source).arg("-o").arg(&executable).status().unwrap().success());
+                let(status,inspection)=exchange("POST",endpoint,cookie,json!({"action":"inspect_build_path","path":executable})).await;
+                assert!(status.contains("200"),"{status} {inspection}");
+                let build=&inspection["data"]["build"];
+                assert_eq!(build["family"],"chromium");
+                assert_eq!(build["version"],"152.4.3.1");
+                assert_eq!(build["selection"]["executablePath"],executable.to_str().unwrap());
+                assert_eq!(build["selection"]["expectedSha256"], build["sha256"]);
+                assert_eq!(build["selection"]["buildId"],build["id"]);
+            }
             let(status,catalog)=exchange("GET",endpoint,cookie,Value::Null).await;
             assert!(status.contains("200"),"{status} {catalog}");
             assert_eq!(catalog["data"]["schemaVersion"],"agent-browser.workspace-browser-catalog.v1");

@@ -88,7 +88,9 @@ assert(
   controlPlaneSource.includes('runtime_lane_id: String') &&
     controlPlaneSource.includes('capture_service_request_provenance(') &&
     controlPlaneSource.includes('provenance: request.provenance.clone()') &&
-    daemonSource.includes('submit_from_connection(cmd, &connection_instance_id)'),
+    daemonSource.includes('submit_from_connection(cmd, profile_connection.id_for_submission())') &&
+    daemonSource.includes('get_or_insert_with(super::service_connection_lifetime::new_connection_id)') &&
+    daemonSource.includes('persist_profile_connection_disconnected(id)'),
   'runtime-lane provenance capture or job persistence drifted',
 );
 const schedulerRejectStart = controlPlaneSource.indexOf('SchedulerLeaseDecision::Reject(error) =>');

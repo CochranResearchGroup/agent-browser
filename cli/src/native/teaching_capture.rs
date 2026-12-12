@@ -5,13 +5,13 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-fn store_path() -> Result<PathBuf, String> {
+pub(super) fn store_path() -> Result<PathBuf, String> {
     Ok(super::service_store::default_service_state_path()?
         .with_file_name("teaching-captures")
         .join("drafts.sqlite3"))
 }
 
-fn open(path: &Path) -> Result<Connection, String> {
+pub(super) fn open(path: &Path) -> Result<Connection, String> {
     let dir = path.parent().ok_or("Missing teaching directory")?;
     let mut dirs = std::fs::DirBuilder::new();
     dirs.recursive(true);
@@ -30,6 +30,7 @@ fn open(path: &Path) -> Result<Connection, String> {
     );",
     )
     .map_err(|e| e.to_string())?;
+    super::teaching_jobs::initialize(&conn)?;
     Ok(conn)
 }
 
@@ -116,10 +117,25 @@ fn start(conn: &Connection, actor: &str, id: &str, input: &Value) -> Result<Valu
         .and_then(|s| url::Url::parse(s).ok())
         .filter(|u| matches!(u.scheme(), "http" | "https"))
         .map(|u| u.origin().ascii_serialization());
-    let target = json!({"draftId":id,"taskId":task_id.unwrap_or(id),"profileId":profile_id,"tabId":tab_id,"site":site,"desktopId":desktop_id,"slot":slot,"generation":generation});
+    let mut target = json!({"draftId":id,"taskId":task_id.unwrap_or(id),"profileId":profile_id,"tabId":tab_id,"site":site,"desktopId":desktop_id,"slot":slot,"generation":generation});
+    if let Some(root) = input["priorGuideId"].as_str() {
+        let prior = super::teaching_jobs::revisions::current(conn, root, actor)?;
+        if site.as_ref().is_some_and(|s| {
+            !prior["allowedOrigins"]
+                .as_array()
+                .is_some_and(|a| a.contains(&json!(s)))
+        }) {
+            return Err("Choose a guide for this site".into());
+        }
+        target["priorGuideId"] = json!(root);
+        target["baseRevision"] = prior["revision"].clone();
+        if target["site"].is_null() {
+            target["site"] = prior["allowedOrigins"][0].clone();
+        }
+    }
     conn.execute("INSERT INTO teaching_captures(id,actor,target) VALUES(?1,?2,?3) ON CONFLICT(id) DO NOTHING",params![id,actor,target.to_string()]).map_err(|e|e.to_string())?;
     let existing = draft(conn, actor, id)?;
-    if ["desktopId", "generation", "slot", "tabId"]
+    if ["desktopId", "generation", "slot", "tabId", "priorGuideId"]
         .iter()
         .any(|key| existing[*key] != target[*key])
     {
@@ -163,7 +179,7 @@ fn media_from_owner(
     )
 }
 
-fn recording_endpoint() -> Result<url::Url, String> {
+pub(super) fn recording_endpoint() -> Result<url::Url, String> {
     let origin = std::env::var("AGENT_BROWSER_REMOTE_VIEW_ORIGIN")
         .map_err(|_| "Configure the Remote View owner to attach teaching media")?;
     let mut url = url::Url::parse(&origin).map_err(|_| "Invalid Remote View origin")?;
@@ -198,11 +214,17 @@ pub(super) async fn handle(input: &Value, actor: &str) -> Result<Value, String> 
     }
     let recording = text(input, "recordingId")?;
     if let Some(media) = target.get("media") {
-        return if media["recordingId"] == recording {
-            Ok(target)
-        } else {
-            Err("This teaching draft already has a different recording".into())
-        };
+        if media["recordingId"] != recording {
+            return Err("This teaching draft already has a different recording".into());
+        }
+        let dir = path.with_file_name(id);
+        // Verified artifacts are atomically renamed. A lost reply can be
+        // recovered even if the original recording grant has since expired.
+        if dir.join("video.webm").is_file()
+            && (media["narrated"] != true || dir.join("audio.webm").is_file())
+        {
+            return Ok(target);
+        }
     }
     let token = text(input, "accessToken")?;
     if !hex(token, 64) || !hex(recording, 32) {
@@ -235,12 +257,20 @@ pub(super) async fn handle(input: &Value, actor: &str) -> Result<Value, String> 
         .and_then(|rows| rows.first())
         .ok_or("Remote View could not find the finalized recording")?;
     let media = media_from_owner(row, actor, &target, recording, narrated)?;
-    let conn = open(&path)?;
-    conn.execute("UPDATE teaching_captures SET media=?1, read_grant=?2 WHERE id=?3 AND actor=?4 AND media IS NULL",params![media.to_string(),token,id,actor]).map_err(|e|e.to_string())?;
-    let result = draft(&conn, actor, id)?;
+    let result = {
+        let mut conn = open(&path)?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        // A renewed grant may rescue the exact same recording after a failed
+        // transfer. It cannot replace an attachment or reopen a published guide.
+        tx.execute("UPDATE teaching_captures SET media=?1,read_grant=?2 WHERE id=?3 AND actor=?4 AND (media IS NULL OR media=?1)",params![media.to_string(),token,id,actor]).map_err(|e|e.to_string())?;
+        tx.execute("UPDATE teaching_jobs SET status='processing',failure=NULL WHERE draft=?1 AND status='failed' AND EXISTS(SELECT 1 FROM teaching_captures WHERE id=?1 AND actor=?2 AND media=?3)",params![id,actor,media.to_string()]).map_err(|e|e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        draft(&conn, actor, id)?
+    };
     if result["media"] != media {
         return Err("This teaching draft already has a different recording".into());
     }
+    super::teaching_jobs::retain_and_start(&path, id, &media, token).await?;
     Ok(result)
 }
 

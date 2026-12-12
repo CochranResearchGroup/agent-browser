@@ -234,6 +234,7 @@ pub fn retire_lost_task(
         .collect();
     for old in tabs {
         state.tab_lifetimes.remove(&old.id);
+        state.normal_expiry_tab_ids.remove(&old.id);
         state.tab_metadata.remove(&old.id);
         state.tabs.remove(&old.id);
         state.tab_history.push(TerminalBrowserTab {

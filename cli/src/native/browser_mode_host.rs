@@ -30,6 +30,8 @@ struct Binding {
     original: RecordedProcessIdentity,
     original_mode: Mode,
     #[serde(default)]
+    affected_tabs: Vec<String>,
+    #[serde(default)]
     selected_build: Option<ExecutableEvidence>,
     #[serde(default)]
     previous_build: Option<ExecutableEvidence>,
@@ -147,10 +149,9 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
                     "mode_operation_target_changed:refresh task before choosing conversion".into(),
                 );
             }
-            let tab = session
-                .current_tab_id
-                .as_ref()
-                .and_then(|id| self.state.tabs.get(id))
+            let tab = command["tabId"].as_str().or(session.current_tab_id.as_deref())
+                .and_then(|id|self.state.tabs.get(id))
+                .filter(|tab|tab.session_id==session.id && tab.browser_id==browser.id)
                 .cloned()
                 .ok_or("mode_operation_tab_missing: use browser_tab new with a stable tabKey to create a recovery tab, then prepare this same operationId")?;
             let profile = self
@@ -219,7 +220,23 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
                     })
                 })
                 .collect();
+            let affected_tabs = self
+                .state
+                .tabs
+                .values()
+                .filter(|tab| tab.browser_id == browser.id)
+                .enumerate()
+                .map(|(index, tab)| {
+                    self.state
+                        .tab_metadata
+                        .get(&tab.id)
+                        .and_then(|meta| meta.task_name.as_deref().or(meta.purpose.as_deref()))
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("Tab {}", index + 1))
+                })
+                .collect();
             let binding = Binding {
+                affected_tabs,
                 handoff_targets,
                 profile,
                 browser: browser.clone(),
@@ -425,6 +442,8 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
 }
 
 fn decorate_build_view(view: &mut Value, binding: &Binding) {
+    view["selectedTabId"] = json!(binding.tab.id);
+    view["affectedTabs"] = json!(binding.affected_tabs);
     if let Some(build) = &binding.selected_build {
         view["compatibility"] = super::browser_build_selection::compatibility(
             binding.profile_data_version.as_deref(),
@@ -688,18 +707,22 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
     }
     fn graceful_close(&mut self, request: &Request) -> Result<CloseOutcome, String> {
         let target = self.binding.target(&self.host.state)?;
-        let reply = self
+        self.host
+            .effects
+            .begin_browser_operation(&self.host.persisted_state, &target.browser)?;
+        // The operator requested process replacement. Dispatch a lifecycle
+        // close to the verified browser without borrowing the viewer's input.
+        let dispatched = self
             .host
-            .native_browser_command(&target, &json!({"action":"native_close"}))?;
-        if reply["delivery"] != "dispatched" {
-            return Ok(CloseOutcome::Uncertain);
-        }
+            .effects
+            .dispatch_graceful_browser_close(&target.browser);
         for _ in 0..30 {
             if matches!(self.original_status(request)?, OriginalStatus::Exited) {
                 return Ok(CloseOutcome::Exited);
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
+        dispatched?;
         Ok(CloseOutcome::Prompt)
     }
     fn cancel_graceful_close(&mut self, request: &Request) -> Result<bool, String> {
@@ -818,15 +841,9 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
         let navigation = &self.host.state.navigation_history;
         // Preserve the physical desktop of the task's native handoff. A mode
         // change replaces its browser process and does not need a free desktop.
-        let retained_desktop = browser.desktop.as_ref().filter(|_| {
-            self.binding.handoff_targets.keys().any(|id| {
-                self.host
-                    .state
-                    .remote_view_tab_handoffs
-                    .get(id)
-                    .is_some_and(|handoff| handoff.native_observation.is_some())
-            })
-        });
+        // Remote View owns the operator's automation-input choice on this
+        // desktop generation, including before anyone creates a handoff link.
+        let retained_desktop = browser.desktop.as_ref();
         let recovery = match retained_desktop {
             Some(desktop) => self
                 .host
