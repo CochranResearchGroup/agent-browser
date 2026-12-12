@@ -150,7 +150,7 @@ fn list_page(db: &Connection, actor: &str, input: &Value) -> Result<Value, Strin
            ORDER BY CAST(json_extract(v.guide,'$.revision') AS INTEGER) DESC,v.draft DESC LIMIT 1))
         ORDER BY c.rowid DESC LIMIT ?3");
     let mut q = db.prepare(&query).map_err(|e| e.to_string())?;
-    let rows = q.query_map(params![actor,bound,PAGE_SIZE+1], |r| {
+    let rows = q.query_map(params![actor,bound,(PAGE_SIZE + 1) as i64], |r| {
         let text = |i| r.get::<_, Option<String>>(i);
         Ok((r.get::<_,i64>(8)?,json!({"draftId":text(0)?,"status":text(1)?,"site":text(2)?,
             "name":text(3)?,"guideId":text(4)?,"question":text(5)?,"failure":text(6)?,"conflict":r.get::<_,bool>(7)?})))
