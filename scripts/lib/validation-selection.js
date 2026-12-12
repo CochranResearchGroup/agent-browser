@@ -82,6 +82,7 @@ export const railRegressionChecks = new Map([
   ['scripts/test-teach-desktop.cjs', 'test:teach-desktop'],
   ['packages/dashboard/src/components/teach-desktop.tsx', 'test:teach-desktop'],
   ['packages/dashboard/src/lib/native-teaching-capture.ts', 'test:teach-desktop'],
+  ['scripts/test-browser-mode-inspection.cjs', 'test:browser-mode-inspection'],
   ['scripts/test-workspace-toolbar.cjs', 'test:workspace-toolbar'],
   ['scripts/test-dashboard-subsystem-health.ts', 'test:dashboard-subsystem-health'],
   ['scripts/test-dashboard-subsystem-health.cjs', 'test:dashboard-subsystem-health'],

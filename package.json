@@ -359,6 +359,7 @@
     "test:manual-browser-launch": "node scripts/test-manual-browser-launch.cjs",
     "test:workspace-auth-gate": "node scripts/test-workspace-auth-gate.cjs",
     "test:teach-desktop": "node scripts/test-teach-desktop.cjs",
+    "test:browser-mode-inspection": "node scripts/test-browser-mode-inspection.cjs",
     "test:workspace-toolbar": "node scripts/test-workspace-toolbar.cjs",
     "test:dashboard-profile-library": "node scripts/test-dashboard-profile-library.cjs",
     "test:workspace-profile-library-client": "node --no-warnings --experimental-strip-types scripts/test-workspace-profile-library-client.ts",
