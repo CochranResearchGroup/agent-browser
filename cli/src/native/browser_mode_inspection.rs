@@ -37,7 +37,7 @@ pub(crate) fn inspect(
         || process.executable_path != original.executable_path
         || !matches!(
             process.browser_family.as_deref(),
-            Some("chrome" | "chromium")
+            Some("chrome" | "chromium" | "brave")
         )
         || process.browser_family != original.browser_family
     {
@@ -133,6 +133,31 @@ mod tests {
             browser_family: Some("chrome".into()),
             command_line: Some(args.iter().map(|s| s.to_string()).collect()),
         })
+    }
+    #[test]
+    fn brave_reports_observed_debugging_switches_in_both_modes() {
+        let mut recorded = original();
+        recorded.browser_family = Some("brave".into());
+        recorded.executable_path = Some("/opt/brave.com/brave/brave".into());
+        for (args, endpoint, expected) in [
+            (vec!["/opt/brave.com/brave/brave"], "", "cdp_free"),
+            (
+                vec!["/opt/brave.com/brave/brave", "--remote-debugging-port=0"],
+                "ws://fixture",
+                "cdp",
+            ),
+        ] {
+            let mut sample = observation(&args);
+            if let ProcessObservation::Observed(ref mut process) = sample {
+                process.browser_family = Some("brave".into());
+                process.executable_path = recorded.executable_path.clone();
+            }
+            let result = inspect(&browser(endpoint), Some(&recorded), "managed", |_| {
+                sample.clone()
+            });
+            assert_eq!(result["mode"], expected, "{result}");
+            assert_eq!(result["executable"]["family"], "brave");
+        }
     }
     #[test]
     fn browser_mode_inspection_proves_current_original_process_debugging_posture() {

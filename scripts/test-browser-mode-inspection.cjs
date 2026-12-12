@@ -87,16 +87,16 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     const modeCommands=[];
     await page.unroute('**/api/command');
     await page.route('**/api/command', async route => {
-      const command=route.request().postDataJSON();if(command.choice==='inspect'){await route.fulfill({json:{success:true,data:{schemaVersion:'agent-browser.browser-operations.v1',kind:'mode_convert',taskId:'task-one',profileId:'profile',browserId:'browser',operations:modeCommands.length?[{schemaVersion:'agent-browser.mode-operation.v1',operationId:modeCommands[0].operationId,phase:'prepared',affectedTaskIds:['task-one','task-two'],actions:[{action:'relaunch',requiresConfirmation:true},{action:'cancel',requiresConfirmation:false}]}]:[]}}});return;}modeCommands.push(command);
+      const command=route.request().postDataJSON();if(command.choice==='inspect'){await route.fulfill({json:{success:true,data:{schemaVersion:'agent-browser.browser-operations.v1',kind:'mode_convert',taskId:'task-one',profileId:'profile',browserId:'browser',operations:modeCommands.length?[{schemaVersion:'agent-browser.mode-operation.v1',operationId:modeCommands[0].operationId,phase:'prepared',affectedTabs:['Selected site','Peer notes'],affectedTaskIds:['task-one','task-two'],actions:[{action:'relaunch',requiresConfirmation:true},{action:'cancel',requiresConfirmation:false}]}]:[]}}});return;}modeCommands.push(command);
       if(modeCommands.length===2){await route.abort('failed');return;}
-      await route.fulfill({json:{success:true,data:{schemaVersion:'agent-browser.mode-operation.v1',operationId:command.operationId,phase:'prepared',affectedTaskIds:['task-one','task-two'],actions:[{action:'relaunch',requiresConfirmation:true},{action:'cancel',requiresConfirmation:false}]}}});
+      await route.fulfill({json:{success:true,data:{schemaVersion:'agent-browser.mode-operation.v1',operationId:command.operationId,phase:'prepared',affectedTabs:['Selected site','Peer notes'],affectedTaskIds:['task-one','task-two'],actions:[{action:'relaunch',requiresConfirmation:true},{action:'cancel',requiresConfirmation:false}]}}});
     });
     await page.getByRole('button',{name:'Browser mode for Synthetic browser: No CDP',exact:true}).click();
     await page.getByRole('menuitem',{name:'Relaunch without CDP',exact:true}).click();
     await page.getByRole('dialog',{name:'Change browser mode',exact:true}).waitFor();
     assert.equal(modeCommands.length,0,'opening mode dialog has no relaunch effect');
     await page.getByRole('button',{name:'Review relaunch',exact:true}).click();
-    await page.getByText('task-two',{exact:true}).waitFor();
+    await page.getByText('Peer notes',{exact:true}).waitFor();
     assert.equal(modeCommands[0].sessionId,'task-one');
     assert.equal(modeCommands[0].sessionName,'synthetic-owner');
     assert.equal(modeCommands[0].mode,'cdp_free');
@@ -106,13 +106,13 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     await page.getByRole('button',{name:'Reconcile operation',exact:true}).waitFor();
     assert.equal(await page.getByRole('button',{name:'Relaunch now',exact:true}).count(),0);
     await page.getByRole('button',{name:'Reconcile operation',exact:true}).click();
-    await page.getByText('task-two',{exact:true}).waitFor();
+    await page.getByText('Peer notes',{exact:true}).waitFor();
     assert.equal(modeCommands[2].operationId,modeCommands[0].operationId);
     assert.equal(modeCommands[2].choice,'reconcile');
     await page.getByRole('button',{name:'Close',exact:true}).click();
     await page.getByRole('button',{name:'Browser mode for Synthetic browser: No CDP',exact:true}).click();
     await page.getByRole('menuitem',{name:'Relaunch without CDP',exact:true}).click();
-    await page.getByText('task-two',{exact:true}).waitFor({timeout:750});
+    await page.getByText('Peer notes',{exact:true}).waitFor({timeout:750});
     assert.equal(modeCommands.length,3,'closing and reopening retains the operation without a new effect');
     await page.getByRole('button',{name:'Close',exact:true}).click();
     // Build discovery is read-only; a family/version warning cannot veto an owner choice.

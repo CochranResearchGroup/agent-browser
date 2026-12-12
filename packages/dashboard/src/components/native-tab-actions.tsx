@@ -170,7 +170,7 @@ export function NativeTabActions({ node, tab, children, onClosed, onProfileChang
         <ContextMenuItem disabled={!canClose || closeBusy} onSelect={openClose}>Close Tab</ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>
-    {canConvert && conversion && <BrowserModeDialog key={`${tab.sessionId}:${conversion}`} open onOpenChange={open => { if (!open) setConversion(null); }} taskId={tab.sessionId!} sessionName={tab.ownerSessionId!} profileId={tab.profileId ?? node.profileId ?? undefined} browserId={tab.browserId!} mode={conversion} onRefresh={onProfileChanged ?? (async () => {})} />}
+    {canConvert && conversion && <BrowserModeDialog key={`${tab.sessionId}:${conversion}`} open onOpenChange={open => { if (!open) setConversion(null); }} tabId={tab.id} taskId={tab.sessionId!} sessionName={tab.ownerSessionId!} profileId={tab.profileId ?? node.profileId ?? undefined} browserId={tab.browserId!} mode={conversion} onRefresh={onProfileChanged ?? (async () => {})} />}
     {copyFeedback && <p className="native-tab-feedback" role={copyFeedback === "failed" ? "alert" : "status"}>
       {copyFeedback === "copied" ? "URL copied" : "Could not copy this URL. Open Properties to copy it manually."}
     </p>}
