@@ -1,5 +1,9 @@
 # P314 responsive workspace and teaching
 
+Status: OPEN
+
+Owner: ecochran76
+
 Product lane: PL-BUGFIX
 
 Spec and acceptance: https://github.com/CochranResearchGroup/agent-browser/issues/895
