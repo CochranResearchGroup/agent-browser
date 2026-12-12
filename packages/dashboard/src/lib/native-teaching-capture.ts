@@ -49,19 +49,40 @@ function nativeButton(container: ParentNode, label: string) {
   return [...container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === label);
 }
 
-async function prepareMic(doc: Document) {
+export class TeachingMicrophoneError extends Error {}
+
+async function prepareMic(doc: Document, retry: boolean) {
   let requestedSetup: HTMLButtonElement | undefined;
+  let reloaded = false;
   const row = await observe(doc, () => {
-    const row = doc.querySelector<HTMLElement>(micChoice);
+    const sources = [...doc.querySelectorAll<HTMLElement>(micChoice)]
+      .filter(source => source.querySelector(".audio-local-device select"));
+    const selected = sources.find(source => source.querySelector<HTMLInputElement>('input[aria-label^="Recording ·"]')?.checked);
+    const previous = sources.find(source => source.querySelector<HTMLSelectElement>(".audio-local-device select")?.value);
+    const row = selected ?? previous ?? sources[0];
     if (row) return row;
     const setup = nativeButton(doc, "Set up microphone recording");
-    if (setup && !setup.disabled && setup === requestedSetup)
-      throw Error(setup.parentElement?.querySelector('[role="status"]')?.textContent || "Microphone setup was declined.");
-    if (setup && !setup.disabled) {
+    const recovery = doc.querySelector('section[aria-label="Audio setup"]');
+    const reload = recovery && nativeButton(recovery, "Retry audio setup");
+    const detail = recovery?.querySelector('[role="status"]')?.textContent ?? "";
+    if (requestedSetup && setup === requestedSetup && reload && !reload.disabled)
+      throw Error(detail || "Remote View could not configure microphone recording.");
+    if ((!setup || setup.disabled) && reload && !reload.disabled && retry && !reloaded) {
+      reloaded = true;
+      reload.click();
+      return;
+    }
+    if (!setup && /not configured for your account|unavailable|busy|sign-in expired/i.test(detail))
+      throw Error(detail);
+    if (setup && !setup.disabled && setup !== requestedSetup) {
       requestedSetup = setup;
       setup.click();
     }
   }, 12000, "Microphone setup is unavailable on this desktop.");
+  const muted = row.querySelector<HTMLInputElement>("input[data-mix-muted]");
+  const gain = row.querySelector<HTMLInputElement>("input[data-mix-gain]");
+  if (muted?.checked || (gain && Number(gain.value) === 0))
+    throw Error("Unmute the microphone and raise its gain in Remote View, then retry.");
   const device = control<HTMLSelectElement>(row, ".audio-local-device select", "Remote View has no local microphone input.");
   const permission = row.querySelector<HTMLButtonElement>(".audio-local-device button");
   if (!device.value) {
@@ -119,10 +140,10 @@ export function teachingViewer(frame: HTMLIFrameElement | null, selection: Teach
   }
   return {
     slot: Number(slot), generation: Number(generation),
-    async start(narrated: boolean) {
+    async start(narrated: boolean, retryMicrophone = false) {
       if (nativeState() !== "Record" || button.disabled) throw Error("The native recorder is busy. Finish the current recording first.");
       try {
-        const row = narrated ? await prepareMic(doc) : null;
+        const row = narrated ? await prepareMic(doc, retryMicrophone) : null;
         const mode = control<HTMLSelectElement>(doc, 'select[aria-label="Recording mode"]', "Recording mode is unavailable.");
         const previousMode = mode.value;
         if (previousMode !== "video") { mode.value = "video"; change(mode); restore.push(() => { mode.value = previousMode; change(mode); }); }
@@ -153,6 +174,7 @@ export function teachingViewer(frame: HTMLIFrameElement | null, selection: Teach
       } catch (error) {
         if (nativeState() === "Cancel recording startup" || nativeState() === "Stop recording") button.click();
         restoreSettings();
+        if (narrated) throw new TeachingMicrophoneError(error instanceof Error ? error.message : "Microphone recording could not start.");
         throw error;
       }
     },
