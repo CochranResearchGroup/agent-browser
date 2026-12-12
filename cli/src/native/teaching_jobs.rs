@@ -99,10 +99,18 @@ pub(super) fn operation(input: &Value, actor: &str) -> Result<Value, String> {
 fn list(db: &Connection, actor: &str) -> Result<Value, String> {
     let mut q = db
         .prepare(
-            "SELECT draft,status,json_extract(target,'$.site'),json_extract(guide,'$.name'),
-                json_extract(guide,'$.guideId'),question,failure,EXISTS(SELECT 1 FROM teaching_conflicts WHERE teaching_conflicts.draft=teaching_jobs.draft)
-         FROM teaching_jobs JOIN teaching_captures ON id=draft
-         WHERE actor=? ORDER BY teaching_jobs.rowid DESC",
+            "WITH owned AS (
+                 SELECT draft,status,target,guide,question,failure,teaching_jobs.rowid AS sequence,
+                     row_number() OVER (
+                         PARTITION BY CASE status WHEN 'ready' THEN json_extract(guide,'$.guideId') ELSE draft END
+                         ORDER BY json_extract(guide,'$.revision') DESC,teaching_jobs.rowid DESC
+                     ) AS version_rank
+                 FROM teaching_jobs JOIN teaching_captures ON id=draft WHERE actor=?
+             )
+             SELECT draft,status,json_extract(target,'$.site'),json_extract(guide,'$.name'),
+                    json_extract(guide,'$.guideId'),question,failure,
+                    EXISTS(SELECT 1 FROM teaching_conflicts WHERE teaching_conflicts.draft=owned.draft)
+             FROM owned WHERE version_rank=1 ORDER BY sequence DESC",
         )
         .map_err(|e| e.to_string())?;
     let rows = q
