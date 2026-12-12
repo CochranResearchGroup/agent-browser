@@ -158,6 +158,28 @@ mod tests {
             let(status,missing)=exchange("POST",endpoint,cookie,json!({"action":"inspect_build_path","path":"relative"})).await;
             assert!(status.contains("409"));
             assert!(missing["error"].as_str().unwrap().contains("absolute path"));
+            #[cfg(target_os="linux")]
+            {
+                let root=std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+                let source=root.join("version.c");
+                let executable=root.join("custom-chromium");
+                std::fs::write(&source,r#"#include <stdio.h>
+#include <string.h>
+int main(int argc, char **argv) {
+  if (argc < 2 || strcmp(argv[1], "--version")) return 1;
+  return puts("Chromium 152.4.3.1") < 0;
+}
+"#).unwrap();
+                assert!(std::process::Command::new("cc").arg(&source).arg("-o").arg(&executable).status().unwrap().success());
+                let(status,inspection)=exchange("POST",endpoint,cookie,json!({"action":"inspect_build_path","path":executable})).await;
+                assert!(status.contains("200"),"{status} {inspection}");
+                let build=&inspection["data"]["build"];
+                assert_eq!(build["family"],"chromium");
+                assert_eq!(build["version"],"152.4.3.1");
+                assert_eq!(build["selection"]["executablePath"],executable.to_str().unwrap());
+                assert_eq!(build["selection"]["expectedSha256"], build["sha256"]);
+                assert_eq!(build["selection"]["buildId"],build["id"]);
+            }
             let(status,catalog)=exchange("GET",endpoint,cookie,Value::Null).await;
             assert!(status.contains("200"),"{status} {catalog}");
             assert_eq!(catalog["data"]["schemaVersion"],"agent-browser.workspace-browser-catalog.v1");
