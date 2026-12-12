@@ -2,7 +2,7 @@
 use super::*;
 use std::collections::BTreeSet;
 
-pub(super) fn current(db: &Connection, id: &str, actor: &str) -> Result<Value, String> {
+pub(in crate::native) fn current(db: &Connection, id: &str, actor: &str) -> Result<Value, String> {
     let raw:String=db.query_row("SELECT guide FROM teaching_jobs JOIN teaching_captures ON id=draft WHERE actor=?1 AND status='ready' AND json_extract(guide,'$.guideId')=?2 ORDER BY CAST(json_extract(guide,'$.revision') AS INTEGER) DESC LIMIT 1",params![actor,id],|r|r.get(0)).map_err(|_|"The selected working procedure is unavailable".to_owned())?;
     parse(&raw)
 }
