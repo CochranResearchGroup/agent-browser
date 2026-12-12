@@ -5,6 +5,7 @@ import {reportDashboardComponentFailure} from "@/lib/failure-observation";
 import {useEffect,useState} from 'react';
 import type {LibraryProfile} from '@/lib/workspace-profile-library';
 import {Button} from '@/components/ui/button';
+import {TeachingJobs} from '@/components/teaching-jobs';
 import {requestSiteGuides,confirmTeachingReceipt,teachingOperationId,type SiteGuideSummary,type TeachingContext,type TeachingView,type SiteGuidesTransport} from '@/lib/workspace-siteguides';
 // Descriptive original-operation references only. These client records never
 // establish receipt authority and never authorize replay after an unknown result.
@@ -87,6 +88,7 @@ export function SiteGuidesLibrary({context,profiles=[],sitePolicyId,onProfile,tr
   if(result.status==='saved'){setPending(null);const sourceTask=String(pending.sourceTaskId??pending.taskId);await open(sourceTask,result.guideId);await load();}
  }
  return <section aria-label="SiteGuides library" className="space-y-4">
+  <TeachingJobs transport={transport} />
   <div><h2>SiteGuides</h2><p>Review reusable site knowledge, exact evidence, focused questions and fresh-repeat progress.</p></div>
   <input aria-label="Search SiteGuides" value={query} onChange={event=>setQuery(event.target.value)} placeholder="Search purpose or site"/>
   <TeachSite priorGuideId={priorGuideId} context={context} transport={transport} onNativeView={onNativeView} onInterpret={onInterpret} onCandidate={async guideId=>{if(context)await run(async()=>{await open(context.taskId,guideId);await load();});}}/>

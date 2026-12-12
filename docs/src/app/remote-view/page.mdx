@@ -1443,6 +1443,12 @@ finalized the media and Agent Browser attached its video and optional narration
 to the teaching draft. The draft retains its starting tab and site. Operators
 can teach a live browser even when inventory lacks a managed task label.
 
+Stopping a dashboard teaching recording automatically queues a background job.
+You can leave the dashboard. SiteGuides shows **Processing**, **Needs your
+answer**, **Ready for agents**, or **Failed** with **Retry**. If the agent
+asks which procedure to follow, answer the question in SiteGuides. Retry uses
+the same saved media. A completed guide becomes available to agents immediately.
+
 The authenticated dashboard route `POST /api/dashboard/siteguides` accepts
 `capture_status` with the original `draftId` to reopen a saved draft. It returns
 the task, starting tab, site, desktop slot and generation. After Stop, `media`
@@ -1458,7 +1464,16 @@ Remote View control origin's `POST /v1/recording-access`, specifying
 `length` (up to 65,536 bytes). Advance to `nextOffset` until `eof` and verify
 the assembled bytes against the saved hash before interpretation.
 
-The installed teaching support uses Node 18 or later and ffmpeg to consume
+The dashboard confirms **Recording saved** once it retains and verifies the original WebM files. The worker
+then uses ffmpeg to sample the visual timeline and OpenAI Whisper's local
+`whisper` executable with the `turbo` model to transcribe optional narration.
+Install both programs on the backend and prepopulate the Whisper model for
+offline operation. Chronological image batches go to the configured
+vision-capable chat model. The final request combines the saved visual
+observations, actual transcript and any operator answers. A retry reuses the
+verified local artifacts and successful batches after the read grant expires.
+
+The separate installed teaching support for manually staged candidates uses Node 18 or later and ffmpeg to consume
 bounded visual samples from authorized finalized video. The configured chat
 gateway receives those images and all selected human transcript segments. Its
 teaching request has no browser tools and can only produce an inert draft.
