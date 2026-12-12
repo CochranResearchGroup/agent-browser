@@ -707,18 +707,22 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
     }
     fn graceful_close(&mut self, request: &Request) -> Result<CloseOutcome, String> {
         let target = self.binding.target(&self.host.state)?;
-        let reply = self
+        self.host
+            .effects
+            .begin_browser_operation(&self.host.persisted_state, &target.browser)?;
+        // The operator requested process replacement. Dispatch a lifecycle
+        // close to the verified browser without borrowing the viewer's input.
+        let dispatched = self
             .host
-            .native_browser_command(&target, &json!({"action":"native_close"}))?;
-        if reply["delivery"] != "dispatched" {
-            return Ok(CloseOutcome::Uncertain);
-        }
+            .effects
+            .dispatch_graceful_browser_close(&target.browser);
         for _ in 0..30 {
             if matches!(self.original_status(request)?, OriginalStatus::Exited) {
                 return Ok(CloseOutcome::Exited);
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
+        dispatched?;
         Ok(CloseOutcome::Prompt)
     }
     fn cancel_graceful_close(&mut self, request: &Request) -> Result<bool, String> {
