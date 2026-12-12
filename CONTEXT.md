@@ -46,12 +46,13 @@ including current manifest-backed ChromiumQ. Profile data and retained tasks
 remain owned by their original stores; selecting a replacement neither settles
 unknown website input nor proves authentication or Native viewer readiness.
 
-**Mode restart persistence failure**: A mode operation can retain
-`launch_dispatched` after its original browser exits and before a replacement
-exists. A save-failed classification alone does not identify the SQLite cause.
-Exact-profile absence and same-operation reconciliation remain separate from
-permission to launch again. Temporary numeric diagnostics must survive the
-managed supervisor's discarded stderr without recording database messages.
+**Mode restart persistence failure**: Named-profile publication acquires SQLite
+write intent before reading and comparing the catalog. A deferred read transaction
+could fail its write upgrade with SQLITE_BUSY even with the configured busy timeout,
+leaving a mode operation at `launch_dispatched` after its original browser exits.
+Stale-catalog edits still fail comparison; lock admission is separate from runtime
+recovery. Exact-profile absence and same-operation reconciliation remain separate
+from permission to launch again.
 
 **Mode replacement handoff lineage**: The owner's frozen original handoff target,
 completed mode operation and currently published replacement process. It permits

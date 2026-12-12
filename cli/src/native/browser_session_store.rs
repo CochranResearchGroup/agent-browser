@@ -1401,15 +1401,15 @@ impl BrowserSessionSqliteStore {
     }
 
     /// Registering a profile cannot overwrite concurrent display-name or retention edits.
+    /// Acquire write intent before reading so a peer cannot prevent read-to-write upgrade.
     pub(crate) fn compare_and_save_profile_catalog(
         &self,
         expected: &BrowserProfileCatalog,
         catalog: &BrowserProfileCatalog,
     ) -> Result<(), String> {
-        let transaction = self
-            .connection
-            .unchecked_transaction()
-            .map_err(|_| "browser_profile_catalog_begin_failed")?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)
+                .map_err(|_| "browser_profile_catalog_begin_failed")?;
         let current: BrowserProfileCatalog = load_document(
             &transaction,
             PROFILE_CATALOG_DOCUMENT,
@@ -2005,46 +2005,6 @@ pub(super) fn validate_runtime_schema_with_max(
     Ok(())
 }
 
-// Temporary numeric-only instrumentation for the authorized CDP conversion diagnosis.
-// Never format the SQLite message here: trigger text can contain private values.
-fn document_save_diagnostic(phase: &str, error: &rusqlite::Error) -> String {
-    match error.sqlite_error() {
-        Some(error) => format!(
-            "[DEBUG-cdp-save] phase={phase} sqlite_primary={} sqlite_extended={}",
-            error.extended_code & 0xff,
-            error.extended_code
-        ),
-        None => format!("[DEBUG-cdp-save] phase={phase} sqlite_code=unavailable"),
-    }
-}
-
-fn record_document_save_diagnostic(connection: &Connection, phase: &str, error: &rusqlite::Error) {
-    let diagnostic = document_save_diagnostic(phase, error);
-    eprintln!("{diagnostic}");
-    // Managed supervisors intentionally discard stderr. Keep this temporary sink
-    // beside the private runtime database, never in the product checkout.
-    let Some(path) = connection.path().filter(|path| !path.is_empty()) else {
-        return;
-    };
-    let path = std::path::Path::new(path).with_extension("cdp-save917.log");
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    if let Ok(mut file) = options.open(path) {
-        use std::io::Write;
-        let _ = writeln!(file, "{diagnostic}");
-    }
-}
-
-fn document_save_error(connection: &Connection, phase: &str, error: &rusqlite::Error) -> String {
-    record_document_save_diagnostic(connection, phase, error);
-    format!("browser_runtime_document_save_failed:{error}")
-}
-
 pub(super) fn save_document(
     connection: &Connection,
     kind: &str,
@@ -2060,7 +2020,7 @@ pub(super) fn save_document(
     if session {
         connection
             .execute_batch("SAVEPOINT qualified_handoff_session_document")
-            .map_err(|error| document_save_error(connection, "savepoint", &error))?;
+            .map_err(|error| format!("browser_runtime_document_save_failed:{error}"))?;
     }
     let result: Result<(), String> = (|| {
         let json = if session {
@@ -2085,9 +2045,7 @@ pub(super) fn save_document(
                 if has_retention_authority {
                     connection
                         .pragma_update(None, "user_version", 8)
-                        .map_err(|error| {
-                            document_save_error(connection, "schema_promotion", &error)
-                        })?;
+                        .map_err(|error| format!("browser_runtime_document_save_failed:{error}"))?;
                 }
             }
         }
@@ -2095,20 +2053,17 @@ pub(super) fn save_document(
             "INSERT INTO state_documents(kind, schema_version, json) VALUES (?1, ?2, ?3)
              ON CONFLICT(kind) DO UPDATE SET schema_version=excluded.schema_version, json=excluded.json",
             params![kind, schema_version, json],
-        ).map_err(|error| document_save_error(connection, if session { "session_upsert" } else { "other_document_upsert" }, &error))?;
+        ).map_err(|error| format!("browser_runtime_document_save_failed:{error}"))?;
         if session {
             connection
                 .execute_batch("RELEASE qualified_handoff_session_document")
-                .map_err(|error| document_save_error(connection, "savepoint_release", &error))?;
+                .map_err(|error| format!("browser_runtime_document_save_failed:{error}"))?;
         }
         Ok(())
     })();
     if session && result.is_err() {
         connection.execute_batch("ROLLBACK TO qualified_handoff_session_document; RELEASE qualified_handoff_session_document")
-            .map_err(|error| {
-                record_document_save_diagnostic(connection, "savepoint_rollback", &error);
-                format!("browser_runtime_document_save_failed:rollback_failed:{error}")
-            })?;
+            .map_err(|error| format!("browser_runtime_document_save_failed:rollback_failed:{error}"))?;
     }
     result
 }
@@ -2497,57 +2452,87 @@ mod tests {
     }
 
     #[test]
-    fn temporary_save_diagnostic_reports_sqlite_codes_without_trigger_text() {
-        let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch("CREATE TABLE sample(value TEXT); CREATE TRIGGER reject_sample BEFORE INSERT ON sample BEGIN SELECT RAISE(ABORT, 'private-value-must-not-appear'); END;").unwrap();
-        let error = connection
-            .execute("INSERT INTO sample VALUES ('private-input')", [])
-            .unwrap_err();
-        assert_eq!(
-            document_save_diagnostic("session_upsert", &error),
-            "[DEBUG-cdp-save] phase=session_upsert sqlite_primary=19 sqlite_extended=1811"
-        );
-    }
+    fn profile_catalog_publication_excludes_a_writer_after_its_read() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
 
-    #[test]
-    fn temporary_save_diagnostic_private_sink_survives_discarded_stderr() {
-        let directory = TempDirectory::new("numeric-save-diagnostic");
-        let database = directory.0.join("runtime.sqlite3");
-        let connection = Connection::open(&database).unwrap();
-        connection.execute_batch("CREATE TABLE sample(value TEXT); CREATE TRIGGER reject_sample BEFORE INSERT ON sample BEGIN SELECT RAISE(ABORT, 'private-value-must-not-appear'); END;").unwrap();
-        let error = connection
-            .execute("INSERT INTO sample VALUES ('private-input')", [])
-            .unwrap_err();
-        record_document_save_diagnostic(&connection, "other_document_upsert", &error);
-        let diagnostic = database.with_extension("cdp-save917.log");
+        let directory = TempDirectory::new("catalog-writer-admission");
+        let connection = open_runtime_connection(&directory.0.join("runtime.sqlite3")).unwrap();
+        initialize_runtime_schema(&connection).unwrap();
         assert_eq!(
-            fs::read_to_string(&diagnostic).unwrap(),
-            "[DEBUG-cdp-save] phase=other_document_upsert sqlite_primary=19 sqlite_extended=1811\n"
+            connection
+                .query_row("PRAGMA busy_timeout", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            5000
         );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                fs::metadata(diagnostic).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn temporary_save_diagnostic_refuses_symlink_sink() {
-        let directory = TempDirectory::new("numeric-save-symlink");
-        let database = directory.0.join("runtime.sqlite3");
-        let connection = Connection::open(&database).unwrap();
-        let target = directory.0.join("untouched");
-        fs::write(&target, "unchanged").unwrap();
-        std::os::unix::fs::symlink(&target, database.with_extension("cdp-save917.log")).unwrap();
-        let error = connection
-            .execute("INSERT INTO missing VALUES (1)", [])
-            .unwrap_err();
-        record_document_save_diagnostic(&connection, "other_document_upsert", &error);
-        assert_eq!(fs::read_to_string(target).unwrap(), "unchanged");
+        let store = BrowserSessionSqliteStore { connection };
+        let expected = BrowserProfileCatalog::default();
+        store.save_profile_catalog(&expected).unwrap();
+        let mut next = expected.clone();
+        next.profiles.insert(
+            "fixture".into(),
+            agent_browser_service_model::BrowserProfileCatalogEntry {
+                manual_login_url: None,
+                id: "fixture".into(),
+                name: "Fixture".into(),
+                user_data_dir: "/synthetic/fixture".into(),
+                kind: BrowserProfileKind::Named,
+            },
+        );
+        // No-contention control exercises this exact method and verifies its write.
+        store
+            .compare_and_save_profile_catalog(&expected, &next)
+            .unwrap();
+        assert_eq!(store.load_profile_catalog().unwrap().catalog, next);
+        store.save_profile_catalog(&expected).unwrap();
+        let peer = open_runtime_connection(&directory.0.join("runtime.sqlite3")).unwrap();
+        peer.busy_timeout(Duration::ZERO).unwrap();
+        let reached = Arc::new(AtomicBool::new(false));
+        let barrier = reached.clone();
+        store
+            .connection
+            .authorizer(Some(move |ctx: AuthContext<'_>| {
+                if matches!(
+                    ctx.action,
+                    AuthAction::Insert {
+                        table_name: "state_documents"
+                    }
+                ) && !barrier.swap(true, Ordering::SeqCst)
+                {
+                    // INSERT preparation occurs after the method's catalog SELECT.
+                    // Retain any admitted peer writer until the method returns.
+                    if let Err(error) = peer.execute_batch("BEGIN IMMEDIATE") {
+                        assert_eq!(error.sqlite_error().unwrap().extended_code, 5);
+                    }
+                }
+                Authorization::Allow
+            }))
+            .unwrap();
+        let result = store.compare_and_save_profile_catalog(&expected, &next);
+        assert!(
+            reached.load(Ordering::SeqCst),
+            "catalog INSERT barrier must run"
+        );
+        store
+            .connection
+            .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+            .unwrap();
+        assert_eq!(
+            result,
+            Ok(()),
+            "catalog publication must exclude the competing writer"
+        );
+        assert_eq!(store.load_profile_catalog().unwrap().catalog, next);
+        assert_eq!(
+            store
+                .compare_and_save_profile_catalog(&expected, &expected)
+                .unwrap_err(),
+            "browser_profile_catalog_publication_conflict"
+        );
+        assert_eq!(store.load_profile_catalog().unwrap().catalog, next);
     }
 
     #[test]

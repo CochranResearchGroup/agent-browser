@@ -15,7 +15,7 @@ lanes:
     dependencies: []
     overlaps: [WORKSPACE-TEACH-895]
     reconciled_overlaps: ["Reuse clean merged844 checkout from fresh origin/main;917 owns temporary runtime SQLite save diagnostics and its reproducer; preserve primary dirty authentication work and all peers; no teaching edits"]
-    validation_status: "Existing17 coordinator tests pass but do not reproduce runtime SQLite persistence failure; numeric diagnostics qualification in progress"
+    validation_status: "Real SQLite regression red twice then green; cleaned store27/27, fmt, strict workspace Clippy and docs/policy gates pass; installed repair pending"
     updated_at: 2026-12-12
   - id: WORKSPACE-TEACH-895
     product_lane: PL-BUGFIX
