@@ -254,4 +254,5 @@ mod parity_tests;
 
 mod workspace_profile_library;
 
+mod teaching_capture;
 mod workspace_siteguides;
