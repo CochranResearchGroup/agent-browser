@@ -412,7 +412,15 @@ pub(super) fn manage(db: &mut Connection, input: &Value, actor: &str) -> Result<
         } else {
             prior["allowedOrigins"].clone()
         };
-        let guide = publish(&tx, id, next, &prior, actor)?;
+        next["guideId"] = prior["guideId"].clone();
+        next["revision"] = prior["revision"].clone();
+        let guide = if op == "resolve_taught" && next == prior {
+            tx.execute("UPDATE teaching_jobs SET guide=?,status='ready',question=NULL,failure=NULL WHERE draft=?",
+                params![prior.to_string(), id]).map_err(|e| e.to_string())?;
+            prior
+        } else {
+            publish(&tx, id, next, &prior, actor)?
+        };
         tx.execute("DELETE FROM teaching_conflicts WHERE draft=?", [id])
             .map_err(|e| e.to_string())?;
         json!({"guide":guide})
@@ -568,6 +576,32 @@ mod tests {
         assert_eq!(result["guide"]["goal"], working["goal"]);
         assert_eq!(result["guide"]["steps"], candidate["steps"]);
         assert_eq!(result["guide"]["name"], candidate["name"]);
+        // Declining the only change keeps the current revision number.
+        let target = json!({"draftId":"no-change","site":"https://reports.test","priorGuideId":working["guideId"],"workingProcedure":result["guide"]});
+        start(&db, &target);
+        let mut changed = result["guide"].clone();
+        changed["goal"] = json!("Another goal");
+        complete(
+            &mut db,
+            "no-change",
+            &target,
+            &changed,
+            None,
+            Some(&Value::Null),
+        )
+        .unwrap();
+        let question: String = db
+            .query_row(
+                "SELECT question FROM teaching_jobs WHERE draft='no-change'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let answer = json!({"operation":"resolve_taught","draftId":"no-change","expectedRevision":2,"question":question,"choice":"working"});
+        assert_eq!(
+            manage(&mut db, &answer, actor).unwrap()["guide"],
+            result["guide"]
+        );
         drop(db);
         std::fs::remove_dir_all(dir).unwrap();
     }
