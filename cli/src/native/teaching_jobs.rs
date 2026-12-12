@@ -14,6 +14,7 @@ pub(super) fn initialize(db: &Connection) -> Result<(), String> {
         draft TEXT PRIMARY KEY REFERENCES teaching_captures(id),
         status TEXT NOT NULL DEFAULT 'processing', guide TEXT, question TEXT,
         answers TEXT NOT NULL DEFAULT '[]', failure TEXT);
+        CREATE INDEX IF NOT EXISTS teaching_captures_actor ON teaching_captures(actor,id);
         CREATE INDEX IF NOT EXISTS teaching_jobs_status ON teaching_jobs(status);
         CREATE TRIGGER IF NOT EXISTS enqueue_teaching_interpretation
         AFTER UPDATE OF media ON teaching_captures WHEN OLD.media IS NULL AND NEW.media IS NOT NULL
@@ -46,7 +47,13 @@ pub(crate) fn ready_guides() -> Result<Vec<Value>, String> {
     if !path.is_file() {
         return Ok(Vec::new());
     }
-    published(&open(&path)?)
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    let initialized: bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='teaching_jobs')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if !initialized {
+        return Ok(Vec::new());
+    }
+    published(&db)
 }
 
 fn published(db: &Connection) -> Result<Vec<Value>, String> {
@@ -75,7 +82,14 @@ pub(super) fn operation(input: &Value, actor: &str) -> Result<Value, String> {
 }
 
 fn list(db: &Connection, actor: &str) -> Result<Value, String> {
-    let mut q=db.prepare("SELECT draft,status,guide,question,failure,target FROM teaching_jobs JOIN teaching_captures ON id=draft WHERE actor=? ORDER BY teaching_jobs.rowid DESC").map_err(|e|e.to_string())?;
+    let mut q = db
+        .prepare(
+            "SELECT draft,status,json_extract(target,'$.site'),json_extract(guide,'$.name'),
+                json_extract(guide,'$.guideId'),question,failure
+         FROM teaching_jobs JOIN teaching_captures ON id=draft
+         WHERE actor=? ORDER BY teaching_jobs.rowid DESC",
+        )
+        .map_err(|e| e.to_string())?;
     let rows = q
         .query_map([actor], |r| {
             Ok((
@@ -84,16 +98,17 @@ fn list(db: &Connection, actor: &str) -> Result<Value, String> {
                 r.get::<_, Option<String>>(2)?,
                 r.get::<_, Option<String>>(3)?,
                 r.get::<_, Option<String>>(4)?,
-                r.get::<_, String>(5)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
             ))
         })
         .map_err(|e| e.to_string())?;
     let mut jobs = Vec::new();
     for row in rows {
-        let (id, status, guide, question, failure, target) = row.map_err(|e| e.to_string())?;
-        let target = parse(&target)?;
-        let guide = guide.as_deref().map(parse).transpose()?.unwrap_or_default();
-        jobs.push(json!({"draftId":id,"status":status,"site":target["site"],"name":guide["name"],"guideId":guide["guideId"],"question":question,"failure":failure}));
+        let (id, status, site, name, guide_id, question, failure) =
+            row.map_err(|e| e.to_string())?;
+        jobs.push(json!({"draftId":id,"status":status,"site":site,"name":name,
+            "guideId":guide_id,"question":question,"failure":failure}));
     }
     Ok(json!({"jobs":jobs}))
 }
@@ -127,6 +142,12 @@ pub(super) async fn retain_and_start(
         open(path)?.execute("UPDATE teaching_jobs SET status='failed',failure=? WHERE draft=? AND status='processing'",params![error,id]).map_err(|e|e.to_string())?;
         return Err(error);
     }
+    open(path)?
+        .execute(
+            "UPDATE teaching_captures SET read_grant=NULL WHERE id=? AND read_grant=?",
+            params![id, grant],
+        )
+        .map_err(|e| e.to_string())?;
     start(path.to_owned(), id.to_owned());
     Ok(())
 }
@@ -360,22 +381,36 @@ mod tests {
         // The dashboard closes here: no client calls drive the background work.
         let path = store_path().unwrap();
         async fn wait(path: &Path, actor: &str, want: &str) -> Value {
-            tokio::time::timeout(std::time::Duration::from_secs(420), async {
+            tokio::time::timeout(std::time::Duration::from_secs(1500), async {
                 loop {
                     let row = list(&open(path).unwrap(), actor).unwrap()["jobs"][0].clone();
                     if row["status"] == want {
                         return row;
                     }
-                    assert_ne!(
-                        row["status"], "failed",
-                        "unexpected failure: {}",
-                        row["failure"]
+                    assert_eq!(
+                        row["status"], "processing",
+                        "unexpected teaching state: {row}"
                     );
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 }
             })
             .await
             .unwrap()
+        }
+        if std::env::var_os("AGENT_BROWSER_TEST_TEACH_REAL_MODEL").is_some() {
+            let ready = wait(&path, actor, "ready").await;
+            let guides = ready_guides().unwrap();
+            assert_eq!(guides.len(), 1);
+            assert!(guides[0]["steps"]
+                .to_string()
+                .to_lowercase()
+                .contains("green"));
+            println!(
+                "Real interpreter published {} with {} steps",
+                ready["name"],
+                guides[0]["steps"].as_array().unwrap().len()
+            );
+            return;
         }
         let failure = wait(&path, actor, "failed").await;
         assert!(
