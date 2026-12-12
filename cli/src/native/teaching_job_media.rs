@@ -135,9 +135,43 @@ async fn frames(dir: &Path, video: &Path) -> Result<Vec<PathBuf>, String> {
             std::fs::remove_dir_all(&tmp).map_err(io_error)?;
         }
         std::fs::create_dir(&tmp).map_err(io_error)?;
-        // Include the first frame even for short recordings. A two-second
-        // interval bounds gateway batches while preserving the complete timeline.
-        let filter = "select='isnan(prev_selected_t)+gte(t-prev_selected_t,2)+gt(scene,0.24)*gte(t-prev_selected_t,0.4)',scale=w='min(1024,iw)':h=-2";
+        // Remote View records WebM with one encoded video frame per packet.
+        // The final packet can arrive immediately after a transitional frame.
+        // Include it explicitly even when the ordinary sampling interval has
+        // not elapsed. ffprobe counts packets without decoding the video.
+        let probe = tokio::time::timeout(
+            Duration::from_secs(120),
+            Command::new("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-protocol_whitelist",
+                    "file,pipe",
+                    "-f",
+                    "matroska",
+                    "-select_streams",
+                    "v:0",
+                    "-count_packets",
+                    "-show_entries",
+                    "stream=nb_read_packets",
+                    "-of",
+                    "csv=p=0",
+                ])
+                .arg(video)
+                .kill_on_drop(true)
+                .stdin(Stdio::null())
+                .output(),
+        )
+        .await
+        .map_err(|_| "Timed out reading the saved video timeline. Retry.")?
+        .map_err(|_| "Install ffprobe alongside ffmpeg, then retry the saved recording.")?;
+        let last = std::str::from_utf8(&probe.stdout)
+            .ok()
+            .and_then(|count| count.trim().parse::<u64>().ok())
+            .and_then(|count| count.checked_sub(1))
+            .filter(|_| probe.status.success())
+            .ok_or("The saved recording contains no readable video frames.")?;
+        let filter = format!("select='eq(n,{last})+isnan(prev_selected_t)+gte(t-prev_selected_t,2)+gt(scene,0.24)*gte(t-prev_selected_t,0.4)',scale=w='min(1024,iw)':h=-2");
         let mut decoder = Command::new("ffmpeg");
         decoder
             .args([
@@ -153,7 +187,7 @@ async fn frames(dir: &Path, video: &Path) -> Result<Vec<PathBuf>, String> {
             .arg(video)
             .args([
                 "-vf",
-                filter,
+                &filter,
                 "-fps_mode",
                 "vfr",
                 "-enc_time_base",
