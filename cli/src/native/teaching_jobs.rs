@@ -210,35 +210,60 @@ pub(super) async fn retain_and_start(
 }
 
 pub(super) fn start(path: PathBuf, id: String) {
-    tokio::spawn(async move {
-        run_and_record_failure(&path, &id).await;
-    });
+    schedule(path, Some(id));
 }
 
 pub(super) fn wake(path: PathBuf) {
+    schedule(path, None);
+}
+
+fn schedule(path: PathBuf, first: Option<String>) {
+    use std::collections::HashMap;
+    use std::sync::{Arc, LazyLock, Mutex, Weak};
+    use tokio::sync::Notify;
+
+    type Workers = Mutex<HashMap<PathBuf, Weak<Notify>>>;
+    static WORKERS: LazyLock<Workers> = LazyLock::new(Mutex::default);
+    let mut workers = WORKERS.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(worker) = workers.get(&path).and_then(Weak::upgrade) {
+        worker.notify_one();
+        return;
+    }
+    workers.retain(|_, worker| worker.strong_count() > 0);
+    let signal = Arc::new(Notify::new());
+    workers.insert(path.clone(), Arc::downgrade(&signal));
     tokio::spawn(async move {
-        if let Err(e) = drain(&path).await {
-            eprintln!("Could not resume teaching jobs: {e}");
+        if let Some(id) = first {
+            run_and_record_failure(&path, &id).await;
+        }
+        loop {
+            if let Err(error) = drain(&path).await {
+                eprintln!("Could not resume teaching jobs: {error}");
+            }
+            // A wake during a drain retains one permit. SQLite holds all the work.
+            signal.notified().await;
         }
     });
 }
 
 async fn drain(path: &Path) -> Result<(), String> {
-    let ids = {
-        let db = open(path)?;
-        let mut q = db
-            .prepare("SELECT draft FROM teaching_jobs WHERE status='processing' ORDER BY rowid")
-            .map_err(|e| e.to_string())?;
-        let rows = q
-            .query_map([], |r| r.get::<_, String>(0))
-            .map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?
-    };
-    for id in ids {
-        start(path.to_owned(), id);
+    let db = open(path)?;
+    let mut cursor = 0_i64;
+    loop {
+        let next: Option<(i64, String)> = db
+            .query_row(
+                "SELECT rowid,draft FROM teaching_jobs WHERE status='processing' AND rowid>? ORDER BY rowid LIMIT 1",
+                [cursor],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        let Some((rowid, id)) = next else {
+            return Ok(());
+        };
+        cursor = rowid;
+        run_and_record_failure(path, &id).await;
     }
-    Ok(())
 }
 
 async fn run_and_record_failure(path: &Path, id: &str) {
