@@ -9,7 +9,7 @@ const { execFileSync } = require('node:child_process');
 const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-browser-fixture.cjs');
 (async () => {
   const root = path.resolve(__dirname, '..');
-  if (!process.argv.includes('--rail-scroll-only')) {
+  if (!process.argv.includes('--rail-scroll-only') && !process.argv.includes('--session-close-only')) {
     execFileSync(process.execPath, [path.join(__dirname, 'test-browser-mode-inspection.cjs')], { stdio: 'inherit' });
   }
   const artifacts = fs.mkdtempSync(path.join(os.tmpdir(), 'p237-compact-workspace-'));
@@ -110,6 +110,35 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
       body: '<body id="viewer" data-workspace="true"><p>Synthetic native viewer transport</p></body>' }));
     const errors = []; page.on('pageerror', e => errors.push(e.message));
     await page.goto(`http://127.0.0.1:${server.address().port}`);
+    const actionRail = page.getByRole('complementary', {name:'Browsers and tabs'});
+    const toolbar = actionRail.locator('header');
+    for (const name of ['Open browser', 'SiteGuides', 'Refresh browsers']) {
+      await toolbar.getByRole('button', {name, exact:true}).waitFor();
+    }
+    assert.equal(await page.locator('.native-workspace-main > header').count(), 0);
+    assert.equal(await page.locator('.native-workspace-desktop').evaluate(node => node.getBoundingClientRect().top), 0);
+    const closeRequests = [];
+    await page.route('**/api/dashboard/session-close', async route => {
+      const body = route.request().postDataJSON();
+      closeRequests.push(body);
+      await route.fulfill({json:{success:true,data:{...body,closed:true,taskRetained:false}}});
+    });
+    await page.getByRole('button', {name:'Bob invoice',exact:true}).click();
+    const siblingFrame = page.frameLocator('iframe[data-native-viewer-state]');
+    await siblingFrame.locator('#viewer').waitFor();
+    await actionRail.getByRole('button', {name:'Close alice-session',exact:true}).focus();
+    await page.keyboard.press('Enter');
+    await actionRail.getByRole('button', {name:'Alice invoice',exact:true}).waitFor({state:'hidden'});
+    assert.deepEqual(closeRequests, [{sessionId:'alice-session',browserId:'alice-browser'}]);
+    await actionRail.getByRole('button', {name:'Close bob-session',exact:true}).waitFor();
+    await siblingFrame.locator('#viewer').click();
+    assert.equal(await actionRail.getByRole('button', {name:'Bob invoice',exact:true}).getAttribute('aria-current'), 'page');
+    if (process.argv.includes('--session-close-only')) {
+      console.log('Rail actions, full-height viewer and one-keystroke targeted session closure with usable sibling passed.');
+      return;
+    }
+    await page.goto(`http://127.0.0.1:${server.address().port}`);
+    requests.length = 0;
     const unknownMode = page.getByRole('button', { name: 'Browser mode for Analysis: Unverified', exact: true });
     await unknownMode.waitFor({ timeout: 3000 });
     // A long inventory must scroll inside the viewport, not enlarge the grid row.

@@ -5826,3 +5826,9 @@ button {
 .teach-desktop button:hover { background: #35353b; }
 .teach-desktop [role="alert"] { flex-basis: 100%; }
 .teach-desktop[data-teach-phase="recording"] [role="status"] { color: #fca5a5; }
+
+.native-workspace-rail .native-workspace-toolbar { height: auto; flex-wrap: wrap; gap: 1px; padding: 2px 5px; }
+.native-workspace-session-context { display: flex; align-items: center; flex-wrap: wrap; }
+.native-session-heading { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 1px 4px 1px 20px; color: var(--muted-foreground); }
+.native-session-heading span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.native-session-heading button { display: grid; place-items: center; flex: 0 0 24px; height: 24px; border-radius: 4px; }

@@ -205,6 +205,41 @@ async fn operator_tab_close_real_headless_owner_preserves_peer_and_closes_last_b
         let second = host.new_tab(&opened.session_id, now + 2).unwrap();
         (host.state().browsers[&opened.browser_id].clone(), first, second, "Alice")
     };
+    // The rail addresses a whole session once. Verify physical Chromium keeps
+    // this session's exact target interactive after removing a two-tab peer.
+    let (peer_one, peer_two) = {
+        let mut guard = shared.requests.lock().unwrap();
+        let host = guard.as_mut().unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let peer = host.open(OpenBrowserSession::exact_profile("Bob", "profile-a", now)).unwrap();
+        assert_eq!(peer.browser_id, browser.id);
+        let peer_one = host.tab_for_navigation(&peer.session_id, now + 1).unwrap();
+        let peer_two = host.new_tab(&peer.session_id, now + 2).unwrap();
+        let target = json!({"sessionId":peer.session_id,"browserId":browser.id});
+        let make_command = crate::native::stream::dashboard::workspace_session_close_command;
+        assert!(make_command(&json!({"sessionId":peer.session_id,"browserId":browser.id,"scope":"browser"}).to_string()).is_none());
+        let mut wrong = target.clone();
+        wrong["browserId"] = json!("another-browser");
+        let rejected = host.handle_command(&make_command(&wrong.to_string()).unwrap());
+        assert_eq!(rejected["success"], false);
+        let closed = host.handle_command(&make_command(&target.to_string()).unwrap());
+        assert_eq!(closed["success"], true, "{closed}");
+        assert_eq!(closed["data"]["sessionId"], peer.session_id);
+        assert_eq!(closed["data"]["taskRetained"], false);
+        assert_eq!(closed["data"]["browserId"], browser.id);
+        let survivor = host.state().tabs[&second.tab_id].session_id.clone();
+        host.navigate(&survivor, "data:text/html,<title>Sibling usable after close</title>", now + 4).unwrap();
+        (peer_one, peer_two)
+    };
+    {
+            let mut url = url::Url::parse(&browser.cdp_endpoint).unwrap();
+            url.set_scheme("http").unwrap(); url.set_path("/json/list"); url.set_query(None);
+            let pages: Value = reqwest::get(url).await.unwrap().json().await.unwrap();
+            let pages = pages.as_array().unwrap();
+            assert!(pages.iter().any(|page| page["id"] == second.target_id && page["title"] == "Sibling usable after close"), "{pages:?}");
+            assert!(pages.iter().any(|page| page["id"] == first.target_id));
+            assert!(!pages.iter().any(|page| page["id"] == peer_one.target_id || page["id"] == peer_two.target_id));
+    }
     let pid = browser.pid;
     std::fs::write(root.join("owned-root.json"), serde_json::to_vec(&json!({"pid":pid,"profile":profile})).unwrap()).unwrap();
     for (target, expected_current) in [(&first, Some(second.tab_id.as_str())), (&second, None)] {

@@ -3404,7 +3404,7 @@ Ordinary task updates do not consult malformed launch history or unchanged peer 
 
 ## Observability Dashboard
 
-The compact top toolbar contains **Open browser** and **Profiles and SiteGuides**.
+The browser rail header contains **Open browser**, **SiteGuides**, profiles and health. Select a tab to reach its Teach and CDP controls. Use the X beside a session name to close that session and its tabs. Sibling sessions in a shared browser stay open.
 Open browser starts with a disposable profile, CDP-free mode and a blank page.
 Set the profile and CDP mode, then select an installed browser to launch it.
 The picker includes Brave when installed and groups alternate versions under

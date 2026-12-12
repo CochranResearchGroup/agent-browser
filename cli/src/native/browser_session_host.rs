@@ -2612,6 +2612,11 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             }
             "browser_session_close" => {
                 let session_id = self.session_id_from_command(command)?;
+                if let Some(browser_id) = optional_string(command, "browserId") {
+                    if self.state.sessions.get(&session_id).is_none_or(|session| session.browser_id != browser_id) {
+                        return Err("browser_lifecycle_target_changed".into());
+                    }
+                }
                 let scope = command["scope"].as_str().unwrap_or("task");
                 if scope == "browser" {
                     let before = self.state.clone();
