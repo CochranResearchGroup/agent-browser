@@ -2,6 +2,21 @@
 schema_version: 1
 work_item_tracking: required
 lanes:
+  - id: WORKSPACE-TEACH-895
+    product_lane: PL-BUGFIX
+    objective: Responsive live workspace and demonstrated agent SiteGuides
+    plan: docs/dev/plans/0314-2026-12-11-workspace-teaching.md
+    branch: p314/integration
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#895]
+    plan_state: OPEN
+    custody_state: ACTIVE_WORKTREE
+    dependencies: []
+    overlaps: []
+    reconciled_overlaps: ["Coordinator integrates shared rail, launcher and teaching contracts."]
+    validation_status: "Ticket status and focused acceptance are recorded in P314."
+    updated_at: 2026-12-11
   - id: LIVE-RAIL-869
     product_lane: PL-BUGFIX
     objective: Display live browsers and connect the selected desktop immediately
