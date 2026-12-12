@@ -43,8 +43,12 @@ from pathlib import Path
 root=Path(sys.argv[1]); path=root/'.agent-browser/service/teaching-captures/drafts.sqlite3'
 path.parent.mkdir(parents=True); db=sqlite3.connect(path)
 db.execute('CREATE TABLE teaching_jobs(draft TEXT PRIMARY KEY,status TEXT,guide TEXT)')
-for g in json.load(sys.stdin):
+for i,g in enumerate(json.load(sys.stdin)):
     draft=str(uuid.uuid4());g.update(guideId='taught-'+draft,revision=1)
+    if i==1:
+        prior={**g,'steps':[{'action':'Open retired archive','expectedResult':'Archived report'}]}
+        db.execute("INSERT INTO teaching_jobs VALUES (?,'ready',?)",(draft,json.dumps(prior)))
+        g['revision']=2;draft=str(uuid.uuid4())
     db.execute("INSERT INTO teaching_jobs VALUES (?,'ready',?)",(draft,json.dumps(g)))
 db.commit()
 `,root],{input:JSON.stringify(procedures)});
@@ -76,7 +80,7 @@ db.commit()
       const body=JSON.parse(result.content[0].text);assert(body.success,JSON.stringify(body));found=body.data.guides;assert.equal(found.length,2);
       observation=found.map(({name,goal,steps})=>({name,goal,steps}));
     }else if(call.tool==='use_procedure'){
-      assert.equal(call.name,'Collections ledger');selected=true;
+      assert.equal(call.name,'Collections ledger');assert.equal(found.find(g=>g.name===call.name).revision,2);selected=true;
       observation={buttons:await page.getByRole('button').allTextContents()};
     }else{
       assert.equal(call.tool,'click');assert(selected,'A guide must be selected');
