@@ -34,6 +34,6 @@ function ObservedDesktop({ target }: { target: NativeBrowserWindow }) {
   const current = view?.key === target.key ? view : null;
   return <section className="native-observed-window" aria-label="Native browser window" data-native-window-state={current?.state ?? "opening"}>
     {current?.state === "failed" && <p role="status">The selected window could not be focused. Check the desktop input lock.</p>}
-    <NativeDesktopFrame src={`/${target.slot}?workspace=true`} onConnectionChange={setApi} />
+    <NativeDesktopFrame desktopId={target.desktopId} src={`/${target.slot}?workspace=true`} onConnectionChange={setApi} />
   </section>;
 }
