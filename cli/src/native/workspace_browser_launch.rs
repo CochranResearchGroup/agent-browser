@@ -50,7 +50,8 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
                 state = "preview_changed";
             } else if rows.iter().any(|row| row["overdue"].is_null()) {
                 return Err(
-                    "Refresh the preview when expiry eligibility is known for every selected tab.".into(),
+                    "Refresh the preview when expiry eligibility is known for every selected tab."
+                        .into(),
                 );
             } else {
                 self.state.restore_normal_tab_expiry(&ids, duration)?;
