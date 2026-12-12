@@ -48,6 +48,10 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
         if command["operation"] == "apply" {
             if command["preview"] != json!(rows) {
                 state = "preview_changed";
+            } else if rows.iter().any(|row| row["overdue"].is_null()) {
+                return Err(
+                    "Refresh the preview when expiry eligibility is known for every selected tab.".into(),
+                );
             } else {
                 self.state.restore_normal_tab_expiry(&ids, duration)?;
                 self.commit_state()?;

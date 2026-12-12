@@ -4116,7 +4116,7 @@ For global headers (all domains), use `set headers`:
 agent-browser set headers '{"X-Custom-Header": "value"}'
 ```
 
-In the dashboard rail, a green line shows how much inactivity time remains for an open tab. Focus or hover over the tab for its deadline or hold reason. **Use normal expiry** previews overdue tabs and applies only to your selection.
+In the dashboard rail, a green line shows how much inactivity time remains for an open tab. Focus or hover over the tab for its deadline or hold reason. **Use normal expiry** previews overdue tabs and applies only to your selection. If expiry eligibility is unknown for any selected tab, refresh the preview before applying.
 
 The code-brackets control in the rail reports the selected browser’s observed CDP mode. Choose **Relaunch with CDP** or **Relaunch without CDP** to review all affected tabs and the risk to unsaved work. The workspace returns to the selected logical tab after the owner verifies the replacement. Remote View retains the desktop’s automation-input setting.
 

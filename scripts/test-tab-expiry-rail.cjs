@@ -20,12 +20,13 @@ const {buildWorkspaceViewportFixture}=require('./lib/workspace-viewport-browser-
   const browser=await chromium.launch({headless:true,executablePath:process.env.AGENT_BROWSER_TEST_CHROME||'/usr/bin/google-chrome'});
   try{
     const page=await browser.newPage();
+    let eligibilityKnown=true;
     const mutations=[];
     const calls=[];
     page.on('request',req=>{if(req.url().includes('/api/'))calls.push(req.url());});
     await page.route('**/api/dashboard/browser-launch',async route=>{
       const cmd=route.request().postDataJSON();mutations.push(cmd);
-      const rows=cmd.tabIds.map(id=>({tabId:id,browserId:'fixture',sessionId:'session',deadlineAtMs:100,overdue:id==='tab-1'}));
+      const rows=cmd.tabIds.map(id=>({tabId:id,browserId:'fixture',sessionId:'session',deadlineAtMs:100,overdue:eligibilityKnown?id==='tab-1':null}));
       await route.fulfill({json:{success:true,data:{state:cmd.operation==='apply'?'applied':'preview',tabs:rows}}});
     });
     await page.goto('http://127.0.0.1:'+server.address().port);
@@ -56,6 +57,16 @@ const {buildWorkspaceViewportFixture}=require('./lib/workspace-viewport-browser-
       assert.deepEqual(mutations.at(-1).preview.map(r=>r.tabId),expected);
     }
     assert.deepEqual(mutations.map(m=>m.operation),['preview','apply','preview','apply']);
+    eligibilityKnown=false;
+    await page.getByRole('button',{name:'Use normal expiry for Held one',exact:true}).click();
+    const dialog=page.getByRole('dialog',{name:'Use normal expiry'});
+    await dialog.getByRole('button',{name:'Preview selected tabs'}).click();
+    await dialog.getByText(/Eligibility not yet known/).waitFor();
+    assert.equal(await dialog.getByRole('button',{name:'Apply to selected tabs'}).isEnabled(),false);
+    eligibilityKnown=true;
+    await dialog.getByRole('button',{name:'Refresh preview'}).click();
+    await dialog.getByText(/Already overdue/).waitFor();
+    assert.equal(await dialog.getByRole('button',{name:'Apply to selected tabs'}).isEnabled(),true);
     console.log('Mounted expiry countdown, keyboard and hover details, immediate selection, selected single/bulk preview and apply passed.');
   }finally{await browser.close();await new Promise(resolve=>server.close(resolve));fs.rmSync(dir,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1;});

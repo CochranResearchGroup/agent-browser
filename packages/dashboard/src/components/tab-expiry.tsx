@@ -47,12 +47,13 @@ type Row = {tabId:string;browserId:string;sessionId:string;deadlineAtMs:number|n
 export function NormalExpiryDialog({tabs,initial,onClose,onRefresh}:{tabs:WorkspaceServiceTab[];initial:string[];onClose:()=>void;onRefresh:()=>Promise<void>}) {
   const [selected,setSelected]=useState(new Set(initial));
   const [preview,setPreview]=useState<Row[]|null>(null);
+  const eligibilityUnknown = preview?.some(row => typeof row.overdue !== 'boolean') ?? false;
   const [message,setMessage]=useState('');
   const pending=useRef(false);
   const [busy,setBusy]=useState(false);
   const name=(id:string)=>{const tab=tabs.find(t=>t.id===id);return tab?tabDescription(tab):'Closed tab';};
   async function submit(operation:'preview'|'apply') {
-    if(pending.current || !selected.size)return;
+    if(pending.current || !selected.size || (operation==='apply' && eligibilityUnknown))return;
     pending.current=true;setBusy(true);setMessage('');
     try{
       const response=await fetch('/api/dashboard/browser-launch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'normal_tab_expiry',operation,tabIds:[...selected],preview})});
@@ -66,10 +67,12 @@ export function NormalExpiryDialog({tabs,initial,onClose,onRefresh}:{tabs:Worksp
   }
   return <Dialog open onOpenChange={value=>{if(!value&&!busy)onClose();}}><DialogContent className="native-task-dialog">
     <DialogHeader><DialogTitle>Use normal expiry</DialogTitle><DialogDescription>Restore the inactivity timer for selected tabs. An overdue tab can close on the next reaper pass.</DialogDescription></DialogHeader>
-    {preview?<ul aria-label="Expiry preview">{preview.map(row=><li key={row.tabId}><strong>{name(row.tabId)}</strong> · {row.overdue===null?'Deadline not yet observed':row.overdue?'Already overdue':'Within the inactivity window'}</li>)}</ul>:
+    {preview?<ul aria-label="Expiry preview">{preview.map(row=><li key={row.tabId}><strong>{name(row.tabId)}</strong> · {row.overdue===null?'Eligibility not yet known':row.overdue?'Already overdue':'Within the inactivity window'}</li>)}</ul>:
       <fieldset disabled={busy}><legend>Select tabs</legend>{tabs.map(tab=><label key={tab.id}><input type="checkbox" checked={selected.has(tab.id)} onChange={event=>setSelected(previous=>{const next=new Set(previous);if(event.target.checked)next.add(tab.id);else next.delete(tab.id);return next;})}/>{tabDescription(tab)}</label>)}</fieldset>}
     {message&&<p role="status">{message}</p>}
+    {eligibilityUnknown&&<p role="status">Expiry eligibility is unknown for part of this selection. Refresh the preview before applying.</p>}
+    {eligibilityUnknown&&<button type="button" disabled={busy} onClick={()=>void submit('preview')}>Refresh preview</button>}
     {preview&&<button type="button" disabled={busy} onClick={()=>setPreview(null)}>Change selection</button>}
-    <button type="button" disabled={busy||!selected.size} onClick={()=>void submit(preview?'apply':'preview')}>{preview?<Check size={16}/>:<ListChecks size={16}/>} {preview?'Apply to selected tabs':'Preview selected tabs'}</button>
+    <button type="button" disabled={busy||!selected.size||eligibilityUnknown} onClick={()=>void submit(preview?'apply':'preview')}>{preview?<Check size={16}/>:<ListChecks size={16}/>} {preview?'Apply to selected tabs':'Preview selected tabs'}</button>
   </DialogContent></Dialog>;
 }
