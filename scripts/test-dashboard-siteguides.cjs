@@ -6,6 +6,8 @@ const {chromium}=require('playwright');const {buildWorkspaceViewportFixture}=req
   await buildWorkspaceViewportFixture(root,path.join(root,'scripts/fixtures/siteguides-library.tsx'),artifacts);
   server=http.createServer((req,res)=>{res.setHeader('Content-Type',req.url==='/bundle.js'?'application/javascript':'text/html');res.end(req.url==='/bundle.js'?fs.readFileSync(path.join(artifacts,'bundle.js')):'<div id="root"></div><div id="native-result"></div><div id="agent-result"></div><script src="/bundle.js"></script>');});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   browser=await chromium.launch({executablePath:'/opt/google/chrome/chrome',headless:true});const page=await browser.newPage();let agentCalls=0, legacyLists=0, teachingStatus="processing";
+  let working={guideId:'taught-sample',name:'Sales',goal:'Export sales',revision:1,allowedOrigins:['https://sales.test'],steps:[{action:'Open reports',expectedResult:'Reports appear'}]};
+  const revisions=[structuredClone(working)];
   const routeHandler=async route=>{const request=route.request().postDataJSON();
    let data;
    if (request.operation === 'list_capture_jobs') {
@@ -17,6 +19,12 @@ const {chromium}=require('playwright');const {buildWorkspaceViewportFixture}=req
    } else if(request.operation === 'answer_capture') {
      assert.equal(request.draftId,'demo');assert.equal(request.answer,'Use the newest unpaid invoice.');
      assert.equal(request.question,'Use the newest unpaid invoice?');teachingStatus='ready';data={status:'processing'};
+   } else if(request.operation==='inspect_taught') {
+     data={guide:working,history:revisions.map(r=>r.revision).reverse()};
+   } else if(request.operation==='correct_taught'||request.operation==='recover_taught') {
+     assert.equal(request.expectedRevision,working.revision);
+     const selected=request.operation==='correct_taught'?request.guide:revisions.find(r=>r.revision===request.revision);
+     working={...selected,revision:working.revision+1};revisions.push(structuredClone(working));data={guide:working};
    } else if(request.operation==='list'){legacyLists++;data={guides:[{guideId:'sales',rootGuideId:'sales',name:'Daily sales',purpose:'Verify requested dates and CSV content',allowedOrigins:['https://synthetic.invalid'],sourceTaskId:'task',review:'not_reviewed',repeat:'not_validated',source:{state:'unavailable',replayable:false},ordinaryReuseAllowed:false,history:[]}]};}
    else if(request.operation==='inspect_source'){assert.equal(request.taskId,'task');data={recordingId:'a'.repeat(32),video:{sha256:'b'.repeat(64)},narration:{sha256:'c'.repeat(64)},gaps:[{reason:'operator_pause'}]};}
    else if(request.operation==='import_narration')data={taskId:'task',recordingId:'a'.repeat(32),video:{sha256:'b'.repeat(64)},narration:{sha256:'c'.repeat(64)},speechSource:{artifactId:'saved-original',revision:'d'.repeat(64),durationMs:1000}};
@@ -63,6 +71,17 @@ const {chromium}=require('playwright');const {buildWorkspaceViewportFixture}=req
   await progress.getByLabel('Use the newest unpaid invoice?').fill('Use the newest unpaid invoice.');
   await progress.getByRole('button',{name:'Send answer'}).click();
   await progress.getByText('Ready for agents',{exact:true}).waitFor();
+  await progress.getByRole('button',{name:'Inspect instructions'}).click();
+  await progress.getByText('Working revision 1',{exact:true}).waitFor({timeout:5000}).catch(async e=>{console.error(await progress.innerText());throw e;});
+  await progress.getByLabel('Step 1',{exact:true}).fill('Open posted sales');
+  await progress.getByRole('button',{name:'Save corrections'}).click();
+  await progress.getByText('Working revision 2').waitFor();
+  await progress.getByRole('button',{name:'Reteach this procedure'}).click();
+  assert.equal(await page.evaluate(()=>JSON.parse(sessionStorage.getItem('siteguides.reteach')).guideId),'taught-sample');
+  await progress.getByText('Earlier revisions',{exact:true}).click();
+  await progress.getByRole('button',{name:'Restore revision 1'}).click();
+  await progress.getByText('Working revision 3').waitFor();
+  assert.equal(await progress.getByLabel('Step 1',{exact:true}).inputValue(),'Open reports');
   console.log('Mounted SiteGuides: task/profile context, native owner callback, purpose search, finalized evidence, original-operation readback, and automatic teaching job status, retry and answer controls.');
  }finally{await browser?.close();if(server)await new Promise(resolve=>server.close(resolve));fs.rmSync(artifacts,{recursive:true,force:true});}
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -230,7 +230,12 @@ async fn run(path: &Path, id: &str) -> Result<(), String> {
     let Some((target, recording, grant, prior, answers)) = row else {
         return Ok(());
     };
-    let target = parse(&target)?;
+    let mut target = parse(&target)?;
+    if let Some(root) = target["priorGuideId"].as_str() {
+        let db = open(path)?;
+        target["workingProcedure"] =
+            revisions::current(&db, root, &revisions::actor_for(&db, id)?)?;
+    }
     let result = media::interpret(
         &dir,
         &target,
@@ -241,9 +246,12 @@ async fn run(path: &Path, id: &str) -> Result<(), String> {
     )
     .await;
     let mut db = open(path)?;
-    match result.and_then(|value| procedure(&target, &value)) {
-        Ok((guide, question)) => {
-            revisions::complete(&mut db, id, &target, &guide, question.as_deref())?
+    match result.and_then(|value| {
+        let conflict = value["materialConflict"].as_bool() == Some(true);
+        procedure(&target, &value).map(|(guide, question)| (guide, question, conflict))
+    }) {
+        Ok((guide, question, conflict)) => {
+            revisions::complete(&mut db, id, &target, &guide, question.as_deref(), conflict)?
         }
         Err(error) => {
             db.execute(
