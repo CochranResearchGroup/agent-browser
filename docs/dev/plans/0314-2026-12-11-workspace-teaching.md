@@ -30,3 +30,8 @@ Worker checkouts use /var/tmp/p314-N. Coordinator owns shared integration and cr
 ## Native health source
 
 The legacy slots endpoint reports only ready or unavailable. Remote View discovery can return several records for one physical slot, including retained inventory. The health drawer therefore requests the physical-slot projection only on open or refresh. The companion provider checkout is /var/tmp/p314-rv-health (fix/p314-physical-health, base 34b62471). Dashboard implementation 9032d52f7 passed the mounted Chromium test for 33 ready and 31 stopped desktops, failed requested start, separate selected-display failure, and zero recurring network checks. Provider validation is pending.
+
+Integration PR: https://github.com/CochranResearchGroup/agent-browser/pull/911
+Physical-slot provider PR: https://github.com/CochranResearchGroup/remote-view/pull/1106
+
+The tracker dependency API confirms 896 through 905 are independent. 906 requires 905, and 907 requires 906. Three worker slots are available. Start each queued issue in its own checkout as a slot opens. For 904, include Brave in actual mode verification: the existing browser_mode_inspection executable-name filter covers Chrome and Chromium. For 902, coordinate picker invocation with the 901 worker. For 898, retain the context-bound Teach and mode actions as toolbar ownership moves to the rail. For 900, the implementation belongs in Remote View.
