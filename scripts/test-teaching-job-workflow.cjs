@@ -61,7 +61,9 @@ async function main() {
         if (!body.artifact) return send({recordings:[ownerManifest]});
         const { artifact,offset,length } = body;
         assert(Object.hasOwn(artifacts,artifact));
-        const bytes = artifacts[artifact], chunk=bytes.subarray(offset,offset+length);
+        const bytes = artifacts[artifact];
+        // Force multiple scoped reads even for a short, compressed native clip.
+        const chunk = bytes.subarray(offset,offset+Math.min(length,8192));
         const nextOffset = offset+chunk.length;
         ownerChunks.set(artifact,(ownerChunks.get(artifact)||0)+1);
         return send({recordingId,artifact,offset,size:bytes.length,nextOffset,
@@ -114,7 +116,7 @@ async function main() {
     const test = spawn(binary,['--ignored','teaching_jobs_workflow_from_stop_with_narration_failure_and_answer','--test-threads=1','--nocapture'],{stdio:'inherit',env});
     const status = await new Promise((resolve,reject)=>{test.once('error',reject);test.once('exit',resolve);});
     assert.equal(status,0);
-    assert(ownerChunks.has('video.webm') && ownerChunks.has('audio.webm'));
+    assert(ownerChunks.get('video.webm') > 1 && ownerChunks.get('audio.webm') > 1);
     if (!real) {assert.equal(syntheses,3);assert.equal(observed,1);}
     console.log('Verified both saved tracks and '+(real?'real-model publication.':'retry, answer, and publication from one visual interpretation.'));
   } finally {
