@@ -291,12 +291,18 @@ async fn run(path: &Path, id: &str) -> Result<(), String> {
     .await;
     let mut db = open(path)?;
     match result.and_then(|value| {
-        let conflict = value["materialConflict"].as_bool() == Some(true);
+        let conflict = (value["materialConflict"].as_bool() == Some(true))
+            .then(|| value["conflictPaths"].clone());
         procedure(&target, &value).map(|(guide, question)| (guide, question, conflict))
     }) {
-        Ok((guide, question, conflict)) => {
-            revisions::complete(&mut db, id, &target, &guide, question.as_deref(), conflict)?
-        }
+        Ok((guide, question, conflict)) => revisions::complete(
+            &mut db,
+            id,
+            &target,
+            &guide,
+            question.as_deref(),
+            conflict.as_ref(),
+        )?,
         Err(error) => {
             db.execute(
                 "UPDATE teaching_jobs SET status='failed',failure=? WHERE draft=?",
@@ -477,7 +483,7 @@ mod tests {
             db.execute("INSERT INTO teaching_jobs(draft) VALUES(?)", [&original])
                 .unwrap();
             let (working,_)=procedure(&target,&json!({"name":"Choose result tab","goal":"Open the result tab","steps":[{"action":"Choose the red tab","expectedResult":"Red page appears"}]})).unwrap();
-            revisions::complete(&mut db, &original, &target, &working, None, false).unwrap();
+            revisions::complete(&mut db, &original, &target, &working, None, None).unwrap();
             draft["priorGuideId"] = working["guideId"].clone();
         }
         let id = draft["draftId"].as_str().unwrap();
