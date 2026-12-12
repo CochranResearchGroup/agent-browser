@@ -13,16 +13,16 @@ Integration branch p314/integration, base 7ada2e3ced0f549d6ff94a31d6f9381041a6d5
 | Ticket | State | Owner and write scope |
 | --- | --- | --- |
 | 896 | integrated, physical acceptance running | expiry896, p314/896, launch policy and expiry |
-| 897 | pending | Tab retention rail |
-| 898 | running | rail898, p314/898, rail actions and session Close |
+| 897 | in progress | build903, tab retention rail |
+| 898 | integrated, final-tab physical regression under test | rail898, session Close |
 | 899 | validated and closed | Coordinator, native health source and drawer |
-| 900 | implemented, source-bundled verification running | diagnostics900, Remote View fix/p314-diagnostics |
-| 901 | integrated, physical acceptance running | picker901, p314/901, installed picker and build discovery |
-| 902 | running | launch902, p314/902, pending launch |
-| 903 | pending | Custom executable and build switching |
+| 900 | validated and closed | diagnostics900, Remote View PR 1108 |
+| 901 | Brave physical acceptance passed, fresh catalog regression under test | picker901, PR 914 |
+| 902 | integrated, lost-response acceptance pending | launch902, pending launch |
+| 903 | integrated, HTTP regression pending | build903, host executable and build switching |
 | 904 | pending | CDP relaunch |
-| 905 | integrated, candidate acceptance running | teach905, p314/905, recording integration |
-| 906 | pending | Depends on 905, interpretation |
+| 905 | capture validated, PR 913 open | teach905, recording integration |
+| 906 | integrated, worker acceptance running | interpret906, recording interpretation |
 | 907 | pending | Depends on 906, guide discovery and revision |
 
 Worker checkouts use /var/tmp/p314-N. Coordinator owns shared integration and cross-ticket validation. Tracker closure follows acceptance.
