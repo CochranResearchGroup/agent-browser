@@ -1,5 +1,6 @@
 //! Manual workspace opening reuses the durable tab-request owner. Unknown
 //! outcomes are inspected by their original request; inspection has no effects.
+//! Manual tabs inherit ordinary inactivity expiry unless keep-open is explicitly requested.
 use super::*;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -73,9 +74,13 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
             return Err("workspace_profile_kind_invalid".into());
         }
         let mode = required_string(intent, "mode")?;
-        if !matches!(mode, "cdp" | "cdp_free") || intent["leaveOpen"] != true {
+        if !matches!(mode, "cdp" | "cdp_free") {
             return Err("workspace_launch_mode_invalid".into());
         }
+        let leave_open = intent
+            .get("leaveOpen")
+            .map(|value| value.as_bool().ok_or("browser_session_leave_open_invalid"))
+            .transpose()?;
         let url = required_string(intent, "url")?;
         let parsed = reqwest::Url::parse(url).map_err(|_| "workspace_launch_url_invalid")?;
         if !(matches!(parsed.scheme(), "http" | "https") || url == "about:blank")
@@ -109,7 +114,10 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
             }
             _ => None,
         };
-        let mut open = json!({"action":"browser_session_open","sessionName":session_name,"manualLogin":mode=="cdp_free","url":url,"leaveOpen":true,"originKind":"human","humanName":operator,"requestId":operation,"taskName":"Manual browser"});
+        let mut open = json!({"action":"browser_session_open","sessionName":session_name,"manualLogin":mode=="cdp_free","url":url,"originKind":"human","humanName":operator,"requestId":operation,"taskName":"Manual browser"});
+        if let Some(leave_open) = leave_open {
+            open["leaveOpen"] = json!(leave_open);
+        }
         if let Some(id) = &profile_id {
             open["profileId"] = json!(id);
         }
@@ -218,13 +226,18 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
             open["workspaceDisposableBuild"] = selection.clone();
         }
         let opened = self.open_request_from_command(&open, current_unix_ms())?;
-        self.tab_for_navigation(&opened.session_id, current_unix_ms())?;
         let tab_id = self
-            .state
-            .sessions
-            .get(&opened.session_id)
-            .and_then(|s| s.current_tab_id.clone())
-            .ok_or("workspace_launch_tab_missing")?;
+            .session_manager(&opened.session_id)?
+            .tab_for_navigation(&opened.session_id, current_unix_ms())?
+            .tab_id;
+        // Persist the addressed tab and its timer together. A durable handoff can
+        // otherwise retain a tab without an explicit lifetime after session idle.
+        self.state.tab_lifetimes.entry(tab_id.clone()).or_insert(
+            agent_browser_service_model::BrowserTabLifetime {
+                inactivity_ms: Some(self.manager_config.session_idle_timeout_ms),
+                pressure_inactivity_ms: None,
+            },
+        );
         let metadata_command = json!({"originKind":"human","humanName":operator,"requestId":operation,"taskName":"Manual browser"});
         if let Some(record) = self.state.tabs.get(&tab_id) {
             self.state.tab_metadata.insert(
@@ -232,6 +245,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
                 capture_browser_task_metadata(&metadata_command, record),
             );
         }
+        self.commit_state()?;
         if mode == "cdp" && url != "about:blank" {
             let result=self.execute_managed_command(&session_name,&json!({"action":"navigate","url":url,"sessionId":opened.session_id,"profileId":opened.profile_id,"originKind":"human","humanName":operator}))?.ok_or("workspace_launch_navigation_missing")?;
             if result["success"] != true {

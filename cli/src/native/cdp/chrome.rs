@@ -1694,6 +1694,12 @@ fn try_launch_chrome(
     }
 
     apply_private_launch_environment(&mut cmd, options);
+    #[cfg(target_os = "linux")]
+    if options.manual_login && !remote_debugging && options.private_launch_environment.is_some() {
+        // Fresh desktops may have no prior accessibility clients. Publish the
+        // native controls for this managed process without a debugging endpoint.
+        cmd.env("ACCESSIBILITY_ENABLED", "1");
+    }
 
     // In local headed mode on Unix, default DISPLAY to :0.0 when it is unset
     // so WSL and similar environments can attach to the user's primary X

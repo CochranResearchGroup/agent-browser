@@ -15,6 +15,7 @@ export function ManualBrowserLaunchDialog({open,onOpenChange,initialProfileId,us
  const [error,setError]=useState(''),[profileError,setProfileError]=useState(''),[inventoryError,setInventoryError]=useState(''),[busy,setBusy]=useState(false);
  const [kind,setKind]=useState<'disposable'|'persistent'|'existing'>('disposable'),[mode,setMode]=useState<'cdp'|'cdp_free'>('cdp_free'),[profileId,setProfileId]=useState(''),[name,setName]=useState(''),[url,setUrl]=useState(''),[search,setSearch]=useState(''),[buildId,setBuildId]=useState(''),[unknown,setUnknown]=useState(false),[confirmBuild,setConfirmBuild]=useState(false);
  const [controlPending,setControlPending]=useState(false);
+ const [keepOpen,setKeepOpen]=useState(false);
  const interactionBusy=busy||controlPending;
  const [unenrolledProfile,setUnenrolledProfile]=useState<string>();
  const operation=useRef(''),pending=useRef(false),generation=useRef(0);
@@ -38,7 +39,7 @@ export function ManualBrowserLaunchDialog({open,onOpenChange,initialProfileId,us
  };
  useEffect(()=>{if(open){
    const known=knownManualBuilds();
-   setBuilds(known);setBuildId(known[0]?.id??'');setProfiles([]);setError('');
+   setKeepOpen(false);setBuilds(known);setBuildId(known[0]?.id??'');setProfiles([]);setError('');
    operation.current=sessionStorage.getItem(pendingKey)||crypto.randomUUID();setUnknown(!!sessionStorage.getItem(pendingKey));setKind(initialProfileId?'existing':'disposable');setMode('cdp_free');setProfileId(initialProfileId||'');setName('');setUrl('');setSearch('');setConfirmBuild(false);setUnenrolledProfile(undefined);load()
  }return()=>{generation.current++}},[open,initialProfileId]);
  const build=builds.find(b=>b.id===buildId),selected=profiles.find(p=>p.id===profileId);
@@ -84,7 +85,7 @@ export function ManualBrowserLaunchDialog({open,onOpenChange,initialProfileId,us
          ...(kind === 'existing' ? {profileId} : kind === 'persistent' ? {profileName: name.trim()} : {}),
          mode,
          url: url.trim() || 'about:blank',
-         leaveOpen: true,
+         leaveOpen: keepOpen,
          confirmProfileBuildChange: confirmBuild && choice.id === buildId,
          buildSelection: choice.selection,
        });
@@ -122,6 +123,7 @@ export function ManualBrowserLaunchDialog({open,onOpenChange,initialProfileId,us
  <label>Connection mode<select aria-label="Connection mode" value={mode} disabled={interactionBusy||unknown} onChange={e=>setMode(e.target.value as typeof mode)}><option value="cdp_free">CDP-free</option><option value="cdp">CDP enabled</option></select></label>
  {conflict&&<div role="status"><p>{selected?.canShareTabs?'This profile is already open with another browser mode or build. Choose explicitly before launching.':'This CDP-free browser exposes one owned window. Return to its current task or choose another profile; independent tab creation is unavailable.'}</p>{selected&&onReturnTask&&selected.taskId&&selected.tabId&&selected.browserId&&<button type="button" disabled={interactionBusy||unknown} onClick={async()=>{setBusy(true);try{await onReturnTask(selected);onOpenChange(false)}catch{setError('The current task could not be selected. Refresh choices.')}finally{setBusy(false)}}}>Return to current task</button>}{selected&&onCopyProfile&&<button type="button" disabled={interactionBusy||unknown} onClick={()=>{onCopyProfile(selected);onOpenChange(false)}}>Duplicate and test in Profile Lab</button>}{selected?.mode&&<button type="button" disabled={interactionBusy||unknown} onClick={()=>{setMode(selected.mode!);const current=builds.find(b=>b.available&&(b.id===selected.buildId||(b.family===selected.family&&b.version===selected.version)));if(current)setBuildId(current.id)}}>Use current browser mode</button>}</div>}
  {kind==='existing'&&selected&&selected.activeTaskCount===0&&selected.buildId!==buildId&&<label><input type="checkbox" checked={confirmBuild} disabled={interactionBusy||unknown} onChange={e=>setConfirmBuild(e.target.checked)}/>Use this build with the original profile. It may migrate data or require sign-in. Duplicate and test in Profile Lab to preserve the original.</label>}
+ <label><input type="checkbox" checked={keepOpen} disabled={interactionBusy||unknown} onChange={event=>setKeepOpen(event.target.checked)}/>Keep open after inactivity</label>
  <label>Starting URL (optional)<input aria-label="Starting URL" placeholder="about:blank" value={url} onChange={e=>setUrl(e.target.value)} disabled={interactionBusy||unknown}/></label>
  <p>{kind==='disposable'?'Temporary data becomes eligible for cleanup after closure and reference release.':'Durable profile data remains available after the session closes.'}</p>
  {!appProfile && <InstalledBrowserPicker builds={builds} disabled={choice=>Boolean(interactionBusy || unknown || (kind==='existing'&&!selected) || (kind==='persistent'&&!name.trim()) || (choice.id===buildId && conflictsWith(choice)))} onChoose={choice=>void submit(choice)}/>}

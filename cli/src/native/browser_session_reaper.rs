@@ -33,7 +33,8 @@ pub(super) fn error_code(reason: &str) -> &str {
 
 fn hold_reason(reason: &str) -> &str {
     match reason {
-        "leave_open"
+        "automation_input_blocked"
+        | "leave_open"
         | "profile_operation"
         | "active_retention_claim"
         | "retention_claim_time_unavailable"

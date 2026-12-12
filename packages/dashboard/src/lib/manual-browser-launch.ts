@@ -3,7 +3,7 @@ import type { BrowserBuildEvidence } from '@/components/browser-build-picker';
 export type ManualProfile = {id:string;name:string;mode?:'cdp'|'cdp_free';family?:string;version?:string;buildId?:string;activeTaskCount:number;canShareTabs:boolean;accountLabels?:string[];taskId?:string;sessionName?:string;browserId?:string;tabId?:string};
 export type ManualBrowserCatalog = {schemaVersion:'agent-browser.workspace-browser-catalog.v1';builds:BrowserBuildEvidence[];profiles:ManualProfile[]};
 export type ManualBrowserOpened = {schemaVersion:'agent-browser.workspace-browser-launch.v1';operationId:string;state:'ready';warning?:string;initialNavigation?:'unconfirmed';taskId:string;sessionName:string;profileId:string;browserId:string;tabId:string};
-export type ManualBrowserIntent = {operationId:string;profileMode:'disposable'|'persistent'|'existing';profileId?:string;profileName?:string;mode:'cdp'|'cdp_free';url:string;leaveOpen:true;confirmProfileBuildChange?:boolean;buildSelection:BrowserBuildEvidence['selection']};
+export type ManualBrowserIntent = {operationId:string;profileMode:'disposable'|'persistent'|'existing';profileId?:string;profileName?:string;mode:'cdp'|'cdp_free';url:string;leaveOpen?:boolean;confirmProfileBuildChange?:boolean;buildSelection:BrowserBuildEvidence['selection']};
 export class ManualBrowserLaunchRefusal extends Error {buildUnavailable = false;}
 const endpoint='/api/dashboard/browser-launch';
 const inventoryKey = 'agent-browser-installed-builds.v1';

@@ -278,6 +278,52 @@ pub fn execute(
     }
     result
 }
+/// Match the original kernel process and viewing generation before targeting a native window.
+pub(super) fn original_window<'a>(
+    snapshot: &'a Value,
+    target: &RemoteViewApplicationTarget,
+    original: &RecordedProcessIdentity,
+) -> Result<&'a Value, String> {
+    if snapshot["desktopId"] != target.viewing_desktop_id
+        || snapshot["generation"] != target.viewing_generation
+    {
+        return Err("browser_native_generation_changed:refresh inventory".into());
+    }
+    let windows = snapshot
+        .pointer("/windows/windows")
+        .and_then(Value::as_array)
+        .ok_or("browser_native_window_unverified:refresh inventory")?;
+    let candidates: Vec<&Value> = windows
+        .iter()
+        .filter(|window| {
+            let process = &window["processIdentity"];
+            window["pid"].as_u64() == Some(u64::from(original.pid))
+                && process["pid"].as_u64() == Some(u64::from(original.pid))
+                && original
+                    .executable_path
+                    .as_deref()
+                    .is_some_and(|path| process["executable"] == path)
+                && process["boot_id"]
+                    .as_str()
+                    .zip(process["start_token"].as_str())
+                    .is_some_and(|(boot, start)| {
+                        original.start_token == format!("linux:{boot}:{start}")
+                    })
+                && window["width"].as_u64().is_some_and(|n| n > 0)
+                && window["height"].as_u64().is_some_and(|n| n > 0)
+        })
+        .collect();
+    let active: Vec<&Value> = candidates
+        .iter()
+        .copied()
+        .filter(|window| window["active"] == true)
+        .collect();
+    match (active.as_slice(), candidates.as_slice()) {
+        ([window], _) | ([], [window]) => Ok(*window),
+        _ => Err("browser_native_window_unverified:focus browser and refresh inventory".into()),
+    }
+}
+
 fn execute_inner(
     original: &RecordedProcessIdentity,
     target: &RemoteViewApplicationTarget,
@@ -453,48 +499,7 @@ fn execute_inner(
         None
     };
     let snapshot = owner.request("observe", &json!({"desktopId":target.viewing_desktop_id,"expectedGeneration":target.viewing_generation}))?;
-    if snapshot["desktopId"] != target.viewing_desktop_id
-        || snapshot["generation"] != target.viewing_generation
-    {
-        return Err("browser_native_generation_changed:refresh inventory".into());
-    }
-    let windows = snapshot
-        .pointer("/windows/windows")
-        .and_then(Value::as_array)
-        .ok_or("browser_native_window_unverified:refresh inventory")?;
-    let candidates: Vec<&Value> = windows
-        .iter()
-        .filter(|window| {
-            let process = &window["processIdentity"];
-            window["pid"].as_u64() == Some(u64::from(original.pid))
-                && process["pid"].as_u64() == Some(u64::from(original.pid))
-                && original
-                    .executable_path
-                    .as_deref()
-                    .is_some_and(|path| process["executable"] == path)
-                && process["boot_id"]
-                    .as_str()
-                    .zip(process["start_token"].as_str())
-                    .is_some_and(|(boot, start)| {
-                        original.start_token == format!("linux:{boot}:{start}")
-                    })
-                && window["width"].as_u64().is_some_and(|n| n > 0)
-                && window["height"].as_u64().is_some_and(|n| n > 0)
-        })
-        .collect();
-    let active: Vec<&Value> = candidates
-        .iter()
-        .copied()
-        .filter(|window| window["active"] == true)
-        .collect();
-    let window = match (active.as_slice(), candidates.as_slice()) {
-        ([window], _) | ([], [window]) => *window,
-        _ => {
-            return Err(
-                "browser_native_window_unverified:focus browser and refresh inventory".into(),
-            )
-        }
-    };
+    let window = original_window(&snapshot, target, original)?;
     if command["action"] == "native_paste_target" {
         let control = owner.request(
             "control",

@@ -18,18 +18,23 @@ use agent_browser_service_model::{
 use serde_json::Value;
 
 mod manual;
+mod native_tab;
 
 use super::action_runtime::runtime::DaemonState;
 use super::browser::{BrowserManager, WaitUntil};
 use super::cdp::chrome::LaunchOptions;
 
 fn profile_startup_args(profile: &BrowserProfileCatalogEntry, recovering: bool) -> Vec<String> {
-    // Both CDP-backed and manual replacements resume the same saved session.
-    // Only a fresh manual browser consumes its configured initial URL.
+    // Give an owned Chrome process a trackable first page. Without a URL,
+    // Chrome can create an internal New Tab page alongside the task tab.
     if recovering {
         vec!["--restore-last-session".into()]
     } else {
-        profile.manual_login_url.iter().cloned().collect()
+        vec![profile
+            .manual_login_url
+            .as_deref()
+            .unwrap_or("about:blank")
+            .to_owned()]
     }
 }
 
@@ -854,6 +859,7 @@ enum BrowserRuntimeCommand {
 }
 
 pub(crate) struct BrowserManagerRuntime {
+    native_context: Option<native_tab::Context>,
     commands: mpsc::Sender<BrowserRuntimeCommand>,
     worker: Option<thread::JoinHandle<()>>,
     #[cfg(test)]
@@ -878,6 +884,7 @@ impl BrowserManagerRuntime {
             .map_err(|error| format!("browser_session_runtime_thread_failed:{error}"))?;
         match startup_receiver.recv() {
             Ok(Ok(())) => Ok(Self {
+                native_context: None,
                 commands,
                 worker: Some(worker),
                 #[cfg(test)]
@@ -974,6 +981,7 @@ impl RemoteViewBrowserProcessEffects for BrowserManagerRuntime {
         environment: RemoteViewPrivateLaunchEnvironment,
         observation: &RemoteViewAssignmentObservation,
     ) -> Result<(), RemoteViewBrowserProcessError> {
+        self.native_context = None;
         let desktop = browser
             .desktop
             .as_ref()
@@ -987,6 +995,11 @@ impl RemoteViewBrowserProcessEffects for BrowserManagerRuntime {
         let environment = environment
             .into_environment(observation, assignment)
             .map_err(|_| RemoteViewBrowserProcessError::Rejected)?;
+        let context = native_tab::Context {
+            browser_id: browser.id.clone(),
+            target: observation.target.clone(),
+            environment: native_tab::private_inputs(&environment),
+        };
         let (reply, receiver) = mpsc::channel();
         self.request(
             receiver,
@@ -997,7 +1010,9 @@ impl RemoteViewBrowserProcessEffects for BrowserManagerRuntime {
                 reply,
             },
         )
-        .map_err(|_| RemoteViewBrowserProcessError::Rejected)
+        .map_err(|_| RemoteViewBrowserProcessError::Rejected)?;
+        self.native_context = Some(context);
+        Ok(())
     }
 
     fn launch(
@@ -1489,6 +1504,21 @@ impl BrowserRuntimeDriver for BrowserManagerRuntime {
         tab: &ManagedBrowserTab,
         now_ms: u64,
     ) -> Result<bool, agent_browser_service_model::BrowserTabExpiryError> {
+        // Native tab-strip inspection runs on the maintenance host before the
+        // service-state effect fence. Foreground tasks retain their own owner.
+        let mut native = if manual::is_manual(browser) {
+            if tab.browser_id != browser.id
+                || tab.target_id != format!("manual-window:{}", browser.id)
+            {
+                return Err("browser_session_owned_target_identity_conflict"
+                    .to_owned()
+                    .into());
+            }
+            native_tab::prepare(browser, self.native_context.as_ref())
+                .map_err(|error| native_tab::retention_error(tab, error))?
+        } else {
+            None
+        };
         let repository = super::service_store::LockedServiceStateRepository::default_json()?;
         let guarded = repository.hold_snapshot_for_effect()?;
         if let Some(claim) =
@@ -1498,21 +1528,28 @@ impl BrowserRuntimeDriver for BrowserManagerRuntime {
                 agent_browser_service_model::BrowserTabExpiryError::Retained(Box::new(claim)),
             );
         }
+        if let Some(mut close) = native.take() {
+            native_tab::verify_due(browser, tab, now_ms)?;
+            let dispatch = close.dispatch();
+            drop(guarded);
+            let result = close
+                .confirm(self.native_context.as_ref(), dispatch)
+                .map_err(|error| native_tab::retention_error(tab, error))?;
+            return Ok(result);
+        }
         if manual::is_manual(browser) {
-            if tab.browser_id != browser.id
-                || tab.target_id != format!("manual-window:{}", browser.id)
-            {
-                return Err("browser_session_owned_target_identity_conflict"
-                    .to_owned()
-                    .into());
-            }
             // A positively exited original has no remaining synthetic window
             // target. A live window needs a qualified physical observation.
-            return match self.idle_browser_is_empty(browser)? {
-                true => Ok(false),
-                false => Err("browser_session_idle_inventory_unavailable"
-                    .to_owned()
-                    .into()),
+            return match self.idle_browser_is_empty(browser) {
+                Ok(true) => Ok(false),
+                Ok(false) => Err(native_tab::retention_error(
+                    tab,
+                    "browser_native_tab_binding_missing".into(),
+                )),
+                Err(error) if error == "browser_session_idle_inventory_unavailable" => Err(
+                    native_tab::retention_error(tab, "browser_native_tab_binding_missing".into()),
+                ),
+                Err(error) => Err(error.into()),
             };
         }
         self.request_tab_close(browser, tab, true)
@@ -1741,7 +1778,11 @@ fn run_browser_worker(
                 let _ = reply.send(result);
             }
             BrowserRuntimeCommand::Close { browser, reply } if manual::is_manual(&browser) => {
-                let _ = reply.send(manual.close(&browser));
+                let result = manual.close(&browser);
+                if result.is_ok() {
+                    native_tab::discard(&browser)
+                }
+                let _ = reply.send(result);
             }
             BrowserRuntimeCommand::AcquireInitialTab {
                 browser,
@@ -3124,6 +3165,9 @@ async fn original_browser_inventory_empty(
         crate::process_identity::observe_process(scope.browser.pid),
     )?
     else {
+        if manual::is_manual(&scope.browser) {
+            native_tab::discard(&scope.browser);
+        }
         return Ok(true);
     };
     if scope.browser.cdp_endpoint.is_empty() {
@@ -3609,7 +3653,10 @@ mod tests {
             kind: BrowserProfileKind::Named,
             manual_login_url: None,
         };
-        assert!(super::profile_startup_args(&profile, false).is_empty());
+        assert_eq!(
+            super::profile_startup_args(&profile, false),
+            vec!["about:blank"]
+        );
         assert_eq!(
             super::profile_startup_args(&profile, true),
             vec!["--restore-last-session"]
@@ -3817,6 +3864,7 @@ mod tests {
             probes
         });
         let mut observer = BrowserManagerRuntime {
+            native_context: None,
             commands,
             worker: None,
             idle_retirement_after_check: None,

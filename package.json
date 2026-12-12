@@ -86,6 +86,7 @@
     "publish:local-dashboard": "node scripts/publish-local-dashboard-runtime.js",
     "test:dashboard-managed-workspace": "node --no-warnings --experimental-strip-types scripts/test-dashboard-managed-workspace.ts",
     "test:rail-observation-refresh": "node scripts/test-rail-observation-refresh.cjs",
+    "test:native-tab-expiry": "bash scripts/test-native-tab-expiry.sh",
     "test:native-rail": "node --no-warnings --experimental-strip-types scripts/test-native-rail.ts",
     "test:browser-operation-reload": "node scripts/test-browser-operation-reload.cjs",
     "test:compact-native-workspace": "node scripts/test-compact-native-workspace.cjs",

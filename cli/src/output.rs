@@ -7502,7 +7502,7 @@ Commands:
   Workspace Open browser: compact toolbar; disposable CDP-free is the default.
   Set the profile, CDP mode and optional URL, then choose an installed browser.
   Installed Brave and alternate versions appear alongside Chrome and Chromium.
-  New durable profiles retain data; manual tasks remain until explicitly closed.
+  Durable profiles retain data. Manual tabs use normal expiry unless Keep open is selected.
   Compatible connected profiles get an independent task/tab; conflicts need a choice.
   Lost launch replies retain the original operation; inspect before another creation.
   Unrelated session metadata does not block activity on an unchanged browser.

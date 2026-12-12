@@ -3,6 +3,9 @@
 mod ordinary_handoff_recovery_tests;
 #[path = "pending_launch_refresh_tests.rs"]
 mod pending_launch_refresh_tests;
+#[cfg(target_os = "linux")]
+#[path = "workspace_tab_expiry_tests.rs"]
+mod workspace_tab_expiry_tests;
 use super::super::browser_session_host::BrowserSessionPersistence;
 use super::super::browser_session_store::BrowserProfileCatalogLoad;
 use super::*;
@@ -601,6 +604,8 @@ struct Provider {
     native_viewing_generation: Option<u64>,
     native_competing_publication: bool,
     native_bridge: Option<NativeOwnerBridge>,
+    launch_display: Option<(String, String)>,
+    launch_dbus: Option<String>,
     retirement_receipts: std::collections::BTreeMap<String, Value>,
     lose_retirement_completion: bool,
     lose_retirement_preparation: bool,
@@ -1145,6 +1150,13 @@ impl RemoteViewApplicationTransport for PoolTransport {
                     .find(|assignment| assignment.assignment_id == *assignment_id)
                     .unwrap();
                 let mut environment = fixture["launchEnvironment"].clone();
+                if let Some(bus) = &provider.launch_dbus {
+                    environment["environment"]["DBUS_SESSION_BUS_ADDRESS"] = bus.clone().into();
+                }
+                if let Some((display, authority)) = &provider.launch_display {
+                    environment["environment"]["DISPLAY"] = display.clone().into();
+                    environment["environment"]["XAUTHORITY"] = authority.clone().into();
+                }
                 environment["target"]["assignmentId"] = assignment.assignment_id.clone().into();
                 environment["target"]["desktopId"] = assignment.desktop_id.clone().into();
                 if assignment.desktop_id != fixture["assignment"]["desktopId"] {
@@ -10914,11 +10926,17 @@ fn workspace_manual_launch_retains_original_request_and_inspection_never_replays
         sha2::Sha256::digest(std::fs::read(&executable).unwrap())
     );
     let operation = "8e54f8ab-91ed-4bcb-91a2-88ab0df1a001";
-    let mut command = serde_json::json!({"action":"browser_session_workspace_open","operationId":operation,"operator":"operator","intent":{"operationId":operation,"profileMode":"disposable","mode":"cdp_free","url":"about:blank","leaveOpen":true,"buildSelection":{"executablePath":executable,"expectedSha256":digest}}});
+    let mut command = serde_json::json!({"action":"browser_session_workspace_open","operationId":operation,"operator":"operator","intent":{"operationId":operation,"profileMode":"disposable","mode":"cdp_free","url":"about:blank","buildSelection":{"executablePath":executable,"expectedSha256":digest}}});
     let opened = consumer.handle_command(&command);
     assert_eq!(opened["success"], true, "{opened}");
     let inspected=consumer.handle_command(&serde_json::json!({"action":"browser_session_workspace_open","operation":"inspect","operationId":operation,"operator":"operator"}));
     assert_eq!(inspected["data"], opened["data"]);
+    assert!(consumer.state().leave_open_session_ids.is_empty());
+    let tab = opened["data"]["tabId"].as_str().unwrap();
+    assert_eq!(
+        consumer.state().tab_lifetimes[tab].inactivity_ms,
+        Some(300_000)
+    );
     assert_eq!(calls.get(), 1);
     let mut pending = consumer.state().clone();
     pending
