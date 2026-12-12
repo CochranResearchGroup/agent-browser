@@ -7506,7 +7506,8 @@ Commands:
   Lost launch replies retain the original operation; inspect before another creation.
   Unrelated session metadata does not block activity on an unchanged browser.
   Profiles and SiteGuides manages intended site/account/workspace associations.
-  Teach this site consumes finalized Native video and selected human narration.
+  Teach this site in the browser rail records the selected desktop and optional microphone.
+  Stop attaches finalized Remote View media to the teaching draft.
   Choose exact task/profile/site and intended identity; labels are not login proof.
   Scoped recording references require private server configuration; no automatic
   Remote View source discovery or new viewer/recording controls are introduced.

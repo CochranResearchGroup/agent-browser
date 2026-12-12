@@ -4,7 +4,7 @@ import {reportDashboardComponentFailure} from "@/lib/failure-observation";
 
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, LogOut, Monitor, PanelLeftClose, PanelLeftOpen, RefreshCw, Search, Link2, Wrench, Plus, GraduationCap } from "lucide-react";
+import { ChevronDown, LogOut, Monitor, PanelLeftClose, PanelLeftOpen, RefreshCw, Search, Link2, Wrench, Plus } from "lucide-react";
 import { buildNativeRailGroups, railTabSelected } from "@/lib/native-rail";
 import { tabDescription } from "@/lib/tab-description";
 import { queueWorkspaceFocusRequest } from "@/lib/workspace-focus-request";
@@ -14,6 +14,7 @@ import type { ServiceManagedHandoff } from "@agent-browser/client/service-observ
 import { requestServiceRemoteViewHandoff } from "@agent-browser/client/service-request";
 import { SubsystemHealthIndicator } from "@/components/subsystem-health";
 import { NativeHandoffDrawer } from "@/components/native-handoff-drawer";
+import { TeachDesktop } from "@/components/teach-desktop";
 import { BrowserModeButton } from "@/components/browser-mode-button";
 import { NativeTabActions } from "@/components/native-tab-actions";
 import type { NativeBrowserWindow } from "@/lib/native-window-inventory";
@@ -97,6 +98,12 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
   const root = useRef<HTMLElement>(null);
   const [closedTabs, setClosedTabs] = useState<Set<string>>(new Set());
   const selectedTask = tabs.find(tab => railTabSelected(tab, selection) && tab.managedTask && tab.sessionId && !closedTabs.has(tab.id));
+  const teachingTab = tabs.find(tab => railTabSelected(tab, selection) && !closedTabs.has(tab.id) && tab.presence?.state !== "absent");
+  const teachingWindow = nativeWindows.find(item => item.key === nativeSelection && !item.lastKnown);
+  const teachingDesktop = teachingTab?.desktopId;
+  const teachingSelection = teachingWindow
+    ? { tabId: teachingWindow.key, desktopId: teachingWindow.desktopId, slot: teachingWindow.slot, generation: teachingWindow.generation }
+    : teachingTab && teachingDesktop ? { tabId: teachingTab.id, desktopId: teachingDesktop, site: teachingTab.url } : null;
   const [closeRefreshError, setCloseRefreshError] = useState<string | null>(null);
   const tabClosed = async (tab: WorkspaceServiceTab) => {
     // Only an exact owner receipt reaches this callback. Hide its stale frame
@@ -177,6 +184,7 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
             {collapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
           </button>
         </div>
+        <TeachDesktop target={teachingSelection} findFrame={() => root.current?.querySelector<HTMLIFrameElement>("iframe[data-native-viewer-state]") ?? null} />
         {!collapsed && <>
           <label className="native-workspace-search"><Search size={13} /><input type="search" aria-label="Search browsers and tabs" placeholder="Find browser or tab" value={query} onChange={event => setQuery(event.target.value)} /></label>
           <nav className="native-workspace-inventory" aria-label="Browser inventory">
@@ -208,7 +216,7 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
         }} onPointerDown={event => { drag.current = { x: event.clientX, width }; event.currentTarget.setPointerCapture(event.pointerId); }} onPointerMove={event => { if (drag.current) saveWidth(drag.current.width + event.clientX - drag.current.x); }} onPointerUp={() => { drag.current = null; }} onLostPointerCapture={() => { drag.current = null; }} />}
       </aside>
       <section className="native-workspace-main" aria-label="Browser workspace">
-        <header className="native-workspace-toolbar"><img src="/branding/agent-browser-logo.png" alt="" width={28} height={28} className="shrink-0" /><span>Agent Browser</span>{runtimeEnvironment === "development" && <span data-runtime-environment={runtimeEnvironment}>Development</span>}<span className="native-workspace-user">{userLabel}</span><SubsystemHealthIndicator inventoryIssue={error} nativeIssue={nativeIssue} loading={loading} /><button type="button" aria-label="Open browser" title="Open browser" onClick={() => {setLaunchProfile(undefined);setLaunchOpen(true)}}><Plus size={14} /></button><button type="button" aria-label="Profiles and SiteGuides" title="Profiles and SiteGuides" onClick={() => {setLabSource(null);setLibrarySection("profiles");setLibraryOpen(true)}}><Wrench size={14} /></button><button type="button" aria-label="Teach this site" title={selectedTask ? "Teach this site with Native recording and narration" : "Select a managed browser task to teach this site"} disabled={!selectedTask} onClick={() => {setLibrarySection("guides");setLibraryOpen(true)}}><GraduationCap size={14} /></button><button type="button" aria-label="Refresh browsers" title="Refresh browsers" onClick={() => void onRefresh()}><RefreshCw size={14} /></button>{canEndLocalSession && <button type="button" aria-label="End local session" title="End local session" onClick={onLogout}><LogOut size={14} /></button>}</header>
+        <header className="native-workspace-toolbar"><img src="/branding/agent-browser-logo.png" alt="" width={28} height={28} className="shrink-0" /><span>Agent Browser</span>{runtimeEnvironment === "development" && <span data-runtime-environment={runtimeEnvironment}>Development</span>}<span className="native-workspace-user">{userLabel}</span><SubsystemHealthIndicator inventoryIssue={error} nativeIssue={nativeIssue} loading={loading} /><button type="button" aria-label="Open browser" title="Open browser" onClick={() => {setLaunchProfile(undefined);setLaunchOpen(true)}}><Plus size={14} /></button><button type="button" aria-label="Profiles and SiteGuides" title="Profiles and SiteGuides" onClick={() => {setLabSource(null);setLibrarySection("profiles");setLibraryOpen(true)}}><Wrench size={14} /></button><button type="button" aria-label="Refresh browsers" title="Refresh browsers" onClick={() => void onRefresh()}><RefreshCw size={14} /></button>{canEndLocalSession && <button type="button" aria-label="End local session" title="End local session" onClick={onLogout}><LogOut size={14} /></button>}</header>
         {launchNotice && <div role="status" className="native-workspace-error">{launchNotice}</div>}
         {closeRefreshError && <div role="alert" className="native-workspace-error">{closeRefreshError}</div>}
         {error && <div role="alert" className="native-workspace-error">{error}</div>}
