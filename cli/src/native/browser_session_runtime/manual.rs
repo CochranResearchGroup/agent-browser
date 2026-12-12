@@ -479,18 +479,11 @@ impl ManualBrowsers {
         if !self.verify(browser)? {
             return Err("manual_login_process_exited".into());
         }
-        use super::super::browser_session_host::BrowserSessionPersistence;
         let path =
             super::super::browser_session_store::BrowserSessionSqliteStore::default_sqlite_path()?;
-        let catalog =
+        let requested =
             super::super::browser_session_store::BrowserSessionSqliteStore::open_read_only(&path)?
-                .load_or_import_profile_catalog(Path::new(""))?
-                .catalog;
-        let requested = catalog
-            .profiles
-            .get(&browser.profile_id)
-            .and_then(|profile| profile.manual_login_url.as_deref())
-            .ok_or("manual_login_profile_mode_missing")?;
+                .manual_login_requested_url(&browser.profile_id)?;
         let data = match command["action"].as_str() {
             Some("url") => json!({"url":requested,"urlObserved":false,"mode":"manual_login","authentication":"not_verified"}),
             Some("navigate") if command["url"] == requested =>

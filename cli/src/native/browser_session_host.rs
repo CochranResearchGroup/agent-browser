@@ -4025,13 +4025,20 @@ where
             .get(&browser_id)
             .is_some_and(|browser| browser.cdp_endpoint.is_empty())
         {
+            let profile_id = &self.state.sessions[&session_id].profile_id;
             let allowed = command["observeChildTabs"] != true
                 && match command["action"].as_str() {
                     Some("url") => true,
                     Some("navigate") => self
                         .catalog
                         .profiles
-                        .get(&self.state.sessions[&session_id].profile_id)
+                        .get(profile_id)
+                        .or_else(|| {
+                            self.state
+                                .disposable_profiles
+                                .get(profile_id)
+                                .map(|entry| &entry.profile)
+                        })
                         .and_then(|profile| profile.manual_login_url.as_deref())
                         .is_some_and(|url| command["url"] == url),
                     _ => false,
