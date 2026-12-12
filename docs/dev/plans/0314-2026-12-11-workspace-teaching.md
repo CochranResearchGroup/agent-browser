@@ -18,7 +18,7 @@ Integration branch p314/integration, base 7ada2e3ced0f549d6ff94a31d6f9381041a6d5
 | 899 | validated and closed | Coordinator, native health source and drawer |
 | 900 | validated and closed | diagnostics900, Remote View PR 1108 |
 | 901 | Brave physical acceptance passed, fresh catalog regression under test | picker901, PR 914 |
-| 902 | integrated, lost-response acceptance pending | launch902, pending launch |
+| 902 | mounted and physical lost-response acceptance passed, awaiting integration merge | launch902, pending launch |
 | 903 | integrated, HTTP regression pending | build903, host executable and build switching |
 | 904 | pending | CDP relaunch |
 | 905 | capture validated, PR 913 open | teach905, recording integration |
@@ -43,3 +43,5 @@ Manual expiry worker commit e279b499e integrated as a38d504a4. Picker worker com
 #900 provider PR 1108 contains 95976518. The native authenticated gateway test and actual clipboard passed with the candidate viewer assets. The release-bundled gateway test is queued. #905 PR 913 carries the separately mergeable capture changes. The combined branch includes the native window recovery, microphone retry, exact disposable profile lookup and cached picker instrumentation. Physical proof of #901 includes a trusted receiver click; the separately timed warm selection run remains pending.
 
 #905 capture acceptance passed on the integrated candidate. The focused restart/attachment test passed. The opt-in owner test then read the real finalized recording through its private grant, verified media hashes and duration, recovered the selected native window's task, reopened the teaching draft and checked isolation from another user. The native permission tests used Chromium's synthetic microphone and automated first-use approval. The screen capture decoded both tabs' markers. The private media grant remains outside Git. #906 can start from the integrated capture contract when a worker slot becomes free.
+
+The #902 lost-response run recovered the original operation, browser, task, and tab IDs after one launch POST. The physical receiver observed trusted input in one CDP-free Brave browser. The post-run census was empty. See https://github.com/CochranResearchGroup/agent-browser/issues/902#issuecomment-7643981051 for timings.
