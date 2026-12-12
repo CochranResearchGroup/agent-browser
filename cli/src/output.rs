@@ -7523,7 +7523,7 @@ Commands:
   and require a distinct receiving-verifier fresh repeat before acceptance.
   Intended labels, observed identity and authentication freshness remain distinct.
   profile-duplicate JSON Copy/inspect; retry_launch or finish_without_opening
-  Tab expiry: hover or focus a rail tab to see its timer or hold. Use normal expiry previews selected held tabs.
+  Tab expiry: hover or focus a rail tab to see its timer or hold. Use normal expiry previews selected held tabs. Refresh an incomplete preview before applying.
   Browser mode: the rail code-brackets control shows observed CDP mode and reviews affected tabs before relaunch.
   Custom browser: browse the host or paste an executable path to inspect its browser and version.
   Profile Lab: Profiles and SiteGuides; choose source, target build/mode and copy name.

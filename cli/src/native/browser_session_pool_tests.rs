@@ -12924,6 +12924,18 @@ fn workspace_normal_expiry_preview_is_passive_and_rechecks_overdue_before_apply(
     assert_eq!(initial["success"], true, "{initial}");
     assert_eq!(initial["data"]["tabs"][0]["overdue"], false);
     assert_eq!(fixture.store(false).load_session_state().unwrap(), state);
+    {
+        let _unavailable = stable_time::Fixture::observe_with(|| Err("clock unavailable".into()));
+        let unknown = host.handle_command(&command);
+        assert_eq!(unknown["success"], true, "{unknown}");
+        assert!(unknown["data"]["tabs"][0]["overdue"].is_null());
+        let mut apply = command.clone();
+        apply["operation"] = serde_json::json!("apply");
+        apply["preview"] = unknown["data"]["tabs"].clone();
+        let blocked = host.handle_command(&apply);
+        assert_eq!(blocked["success"], false, "{blocked}");
+        assert_eq!(fixture.store(false).load_session_state().unwrap(), state);
+    }
     now.set(410_000);
     command["operation"] = serde_json::json!("apply");
     command["preview"] = initial["data"]["tabs"].clone();
