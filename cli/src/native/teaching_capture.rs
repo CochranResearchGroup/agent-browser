@@ -139,7 +139,7 @@ fn media_from_owner(
         || manifest["recordingId"] != id
         // The rail uses a lifecycle allocation ID. The recorder reports the
         // distinct viewing desktop ID, bound to the selected slot/generation.
-        || !manifest["desktopId"].as_str().is_some_and(|id| !id.is_empty())
+        || manifest["desktopId"].as_str().is_none_or(str::is_empty)
         || manifest["start"]["slot"] != target["slot"]
         || manifest["start"]["generation"] != target["generation"]
         || manifest["start"]["context"]["application"] != "agent-browser"
