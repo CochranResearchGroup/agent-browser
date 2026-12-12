@@ -135,8 +135,14 @@ pub(super) fn complete(
 
 pub(super) fn manage(db: &mut Connection, input: &Value, actor: &str) -> Result<Value, String> {
     let id = input["draftId"].as_str().ok_or("Select a teaching job")?;
+    let op = input["operation"].as_str().unwrap_or_default();
+    let behavior = if op == "inspect_taught" {
+        rusqlite::TransactionBehavior::Deferred
+    } else {
+        rusqlite::TransactionBehavior::Immediate
+    };
     let tx = db
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .transaction_with_behavior(behavior)
         .map_err(|e| e.to_string())?;
     if actor_for(&tx, id)? != actor {
         return Err("Select your teaching job".into());
@@ -160,12 +166,13 @@ pub(super) fn manage(db: &mut Connection, input: &Value, actor: &str) -> Result<
         .or(saved["guideId"].as_str())
         .ok_or("Select a procedure")?;
     let prior = current(&tx, root, actor)?;
-    preserve(&tx, &prior, actor)?;
-    let op = input["operation"].as_str().unwrap_or_default();
+
     let result = if op == "inspect_taught" {
-        let mut q=tx.prepare("SELECT revision FROM teaching_revisions WHERE root=? AND actor=? ORDER BY revision DESC").map_err(|e|e.to_string())?;
+        let mut q=tx.prepare("SELECT revision FROM teaching_revisions WHERE root=? AND actor=? UNION SELECT ? ORDER BY revision DESC").map_err(|e|e.to_string())?;
         let history = q
-            .query_map(params![root, actor], |r| r.get::<_, u64>(0))
+            .query_map(params![root, actor, prior["revision"].as_i64()], |r| {
+                r.get::<_, u64>(0)
+            })
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
@@ -256,9 +263,9 @@ pub(crate) fn discover(site: &str, task: &str) -> Result<Vec<Value>, String> {
             guide["goal"].as_str().unwrap_or_default()
         );
         let score = words(&description).intersection(&terms).count();
-        if score > 0 {
-            matches.push((std::cmp::Reverse(score), guide));
-        }
+        // A synonym can have zero lexical overlap. Keep the other procedures
+        // on this exact site available for the agent to disambiguate.
+        matches.push((std::cmp::Reverse(score), guide));
     }
     matches.sort_by_key(|(score, _)| *score);
     Ok(matches.into_iter().map(|(_, g)| g).collect())

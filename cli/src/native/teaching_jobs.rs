@@ -133,7 +133,7 @@ fn update(db: &Connection, input: &Value, actor: &str) -> Result<(), String> {
     } else {
         let answer=input["answer"].as_str().map(str::trim).filter(|s|!s.is_empty()&&s.len()<=4000).ok_or("Enter a short answer")?;
         let question=input["question"].as_str().ok_or("Select the current question")?;
-        db.execute("UPDATE teaching_jobs SET status='processing',answers=json_insert(answers,'$[#]',json_object('question',question,'answer',?)),question=NULL WHERE draft=? AND status='needs_answer' AND question=? AND draft IN(SELECT id FROM teaching_captures WHERE actor=?)",params![answer,id,question,actor])
+        db.execute("UPDATE teaching_jobs SET status='processing',answers=json_insert(answers,'$[#]',json_object('question',question,'answer',?)),question=NULL WHERE draft=? AND status='needs_answer' AND question=? AND NOT EXISTS(SELECT 1 FROM teaching_conflicts WHERE teaching_conflicts.draft=teaching_jobs.draft) AND draft IN(SELECT id FROM teaching_captures WHERE actor=?)",params![answer,id,question,actor])
     }.map_err(|e|e.to_string())?;
     if count != 1 {
         return Err("The teaching job changed. Reopen it to see its current status.".into());

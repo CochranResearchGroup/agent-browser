@@ -1,4 +1,5 @@
 "use client";
+import {getReteachSelection,selectReteach,reteachChanged,type ReteachSelection} from '@/lib/taught-guide-selection';
 import { useEffect, useRef, useState } from "react";
 import { GraduationCap, Mic, MicOff, Square, RotateCw, Video } from "lucide-react";
 import { TeachingMicrophoneError, teachingViewer, type TeachingDraft, type TeachingSelection } from "@/lib/native-teaching-capture";
@@ -19,6 +20,15 @@ export function TeachDesktop({ target, findFrame }: { target: TeachingSelection 
   useEffect(() => setNarrationPreferred(lastMode()), []);
   const session = useRef<Session | null>(null);
   const busy = useRef(false);
+  const [reteach,setReteach] = useState<ReteachSelection|null>(null);
+  useEffect(() => {
+    const reload = () => setReteach(getReteachSelection());
+    reload(); window.addEventListener(reteachChanged,reload);
+    return () => window.removeEventListener(reteachChanged,reload);
+  }, []);
+  let targetOrigin: string|null = null;
+  try { if (target?.site) targetOrigin = new URL(target.site).origin; } catch {}
+  const selectedReteach = reteach && (!targetOrigin || reteach.origin === targetOrigin) ? reteach : null;
 
   async function start(narrated: boolean, retry = false) {
     if (busy.current || (!retry && !target)) return;
@@ -33,7 +43,7 @@ export function TeachDesktop({ target, findFrame }: { target: TeachingSelection 
           try { const page = new URL(selected.site); if (["http:", "https:"].includes(page.protocol)) site = page.origin; }
           catch { /* Native windows can lack a page URL. */ }
         }
-        const draft = await requestSiteGuides({operation:"begin_capture", draftId:crypto.randomUUID(), ...selected, site, slot:viewer.slot, generation:viewer.generation});
+        const draft = await requestSiteGuides({operation:"begin_capture", draftId:crypto.randomUUID(), ...selected, site, ...(selectedReteach ? {priorGuideId:selectedReteach.guideId} : {}), slot:viewer.slot, generation:viewer.generation});
         session.current = { viewer, draft, narrated };
       }
       const current = session.current;
@@ -41,6 +51,7 @@ export function TeachDesktop({ target, findFrame }: { target: TeachingSelection 
       await current.viewer.start(narrated, retry && narrated);
       remember(narrated); setNarrationPreferred(narrated);
       setPhase("recording");
+      if (selectedReteach) selectReteach(null);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Recording could not start.");
       setPhase(error instanceof TeachingMicrophoneError ? "microphone" : "failed");
@@ -82,7 +93,8 @@ export function TeachDesktop({ target, findFrame }: { target: TeachingSelection 
 
   return <div className="teach-desktop" data-teach-phase={phase}>
     {["idle","saved","failed"].includes(phase) && <button type="button" disabled={!target}
-      aria-label="Teach this site" title="Teach this site" onClick={() => void start(lastMode())}><GraduationCap size={16} /></button>}
+      aria-label={selectedReteach ? "Reteach " + selectedReteach.name : "Teach this site"} title={selectedReteach ? "Reteach " + selectedReteach.name : "Teach this site"} onClick={() => void start(lastMode())}><GraduationCap size={16} /></button>}
+    {selectedReteach && phase === "idle" && <span>Reteach {selectedReteach.name} <button onClick={() => selectReteach(null)}>Cancel</button></span>}
     <span role="status" aria-live="polite">{phase === "starting" ? "Starting recording…" :
       phase === "recording" ? `Recording · Desktop ${session.current?.viewer.slot}` :
       phase === "saving" ? "Saving recording…" : phase === "saved" ? "Recording saved" : ""}</span>
