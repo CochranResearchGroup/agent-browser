@@ -75,27 +75,40 @@ fn start(conn: &Connection, actor: &str, id: &str, input: &Value) -> Result<Valu
         .ok_or("Desktop generation unavailable")?;
     let desktop_id = text(input, "desktopId")?;
     let tab_id = text(input, "tabId")?;
+    // Missing or stale task labels never prevent teaching a connected desktop.
+    // If the native rail selected a window, match its process and lifecycle allocation
+    // before carrying the only associated task into the draft.
+    let ownership = BrowserSessionSqliteStore::default_sqlite_path()
+        .ok()
+        .and_then(|path| BrowserSessionSqliteStore::open_read_only(&path).ok())
+        .and_then(|store| store.load_focus_ownership().ok());
     let mut task_id = None;
     let mut profile_id = None;
-    // The current selection is enough to attach a managed task. An observed
-    // native window can start its own teaching task without a historical scan.
-    let runtime = BrowserSessionSqliteStore::default_sqlite_path()?;
-    if runtime.try_exists().map_err(|e| e.to_string())? {
-        let state = BrowserSessionSqliteStore::open_read_only(&runtime)?.load_focus_ownership()?;
-        if let Some(tab) = state.tabs.get(tab_id) {
-            let browser = state
-                .browsers
-                .get(&tab.browser_id)
-                .ok_or("The selected browser has closed")?;
-            if browser
+    if let Some(state) = ownership.as_ref() {
+        let same_desktop = |browser: &agent_browser_service_model::ManagedBrowserInstance| {
+            browser
                 .desktop
                 .as_ref()
-                .is_some_and(|d| d.desktop_id != desktop_id)
+                .is_some_and(|desktop| desktop.desktop_id == desktop_id)
+        };
+        let tab = state.tabs.get(tab_id);
+        let managed = tab
+            .and_then(|tab| state.browsers.get(&tab.browser_id))
+            .filter(|browser| same_desktop(browser));
+        if let (Some(tab), Some(browser)) = (tab, managed) {
+            task_id = Some(tab.session_id.as_str());
+            profile_id = Some(browser.profile_id.as_str());
+        } else if let Some(pid) = input["windowPid"].as_u64() {
+            if let Some(browser) = state
+                .browsers
+                .values()
+                .find(|b| same_desktop(b) && u64::from(b.pid) == pid)
             {
-                return Err("The selected tab moved to another desktop. Select it again.".into());
+                profile_id = Some(browser.profile_id.as_str());
+                if let [session] = browser.active_session_ids.as_slice() {
+                    task_id = Some(session.as_str());
+                }
             }
-            task_id = Some(tab.session_id.clone());
-            profile_id = Some(browser.profile_id.clone());
         }
     }
     let site = input["site"]
@@ -103,7 +116,7 @@ fn start(conn: &Connection, actor: &str, id: &str, input: &Value) -> Result<Valu
         .and_then(|s| url::Url::parse(s).ok())
         .filter(|u| matches!(u.scheme(), "http" | "https"))
         .map(|u| u.origin().ascii_serialization());
-    let target = json!({"draftId":id,"taskId":task_id.as_deref().unwrap_or(id),"profileId":profile_id,"tabId":tab_id,"site":site,"desktopId":desktop_id,"slot":slot,"generation":generation});
+    let target = json!({"draftId":id,"taskId":task_id.unwrap_or(id),"profileId":profile_id,"tabId":tab_id,"site":site,"desktopId":desktop_id,"slot":slot,"generation":generation});
     conn.execute("INSERT INTO teaching_captures(id,actor,target) VALUES(?1,?2,?3) ON CONFLICT(id) DO NOTHING",params![id,actor,target.to_string()]).map_err(|e|e.to_string())?;
     let existing = draft(conn, actor, id)?;
     if ["desktopId", "generation", "slot", "tabId"]
@@ -234,6 +247,68 @@ pub(super) async fn handle(input: &Value, actor: &str) -> Result<Value, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Replays a task-owned native recording against the installed Remote View
+    /// owner. The input contains an expiring scoped grant and stays outside Git.
+    #[tokio::test]
+    #[ignore = "requires a private recording acceptance fixture and its live Remote View control origin"]
+    async fn teaching_capture_live_finalized_recording() {
+        assert_ne!(
+            std::env::var("AGENT_BROWSER_TEST_ALLOW_LIVE_HOME").as_deref(),
+            Ok("1"),
+            "This qualification requires an isolated test store"
+        );
+        let path = std::env::var_os("AGENT_BROWSER_TEST_CAPTURE_RECEIPT")
+            .expect("Set AGENT_BROWSER_TEST_CAPTURE_RECEIPT to the private receipt");
+        let receipt: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let runtime = BrowserSessionSqliteStore::default_sqlite().unwrap();
+        runtime
+            .save_session_state(&serde_json::from_value(receipt["selected"].clone()).unwrap())
+            .unwrap();
+        let actor = receipt["owner"]["owner"].as_str().unwrap();
+        let dispatch = super::super::workspace_siteguides::handle_workspace_siteguides;
+        let draft = dispatch(&receipt["draft"], actor, None).await.unwrap();
+        assert_eq!(
+            draft["taskId"],
+            receipt["owner"]["start"]["context"]["taskId"]
+        );
+        assert!(draft["profileId"].is_string());
+        assert!(draft["media"].is_null());
+        let mut window = receipt["draft"].clone();
+        window["draftId"] = json!(uuid::Uuid::new_v4().to_string());
+        window["tabId"] = json!("observed-window");
+        window["windowPid"] = receipt["selected"]["browsers"]
+            .as_object()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()["pid"]
+            .clone();
+        let observed = dispatch(&window, actor, None).await.unwrap();
+        assert_eq!(observed["taskId"], draft["taskId"]);
+        assert_eq!(observed["profileId"], draft["profileId"]);
+        let saved = dispatch(&receipt["attached"], actor, None).await.unwrap();
+        assert_eq!(
+            saved["media"]["videoSha256"],
+            receipt["owner"]["videoSha256"]
+        );
+        assert_eq!(
+            saved["media"]["audioSha256"],
+            receipt["owner"]["audioSha256"]
+        );
+        assert_eq!(saved["media"]["durationMs"], receipt["owner"]["durationMs"]);
+        let status = json!({"operation":"capture_status","draftId":draft["draftId"]});
+        let reopened = dispatch(&status, actor, None).await.unwrap();
+        assert_eq!(reopened, saved);
+        assert!(reopened.get("accessToken").is_none());
+        let other = super::super::workspace_siteguides::handle_workspace_siteguides(
+            &status,
+            "different-fixture-operator",
+            None,
+        )
+        .await;
+        assert!(other.is_err());
+    }
 
     #[test]
     fn teaching_capture_survives_restart_and_requires_matching_finalized_owner_media() {
