@@ -278,7 +278,13 @@ pub(super) fn manage(db: &mut Connection, input: &Value, actor: &str) -> Result<
                 }
                 match input["choice"].as_str() {
                     Some("recorded") => saved,
-                    Some("working") => prior.clone(),
+                    Some("working") => {
+                        tx.execute("UPDATE teaching_jobs SET guide=?,status='ready',question=NULL WHERE draft=?",params![prior.to_string(),id]).map_err(|e|e.to_string())?;
+                        tx.execute("DELETE FROM teaching_conflicts WHERE draft=?", [id])
+                            .map_err(|e| e.to_string())?;
+                        tx.commit().map_err(|e| e.to_string())?;
+                        return Ok(json!({"guide":prior}));
+                    }
                     _ => return Err("Select the working or recorded instructions".into()),
                 }
             }
@@ -504,6 +510,10 @@ mod tests {
         assert_eq!(active.len(), 1);
         assert_eq!(active[0]["revision"], 5);
         assert_eq!(active[0]["steps"], next["steps"]);
+        assert_eq!(
+            list(&db, actor).unwrap()["jobs"].as_array().unwrap().len(),
+            1
+        );
         drop(db);
         std::fs::remove_dir_all(dir).unwrap();
     }
