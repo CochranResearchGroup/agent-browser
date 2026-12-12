@@ -11,6 +11,7 @@ async function exerciseIndependentPicker(browser, origin) {
   const alias = build('brave-alias', current.version, 'a');
   const older = build('brave-older', '156.1.1.1', 'b');
   let known = [current, alias, older];
+  const inspected = [];
   let pauseInventory = false, releaseBuilds, releaseProfiles, sent = [];
   let buildWait = new Promise(resolve => { releaseBuilds = resolve; });
   let profileWait = new Promise(resolve => { releaseProfiles = resolve; });
@@ -22,7 +23,12 @@ async function exerciseIndependentPicker(browser, origin) {
       known = [older];
       return route.fulfill({status:409,json:{success:false,error:'workspace_launch_refused_no_effect:browser_build_unavailable:refresh discovery',outcome:'refused_no_effect'}});
     }
-    const part = new URL(req.url()).searchParams.get('part');
+    const params = new URL(req.url()).searchParams;
+    if(params.has('operationId')) {
+      inspected.push(params.get('operationId'));
+      return route.fulfill({status:409,json:{success:false,error:'workspace_launch_operation_not_recorded',outcome:'unknown'}});
+    }
+    const part = params.get('part');
     if (part === 'profiles') { signalProfile(); await profileWait; }
     if (part === 'builds' && pauseInventory) await buildWait;
     await route.fulfill({json:{success:true,data:{schemaVersion:'agent-browser.workspace-browser-catalog.v1',builds:part==='builds'?known:[],profiles:[]}}});
@@ -50,6 +56,11 @@ async function exerciseIndependentPicker(browser, origin) {
     assert.equal(sent[0].buildSelection.buildId,current.id);
     assert.equal(sent[0].mode,'cdp');
     assert.equal(sent[0].profileMode,'disposable');
+    await page.getByRole('button',{name:'Retry',exact:true}).click();
+    await page.getByRole('alert').filter({hasText:'Brave 157.1.99.57 is no longer available'}).waitFor();
+    assert.deepEqual(inspected,[sent[0].operationId]);
+    assert.equal(sent.length,2);
+    assert.deepEqual(sent[1],sent[0],'retry following a proven refusal retains the original immutable launch identity');
     await page.getByRole('button',{name:'Change choices'}).click();
     releaseBuilds();
     await page.waitForFunction(() => document.querySelector('[aria-label="Open Brave"]')?.textContent.includes('156.1.1.1'));

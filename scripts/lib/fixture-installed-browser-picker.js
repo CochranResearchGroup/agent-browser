@@ -88,14 +88,24 @@ export async function exerciseInstalledBrowserPicker({chrome, env, cookie, dashb
     assert.equal(await page.getByLabel('Connection mode').inputValue(),'cdp_free');
     const loseResponse=process.env.AGENT_BROWSER_SMOKE_LOST_LAUNCH_RESPONSE==='1';
     let submitted=0, original;
-    if(loseResponse) await page.route('**/api/dashboard/browser-launch',async route=>{
-      if(route.request().method()!=='POST')return route.fallback();
-      submitted++;
-      const response=await route.fetch({timeout:65000,maxRetries:0});
-      original=await response.json();
-      if(original.success) onAllocated(original.data);
-      await route.abort('failed');
-    });
+    if(loseResponse) {
+      await page.exposeFunction('reportAllocatedLaunch',reply=>{
+        submitted++;
+        original=reply;
+        if(reply.success) onAllocated(reply.data);
+      });
+      await page.evaluate(()=>{
+        const fetch=window.fetch;
+        window.fetch=async function(input,init) {
+          const reply=await fetch.call(this,input,init);
+          if(init?.method==='POST' && new URL(reply.url).pathname==='/api/dashboard/browser-launch') {
+            await window.reportAllocatedLaunch(await reply.clone().json());
+            throw new TypeError('Fixture dropped the completed launch response');
+          }
+          return reply;
+        };
+      });
+    }
     const response=page.waitForResponse(r=>{
       const url=new URL(r.url());
       return url.pathname==='/api/dashboard/browser-launch' && (loseResponse
