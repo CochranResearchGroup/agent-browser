@@ -7499,7 +7499,7 @@ Commands:
   Inspect original outcomes before selecting; profile reset is unnecessary.
   Workspace Open browser: compact toolbar; disposable CDP-free is the default.
   Choose Chrome/Chromium, an exact installed build, profile and optional URL.
-  New durable profiles retain data; manual tasks remain until explicitly closed.
+  Durable profiles retain data. Manual tabs use normal expiry unless Keep open is selected.
   Compatible connected profiles get an independent task/tab; conflicts need a choice.
   Lost launch replies retain the original operation; inspect before another creation.
   Unrelated session metadata does not block activity on an unchanged browser.
