@@ -102,7 +102,7 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
   const teachingWindow = nativeWindows.find(item => item.key === nativeSelection && !item.lastKnown);
   const teachingDesktop = teachingTab?.desktopId;
   const teachingSelection = teachingWindow
-    ? { tabId: teachingWindow.key, desktopId: teachingWindow.desktopId, slot: teachingWindow.slot, generation: teachingWindow.generation }
+    ? { tabId: teachingWindow.key, desktopId: teachingWindow.desktopId, windowPid: teachingWindow.pid, slot: teachingWindow.slot, generation: teachingWindow.generation }
     : teachingTab && teachingDesktop ? { tabId: teachingTab.id, desktopId: teachingDesktop, site: teachingTab.url } : null;
   const [closeRefreshError, setCloseRefreshError] = useState<string | null>(null);
   const tabClosed = async (tab: WorkspaceServiceTab) => {

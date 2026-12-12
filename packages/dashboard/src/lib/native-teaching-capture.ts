@@ -4,6 +4,7 @@ export interface TeachingSelection {
   tabId: string;
   site?: string | null;
   desktopId: string;
+  windowPid?: number | null;
   slot?: number;
   generation?: number;
 }
