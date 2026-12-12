@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict';
+import {readFileSync, realpathSync} from 'node:fs';
+import {basename} from 'node:path';
+import {setTimeout as wait} from 'node:timers/promises';
+import {chromium} from 'playwright';
+
+/** Use the real picker, owner, Brave process, Remote View canvas and receiver. */
+export async function exerciseInstalledBrowserPicker({chrome, env, cookie, dashboardCookie, probe, processes, onAllocated}) {
+  const browser = await chromium.launch({
+    executablePath: chrome, headless: true, env,
+    args: ['--no-sandbox', '--no-proxy-server', '--host-resolver-rules=MAP browser.p238.test 127.0.0.1, MAP native.p238.test 127.0.0.1'],
+  });
+  const context = await browser.newContext({ignoreHTTPSErrors: true, viewport:{width:1400,height:1000}});
+  const stamp = () => process.hrtime.bigint();
+  const ms = (start,end=stamp()) => Math.round(Number(end-start)/1e6);
+  let releaseProfiles;
+  const holdProfiles = new Promise(resolve => {releaseProfiles=resolve;});
+  try {
+    await context.addCookies([[cookie,'native.p238.test'],[dashboardCookie,'browser.p238.test']].map(([value,domain])=>({
+      name:value.split('=')[0],value:value.split('=')[1],domain,path:'/',httpOnly:true,secure:true,
+    })));
+    const page = await context.newPage();
+    page.setDefaultTimeout(30000);
+    let delayedRequests=0;
+    await page.route('**/api/dashboard/browser-launch?part=profiles', async route=>{
+      delayedRequests++;
+      await holdProfiles;
+      await route.continue().catch(()=>{});
+    });
+    await page.goto('https://browser.p238.test:55440/browsers');
+    const open = page.getByRole('button',{name:'Open browser',exact:true});
+    const brave = page.getByRole('button',{name:'Open Brave',exact:true});
+    await open.waitFor();
+    const cold=stamp();
+    await open.click(); await brave.waitFor();
+    assert(await brave.isEnabled());
+    const firstSelectionMs=ms(cold);
+    await page.keyboard.press('Escape');
+    const warm=stamp();
+    await open.click(); await brave.waitFor();
+    assert(await brave.isEnabled());
+    const cachedSelectionMs=ms(warm);
+    await page.getByLabel('Starting URL').fill('http://127.0.0.1:55448/');
+    assert.equal(await page.getByLabel('Connection mode').inputValue(),'cdp_free');
+    const response=page.waitForResponse(r=>r.request().method()==='POST' && new URL(r.url()).pathname==='/api/dashboard/browser-launch',{timeout:65000});
+    const selection=stamp();
+    await brave.click();
+    const reply=await (await response).json();
+    assert(reply.success,JSON.stringify(reply));
+    onAllocated(reply.data);
+    assert(delayedRequests>0);
+    const ownedBrave=processes().filter(pid=>{
+      try {
+        const argv=readFileSync('/proc/'+pid+'/cmdline','utf8').split('\0');
+        let image;
+        try {image=realpathSync('/proc/'+pid+'/exe');} catch {image=argv[0];}
+        return basename(image)==='brave' && !argv.some(arg=>arg.startsWith('--type=') || arg.startsWith('--remote-debugging'));
+      } catch {return false;}
+    });
+    assert.equal(ownedBrave.length,1,'exactly one actual Brave browser should have been launched');
+    const native = page.frameLocator('iframe[title="Native Remote View desktop"]').locator('#desktop-surface');
+    await native.waitFor({timeout:45000});
+    // Wait for the selected Brave receiver to paint before sending one gesture.
+    const frame=await native.elementHandle().then(el=>el.ownerFrame());
+    await frame.waitForFunction(()=>[...document.querySelectorAll('#desktop-surface canvas')].some(canvas=>{
+      if(canvas.width<2||canvas.height<2)return false;
+      const pixels=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
+      let matches=0;
+      for(let i=0;i<pixels.length;i+=32)if(Math.abs(pixels[i]-44)<8 && Math.abs(pixels[i+1]-97)<8 && Math.abs(pixels[i+2]-76)<8 && ++matches>=100)return true;
+      return false;
+    }),{},{timeout:30000});
+    const eye=frame.locator('#view-only');
+    if(await eye.getAttribute('aria-pressed')==='true') {
+      page.once('dialog', async dialog => {
+        if(dialog.type()==='confirm' && dialog.message().startsWith('Control discouraged')) await dialog.accept();
+        else await dialog.dismiss();
+      });
+      await eye.click();
+      await frame.waitForFunction(()=>document.querySelector('#view-only')?.getAttribute('aria-pressed')==='false');
+    }
+    const canvas=await native.locator('canvas').first().boundingBox();
+    assert(canvas?.width>0 && canvas.height>0);
+    await page.mouse.click(canvas.x+canvas.width/2,canvas.y+canvas.height/2);
+    for(let i=0;i<100&&!probe.events.length;i++)await wait(50);
+    assert.deepEqual(probe.events.map(event=>[event.type,event.brave]),[['click',true]]);
+    return {firstSelectionMs,cachedSelectionMs,selectionToInputMs:ms(selection,probe.events[0].received),
+      delayedProfileRequests:delayedRequests,braveBrowserCount:ownedBrave.length,trustedNativeClick:true};
+  } finally {
+    releaseProfiles(); await browser.close();
+  }
+}

@@ -5815,3 +5815,9 @@ button {
 
 .native-handoff-table th { white-space: nowrap; }
 .native-handoff-search input::-webkit-search-cancel-button { appearance: none; }
+
+.installed-browser-picker { display: grid; gap: 8px; }
+.installed-browser-picker button, .installed-browser-picker summary { display: flex; align-items: center; gap: 8px; }
+.installed-browser-picker button { width: 100%; text-align: left; }
+.installed-browser-picker button small { margin-left: auto; color: var(--muted-foreground); }
+.installed-browser-picker details { margin-top: 4px; }
