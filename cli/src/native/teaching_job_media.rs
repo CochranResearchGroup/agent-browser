@@ -365,5 +365,19 @@ pub(super) async fn interpret(
 }
 
 async fn model(system: &str, content: Vec<Value>) -> Result<Value, String> {
-    request_interpretation(system,content,Duration::from_secs(600)).await.map_err(|error|format!("The teaching agent could not finish ({error}). Check the configured chat gateway and retry."))
+    request_interpretation(system, content, Duration::from_secs(600))
+        .await.map_err(|error| {
+            if let Some(status) = error.strip_prefix("teaching_agent_rejected:") {
+                return format!("The teaching gateway returned HTTP {status}. Check its service or model access, then retry.");
+            }
+            match error.as_str() {
+                "teaching_agent_unavailable:gateway_not_configured" =>
+                    "Set AI_GATEWAY_API_KEY and select a vision-capable AI_GATEWAY_MODEL on the dashboard backend, then retry.",
+                "teaching_agent_unavailable:gateway_configuration_invalid" =>
+                    "Check AI_GATEWAY_URL, AI_GATEWAY_API_KEY and AI_GATEWAY_MODEL on the dashboard backend, then retry.",
+                "teaching_agent_outcome_unknown" | "teaching_agent_unavailable:transport" =>
+                    "The teaching gateway did not finish its reply. Check its connection and retry the saved recording.",
+                _ => "The teaching model returned an unreadable interpretation. Check that it supports images and retry the saved recording."
+            }.to_owned()
+        })
 }
