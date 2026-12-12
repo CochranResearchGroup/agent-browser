@@ -117,10 +117,25 @@ fn start(conn: &Connection, actor: &str, id: &str, input: &Value) -> Result<Valu
         .and_then(|s| url::Url::parse(s).ok())
         .filter(|u| matches!(u.scheme(), "http" | "https"))
         .map(|u| u.origin().ascii_serialization());
-    let target = json!({"draftId":id,"taskId":task_id.unwrap_or(id),"profileId":profile_id,"tabId":tab_id,"site":site,"desktopId":desktop_id,"slot":slot,"generation":generation});
+    let mut target = json!({"draftId":id,"taskId":task_id.unwrap_or(id),"profileId":profile_id,"tabId":tab_id,"site":site,"desktopId":desktop_id,"slot":slot,"generation":generation});
+    if let Some(root) = input["priorGuideId"].as_str() {
+        let prior = super::teaching_jobs::revisions::current(conn, root, actor)?;
+        if site.as_ref().is_some_and(|s| {
+            !prior["allowedOrigins"]
+                .as_array()
+                .is_some_and(|a| a.contains(&json!(s)))
+        }) {
+            return Err("Choose a guide for this site".into());
+        }
+        target["priorGuideId"] = json!(root);
+        target["baseRevision"] = prior["revision"].clone();
+        if target["site"].is_null() {
+            target["site"] = prior["allowedOrigins"][0].clone();
+        }
+    }
     conn.execute("INSERT INTO teaching_captures(id,actor,target) VALUES(?1,?2,?3) ON CONFLICT(id) DO NOTHING",params![id,actor,target.to_string()]).map_err(|e|e.to_string())?;
     let existing = draft(conn, actor, id)?;
-    if ["desktopId", "generation", "slot", "tabId"]
+    if ["desktopId", "generation", "slot", "tabId", "priorGuideId"]
         .iter()
         .any(|key| existing[*key] != target[*key])
     {
