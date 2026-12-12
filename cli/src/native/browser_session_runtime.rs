@@ -1773,7 +1773,14 @@ fn run_browser_worker(
                 let result = if manual::is_manual(&browser) {
                     manual.dispatch_graceful_close(&browser)
                 } else {
-                    Err("browser_graceful_close_dispatch_unsupported".into())
+                    runtime.block_on(async {
+                        let manager = attach_recorded_browser(&browser).await?;
+                        manager
+                            .client
+                            .send_command_no_params("Browser.close", None)
+                            .await
+                            .map(|_| ())
+                    })
                 };
                 let _ = reply.send(result);
             }

@@ -135,6 +135,14 @@ def run_human_handoff_fixture(env, artifacts, sockets, spawn, cli, log, token):
     assert status['success'], status
     lane = status['data']['sessions'][task['taskId']]['name']
     assert arrow('block_automation') is False
+    if env.get('P904_MODE_RELAUNCH') == '1':
+        from lib.p904_mode_relaunch_fixture import qualify_mode_relaunch
+        try:
+            qualify_mode_relaunch(env, artifacts, task, peer, daemon, arrow)
+        finally:
+            client.stdin.close()
+            client.wait(timeout=10)
+        return
     auth_state = daemon('service_authentication_run_resume', authenticationRunId='fixture-no-such-run',
                         operationId='fixture-inspect-id')
     assert 'authentication_run_not_found' in json.dumps(auth_state), auth_state
