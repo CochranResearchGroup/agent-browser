@@ -265,9 +265,11 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
               if (!group) return null;
               const { node, browserTabs, visibleTabs } = group;
               const open = search ? true : !closedGroups.has(node.id);
+              const managedTabs=browserTabs.filter(tab=>tab.managedTask && tab.sessionId && tab.ownerSessionId);
+              const modeTab=managedTabs.find(tab=>railTabSelected(tab,selection))??managedTabs[0];
               const visibleSessionIds = new Set<string>();
               return <section key={group === launchGroup ? launchRow?.operationId : node.id} tabIndex={group === launchGroup ? -1 : undefined} data-launch-operation={group === launchGroup ? launchRow?.operationId : undefined}>
-                <BrowserModeButton label={node.label} profileId={node.profileId} taskId={browserTabs.find(tab => tab.managedTask && tab.sessionId && tab.ownerSessionId)?.sessionId} sessionName={browserTabs.find(tab => tab.managedTask && tab.sessionId && tab.ownerSessionId)?.ownerSessionId} inspection={node.browserMode} onRefresh={onRefresh}>
+                <BrowserModeButton label={node.label} profileId={node.profileId} selectedTabId={modeTab?.id} taskId={modeTab?.sessionId} sessionName={modeTab?.ownerSessionId} inspection={node.browserMode} onRefresh={onRefresh}>
                 <button type="button" className="native-workspace-browser" aria-expanded={open} onClick={() => setClosedGroups(current => {
                   const next = new Set(current); if (next.has(node.id)) next.delete(node.id); else next.add(node.id); return next;
                 })}><ChevronDown size={12} style={{ transform: open ? undefined : "rotate(-90deg)" }} /><Monitor size={13} /><span>{node.label}<small title={node.profileId ?? undefined}>{browserTabs.find(tab => tab.profileProperties)?.profileProperties?.name ?? node.profileId ?? "Unknown profile"}</small></span><small>{browserTabs.length}</small></button></BrowserModeButton>
