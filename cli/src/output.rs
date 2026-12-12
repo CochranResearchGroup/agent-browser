@@ -7519,6 +7519,7 @@ Commands:
   and require a distinct receiving-verifier fresh repeat before acceptance.
   Intended labels, observed identity and authentication freshness remain distinct.
   profile-duplicate JSON Copy/inspect; retry_launch or finish_without_opening
+  Custom browser: browse the host or paste an executable path to inspect its browser and version.
   Profile Lab: Profiles and SiteGuides; choose source, target build/mode and copy name.
   Review affected source work; clean-source closure requires explicit confirmation.
   Owned manual copies close without desktop agent input. Inspect uncertain closes;

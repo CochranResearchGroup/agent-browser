@@ -5837,3 +5837,20 @@ button {
 .workspace-launch-operation [role="status"], .workspace-launch-operation button { display: inline-flex; align-items: center; gap: 5px; }
 .workspace-launch-operation p { margin: 4px 0; overflow-wrap: anywhere; }
 .workspace-launch-operation button { margin-right: 6px; padding: 3px 4px; }
+
+.profile-build-picker, .custom-browser-picker[open], .host-browser-files {
+  display: grid;
+  gap: .7rem;
+}
+.profile-build-picker button, .custom-browser-picker button, .installed-build-options label,
+.custom-browser-picker summary, .build-actions, .build-comparison > div {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+}
+.build-actions, .build-comparison > div { flex-wrap: wrap; }
+.installed-build-options, .host-browser-files { max-height: 14rem; overflow-y: auto; }
+.installed-build-options label, .host-browser-files button { padding: .35rem; }
+.build-comparison { display: grid; gap: .7rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.build-comparison > div { border: 1px solid currentColor; border-radius: .35rem; padding: .55rem; }
+.build-comparison small { flex-basis: 100%; }

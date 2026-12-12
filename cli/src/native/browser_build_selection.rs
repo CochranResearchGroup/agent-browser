@@ -479,14 +479,13 @@ pub(super) fn profile_data_version(profile: &BrowserProfileCatalogEntry) -> Opti
 impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserCommandEffects>
     BrowserSessionHost<P, E>
 {
-    fn profile_build_paths(&self, state: &BrowserSessionState, profile_id: &str) -> Vec<String> {
+    fn running_profile_build_paths(
+        &self,
+        state: &BrowserSessionState,
+        profile_id: &str,
+    ) -> Vec<String> {
         use agent_browser_service_model::BrowserLaunchCustodyStore;
-        let mut paths = state
-            .profile_executables
-            .get(profile_id)
-            .cloned()
-            .into_iter()
-            .collect::<Vec<_>>();
+        let mut paths = Vec::new();
         let mut store = self
             .persistence
             .runtime_database_path()
@@ -524,7 +523,9 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
             vec![]
         } else {
             let state = self.persistence.load_session_state()?;
-            self.profile_build_paths(&state, profile_id)
+            let mut paths = self.running_profile_build_paths(&state, profile_id);
+            paths.extend(state.profile_executables.get(profile_id).cloned());
+            paths
         };
         requested_build(command, &extra)
     }
@@ -562,11 +563,13 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
                     .map(|p| &p.profile)
             })
             .ok_or("browser_build_profile_missing")?;
-        let extra = self.profile_build_paths(&state, profile_id);
+        let running_paths = self.running_profile_build_paths(&state, profile_id);
+        let mut extra = running_paths.clone();
+        extra.extend(state.profile_executables.get(profile_id).cloned());
         let paths = candidate_paths(command, &extra)?;
         let rows = paths
             .into_iter()
-            .map(|path| inspect_executable(&path))
+            .map(|path| inventory_executable(&path))
             .collect::<Vec<_>>();
         let pin = state.profile_executables.get(profile_id).map(|path| {
             rows.iter()
@@ -574,6 +577,18 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
                 .cloned()
                 .unwrap_or_else(|| inspect_executable(Path::new(path)))
         });
+        let running_builds: Vec<Value> = rows
+            .iter()
+            .filter(|row| {
+                running_paths.iter().any(|path| {
+                    Path::new(path)
+                        .canonicalize()
+                        .unwrap_or_else(|_| PathBuf::from(path))
+                        == Path::new(&row.path)
+                })
+            })
+            .map(ExecutableEvidence::public)
+            .collect();
         let recovery = missing_browser_recovery(profile, pin.as_ref(), &rows);
         let profile_version = profile_data_version(profile);
         let source_family = pin.as_ref().and_then(|pin| pin.family.as_deref());
@@ -607,16 +622,39 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
         } else {
             None
         };
+        let mut profile_tabs = std::collections::BTreeMap::<&str, Vec<String>>::new();
+        for tab in state.tabs.values().filter(|tab| {
+            state
+                .browsers
+                .get(&tab.browser_id)
+                .is_some_and(|browser| browser.profile_id == profile_id)
+        }) {
+            let titles = profile_tabs.entry(&tab.session_id).or_default();
+            let label = state.tab_metadata.get(&tab.id).and_then(|metadata| {
+                metadata
+                    .task_name
+                    .as_deref()
+                    .or(metadata.purpose.as_deref())
+            });
+            titles.push(
+                label
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("Tab {}", titles.len() + 1)),
+            );
+        }
         let active_tasks = state
             .sessions
             .values()
             .filter(|task| task.profile_id == profile_id)
-            .map(|task| json!({"id":task.id,"name":task.name,"browserId":task.browser_id}))
+            .map(|task| {
+                let tabs=profile_tabs.get(task.id.as_str()).map(Vec::as_slice).unwrap_or_default();
+                json!({"id":task.id,"name":task.name,"browserId":task.browser_id,"tabCount":tabs.len(),"tabLabels":tabs})
+            })
             .collect::<Vec<_>>();
         Ok(
             json!({"schemaVersion":"agent-browser.build-selection.v1","profileId":profile.id,"profileName":profile.name,
             "profileDataVersion":profile_version,"profileKind":profile.kind,"nextLaunchMode":if profile.manual_login_url.is_some(){"cdp_free"}else{"cdp"},"nextLaunchBuild":pin.as_ref().map(ExecutableEvidence::public),"recovery":recovery,"currentSelectionOperationId":current_selection,"activeTasks":active_tasks,"activeOperationId":state.profile_operation_ids.get(profile_id),"credentialStorage":"unverified","profileDataReadable":"unverified",
-            "availableBuilds":available,"observedAtMs":current_unix_ms(),
+            "availableBuilds":available,"runningBuilds":running_builds,"observedAtMs":current_unix_ms(),
             "warning":"A build change may migrate profile data or lose login. Previous executable selection does not restore profile bytes."}),
         )
     }
@@ -808,6 +846,62 @@ pub(super) fn inventory_executable(path: &Path) -> ExecutableEvidence {
     }
     #[cfg(not(unix))]
     inspect_executable(path)
+}
+
+/// Browse one directory or inspect one operator-selected executable on the browser host.
+pub(crate) fn custom_build_path(path: &str, browse: bool) -> Result<Value, String> {
+    let path = Path::new(path);
+    if !path.is_absolute() {
+        return Err("Enter an absolute path on the browser host.".into());
+    }
+    if browse {
+        let mut entries = Vec::new();
+        for entry in std::fs::read_dir(path)
+            .map_err(|_| "Cannot open this folder. Choose another location.")?
+            .flatten()
+        {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(meta) = entry.path().metadata() else {
+                continue;
+            };
+            if !meta.is_dir() {
+                if !meta.is_file() {
+                    continue;
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if meta.permissions().mode() & 0o111 == 0 {
+                        continue;
+                    }
+                }
+            }
+            entries.push((!meta.is_dir(), name));
+        }
+        entries.sort();
+        return Ok(
+            json!({"directory":path,"parent":path.parent(),"entries":entries.into_iter().map(|(file,name)|json!({"name":name,"path":path.join(&name),"directory":!file})).collect::<Vec<_>>()}),
+        );
+    }
+    if !path.is_file() || native_binary(path) == Some(false) {
+        return Err("Choose a native browser executable in its installation folder.".into());
+    }
+    let row = inventory_executable(path);
+    if !row.available
+        || row.version.is_none()
+        || !matches!(row.family.as_deref(), Some("chrome" | "chromium" | "brave"))
+    {
+        return Err(
+            "Could not identify this browser and version. Choose another executable.".into(),
+        );
+    }
+    let mut build = row.public();
+    build["selection"] =
+        json!({"buildId":row.id,"expectedSha256":row.sha256,"executablePath":row.path});
+    Ok(json!({"build":build}))
 }
 
 /// Installed native browser choices. Script launchers are aliases and must
