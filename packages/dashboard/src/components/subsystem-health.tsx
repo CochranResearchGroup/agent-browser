@@ -68,7 +68,7 @@ export function SubsystemHealthIndicator({ inventoryIssue, nativeIssue, loading 
     try {
       const results = await Promise.all([
         check("/api/runtime/health", runtimeHealthRow, unknownRows[0]),
-        check("/api/v1/slots", nativeHealthRow, unknownRows[1]),
+        check("/api/v1/slots?health=native", nativeHealthRow, unknownRows[1]),
       ]);
       if (flight.current === controller && !cancelled.current) { setRows(results); setNow(Date.now()); }
     } finally {

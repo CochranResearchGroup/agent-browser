@@ -10,7 +10,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
   const artifacts = fs.mkdtempSync(path.join(os.tmpdir(), 'dashboard-subsystem-health-'));
   await buildWorkspaceViewportFixture(root, path.join(root, 'scripts/fixtures/subsystem-health.tsx'), artifacts);
   const server = http.createServer((req, res) => {
-    res.setHeader('Content-Type', req.url === '/bundle.js' ? 'application/javascript' : req.url === '/style.css' ? 'text/css' : 'text/html');
+    res.setHeader('Content-Type', req.url === '/bundle.js' ? 'application/javascript; charset=utf-8' : req.url === '/style.css' ? 'text/css' : 'text/html; charset=utf-8');
     res.end(req.url === '/bundle.js' ? fs.readFileSync(path.join(artifacts, 'bundle.js')) : req.url === '/style.css' ? fs.readdirSync(path.join(root, 'packages/dashboard/.next/static/chunks')).filter(name => name.endsWith('.css')).map(name => fs.readFileSync(path.join(root, 'packages/dashboard/.next/static/chunks', name))).join('\n') : '<link rel="stylesheet" href="/style.css"><div id="root"></div><script src="/bundle.js"></script>');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -20,10 +20,10 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     const requests = []; let failNative = true; let hang = false;
     await page.route('**/api/**', route => {
-      const url = new URL(route.request().url()); requests.push(url.pathname);
+      const url = new URL(route.request().url()); requests.push(url.pathname + url.search);
       assert.equal(route.request().method(), 'GET'); if (hang) return;
       if (url.pathname === '/api/runtime/health') return route.fulfill({ json: { ready: true, state: 'ready', observedAtEpochMs: Date.now() } });
-      if (url.pathname === '/api/v1/slots') return route.fulfill({ json: [{ slot: 1, state: failNative ? 'unavailable' : 'ready' }] });
+      if (url.pathname + url.search === '/api/v1/slots?health=native') return route.fulfill({ json: Array.from({length: 64}, (_, i) => ({slot:i+1, requestedState:i<33?'ready':'stopped', observedState:i<33?(failNative?'absent':'ready'):'absent'})) });
       return route.abort();
     });
     await page.goto(`http://127.0.0.1:${server.address().port}`);
@@ -32,16 +32,16 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     assert.equal(requests.length, 0, 'no cold-open health requests');
     await trigger.focus(); await page.keyboard.press('Enter');
     const drawer = page.getByRole('dialog', { name: 'Subsystem health' });
-    await drawer.waitFor(); await page.getByText('0 of 1 desktops pass Native readiness.', { exact: false }).waitFor();
-    assert.equal(await trigger.getAttribute('aria-label'), 'Subsystem health: Unavailable');
-    assert.deepEqual(requests.sort(), ['/api/runtime/health', '/api/v1/slots']);
+    await drawer.waitFor(); await page.getByText('Desktop 1 failed to start. Retry Start', { exact: false }).waitFor();
+    assert.equal(await trigger.getAttribute('aria-label'), 'Subsystem health: Needs attention');
+    assert.deepEqual(requests.sort(), ['/api/runtime/health', '/api/v1/slots?health=native']);
     if (process.env.HEALTH_SCREENSHOT) await page.screenshot({ path: process.env.HEALTH_SCREENSHOT });
     const box = await drawer.boundingBox(); assert(box.x > 800 && box.x + box.width <= 1440, 'drawer docks at right edge');
     await page.keyboard.press('Escape'); await drawer.waitFor({ state: 'hidden' });
     await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label')?.startsWith('Subsystem health:'));
     assert(await trigger.evaluate(el => el === document.activeElement), 'focus returns to SVG control');
     failNative = false; await trigger.click();
-    await page.getByText('1 of 1 desktops pass Native readiness.', { exact: false }).waitFor();
+    await page.getByText('33 ready · 31 stopped.', { exact: false }).waitFor();
     assert.equal(await trigger.getAttribute('aria-label'), 'Subsystem health: Healthy');
     await page.evaluate(() => document.querySelector('iframe').setAttribute('data-native-viewer-state', 'viewer-stream'));
     await page.getByText('The selected desktop stream failed to connect', { exact: false }).waitFor();
