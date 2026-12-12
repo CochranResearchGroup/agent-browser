@@ -1,6 +1,6 @@
 # P314 responsive workspace and teaching
 
-Status: OPEN
+Status: CLOSED
 
 Owner: ecochran76
 
@@ -8,26 +8,33 @@ Product lane: PL-BUGFIX
 
 Spec and acceptance: https://github.com/CochranResearchGroup/agent-browser/issues/895
 
-Integration branch p314/integration, base 7ada2e3ced0f549d6ff94a31d6f9381041a6d556. Checkpoint before 05:39 UTC December 12. Final review and remediation are reserved until ticket closure.
+Integration branch p314/integration, base 7ada2e3ced0f549d6ff94a31d6f9381041a6d556. Checkpoint before 05:39 UTC December 12. All 12 delivery tickets and the parent spec closed after acceptance. Post-closure review follow-up is tracked in PR 916.
 
-| Ticket | State | Owner and write scope |
-| --- | --- | --- |
-| 896 | validated and closed in PR 915 | expiry896, p314/896, launch policy and expiry |
-| 897 | mounted rail, persistent owner and restart model passed | build903, tab retention rail |
-| 898 | human-held physical Close and sibling interaction passed | rail898, session Close |
-| 899 | validated and closed | Coordinator, native health source and drawer |
-| 900 | validated and closed | diagnostics900, Remote View PR 1108 |
-| 901 | validated and closed in PR 914 | picker901, PR 914 |
-| 902 | mounted and physical lost-response acceptance passed, awaiting integration merge | launch902, pending launch |
-| 903 | mounted chooser and authenticated owner regression passed | build903, host executable and build switching |
-| 904 | both physical relaunch directions passed with automation disabled | build903, CDP relaunch |
-| 905 | validated and closed in PR 913 | teach905, recording integration |
-| 906 | actual model and retry acceptance passed | interpret906, recording interpretation |
-| 907 | fresh-agent CSV download and recorded conflict/recovery replay passed | expiry896, guide discovery and revision |
+| Closed tickets | Merged change |
+| --- | --- |
+| 896 | Agent Browser PR 915, physical per-tab expiry and final browser exit |
+| 897, 898 | Agent Browser PR 911, retention preview and scoped session Close |
+| 899 | Agent Browser PR 912 and Remote View PR 1106, physical desktop health |
+| 900 | Remote View PR 1108, viewer diagnostics |
+| 901 | Agent Browser PR 914, installed browser picker |
+| 902, 903, 904 | Agent Browser PR 911, recoverable launch, build selection and CDP switching |
+| 905 | Agent Browser PR 913, desktop recording and optional narration |
+| 906, 907 | Agent Browser PR 911, background interpretation, agent retrieval and revision |
 
-Worker checkouts use /var/tmp/p314-N. Coordinator owns shared integration and cross-ticket validation. Tracker closure follows acceptance.
+The acceptance runs used disposable browser profiles. The picker painted in 183 ms with cached inventory and in 4.13 seconds cold. The physical CDP-free Brave launch took about 22–25 seconds to trusted input. Local video and narration interpretation published a procedure in 182 seconds. Running this workflow on the installed dashboard requires a configured vision gateway and speech backend. Deployment was outside this implementation batch.
 
-## Native health source
+## Post-closure review
+
+Review compared the Agent Browser changes from 7ada2e3ce through 38497c5a8 and the Remote View changes from 34b62471 through 39954749f5 against spec #895 and the product contract.
+
+- Standards findings covered interpretation worker concurrency, repeated full-history reads and a displaced JavaScript strict-mode directive.
+- Spec findings covered unknown expiry eligibility during hold removal and a SiteGuide answer that replaced edits outside the disputed step.
+- Remediation: https://github.com/CochranResearchGroup/agent-browser/pull/916 and https://github.com/CochranResearchGroup/remote-view/pull/1111
+
+The progress-query fixture counted 115 SQLite VM operations for one visible pending draft at both 100 and 10,000 stored jobs. The prior history refresh used 11,846 and 1,180,046 operations respectively. The mounted browser regression also verifies a newly published guide replaces the previous revision in the open library.
+
+## Implementation history
+
 
 The legacy slots endpoint reports only ready or unavailable. Remote View discovery can return several records for one physical slot, including retained inventory. The health drawer therefore requests the physical-slot projection only on open or refresh. The companion provider checkout is /var/tmp/p314-rv-health (fix/p314-physical-health, base 34b62471). Dashboard implementation 9032d52f7 passed the mounted Chromium test for 33 ready and 31 stopped desktops, failed requested start, separate selected-display failure, and zero recurring network checks. Provider validation is pending.
 

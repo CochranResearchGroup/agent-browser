@@ -1,6 +1,6 @@
 # Active plan index
 
-[P314 responsive workspace and teaching](0314-2026-12-11-workspace-teaching.md), spec #895. PL-BUGFIX.
+[P314 responsive workspace and teaching](0314-2026-12-11-workspace-teaching.md), spec #895 and delivery tickets #896–907 closed. PL-BUGFIX.
 
 [P313 live rail and responsive desktop selection](0313-2026-12-09-live-rail.md), spec #869. PL-BUGFIX.
 [P312 dashboard startup and human handoff](0312-2026-12-08-dashboard-and-handoff.md), issues #422 and #684. PL-BUGFIX.

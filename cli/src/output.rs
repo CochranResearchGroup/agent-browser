@@ -7509,6 +7509,7 @@ Commands:
   The rail shows the opening browser. Retry checks the original launch after a lost reply.
   Unrelated session metadata does not block activity on an unchanged browser.
   Profiles and SiteGuides manages intended site/account/workspace associations.
+  SiteGuides shows 50 teaching jobs per page. Use Older teaching jobs to browse history.
   Teach this site in the browser rail records the selected desktop and optional microphone.
   Stop queues interpretation. See SiteGuides for progress, questions and Retry.
   Stop attaches finalized Remote View media to the teaching draft.
@@ -7522,7 +7523,7 @@ Commands:
   and require a distinct receiving-verifier fresh repeat before acceptance.
   Intended labels, observed identity and authentication freshness remain distinct.
   profile-duplicate JSON Copy/inspect; retry_launch or finish_without_opening
-  Tab expiry: hover or focus a rail tab to see its timer or hold. Use normal expiry previews selected held tabs.
+  Tab expiry: hover or focus a rail tab to see its timer or hold. Use normal expiry previews selected held tabs. Refresh an incomplete preview before applying.
   Browser mode: the rail code-brackets control shows observed CDP mode and reviews affected tabs before relaunch.
   Custom browser: browse the host or paste an executable path to inspect its browser and version.
   Profile Lab: Profiles and SiteGuides; choose source, target build/mode and copy name.

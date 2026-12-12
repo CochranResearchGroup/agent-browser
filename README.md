@@ -4116,7 +4116,7 @@ For global headers (all domains), use `set headers`:
 agent-browser set headers '{"X-Custom-Header": "value"}'
 ```
 
-In the dashboard rail, a green line shows how much inactivity time remains for an open tab. Focus or hover over the tab for its deadline or hold reason. **Use normal expiry** previews overdue tabs and applies only to your selection.
+In the dashboard rail, a green line shows how much inactivity time remains for an open tab. Focus or hover over the tab for its deadline or hold reason. **Use normal expiry** previews overdue tabs and applies only to your selection. If expiry eligibility is unknown for any selected tab, refresh the preview before applying.
 
 The code-brackets control in the rail reports the selected browser’s observed CDP mode. Choose **Relaunch with CDP** or **Relaunch without CDP** to review all affected tabs and the risk to unsaved work. The workspace returns to the selected logical tab after the owner verifies the replacement. Remote View retains the desktop’s automation-input setting.
 
@@ -8075,6 +8075,8 @@ to mute narration or stop. **Recording saved** confirms that Remote View
 finalized the media and Agent Browser attached its video and optional narration
 to the teaching draft. The draft retains its starting tab and site. Operators
 can teach a live browser even when inventory lacks a managed task label.
+
+SiteGuides shows the newest 50 teaching jobs. Choose **Older teaching jobs** to browse earlier demonstrations. While the library is open, only visible jobs still processing refresh automatically. Interpretation runs one job at a time per teaching store and resumes queued jobs after a restart. When a reteaching question identifies a disputed step, your answer applies to that part of the procedure. The other improvements are retained.
 
 Stopping a dashboard teaching recording automatically queues a background job.
 You can leave the dashboard. SiteGuides shows **Processing**, **Needs your

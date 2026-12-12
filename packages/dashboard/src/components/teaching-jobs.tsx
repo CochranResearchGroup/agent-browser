@@ -8,6 +8,7 @@ import type { SiteGuidesTransport } from '@/lib/workspace-siteguides';
 type Status = 'processing' | 'needs_answer' | 'ready' | 'failed';
 interface TeachingJob {
   draftId: string;
+  guideId?: string;
   status: Status;
   name?: string;
   site?: string;
@@ -22,6 +23,8 @@ const labels: Record<Status, string> = {
 
 /** Poll only while this library is open and has unfinished interpretation. */
 export function TeachingJobs({ transport }: { transport: SiteGuidesTransport }) {
+  const [before, setBefore] = useState<number>();
+  const [nextCursor, setNextCursor] = useState<number>();
   const [loaded, setLoaded] = useState(false);
   const [jobs, setJobs] = useState<TeachingJob[]>([]);
   const [version, refresh] = useState(0);
@@ -31,15 +34,28 @@ export function TeachingJobs({ transport }: { transport: SiteGuidesTransport }) 
   useEffect(() => {
     let current = true;
     let timer: ReturnType<typeof setTimeout>;
-    const load = async () => {
+    const load = async (draftIds?: string[]) => {
       try {
-        const response = await transport({ operation: 'list_capture_jobs' });
+        const response = await transport({ operation: 'list_capture_jobs', ...(draftIds ? { draftIds } : { before }) });
         if (!current) return;
-        setJobs(response.jobs);
+        const updates: TeachingJob[] = response.jobs;
+        const changed = new Map(updates.map(job => [job.draftId, job]));
+        const published = new Map(updates.filter(job => job.status === 'ready' && job.guideId)
+          .map(job => [job.guideId, job.draftId]));
+        setJobs(previous => draftIds ? previous.flatMap(job => {
+          if (!draftIds.includes(job.draftId)) {
+            const successor = job.guideId && published.get(job.guideId);
+            return job.status === 'ready' && successor && successor !== job.draftId ? [] : [job];
+          }
+          const replacement = changed.get(job.draftId);
+          return replacement ? [replacement] : [];
+        }) : updates);
+        if (!draftIds) setNextCursor(response.nextCursor ?? undefined);
         setLoaded(true);
         setError('');
-        if (response.jobs.some((job: TeachingJob) => job.status === 'processing')) {
-          timer = setTimeout(load, 5000);
+        const pending = updates.filter(job => job.status === 'processing').map(job => job.draftId);
+        if (pending.length) {
+          timer = setTimeout(() => void load(pending), 5000);
         }
       } catch {
         if (current) setError('Could not load teaching progress.');
@@ -47,7 +63,7 @@ export function TeachingJobs({ transport }: { transport: SiteGuidesTransport }) 
     };
     void load();
     return () => { current = false; clearTimeout(timer); };
-  }, [transport, version]);
+  }, [transport, version, before]);
 
   async function resume(job: TeachingJob, choice?: 'working' | 'recorded') {
     setBusy(job.draftId);
@@ -64,7 +80,7 @@ export function TeachingJobs({ transport }: { transport: SiteGuidesTransport }) 
     }
   }
 
-  if (!jobs.length && !error) {
+  if (!jobs.length && !error && before === undefined) {
     return loaded ? <p>Stop a teaching recording in the browser rail to add a guide.</p> : null;
   }
   return <section aria-label="Teaching progress" className="space-y-2">
@@ -87,5 +103,7 @@ export function TeachingJobs({ transport }: { transport: SiteGuidesTransport }) 
         <p>{job.failure}</p><Button size="sm" disabled={!!busy} onClick={() => void resume(job)}>Retry</Button>
       </div>}
     </article>)}
+    {nextCursor !== undefined && <Button onClick={() => setBefore(nextCursor)}>Older teaching jobs</Button>}
+    {before !== undefined && <Button onClick={() => setBefore(undefined)}>Newest teaching jobs</Button>}
   </section>;
 }

@@ -131,7 +131,7 @@ Page actions require `taskId`; retries keep the same task and request identity.
 
 Read [Workspace](references/cli-and-service.md#operator-workspace) for tabs, sharing and handoffs. Focus needs an owned tab; reviews are opt-in. Rail catches up once. Remote View owns view/auth. Terminal pool replay retains history. Inspect diagnostic age, byte budgets and background reclamation with `agent-browser runtime history retention --json`.
 
-Use **Use normal expiry** in the dashboard rail to preview and restore selected held tabs. A green line shows the remaining lifetime of each timed tab. Hover or focus the row for its expiry or hold reason.
+Use **Use normal expiry** in the dashboard rail to preview and restore selected held tabs. Refresh an incomplete preview before applying. A green line shows the remaining lifetime of each timed tab. Hover or focus the row for its expiry or hold reason.
 
 Use the code-brackets control on a selected browser to inspect the observed CDP setting or request a relaunch. Review affected tabs and unsaved changes first. Remote View keeps the operator’s automation-input setting for that desktop.
 
@@ -178,6 +178,8 @@ and [diagnostics](references/cli-and-service.md#dashboard-summary-diagnostics).
 
 For an operator-requested fresh start, [runtime reset](references/cli-and-service.md#explicit-runtime-reset)
 ends production tasks and unsaved pages. Read its preview and recovery procedure before applying it.
+SiteGuides shows the newest 50 teaching jobs. Choose **Older teaching jobs** to browse earlier demonstrations. While the library is open, only visible jobs still processing refresh automatically. Interpretation runs one job at a time per teaching store and resumes queued jobs after a restart. When a reteaching question identifies a disputed step, your answer applies to that part of the procedure. The other improvements are retained.
+
 For a human demonstration, select the live desktop and choose **Teach this site** in the rail. Remote View captures optional narration and attaches the recording when the operator stops.
 
 Stopping a dashboard teaching recording automatically queues a background job.

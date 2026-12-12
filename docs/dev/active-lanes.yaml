@@ -6,17 +6,22 @@ lanes:
     product_lane: PL-BUGFIX
     objective: Responsive live workspace and demonstrated agent SiteGuides
     plan: docs/dev/plans/0314-2026-12-11-workspace-teaching.md
+    plan_ref: refs/remotes/origin/main
+    checkpoint: 6661c2d6fc9496670116341f08ea95c56e8457cc
+    remote_ref: refs/remotes/origin/p314/integration
+    integration: Agent Browser PR 911 merged to main
+    integration_receipt: 38497c5a88a43f7655210e6acf60ac7946320c10
     branch: p314/integration
-    target: main
+    target: refs/remotes/origin/main
     accountable_owner: ecochran76
     work_items: [CochranResearchGroup/agent-browser#895]
-    plan_state: OPEN
-    custody_state: ACTIVE_WORKTREE
+    plan_state: CLOSED
+    custody_state: INTEGRATED
     dependencies: []
     overlaps: []
     reconciled_overlaps: ["Coordinator integrates shared rail, launcher and teaching contracts."]
-    validation_status: "Ticket status and focused acceptance are recorded in P314."
-    updated_at: 2026-12-11
+    validation_status: "Parent and twelve delivery tickets closed. P314 records workflow evidence and the post-closure review."
+    updated_at: 2026-12-12
   - id: LIVE-RAIL-869
     product_lane: PL-BUGFIX
     objective: Display live browsers and connect the selected desktop immediately

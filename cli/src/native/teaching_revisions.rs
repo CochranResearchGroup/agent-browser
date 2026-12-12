@@ -100,37 +100,145 @@ fn publish(
     Ok(candidate)
 }
 
-fn difference(prior: &Value, next: &Value) -> Option<String> {
-    if prior["goal"] != next["goal"] {
-        return Some(format!(
-            "Should the goal change from “{}” to “{}”?",
-            prior["goal"].as_str()?,
-            next["goal"].as_str()?
-        ));
-    }
-    let old = prior["steps"].as_array()?;
-    let new = next["steps"].as_array()?;
-    for index in 0..old.len().max(new.len()) {
-        if old.get(index) != new.get(index) {
-            let describe = |s: Option<&Value>| {
-                s.map(|v| {
-                    format!(
-                        "{} (expect {})",
-                        v["action"].as_str().unwrap_or_default(),
-                        v["expectedResult"].as_str().unwrap_or_default()
-                    )
-                })
-                .unwrap_or_else(|| "no step".into())
-            };
-            return Some(format!(
-                "For step {}, keep “{}” or use “{}”?",
-                index + 1,
-                describe(old.get(index)),
-                describe(new.get(index))
-            ));
+// This queue lives only on a private, unpublished teaching job. Keep the recorded
+// candidate intact until every decision is in, including across daemon restarts.
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct Resolution {
+    pending: Vec<String>,
+    working: BTreeSet<String>,
+}
+
+impl Resolution {
+    fn new(prior: &Value, next: &Value, identified: Option<&Value>) -> Self {
+        let mut differences = Vec::new();
+        if prior["goal"] != next["goal"] {
+            differences.push("/goal".to_string());
+        }
+        let old = prior["steps"]
+            .as_array()
+            .expect("validated working procedure");
+        let new = next["steps"]
+            .as_array()
+            .expect("validated recorded procedure");
+        for index in 0..old.len().max(new.len()) {
+            if old.get(index) != new.get(index) {
+                differences.push(format!("/steps/{index}"));
+            }
+        }
+        let selected = identified.and_then(Value::as_array).and_then(|items| {
+            let selected: BTreeSet<&str> =
+                items.iter().map(Value::as_str).collect::<Option<_>>()?;
+            if selected.is_empty() {
+                return None;
+            }
+            let mut parts = Vec::new();
+            for part in &differences {
+                if selected.contains(part.as_str()) {
+                    parts.push(part.clone());
+                } else if part.starts_with("/steps/")
+                    && prior.pointer(part).is_some()
+                    && next.pointer(part).is_some()
+                {
+                    for field in ["action", "expectedResult"] {
+                        let path = format!("{part}/{field}");
+                        if selected.contains(path.as_str())
+                            && prior.pointer(&path) != next.pointer(&path)
+                        {
+                            parts.push(path);
+                        }
+                    }
+                }
+            }
+            // An incomplete or malformed interpretation cannot locate a disputed
+            // instruction. Ask about each difference explicitly in that case.
+            (parts.len() == selected.len()).then_some(parts)
+        });
+        Self {
+            pending: selected.unwrap_or(differences),
+            working: BTreeSet::new(),
         }
     }
-    None
+
+    fn question(&self, prior: &Value, next: &Value) -> Option<String> {
+        let path = self.pending.first()?;
+        let label = if path == "/goal" {
+            "the goal".into()
+        } else {
+            let mut segments = path.trim_start_matches("/steps/").split('/');
+            let number = segments.next()?.parse::<usize>().ok()? + 1;
+            match segments.next() {
+                Some("action") => format!("step {number} action"),
+                Some("expectedResult") => format!("step {number} expected result"),
+                _ => format!("step {number}"),
+            }
+        };
+        let describe = |value: &Value| match value.pointer(path) {
+            Some(Value::String(s)) => s.clone(),
+            Some(step) => format!(
+                "{} (expect {})",
+                step["action"].as_str().unwrap_or_default(),
+                step["expectedResult"].as_str().unwrap_or_default()
+            ),
+            None => "no step".into(),
+        };
+        Some(format!(
+            "For {label}, keep “{}” or use “{}”?",
+            describe(prior),
+            describe(next)
+        ))
+    }
+
+    fn apply(&self, prior: &Value, mut next: Value) -> Value {
+        // Keep positions stable for decisions about adjacent insertions and deletions.
+        let old = prior["steps"]
+            .as_array()
+            .expect("validated working procedure");
+        let new = next["steps"]
+            .as_array()
+            .expect("validated recorded procedure");
+        let mut steps = Vec::new();
+        for index in 0..old.len().max(new.len()) {
+            let path = format!("/steps/{index}");
+            let selected = if self.working.contains(&path) {
+                old.get(index)
+            } else {
+                new.get(index)
+            };
+            if let Some(step) = selected {
+                let mut step = step.clone();
+                for field in ["action", "expectedResult"] {
+                    if self.working.contains(&format!("{path}/{field}")) {
+                        step[field] = old[index][field].clone();
+                    }
+                }
+                steps.push(step);
+            }
+        }
+        next["steps"] = json!(steps);
+        if self.working.contains("/goal") {
+            next["goal"] = prior["goal"].clone();
+        }
+        next
+    }
+}
+
+fn save_question(
+    db: &Connection,
+    id: &str,
+    prior: &Value,
+    candidate: &Value,
+    plan: &Resolution,
+    question: &str,
+) -> Result<(), String> {
+    let mut private = candidate.clone();
+    private["pendingResolution"] = json!(plan);
+    db.execute("UPDATE teaching_jobs SET guide=?,question=?,status='needs_answer',failure=NULL WHERE draft=?",params![private.to_string(),question,id]).map_err(|e|e.to_string())?;
+    db.execute(
+        "INSERT OR REPLACE INTO teaching_conflicts(draft,base_revision) VALUES(?,?)",
+        params![id, prior["revision"].as_i64()],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub(super) fn complete(
@@ -139,34 +247,30 @@ pub(super) fn complete(
     target: &Value,
     guide: &Value,
     question: Option<&str>,
-    conflict: bool,
+    conflict: Option<&Value>,
 ) -> Result<(), String> {
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
     let actor = actor_for(&tx, id)?;
     let root = target["priorGuideId"].as_str();
-    if let Some(root) = root.filter(|_| conflict || question.is_none()) {
+    if let Some(root) = root.filter(|_| conflict.is_some() || question.is_none()) {
         let prior = current(&tx, root, &actor)?;
         let changed_during_interpretation = target["workingProcedure"]["revision"]
             .as_u64()
             .is_some_and(|seen| Some(seen) != prior["revision"].as_u64());
-        let unresolved = if conflict {
-            question
-                .map(str::to_owned)
-                .or_else(|| difference(&prior, guide))
-        } else if changed_during_interpretation {
-            difference(&prior, guide)
+        let plan = if changed_during_interpretation {
+            Resolution::new(&prior, guide, None)
+        } else if conflict.is_some() {
+            Resolution::new(&prior, guide, conflict)
         } else {
-            None
+            Resolution::default()
         };
-        if let Some(q) = unresolved {
-            tx.execute("UPDATE teaching_jobs SET guide=?,question=?,status='needs_answer',failure=NULL WHERE draft=?",params![guide.to_string(),q,id]).map_err(|e|e.to_string())?;
-            tx.execute(
-                "INSERT OR REPLACE INTO teaching_conflicts(draft,base_revision) VALUES(?,?)",
-                params![id, prior["revision"].as_i64()],
-            )
-            .map_err(|e| e.to_string())?;
+        if let Some(q) = plan.question(&prior, guide) {
+            save_question(&tx, id, &prior, guide, &plan, &q)?;
+        } else if let Some(q) = question {
+            // No competing instruction was identified; let the interpreter use the answer.
+            tx.execute("UPDATE teaching_jobs SET guide=?,question=?,status='needs_answer',failure=NULL WHERE draft=?", params![guide.to_string(),q,id]).map_err(|e|e.to_string())?;
         } else {
             publish(&tx, id, guide.clone(), &prior, &actor)?;
         }
@@ -259,34 +363,38 @@ pub(super) fn manage(db: &mut Connection, input: &Value, actor: &str) -> Result<
             }
             "resolve_taught" => {
                 let base:i64=tx.query_row("SELECT base_revision FROM teaching_conflicts JOIN teaching_jobs USING(draft) WHERE draft=? AND status='needs_answer' AND question=?",params![id,input["question"].as_str()],|r|r.get(0)).map_err(|_|"Reopen the current question")?;
-                if Some(base) != prior["revision"].as_i64() {
-                    let q = difference(&prior, &saved).unwrap_or_else(|| {
-                        "Use the recorded instructions as the next revision?".into()
-                    });
-                    tx.execute(
-                        "UPDATE teaching_jobs SET question=? WHERE draft=?",
-                        params![q, id],
-                    )
-                    .map_err(|e| e.to_string())?;
-                    tx.execute(
-                        "UPDATE teaching_conflicts SET base_revision=? WHERE draft=?",
-                        params![prior["revision"].as_i64(), id],
-                    )
-                    .map_err(|e| e.to_string())?;
+                let mut candidate = saved;
+                let stored = candidate
+                    .as_object_mut()
+                    .and_then(|obj| obj.remove("pendingResolution"));
+                let restart = Some(base) != prior["revision"].as_i64() || stored.is_none();
+                let mut plan: Resolution = if restart {
+                    Resolution::new(&prior, &candidate, None)
+                } else {
+                    serde_json::from_value(stored.unwrap_or(Value::Null))
+                        .map_err(|e| e.to_string())?
+                };
+                if !restart {
+                    let part = plan
+                        .pending
+                        .first()
+                        .ok_or("Reopen the current question")?
+                        .clone();
+                    match input["choice"].as_str() {
+                        Some("working") => {
+                            plan.working.insert(part);
+                        }
+                        Some("recorded") => {}
+                        _ => return Err("Select the working or recorded instructions".into()),
+                    }
+                    plan.pending.remove(0);
+                }
+                if let Some(q) = plan.question(&prior, &candidate) {
+                    save_question(&tx, id, &prior, &candidate, &plan, &q)?;
                     tx.commit().map_err(|e| e.to_string())?;
                     return Ok(json!({"status":"needs_answer","question":q}));
                 }
-                match input["choice"].as_str() {
-                    Some("recorded") => saved,
-                    Some("working") => {
-                        tx.execute("UPDATE teaching_jobs SET guide=?,status='ready',question=NULL WHERE draft=?",params![prior.to_string(),id]).map_err(|e|e.to_string())?;
-                        tx.execute("DELETE FROM teaching_conflicts WHERE draft=?", [id])
-                            .map_err(|e| e.to_string())?;
-                        tx.commit().map_err(|e| e.to_string())?;
-                        return Ok(json!({"guide":prior}));
-                    }
-                    _ => return Err("Select the working or recorded instructions".into()),
-                }
+                plan.apply(&prior, candidate)
             }
             _ => return Err("Unsupported guide revision operation".into()),
         };
@@ -304,7 +412,15 @@ pub(super) fn manage(db: &mut Connection, input: &Value, actor: &str) -> Result<
         } else {
             prior["allowedOrigins"].clone()
         };
-        let guide = publish(&tx, id, next, &prior, actor)?;
+        next["guideId"] = prior["guideId"].clone();
+        next["revision"] = prior["revision"].clone();
+        let guide = if op == "resolve_taught" && next == prior {
+            tx.execute("UPDATE teaching_jobs SET guide=?,status='ready',question=NULL,failure=NULL WHERE draft=?",
+                params![prior.to_string(), id]).map_err(|e| e.to_string())?;
+            prior
+        } else {
+            publish(&tx, id, next, &prior, actor)?
+        };
         tx.execute("DELETE FROM teaching_conflicts WHERE draft=?", [id])
             .map_err(|e| e.to_string())?;
         json!({"guide":guide})
@@ -383,7 +499,7 @@ mod tests {
         .unwrap();
         db.execute("INSERT INTO teaching_jobs(draft) VALUES(?)", [&id])
             .unwrap();
-        complete(&mut db, &id, &target, &guide, question.as_deref(), false).unwrap();
+        complete(&mut db, &id, &target, &guide, question.as_deref(), None).unwrap();
         let input = json!({"draftId":id,"question":SITE_QUESTION,"answer":"reports.test/private?token=secret"});
         assert!(supply_site(&mut db, &input, "other").is_err());
         assert_eq!(
@@ -396,6 +512,115 @@ mod tests {
         );
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn teaching_jobs_reteach_resolves_only_the_displayed_difference() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let path = dir.join("drafts.sqlite3");
+        let mut db = open(&path).unwrap();
+        let actor = "teacher";
+        let start = |db: &Connection, target: &Value| {
+            let id = target["draftId"].as_str().unwrap();
+            db.execute(
+                "INSERT INTO teaching_captures(id,actor,target) VALUES(?,?,?)",
+                params![id, actor, target.to_string()],
+            )
+            .unwrap();
+            db.execute("INSERT INTO teaching_jobs(draft) VALUES(?)", [id])
+                .unwrap();
+        };
+        let target = json!({"draftId":"original","site":"https://reports.test"});
+        let original = json!({"name":"Reports","goal":"Review draft","steps":[
+            {"action":"Select summary","expectedResult":"Summary visible"}]});
+        let working = procedure(&target, &original).unwrap().0;
+        start(&db, &target);
+        complete(&mut db, "original", &target, &working, None, None).unwrap();
+        let target = json!({"draftId":"reteach","site":"https://reports.test","priorGuideId":working["guideId"],"workingProcedure":working});
+        let mut recorded = original.clone();
+        recorded["name"] = json!("Monthly reports");
+        recorded["goal"] = json!("Review final report");
+        recorded["steps"][0]["action"] = json!("Select details");
+        let candidate = procedure(&target, &recorded).unwrap().0;
+        start(&db, &target);
+        complete(
+            &mut db,
+            "reteach",
+            &target,
+            &candidate,
+            None,
+            Some(&Value::Null),
+        )
+        .unwrap();
+        let question: String = db
+            .query_row(
+                "SELECT question FROM teaching_jobs WHERE draft='reteach'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(question.contains("Review draft") && question.contains("Review final report"));
+        let mut answer = json!({"operation":"resolve_taught","draftId":"reteach","expectedRevision":1,"question":question,"choice":"working"});
+        let result = manage(&mut db, &answer, actor).unwrap();
+        assert_eq!(result["status"], "needs_answer");
+        assert_eq!(published(&db).unwrap(), vec![working.clone()]);
+        let question = result["question"].as_str().unwrap();
+        assert!(question.contains("Select summary") && question.contains("Select details"));
+        drop(db);
+        let mut db = open(&path).unwrap();
+        assert!(manage(&mut db, &answer, actor).is_err());
+        answer["question"] = json!(question);
+        answer["choice"] = json!("recorded");
+        let result = manage(&mut db, &answer, actor).unwrap();
+        assert_eq!(result["guide"]["revision"], 2);
+        assert_eq!(result["guide"]["goal"], working["goal"]);
+        assert_eq!(result["guide"]["steps"], candidate["steps"]);
+        assert_eq!(result["guide"]["name"], candidate["name"]);
+        // Declining the only change keeps the current revision number.
+        let target = json!({"draftId":"no-change","site":"https://reports.test","priorGuideId":working["guideId"],"workingProcedure":result["guide"]});
+        start(&db, &target);
+        let mut changed = result["guide"].clone();
+        changed["goal"] = json!("Another goal");
+        complete(
+            &mut db,
+            "no-change",
+            &target,
+            &changed,
+            None,
+            Some(&Value::Null),
+        )
+        .unwrap();
+        let question: String = db
+            .query_row(
+                "SELECT question FROM teaching_jobs WHERE draft='no-change'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let answer = json!({"operation":"resolve_taught","draftId":"no-change","expectedRevision":2,"question":question,"choice":"working"});
+        assert_eq!(
+            manage(&mut db, &answer, actor).unwrap()["guide"],
+            result["guide"]
+        );
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn teaching_jobs_reteach_preserves_clear_improvements_in_disputed_steps() {
+        let prior = json!({"goal":"Review", "steps":[{"action":"Open list","expectedResult":"List visible"}]});
+        let next = json!({"goal":"Review reports", "steps":[{"action":"Open grid","expectedResult":"Search enabled"},
+            {"action":"Download","expectedResult":"CSV ready"}]});
+        let mut plan = Resolution::new(&prior, &next, Some(&json!(["/steps/0/action"])));
+        assert_eq!(plan.pending, ["/steps/0/action"]);
+        assert!(plan.question(&prior, &next).unwrap().contains("Open grid"));
+        plan.working.insert(plan.pending.remove(0));
+        let mut expected = next.clone();
+        expected["steps"][0]["action"] = prior["steps"][0]["action"].clone();
+        assert_eq!(plan.apply(&prior, next.clone()), expected);
+        // A damaged or stale pointer asks for explicit choices.
+        let fallback = Resolution::new(&prior, &next, Some(&json!(["/steps/7/action"])));
+        assert_eq!(fallback.pending, ["/goal", "/steps/0", "/steps/1"]);
     }
 
     #[test]
@@ -453,7 +678,7 @@ mod tests {
             &target,
             &next,
             Some("Use Daily sales or Regional sales?"),
-            true,
+            Some(&Value::Null),
         )
         .unwrap();
         let question: String = db
@@ -505,7 +730,7 @@ mod tests {
             [&clear_id],
         )
         .unwrap();
-        complete(&mut db, &clear_id, &clear, &next, None, false).unwrap();
+        complete(&mut db, &clear_id, &clear, &next, None, None).unwrap();
         let active = published(&db).unwrap();
         assert_eq!(active.len(), 1);
         assert_eq!(active[0]["revision"], 5);
