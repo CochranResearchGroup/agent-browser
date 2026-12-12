@@ -142,7 +142,7 @@ function isServiceClient(file) {
     'scripts/smoke-task-operation-recovery.mjs',
   ].includes(file)) return true;
   if (['scripts/test-login-playbook.js', 'scripts/test-login-playbook-hosted.js', 'scripts/test-native-receiving-browser.js'].includes(file)) return true;
-  if (['scripts/test-native-image-challenge.js', 'scripts/test-task-briefing-client.js', 'scripts/test-teaching-draft.js', 'scripts/test-teaching-evidence.js', 'scripts/test-teaching-review.js', 'scripts/test-workspace-siteguides.mjs'].includes(file)) return true;
+  if (['scripts/test-taught-guide-discovery.mjs', 'scripts/test-native-image-challenge.js', 'scripts/test-task-briefing-client.js', 'scripts/test-teaching-draft.js', 'scripts/test-teaching-evidence.js', 'scripts/test-teaching-review.js', 'scripts/test-workspace-siteguides.mjs'].includes(file)) return true;
   if ([
     'scripts/lib/p47-viewer-client.js',
     'scripts/lib/p237_managed_operator_fixture.py',
