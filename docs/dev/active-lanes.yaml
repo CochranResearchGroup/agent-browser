@@ -10,12 +10,12 @@ lanes:
     target: main
     accountable_owner: ecochran76
     work_items: [CochranResearchGroup/agent-browser#917]
-    plan_state: OPEN
-    custody_state: ACTIVE_WORKTREE
+    plan_state: CLOSED
+    custody_state: MERGED_RETAINED
     dependencies: []
     overlaps: [WORKSPACE-TEACH-895]
     reconciled_overlaps: ["Reuse clean merged844 checkout from fresh origin/main;917 owns the SQLite restart repair and bounded Native handoff lineage diagnosis; preserve primary dirty authentication work and all peers; no teaching edits"]
-    validation_status: "Native real-journal regression red then green; lineage7/7, fmt, strict Clippy and docs/static gates pass; exact candidate and same-link installed acceptance pending"
+    validation_status: "PR918 merged; exact sealed candidate installed and doctor passed; same-profile live Off/On/Off and original Native handoff ready with two-edge audit; synthetic task closed; seven peer identities preserved; pinned candidates retained"
     updated_at: 2026-12-12
   - id: WORKSPACE-TEACH-895
     product_lane: PL-BUGFIX
