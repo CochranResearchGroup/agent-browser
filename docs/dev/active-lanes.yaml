@@ -6,12 +6,16 @@ lanes:
     product_lane: PL-BUGFIX
     objective: Responsive live workspace and demonstrated agent SiteGuides
     plan: docs/dev/plans/0314-2026-12-11-workspace-teaching.md
+    plan_ref: refs/remotes/origin/main
+    checkpoint: 6661c2d6fc9496670116341f08ea95c56e8457cc
+    remote_ref: refs/remotes/origin/p314/integration
+    integration: Agent Browser PR 911 merged to main
     branch: p314/integration
     target: main
     accountable_owner: ecochran76
     work_items: [CochranResearchGroup/agent-browser#895]
     plan_state: CLOSED
-    custody_state: MERGED_RETAINED
+    custody_state: INTEGRATED
     dependencies: []
     overlaps: []
     reconciled_overlaps: ["Coordinator integrates shared rail, launcher and teaching contracts."]
