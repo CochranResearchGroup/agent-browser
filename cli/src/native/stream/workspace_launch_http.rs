@@ -59,6 +59,14 @@ pub(super) async fn handle(
             let browse = action == "browse_build_directory";
             return tokio::task::spawn_blocking(move || crate::native::browser_session_host::browser_build_selection::custom_build_path(&path,browse)).await.map_err(|_|"browser_host_read_failed".to_string())?;
         }
+        if intent["action"]=="normal_tab_expiry" {
+            let cmd=json!({"action":"browser_session_workspace_expiry","operation":intent["operation"],"tabIds":intent["tabIds"],"preview":intent["preview"]});
+            ensure_service_daemon_session(DASHBOARD_SERVICE_BACKEND_SESSION,Some(&cmd)).await?;
+            let raw=relay_command_to_daemon(DASHBOARD_SERVICE_BACKEND_SESSION,&cmd.to_string()).await?;
+            let reply:Value=serde_json::from_str(&raw).map_err(|_|"Could not read tab expiry.")?;
+            if reply["success"]!=true {return Err(reply["error"].as_str().unwrap_or("Could not update tab expiry.").into());}
+            return Ok(reply["data"].clone());
+        }
         let operation=intent["operationId"].as_str().ok_or("workspace_launch_id_required")?;
         uuid::Uuid::parse_str(operation).map_err(|_|"workspace_launch_id_invalid")?;
         if intent["profileMode"]=="existing" {

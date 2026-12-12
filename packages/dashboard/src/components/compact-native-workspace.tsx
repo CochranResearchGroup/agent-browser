@@ -5,6 +5,8 @@ import {reportDashboardComponentFailure} from "@/lib/failure-observation";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, LogOut, Monitor, PanelLeftClose, PanelLeftOpen, RefreshCw, Search, Link2, Wrench, Plus, BookOpen, X } from "lucide-react";
+import {TimerReset} from 'lucide-react';
+import {TabExpiryStatus, NormalExpiryDialog} from './tab-expiry';
 import { buildNativeRailGroups, railTabSelected } from "@/lib/native-rail";
 import { tabDescription } from "@/lib/tab-description";
 import { queueWorkspaceFocusRequest } from "@/lib/workspace-focus-request";
@@ -101,6 +103,7 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
   const [closedTabs, setClosedTabs] = useState<Set<string>>(new Set());
   const closingSessions = useRef(new Set<string>());
   const [closedSessions, setClosedSessions] = useState<Set<string>>(new Set());
+  const [expirySelection,setExpirySelection]=useState<string[]|null>(null);
   const liveTabs = useMemo(() => tabs.filter(tab => !tab.sessionId || !closedSessions.has(tab.sessionId)), [tabs, closedSessions]);
   const selectedTask = liveTabs.find(tab => railTabSelected(tab, selection) && tab.managedTask && tab.sessionId && !closedTabs.has(tab.id));
   const teachingTab = liveTabs.find(tab => railTabSelected(tab, selection) && !closedTabs.has(tab.id) && tab.presence?.state !== "absent");
@@ -249,6 +252,8 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
         </div>
         {!collapsed && <>
           <label className="native-workspace-search"><Search size={13} /><input type="search" aria-label="Search browsers and tabs" placeholder="Find browser or tab" value={query} onChange={event => setQuery(event.target.value)} /></label>
+          {liveTabs.some(t=>t.lifetime?.canUseNormalExpiry)&&<button type="button" title="Use normal expiry for selected tabs" aria-label="Use normal expiry for selected tabs" onClick={()=>setExpirySelection([])}><TimerReset size={14}/></button>}
+          {expirySelection&&<NormalExpiryDialog tabs={liveTabs.filter(t=>t.lifetime?.canUseNormalExpiry)} initial={expirySelection} onRefresh={onRefresh} onClose={()=>setExpirySelection(null)}/>}
           <nav className="native-workspace-inventory" aria-label="Browser inventory">
             {railGroups.map(group => {
               if (!group && launchRow) return <section key={launchRow.operationId} tabIndex={-1} data-launch-operation={launchRow.operationId}>
@@ -270,7 +275,7 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
                   const showSession = !!(tab.managedTask && tab.sessionId && !visibleSessionIds.has(tab.sessionId));
                   if (tab.sessionId) visibleSessionIds.add(tab.sessionId);
                   return <div key={tab.id}>{showSession && <div className="native-session-heading"><span>{tab.ownerSessionId || tab.sessionId}</span><button type="button" aria-label={`Close ${tab.ownerSessionId || tab.sessionId}`} title={`Close ${tab.ownerSessionId || tab.sessionId}`} onClick={() => void closeSession(tab)}><X size={13} /></button></div>}
-                  <NativeTabActions node={node} tab={tab} onProfileChanged={onRefresh} shareBusy={shareBusy} onShare={tab.managedTask ? opener => void shareTab(tab, opener) : undefined} onClosed={() => tabClosed(tab)}><button type="button" className="native-workspace-tab" aria-label={tabDescription(tab)} aria-current={railTabSelected(tab, selection) ? "page" : undefined} onClick={() => selectTab(node, tab)} title={tab.url ?? undefined}><span>{tabDescription(tab)}</span>{tab.ownerSessionId && <small>{tab.ownerSessionId}</small>}<LastSeen at={tab.lastSeenAtMs} /></button></NativeTabActions></div>;
+                  <NativeTabActions node={node} tab={tab} onProfileChanged={onRefresh} shareBusy={shareBusy} onShare={tab.managedTask ? opener => void shareTab(tab, opener) : undefined} onClosed={() => tabClosed(tab)}><TabExpiryStatus tab={tab} key={tab.lifetime?.deadlineAtMs ?? tab.id}><button aria-describedby={`tab-expiry-${tab.id}`} type="button" className="native-workspace-tab" aria-label={tabDescription(tab)} aria-current={railTabSelected(tab, selection) ? "page" : undefined} onClick={() => selectTab(node, tab)} title={tab.url ?? undefined}><span>{tabDescription(tab)}</span>{tab.ownerSessionId && <small>{tab.ownerSessionId}</small>}<LastSeen at={tab.lastSeenAtMs} /></button></TabExpiryStatus>{tab.lifetime?.canUseNormalExpiry&&<button type="button" title="Use normal expiry" aria-label={`Use normal expiry for ${tabDescription(tab)}`} onClick={()=>setExpirySelection([tab.id])}><TimerReset size={13}/></button>}</NativeTabActions></div>;
                 })}
               </section>;
             })}

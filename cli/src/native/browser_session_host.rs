@@ -2068,6 +2068,9 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             .get("action")
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| "browser_session_action_missing".to_string())?;
+        if action == "browser_session_workspace_expiry" {
+            return self.workspace_tab_expiry(command);
+        }
         if action == "browser_session_workspace_open" {
             return self.workspace_browser_launch(command);
         }

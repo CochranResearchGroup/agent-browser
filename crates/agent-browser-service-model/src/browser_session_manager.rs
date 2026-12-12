@@ -1177,6 +1177,9 @@ pub struct BrowserSessionState {
     /// until an explicit close clears the preference, including across restart.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub leave_open_session_ids: BTreeSet<String>,
+    /// Tabs individually restored to normal expiry within an otherwise held session.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub normal_expiry_tab_ids: BTreeSet<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub retention_claims: BTreeMap<String, BrowserSessionRetentionClaim>,
     pub disposable_profiles: BTreeMap<String, ManagedDisposableProfile>,
@@ -1224,6 +1227,7 @@ impl Default for BrowserSessionState {
             managed_tab_requests: BTreeMap::new(),
             sessions: BTreeMap::new(),
             leave_open_session_ids: BTreeSet::new(),
+            normal_expiry_tab_ids: BTreeSet::new(),
             retention_claims: BTreeMap::new(),
             disposable_profiles: BTreeMap::new(),
             tabs: BTreeMap::new(),
@@ -1241,6 +1245,75 @@ impl Default for BrowserSessionState {
 }
 
 impl BrowserSessionState {
+    /// A per-tab operator restore takes precedence over the legacy session hold.
+    pub fn tab_is_kept_open(&self, tab: &ManagedBrowserTab) -> bool {
+        self.leave_open_session_ids.contains(&tab.session_id)
+            && !self.normal_expiry_tab_ids.contains(&tab.id)
+    }
+
+    /// Restore only selected tab policies. Keep the recorded activity generation.
+    pub fn restore_normal_tab_expiry(
+        &mut self,
+        ids: &BTreeSet<String>,
+        duration_ms: u64,
+    ) -> Result<(), String> {
+        if duration_ms == 0 || ids.is_empty() || ids.iter().any(|id| !self.tabs.contains_key(id)) {
+            return Err("Select existing tabs to use normal expiry.".into());
+        }
+        let mut sessions = BTreeSet::new();
+        for id in ids {
+            let tab = &self.tabs[id];
+            if self.leave_open_session_ids.contains(&tab.session_id) {
+                self.normal_expiry_tab_ids.insert(id.clone());
+                sessions.insert(tab.session_id.clone());
+            }
+            let lifetime = self
+                .tab_lifetimes
+                .entry(id.clone())
+                .or_insert(BrowserTabLifetime {
+                    inactivity_ms: None,
+                    pressure_inactivity_ms: None,
+                });
+            lifetime.inactivity_ms = Some(duration_ms);
+            for link in self
+                .remote_view_tab_handoffs
+                .values_mut()
+                .filter(|link| link.tab_id == *id && link.session_id == tab.session_id)
+            {
+                if let Some(resume) = link.resume.as_mut() {
+                    resume.tab_lifetime = Some(lifetime.clone());
+                }
+                self.tab_lifetime_policy_sources
+                    .insert(link.id.clone(), "operator_normal_expiry".into());
+            }
+        }
+        for session in sessions {
+            self.release_restored_session_hold(&session);
+        }
+        Ok(())
+    }
+
+    fn release_restored_session_hold(&mut self, session: &str) {
+        if self.leave_open_session_ids.contains(session)
+            && self
+                .normal_expiry_tab_ids
+                .iter()
+                .any(|id| self.tabs.get(id).is_some_and(|t| t.session_id == session))
+            && self
+                .tabs
+                .values()
+                .filter(|tab| tab.session_id == session)
+                .all(|tab| self.normal_expiry_tab_ids.contains(&tab.id))
+        {
+            self.leave_open_session_ids.remove(session);
+            self.normal_expiry_tab_ids.retain(|id| {
+                self.tabs
+                    .get(id)
+                    .is_some_and(|tab| tab.session_id != session)
+            });
+        }
+    }
+
     /// Inspect the exact target's recorded holds using the reaper's time basis.
     /// A missing time observation is reported independently from a current hold.
     pub fn tab_retention_holds(
@@ -1266,7 +1339,7 @@ impl BrowserSessionState {
                 recovery: recovery.into(),
             });
         };
-        if self.leave_open_session_ids.contains(&tab.session_id) {
+        if self.tab_is_kept_open(tab) {
             add(
                 "session",
                 &tab.session_id,
@@ -1676,27 +1749,21 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             .filter_map(|id| crate::resolve_remote_view_tab_handoff(state, id).ok())
             .map(|target| target.session.id)
             .collect();
-        let mut leave_open_session_ids = state
-            .leave_open_session_ids
-            .iter()
-            .filter(|id| state.sessions.contains_key(*id))
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        leave_open_session_ids.extend(
-            state
-                .sessions
-                .values()
-                .filter(|task| state.profile_operation_ids.contains_key(&task.profile_id))
-                .map(|task| task.id.clone()),
-        );
-        protected_session_ids.extend(leave_open_session_ids.iter().cloned());
+        let operation_sessions: BTreeSet<String> = state
+            .sessions
+            .values()
+            .filter(|task| state.profile_operation_ids.contains_key(&task.profile_id))
+            .map(|task| task.id.clone())
+            .collect();
+        protected_session_ids.extend(state.leave_open_session_ids.iter().cloned());
+        protected_session_ids.extend(operation_sessions.iter().cloned());
         Self {
             state,
             catalog,
             effects,
             config,
             protected_session_ids,
-            externally_protected_session_ids: leave_open_session_ids,
+            externally_protected_session_ids: operation_sessions,
             qualified_reap: false,
             maximum_retention_claims: 4096,
             maximum_popup_admissions: 64,
@@ -2876,6 +2943,12 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
         {
             return Err("browser_session_preserve_requires_live_browser".into());
         }
+        self.state.normal_expiry_tab_ids.retain(|id| {
+            self.state
+                .tabs
+                .get(id)
+                .is_some_and(|tab| tab.session_id != session.id)
+        });
         self.state.leave_open_session_ids.insert(session.id.clone());
         Ok(CloseBrowserSessionResult {
             session_id: session.id,
@@ -3054,6 +3127,7 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             .retain(|_, claim| claim.session_id != session_id);
         for tab in tabs {
             self.state.tab_lifetimes.remove(&tab.id);
+            self.state.normal_expiry_tab_ids.remove(&tab.id);
             self.state.tab_metadata.remove(&tab.id);
             self.state.pending_human_tabs.remove(&tab.id);
             self.state.tabs.remove(&tab.id);
@@ -3509,6 +3583,8 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
         };
         self.state.tabs.remove(&tab.id);
         self.state.tab_lifetimes.remove(&tab.id);
+        self.state.normal_expiry_tab_ids.remove(&tab.id);
+        self.state.release_restored_session_hold(session_id);
         self.state.tab_metadata.remove(&tab.id);
         self.state.pending_human_tabs.remove(&tab.id);
         for link in self
@@ -3990,6 +4066,7 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             .values()
             .filter(|tab| {
                 self.tab_lifetime_expired(tab, now_ms)
+                    && !self.state.tab_is_kept_open(tab)
                     && !tab_protected_session_ids.contains(&tab.session_id)
             })
             .cloned()
@@ -4068,6 +4145,7 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             .union(&protected_session_ids)
             .cloned()
             .collect::<BTreeSet<_>>();
+        externally_protected_session_ids.extend(self.state.leave_open_session_ids.iter().cloned());
         // A broader effect must not bypass an exact close deferred this pass.
         externally_protected_session_ids.extend(result.retention_holds.iter().filter_map(|hold| {
             self.state
@@ -4547,6 +4625,7 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                     .all(|session| self.session_pressure_retirement_eligible(&session.id, now_ms));
             let externally_protected = sessions.iter().any(|session| {
                 self.externally_protected_session_ids.contains(&session.id)
+                    || self.state.leave_open_session_ids.contains(&session.id)
                     || retention_sessions.contains(&session.id)
             });
             let has_live_tabs = self
@@ -4779,6 +4858,7 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                     .collect::<Vec<_>>();
                 for tab in tabs {
                     self.state.tab_lifetimes.remove(&tab.id);
+                    self.state.normal_expiry_tab_ids.remove(&tab.id);
                     self.state.tab_metadata.remove(&tab.id);
                     self.state.pending_human_tabs.remove(&tab.id);
                     self.state.tabs.remove(&tab.id);

@@ -4053,3 +4053,68 @@ fn retention_capacity_is_live_and_released_originals_do_not_consume_admission() 
         "browser_retention_claim_released"
     );
 }
+
+#[test]
+fn restoring_one_legacy_tab_expires_it_and_preserves_held_sibling_after_restart() {
+    use agent_browser_service_model::{retain_remote_view_tab_handoff, BrowserTabLifetime};
+    let catalog = catalog_with_named_profile();
+    let mut state = BrowserSessionState::default();
+    let mut effects = FixtureEffects {
+        browser_live: true,
+        initial_tab: Some(BrowserTabAcquisition {
+            tab_id: "first".into(),
+            target_id: "target-first".into(),
+            source: BrowserTabSource::SessionInitial,
+        }),
+        ..Default::default()
+    };
+    let config = BrowserSessionManagerConfig {
+        session_idle_timeout_ms: 30,
+        remote_view_desktops: vec![],
+    };
+    let mut manager =
+        BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone());
+    let opened = manager
+        .open(OpenBrowserSession::exact_profile("held", "profile-a", 100))
+        .unwrap();
+    manager.tab_for_navigation(&opened.session_id, 100).unwrap();
+    manager.preserve_session(&opened.session_id).unwrap();
+    let mut peer = state.tabs["first"].clone();
+    peer.id = "peer".into();
+    peer.target_id = "target-peer".into();
+    state.tabs.insert(peer.id.clone(), peer.clone());
+    state.tab_lifetimes.insert(
+        "peer".into(),
+        BrowserTabLifetime {
+            inactivity_ms: Some(15),
+            pressure_inactivity_ms: None,
+        },
+    );
+    retain_remote_view_tab_handoff(&mut state, "first-link", &opened.session_id, "first").unwrap();
+    retain_remote_view_tab_handoff(&mut state, "peer-link", &opened.session_id, "peer").unwrap();
+    let before = state.clone();
+    assert!(state
+        .restore_normal_tab_expiry(&["first".into(), "absent".into()].into(), 30)
+        .is_err());
+    assert_eq!(state, before);
+    state
+        .restore_normal_tab_expiry(&["first".into()].into(), 30)
+        .unwrap();
+    assert_eq!(state.tabs["first"].last_activity_at_ms, 100);
+    assert_eq!(state.tab_lifetimes["peer"], before.tab_lifetimes["peer"]);
+    assert!(state.tab_is_kept_open(&peer));
+    assert!(!state.tab_is_kept_open(&state.tabs["first"]));
+    let mut restored: BrowserSessionState =
+        serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+    let reap = BrowserSessionManager::new(&mut restored, &catalog, &mut effects, config.clone())
+        .reap(140)
+        .unwrap();
+    assert_eq!(reap.expired_tab_ids, ["first"]);
+    assert!(restored.tabs.contains_key("peer"));
+    assert!(restored.tab_is_kept_open(&peer));
+    restored
+        .restore_normal_tab_expiry(&["peer".into()].into(), 30)
+        .unwrap();
+    assert!(!restored.leave_open_session_ids.contains(&opened.session_id));
+    assert!(restored.normal_expiry_tab_ids.is_empty());
+}
