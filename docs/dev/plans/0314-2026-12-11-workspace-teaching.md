@@ -23,7 +23,7 @@ Integration branch p314/integration, base 7ada2e3ced0f549d6ff94a31d6f9381041a6d5
 | 904 | both physical relaunch directions passed with automation disabled | build903, CDP relaunch |
 | 905 | validated and closed in PR 913 | teach905, recording integration |
 | 906 | actual model and retry acceptance passed | interpret906, recording interpretation |
-| 907 | fresh agent downloaded the expected CSV; final narrated reteach replay running | expiry896, guide discovery and revision |
+| 907 | fresh-agent CSV download and recorded conflict/recovery replay passed | expiry896, guide discovery and revision |
 
 Worker checkouts use /var/tmp/p314-N. Coordinator owns shared integration and cross-ticket validation. Tracker closure follows acceptance.
 
