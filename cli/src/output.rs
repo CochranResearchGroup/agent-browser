@@ -7504,9 +7504,9 @@ Commands:
   Close beside a session name ends that session and its tabs, preserving siblings.
   Set the profile, CDP mode and optional URL, then choose an installed browser.
   Installed Brave and alternate versions appear alongside Chrome and Chromium.
-The workspace shows the opening browser in the rail. Retry checks the original launch after a lost response.   Durable profiles retain data. Manual tabs use normal expiry unless Keep open is selected.
+  Durable profiles retain data. Manual tabs use normal expiry unless Keep open is selected.
   Compatible connected profiles get an independent task/tab; conflicts need a choice.
-  Lost launch replies retain the original operation; inspect before another creation.
+  The rail shows the opening browser. Retry checks the original launch after a lost reply.
   Unrelated session metadata does not block activity on an unchanged browser.
   Profiles and SiteGuides manages intended site/account/workspace associations.
   Teach this site in the browser rail records the selected desktop and optional microphone.
