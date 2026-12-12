@@ -11,7 +11,7 @@ import {knownManualBuilds,rememberManualBuilds,loadManualBrowserCatalog,type Man
 /** Consume the existing task owner; a launch receipt is not Native visibility proof. */
 export function ManualBrowserLaunchDialog({open,onOpenChange,initialProfileId,userLabel,onLaunch,onReturnTask,onCopyProfile}:{open:boolean;initialProfileId?:string;onOpenChange:(open:boolean)=>void;userLabel:string;onLaunch:(intent:ManualBrowserIntent,browser:string,version?:string)=>void;onReturnTask?:(profile:ManualProfile)=>Promise<void>;onCopyProfile?:(profile:ManualProfile)=>void}){
  const [builds,setBuilds]=useState<BrowserBuildEvidence[]>([]),[profiles,setProfiles]=useState<ManualProfile[]>([]);
- const [customBuild,setCustomBuild]=useState<BrowserBuildEvidence>();
+ const customBuild=useRef<BrowserBuildEvidence|undefined>(undefined);
  const [loading,setLoading]=useState(false),[profilesLoading,setProfilesLoading]=useState(false);
  const [error,setError]=useState(''),[profileError,setProfileError]=useState(''),[inventoryError,setInventoryError]=useState(''),[busy,setBusy]=useState(false);
  const [kind,setKind]=useState<'disposable'|'persistent'|'existing'>('disposable'),[mode,setMode]=useState<'cdp'|'cdp_free'>('cdp_free'),[profileId,setProfileId]=useState(''),[name,setName]=useState(''),[url,setUrl]=useState(''),[search,setSearch]=useState(''),[buildId,setBuildId]=useState(''),[confirmBuild,setConfirmBuild]=useState(false);
@@ -30,7 +30,7 @@ export function ManualBrowserLaunchDialog({open,onOpenChange,initialProfileId,us
      if(version!==generation.current)return;
      rememberManualBuilds(c.builds);
      setBuilds(c.builds);
-     setBuildId(id=>c.builds.some(b=>b.id===id)?id:c.builds[0]?.id??'');
+     setBuildId(id=>customBuild.current?.id===id||c.builds.some(b=>b.id===id)?id:c.builds[0]?.id??'');
    }).catch(()=>{if(version===generation.current)setInventoryError('Installed browsers could not be refreshed. Use a listed browser or refresh choices.')})
      .finally(()=>{if(version===generation.current)setLoading(false)});
    void loadManualBrowserCatalog('profiles').then(c=>{
@@ -40,10 +40,10 @@ export function ManualBrowserLaunchDialog({open,onOpenChange,initialProfileId,us
  };
  useEffect(()=>{if(open){
    const known=knownManualBuilds();
-   setKeepOpen(false);setCustomBuild(undefined);setBuilds(known);setBuildId(known[0]?.id??'');setProfiles([]);setError('');
+   setKeepOpen(false);customBuild.current=undefined;setBuilds(known);setBuildId(known[0]?.id??'');setProfiles([]);setError('');
    setKind(initialProfileId?'existing':'disposable');setMode('cdp_free');setProfileId(initialProfileId||'');setName('');setUrl('');setSearch('');setConfirmBuild(false);setUnenrolledProfile(undefined);load()
  }return()=>{generation.current++}},[open,initialProfileId]);
- const build=customBuild?.id===buildId?customBuild:builds.find(b=>b.id===buildId),selected=profiles.find(p=>p.id===profileId);
+ const build=customBuild.current?.id===buildId?customBuild.current:builds.find(b=>b.id===buildId),selected=profiles.find(p=>p.id===profileId);
  const conflictsWith=(choice?:BrowserBuildEvidence)=>kind==='existing'&&selected&&selected.activeTaskCount>0&&(!selected.canShareTabs||selected.mode!==mode||(selected.family&&choice?.family&&selected.family!==choice.family)||(selected.version&&choice?.version&&selected.version!==choice.version));
  const conflict=conflictsWith(build);
  const appProfile = kind === 'existing' && selected && selected.id !== unenrolledProfile &&
@@ -107,7 +107,7 @@ export function ManualBrowserLaunchDialog({open,onOpenChange,initialProfileId,us
  <p>{kind==='disposable'?'Temporary data becomes eligible for cleanup after closure and reference release.':'Durable profile data remains available after the session closes.'}</p>
  {!appProfile && <InstalledBrowserPicker builds={builds} disabled={choice=>Boolean(interactionBusy || (kind==='existing'&&!selected) || (kind==='persistent'&&!name.trim()) || (choice.id===buildId && conflictsWith(choice)))} onChoose={choice=>void submit(choice)}/>}
  {!appProfile&&<CustomBrowserPicker actionLabel="Open" disabled={interactionBusy || (kind==='existing'&&!selected) || (kind==='persistent'&&!name.trim())} onChoose={choice=>{
-   setCustomBuild(choice);
+   customBuild.current=choice;
    void submit(choice);
  }}/>}
  {loading&&builds.length===0&&<p role="status">Finding installed browsers…</p>}
