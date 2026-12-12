@@ -1401,15 +1401,15 @@ impl BrowserSessionSqliteStore {
     }
 
     /// Registering a profile cannot overwrite concurrent display-name or retention edits.
+    /// Acquire write intent before reading so a peer cannot prevent read-to-write upgrade.
     pub(crate) fn compare_and_save_profile_catalog(
         &self,
         expected: &BrowserProfileCatalog,
         catalog: &BrowserProfileCatalog,
     ) -> Result<(), String> {
-        let transaction = self
-            .connection
-            .unchecked_transaction()
-            .map_err(|_| "browser_profile_catalog_begin_failed")?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)
+                .map_err(|_| "browser_profile_catalog_begin_failed")?;
         let current: BrowserProfileCatalog = load_document(
             &transaction,
             PROFILE_CATALOG_DOCUMENT,
@@ -2449,6 +2449,90 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn profile_catalog_publication_excludes_a_writer_after_its_read() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+
+        let directory = TempDirectory::new("catalog-writer-admission");
+        let connection = open_runtime_connection(&directory.0.join("runtime.sqlite3")).unwrap();
+        initialize_runtime_schema(&connection).unwrap();
+        assert_eq!(
+            connection
+                .query_row("PRAGMA busy_timeout", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            5000
+        );
+        let store = BrowserSessionSqliteStore { connection };
+        let expected = BrowserProfileCatalog::default();
+        store.save_profile_catalog(&expected).unwrap();
+        let mut next = expected.clone();
+        next.profiles.insert(
+            "fixture".into(),
+            agent_browser_service_model::BrowserProfileCatalogEntry {
+                manual_login_url: None,
+                id: "fixture".into(),
+                name: "Fixture".into(),
+                user_data_dir: "/synthetic/fixture".into(),
+                kind: BrowserProfileKind::Named,
+            },
+        );
+        // No-contention control exercises this exact method and verifies its write.
+        store
+            .compare_and_save_profile_catalog(&expected, &next)
+            .unwrap();
+        assert_eq!(store.load_profile_catalog().unwrap().catalog, next);
+        store.save_profile_catalog(&expected).unwrap();
+        let peer = open_runtime_connection(&directory.0.join("runtime.sqlite3")).unwrap();
+        peer.busy_timeout(Duration::ZERO).unwrap();
+        let reached = Arc::new(AtomicBool::new(false));
+        let barrier = reached.clone();
+        store
+            .connection
+            .authorizer(Some(move |ctx: AuthContext<'_>| {
+                if matches!(
+                    ctx.action,
+                    AuthAction::Insert {
+                        table_name: "state_documents"
+                    }
+                ) && !barrier.swap(true, Ordering::SeqCst)
+                {
+                    // INSERT preparation occurs after the method's catalog SELECT.
+                    // Retain any admitted peer writer until the method returns.
+                    if let Err(error) = peer.execute_batch("BEGIN IMMEDIATE") {
+                        assert_eq!(error.sqlite_error().unwrap().extended_code, 5);
+                    }
+                }
+                Authorization::Allow
+            }))
+            .unwrap();
+        let result = store.compare_and_save_profile_catalog(&expected, &next);
+        assert!(
+            reached.load(Ordering::SeqCst),
+            "catalog INSERT barrier must run"
+        );
+        store
+            .connection
+            .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+            .unwrap();
+        assert_eq!(
+            result,
+            Ok(()),
+            "catalog publication must exclude the competing writer"
+        );
+        assert_eq!(store.load_profile_catalog().unwrap().catalog, next);
+        assert_eq!(
+            store
+                .compare_and_save_profile_catalog(&expected, &expected)
+                .unwrap_err(),
+            "browser_profile_catalog_publication_conflict"
+        );
+        assert_eq!(store.load_profile_catalog().unwrap().catalog, next);
     }
 
     #[test]

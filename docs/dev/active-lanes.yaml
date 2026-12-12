@@ -2,6 +2,21 @@
 schema_version: 1
 work_item_tracking: required
 lanes:
+  - id: CDP-SAVE-917
+    product_lane: PL-BUGFIX
+    objective: Reproduce and repair CDP restart persistence failure without closing peer work
+    plan: docs/dev/maintenance/cdp-save917.md
+    branch: fix/cdp-mode-save-failure
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#917]
+    plan_state: OPEN
+    custody_state: ACTIVE_WORKTREE
+    dependencies: []
+    overlaps: [WORKSPACE-TEACH-895]
+    reconciled_overlaps: ["Reuse clean merged844 checkout from fresh origin/main;917 owns temporary runtime SQLite save diagnostics and its reproducer; preserve primary dirty authentication work and all peers; no teaching edits"]
+    validation_status: "Real SQLite regression red twice then green; cleaned store27/27, fmt, strict workspace Clippy and docs/policy gates pass; installed repair pending"
+    updated_at: 2026-12-12
   - id: WORKSPACE-TEACH-895
     product_lane: PL-BUGFIX
     objective: Responsive live workspace and demonstrated agent SiteGuides
