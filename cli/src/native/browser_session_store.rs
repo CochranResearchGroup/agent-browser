@@ -1153,7 +1153,7 @@ impl BrowserSessionSqliteStore {
             .unchecked_transaction()
             .map_err(|_| "browser_workspace_snapshot_failed")?;
         let state = self.load_mode_state()?;
-        let catalog = load_document(
+        let catalog = load_optional_document(
             &transaction,
             PROFILE_CATALOG_DOCUMENT,
             BROWSER_PROFILE_CATALOG_SCHEMA_V1,
