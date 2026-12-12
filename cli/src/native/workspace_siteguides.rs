@@ -10,6 +10,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub(crate) fn operation_is_write(operation: &str) -> Result<bool, String> {
     match operation {
         "list"
+        | "capture_status"
         | "open"
         | "lookup_operation"
         | "list_sources"
@@ -18,9 +19,9 @@ pub(crate) fn operation_is_write(operation: &str) -> Result<bool, String> {
         | "read_transcript"
         | "agent_packet"
         | "reconcile_narration" => Ok(false),
-        "request_agent" | "resume_agent" | "import_narration" | "transcribe" | "stage_draft"
-        | "save" | "prepare_questions" | "answer" | "record_decision" | "record_repeat"
-        | "promote" => Ok(true),
+        "begin_capture" | "attach_capture" | "request_agent" | "resume_agent"
+        | "import_narration" | "transcribe" | "stage_draft" | "save" | "prepare_questions"
+        | "answer" | "record_decision" | "record_repeat" | "promote" => Ok(true),
         _ => Err("siteguides_operation_unsupported".into()),
     }
 }
@@ -62,6 +63,12 @@ pub(crate) async fn handle_workspace_siteguides(
         .and_then(Value::as_str)
         .unwrap_or("list");
     operation_is_write(operation)?;
+    if matches!(
+        operation,
+        "begin_capture" | "attach_capture" | "capture_status"
+    ) {
+        return super::teaching_capture::handle(input, username).await;
+    }
     let mut request = json!({"operation":operation});
     for key in [
         "taskId",

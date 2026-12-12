@@ -8045,19 +8045,17 @@ repository tooling does not merge, deploy or authorize live browser effects.
 
 ## Teaching from the workspace
 
-Choose **Teach this site** in the compact toolbar after selecting a managed
-browser task, or open the **SiteGuides** library tab. Select a configured site
-and explicitly choose the intended account and organization/workspace, or mark
-account unknown and personal/no organization. These
-labels do not prove the signed-in identity. Use the existing Native Remote View
-recording and human-narration controls, then select finalized evidence. The
-workspace consumes those recordings; it does not add a viewer or recorder.
+Select a live tab and choose **Teach this site** in the browser rail. The
+dashboard keeps the selected desktop visible and prepares its native Remote
+View recorder. Narration uses the selected microphone or system default.
+Approve the microphone prompt on first use. If capture fails, choose **Retry
+microphone** or **Record screen only**. The dashboard remembers the choice.
 
-Recording choices currently require server-configured, scoped references in the
-private SiteGuides configuration. Automatic discovery from the Remote View
-producer is not available. Never paste recording bearer credentials into the
-workspace. Missing source, Speech or receiving-verifier configuration is an
-explicit prerequisite, not permission to substitute synthetic evidence.
+Demonstrate on that desktop, including its other tabs and popups. Use the rail
+to mute narration or stop. **Recording saved** confirms that Remote View
+finalized the media and Agent Browser attached its video and optional narration
+to the teaching draft. The draft retains its starting tab and site. Operators
+can teach a live browser even when inventory lacks a managed task label.
 
 The installed teaching support uses Node 18 or later and ffmpeg to consume
 bounded visual samples from authorized finalized video. The configured chat

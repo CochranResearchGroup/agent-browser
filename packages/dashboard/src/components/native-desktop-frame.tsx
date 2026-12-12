@@ -11,8 +11,9 @@ type State = "connecting" | "ready" | "page-loaded" | "viewer-page" | "viewer-ac
 
 /** Observe the native viewer's connection status without sending input or
  * reading inventory. Reconnect reloads only the selected native route. */
-export function NativeDesktopFrame({ src, onConnectionChange, handoffUrl }: {
+export function NativeDesktopFrame({ src, desktopId, onConnectionChange, handoffUrl }: {
   src: string;
+  desktopId?: string;
   onConnectionChange?: (api: NativeWorkspaceApi | null) => void;
   handoffUrl?: string;
 }) {
@@ -77,8 +78,8 @@ export function NativeDesktopFrame({ src, onConnectionChange, handoffUrl }: {
       {handoffUrl && state === "viewer-access" && <a href={handoffUrl} target="_blank" rel="noopener noreferrer">Open Remote View</a>}
       <button type="button" onClick={() => { setState("connecting"); setAttempt(value => value + 1); }}>Reconnect to desktop</button>
     </div>}
-    <iframe data-native-viewer-state={state} ref={frame} key={attempt} title="Native Remote View desktop" src={src} style={failed ? { display: "none" } : undefined}
-      allow="clipboard-read; clipboard-write; fullscreen" allowFullScreen referrerPolicy="same-origin"
+    <iframe data-native-viewer-state={state} data-desktop-id={desktopId} ref={frame} key={attempt} title="Native Remote View desktop" src={src} style={failed ? { display: "none" } : undefined}
+      allow="microphone 'self'; clipboard-read; clipboard-write; fullscreen" allowFullScreen referrerPolicy="same-origin"
       onLoad={event => { if (event.currentTarget === frame.current) setLoaded({ attempt }); }} />
   </>;
 }

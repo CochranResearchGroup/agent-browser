@@ -5815,3 +5815,9 @@ button {
 
 .native-handoff-table th { white-space: nowrap; }
 .native-handoff-search input::-webkit-search-cancel-button { appearance: none; }
+
+.teach-desktop { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 0 6px; }
+.teach-desktop button { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 4px; border-radius: 4px; }
+.teach-desktop button:hover { background: #35353b; }
+.teach-desktop [role="alert"] { flex-basis: 100%; }
+.teach-desktop[data-teach-phase="recording"] [role="status"] { color: #fca5a5; }

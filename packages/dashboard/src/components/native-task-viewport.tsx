@@ -142,8 +142,8 @@ export function NativeTaskViewport({ target, knownWindow, refreshNativeWindows, 
   return <section className="native-task-viewport" aria-label="Native desktop" data-native-task-failure={current?.status === "failed" ? current.failure : undefined} data-native-task-state={selectionMissing ? loading ? "refreshing" : desktopUnavailable || presenceUnavailable ? "unavailable" : "missing" : current?.status ?? "unselected"}>
     {knownWindow && !hasBinding && <p role="status">Exact tab focus is unavailable for this desktop.</p>}
     {(current?.focusFailed || (knownWindow && current?.status === "failed")) && <p role="status">The selected tab could not be focused.</p>}
-    {current?.url ? <NativeDesktopFrame key={desktopIdentity + current.url} src={current.url} handoffUrl={current.url} />
-      : knownWindow ? <NativeDesktopFrame key={nativeRoute} src={`/${knownWindow.slot}?workspace=true`} />
+    {current?.url ? <NativeDesktopFrame key={desktopIdentity + current.url} src={current.url} desktopId={displayAllocationId ?? undefined} handoffUrl={current.url} />
+      : knownWindow ? <NativeDesktopFrame key={nativeRoute} desktopId={knownWindow.desktopId} src={`/${knownWindow.slot}?workspace=true`} />
       : !hasBinding ? selectionMissing ? <div role={loading ? "status" : "alert"} className="native-task-message">
       <p>{loading ? "Refreshing selected tab…" : presenceUnavailable === "absent"
         ? "This task is not currently available. Its retained record does not represent a live browser tab."
