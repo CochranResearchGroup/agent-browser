@@ -633,7 +633,7 @@ fn service_operating_guide() -> Value {
             {"tool":"browser_artifact","rule":"Write only to an authorized local handle; publication remains explicit."},
             {"tool":"browser_close","rule":"Close only this task; peer tasks remain open."}
         ],
-        "advanced":{"tool":"browser_discover","rule":"Request browser, diagnostics or administration metadata only when needed."},
+        "advanced":{"tool":"browser_discover","rule":"Find a learned procedure with category playbooks, site URL and task description. Request other operation metadata when needed."},
         "ownership":{"agentBrowser":"Browser launch, profile and task continuity", "remoteView":"Remote View owns the Native desktop and human viewer"},
         "profileModes":["persistent","existing","disposable"],
         "profileRule":"Use the requested persistent or existing profile; do not substitute a disposable profile to bypass a problem."
@@ -1068,7 +1068,7 @@ fn initialize_result(params: Option<&Value>) -> Value {
             "title": "Agent Browser",
             "version": env!("CARGO_PKG_VERSION"),
         },
-        "instructions": "Use browser_open with profile, profileMode, taskKey, URL, serviceName, agentName and taskName. Address subsequent page actions with the returned taskId. Use browser_handoff for a ready native viewer link, browser_control for explicit hosted takeover/return, browser_continue to observe the same task, and browser_close for task-scoped cleanup. Use browser_discover only when advanced metadata is needed.",
+        "instructions": "Use browser_open with profile, profileMode, taskKey, URL, serviceName, agentName and taskName. Address subsequent page actions with the returned taskId. Use browser_handoff for a ready native viewer link, browser_control for explicit hosted takeover/return, browser_continue to observe the same task, and browser_close for task-scoped cleanup. To find a learned procedure, call browser_discover with category playbooks, site URL and task description. Use its steps and expected results as you work in the browser.",
     })
 }
 
