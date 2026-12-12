@@ -7500,7 +7500,8 @@ Commands:
   Explicit recovery uses the current ChromiumQ manifest and preserves retained tasks.
   Inspect original outcomes before selecting; profile reset is unnecessary.
   Workspace Open browser: compact toolbar; disposable CDP-free is the default.
-  Choose Chrome/Chromium, an exact installed build, profile and optional URL.
+  Set the profile, CDP mode and optional URL, then choose an installed browser.
+  Installed Brave and alternate versions appear alongside Chrome and Chromium.
   New durable profiles retain data; manual tasks remain until explicitly closed.
   Compatible connected profiles get an independent task/tab; conflicts need a choice.
   Lost launch replies retain the original operation; inspect before another creation.

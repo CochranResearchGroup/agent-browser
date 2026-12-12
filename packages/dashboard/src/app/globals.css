@@ -5816,6 +5816,11 @@ button {
 .native-handoff-table th { white-space: nowrap; }
 .native-handoff-search input::-webkit-search-cancel-button { appearance: none; }
 
+.installed-browser-picker { display: grid; gap: 8px; }
+.installed-browser-picker button, .installed-browser-picker summary { display: flex; align-items: center; gap: 8px; }
+.installed-browser-picker button { width: 100%; text-align: left; }
+.installed-browser-picker button small { margin-left: auto; color: var(--muted-foreground); }
+.installed-browser-picker details { margin-top: 4px; }
 .teach-desktop { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 0 6px; }
 .teach-desktop button { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 4px; border-radius: 4px; }
 .teach-desktop button:hover { background: #35353b; }

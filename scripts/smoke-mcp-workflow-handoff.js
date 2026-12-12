@@ -23,6 +23,8 @@ const measureAdmission = process.env.AGENT_BROWSER_SMOKE_HANDOFF_ADMISSION === '
 const outage = process.env.AGENT_BROWSER_SMOKE_BOUND_VIEWER_OUTAGE === '1';
 const cdpFree = outage && process.env.AGENT_BROWSER_SMOKE_CDP_FREE === '1';
 const measureSelection = process.env.AGENT_BROWSER_SMOKE_DASHBOARD_SELECTION === '1';
+const measurePicker = process.env.AGENT_BROWSER_SMOKE_BROWSER_PICKER === '1';
+const dashboardWorkflow = measureSelection || measurePicker;
 const forceHttp = process.env.AGENT_BROWSER_SMOKE_FORCE_HTTP === '1';
 const transport = { webSocketUpgrades: 0, refusedUpgrades: 0, httpTunnelWrites: 0 };
 const ownerPort = Number(process.env.AGENT_BROWSER_SMOKE_OWNER_PORT || 55445);
@@ -86,7 +88,7 @@ Object.assign(env, {
   AGENT_BROWSER_EXECUTABLE_PATH: chrome,
   AGENT_BROWSER_SMOKE_AGENT_BROWSER_CMD: binary,
   AGENT_BROWSER_PUBLIC_ORIGIN: 'https://browser.p238.test:55440',
-  AGENT_BROWSER_REMOTE_VIEW_PUBLIC_ORIGIN: 'https://native.p238.test:55440',
+  AGENT_BROWSER_REMOTE_VIEW_PUBLIC_ORIGIN: measurePicker ? 'https://browser.p238.test:55440' : 'https://native.p238.test:55440',
   AGENT_BROWSER_REMOTE_VIEW_ORIGIN: 'http://127.0.0.1:55444',
   AGENT_BROWSER_REMOTE_VIEW_POOL: 'p238',
   AGENT_BROWSER_REMOTE_VIEW_APPLICATION: 'agent-browser',
@@ -142,12 +144,12 @@ const authenticated = (h) =>
     .map((x) => x.trim())
     .includes(cookie);
 const auth = httpServer((req, res) => {
-  if (!authenticated(req.headers) && !(measureSelection && req.headers.cookie === dashboardCookie)) {
+  if (!authenticated(req.headers) && !(dashboardWorkflow && req.headers.cookie === dashboardCookie)) {
     res.writeHead(401);
     res.end();
     return;
   }
-  const dashboard = measureSelection && req.headers.cookie === dashboardCookie;
+  const dashboard = dashboardWorkflow && req.headers.cookie === dashboardCookie;
   res.writeHead(dashboard ? 200 : 204, { 'Remote-User': 'p238-operator' });
   res.end();
 });
@@ -167,11 +169,21 @@ function headers(req, native) {
   }
   return h;
 }
+// The deployed workspace exposes the native inventory, numbered desktop, and
+// viewer assets on the dashboard origin. Reproduce that ingress for the picker.
+function isWorkspaceViewerRequest(req) {
+  return measurePicker && req.headers.host === 'browser.p238.test:55440'
+    && /^\/(?:\d+(?:[/?]|$)|api\/v1\/|assets\/|guacamole\/)/.test(req.url);
+}
+function allowsNativeRequest(req) {
+  return authenticated(req.headers)
+    || (isWorkspaceViewerRequest(req) && req.headers.cookie === dashboardCookie);
+}
 const edge = httpsServer(
   { key: readFileSync(`${root}/tls.key`), cert: readFileSync(`${root}/tls.crt`) },
   (req, res) => {
-    const native = req.headers.host === 'native.p238.test:55440';
-    if (native && !authenticated(req.headers)) {
+    const native = req.headers.host === 'native.p238.test:55440' || isWorkspaceViewerRequest(req);
+    if (native && !allowsNativeRequest(req)) {
       res.writeHead(401);
       res.end('Native fixture authentication required');
       return;
@@ -201,7 +213,7 @@ const edge = httpsServer(
   }
 );
 edge.on('upgrade', (req, socket, head) => {
-  if (req.headers.host !== 'native.p238.test:55440' || !authenticated(req.headers)) {
+  if ((req.headers.host !== 'native.p238.test:55440' && !isWorkspaceViewerRequest(req)) || !allowsNativeRequest(req)) {
     socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
     return;
   }
@@ -282,7 +294,7 @@ workflow: try {
   }
   await listen(auth, 55446);
   await listen(edge, 55440);
-  if (measureSelection) {
+  if (dashboardWorkflow) {
     const stream = await promisify(execFile)(binary, ['--json', 'stream', 'enable'], {env, timeout: 30000});
     const port = JSON.parse(stream.stdout).data.port;
     assert(Number.isInteger(port) && port > 0);
@@ -293,7 +305,7 @@ workflow: try {
       ...env,
       AGENT_BROWSER_DASHBOARD: '1',
       AGENT_BROWSER_DASHBOARD_BACKEND_ONLY: '1',
-      ...(measureSelection && {
+      ...(dashboardWorkflow && {
         AGENT_BROWSER_DASHBOARD_INGRESS_VERIFY_URL: 'http://127.0.0.1:55446/api/authz/forward-auth',
         AGENT_BROWSER_DASHBOARD_INGRESS_WORKSPACE_URL: 'https://browser.p238.test:55440/',
         AGENT_BROWSER_DASHBOARD_INGRESS_USERS: '{"p238-operator":"admin"}',
@@ -310,6 +322,15 @@ workflow: try {
     clientInfo: { name: 'p238-native-fixture', version: '0' },
   });
   client.notify('notifications/initialized');
+  if (measurePicker) {
+    const {exerciseInstalledBrowserPicker} = await import('./lib/fixture-installed-browser-picker.js');
+    evidence.targetMode = 'cdp_free';
+    evidence.browserPicker = await exerciseInstalledBrowserPicker({
+      chrome, env, cookie, dashboardCookie, probe, processes,
+      onAllocated: result => { task = result; },
+    });
+    break workflow;
+  }
   task = await call('browser_open', {
     ...(cdpFree ? {mode:'manual_login'} : {}),
     profile: 'native-fixture',

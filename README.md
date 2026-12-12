@@ -3406,8 +3406,10 @@ Ordinary task updates do not consult malformed launch history or unchanged peer 
 
 The compact top toolbar contains **Open browser** and **Profiles and SiteGuides**.
 Open browser starts with a disposable profile, CDP-free mode and a blank page.
-Choose Chrome or Chromium, expand exact build/version details when needed, and
-select an existing profile or name a new durable profile. The existing inventory
+Set the profile and CDP mode, then select an installed browser to launch it.
+The picker includes Brave when installed and groups alternate versions under
+their browser. Known builds remain selectable while inventory and saved profiles
+refresh independently. The existing inventory
 rail keeps its search, grouping, collapse and resize controls. Remote View supplies
 the actual desktop, native input and recording controls.
 
