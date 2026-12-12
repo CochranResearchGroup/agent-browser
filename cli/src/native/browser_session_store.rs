@@ -2005,6 +2005,24 @@ pub(super) fn validate_runtime_schema_with_max(
     Ok(())
 }
 
+// Temporary numeric-only instrumentation for the authorized CDP conversion diagnosis.
+// Never format the SQLite message here: trigger text can contain private values.
+fn document_save_diagnostic(phase: &str, error: &rusqlite::Error) -> String {
+    match error.sqlite_error() {
+        Some(error) => format!(
+            "[DEBUG-cdp-save] phase={phase} sqlite_primary={} sqlite_extended={}",
+            error.extended_code & 0xff,
+            error.extended_code
+        ),
+        None => format!("[DEBUG-cdp-save] phase={phase} sqlite_code=unavailable"),
+    }
+}
+
+fn document_save_error(phase: &str, error: &rusqlite::Error) -> String {
+    eprintln!("{}", document_save_diagnostic(phase, error));
+    format!("browser_runtime_document_save_failed:{error}")
+}
+
 pub(super) fn save_document(
     connection: &Connection,
     kind: &str,
@@ -2020,7 +2038,7 @@ pub(super) fn save_document(
     if session {
         connection
             .execute_batch("SAVEPOINT qualified_handoff_session_document")
-            .map_err(|error| format!("browser_runtime_document_save_failed:{error}"))?;
+            .map_err(|error| document_save_error("savepoint", &error))?;
     }
     let result: Result<(), String> = (|| {
         let json = if session {
@@ -2045,7 +2063,7 @@ pub(super) fn save_document(
                 if has_retention_authority {
                     connection
                         .pragma_update(None, "user_version", 8)
-                        .map_err(|error| format!("browser_runtime_document_save_failed:{error}"))?;
+                        .map_err(|error| document_save_error("schema_promotion", &error))?;
                 }
             }
         }
@@ -2053,17 +2071,20 @@ pub(super) fn save_document(
             "INSERT INTO state_documents(kind, schema_version, json) VALUES (?1, ?2, ?3)
              ON CONFLICT(kind) DO UPDATE SET schema_version=excluded.schema_version, json=excluded.json",
             params![kind, schema_version, json],
-        ).map_err(|error| format!("browser_runtime_document_save_failed:{error}"))?;
+        ).map_err(|error| document_save_error(if session { "session_upsert" } else { "other_document_upsert" }, &error))?;
         if session {
             connection
                 .execute_batch("RELEASE qualified_handoff_session_document")
-                .map_err(|error| format!("browser_runtime_document_save_failed:{error}"))?;
+                .map_err(|error| document_save_error("savepoint_release", &error))?;
         }
         Ok(())
     })();
     if session && result.is_err() {
         connection.execute_batch("ROLLBACK TO qualified_handoff_session_document; RELEASE qualified_handoff_session_document")
-            .map_err(|error| format!("browser_runtime_document_save_failed:rollback_failed:{error}"))?;
+            .map_err(|error| {
+                eprintln!("{}", document_save_diagnostic("savepoint_rollback", &error));
+                format!("browser_runtime_document_save_failed:rollback_failed:{error}")
+            })?;
     }
     result
 }
@@ -2449,6 +2470,19 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn temporary_save_diagnostic_reports_sqlite_codes_without_trigger_text() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch("CREATE TABLE sample(value TEXT); CREATE TRIGGER reject_sample BEFORE INSERT ON sample BEGIN SELECT RAISE(ABORT, 'private-value-must-not-appear'); END;").unwrap();
+        let error = connection
+            .execute("INSERT INTO sample VALUES ('private-input')", [])
+            .unwrap_err();
+        assert_eq!(
+            document_save_diagnostic("session_upsert", &error),
+            "[DEBUG-cdp-save] phase=session_upsert sqlite_primary=19 sqlite_extended=1811"
+        );
     }
 
     #[test]
