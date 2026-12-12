@@ -11,7 +11,7 @@ lanes:
     accountable_owner: ecochran76
     work_items: [CochranResearchGroup/agent-browser#895]
     plan_state: OPEN
-    custody_state: ACTIVE
+    custody_state: ACTIVE_WORKTREE
     dependencies: []
     overlaps: []
     reconciled_overlaps: ["Coordinator integrates shared rail, launcher and teaching contracts."]
