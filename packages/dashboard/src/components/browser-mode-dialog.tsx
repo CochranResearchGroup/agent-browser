@@ -26,7 +26,7 @@ export function BrowserModeDialog({ open, onOpenChange, taskId, sessionName, pro
   return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent style={{ maxWidth: 540, maxHeight: "90vh", overflowY: "auto" }} aria-describedby="browser-mode-description">
     <DialogHeader><DialogTitle>Change browser mode</DialogTitle><DialogDescription id="browser-mode-description">Review affected tasks before relaunch. The same operation is retained through uncertain results.</DialogDescription></DialogHeader>
     <p>Requested mode: {(operation?.requestedMode ?? mode) === "cdp" ? "CDP" : "No CDP"}</p>
-    {operation?.effectiveMode && <p>Effective mode: {operation.effectiveMode === "cdp" ? "CDP" : "No CDP"}</p>}
+    {operation?.observedMode && <p>Observed mode: {operation.observedMode === "cdp" ? "CDP" : "No CDP"}</p>}
     {(operation?.selectedBuild ?? build) && <p>Selected build: {(operation?.selectedBuild ?? build)?.name} {(operation?.selectedBuild ?? build)?.version}. Profile readability, credential storage and login portability: Unverified.</p>}
     {operation?.effectiveBuild && <p>Effective executable: {operation.effectiveBuild.name} {operation.effectiveBuild.version}</p>}
     {(build || operation?.selectedBuild) && <p>Build changes may migrate profile data or lose login. Restoring the previous executable does not restore profile bytes. Duplicate and test first, or cancel and choose another build.</p>}
