@@ -149,6 +149,7 @@ function isServiceClient(file) {
     'scripts/lib/p237_native_provider_fixture.py',
     'scripts/lib/p237_runtime_host_fixture.py',
     'scripts/lib/p571_human_handoff_fixture.py',
+    'scripts/lib/p904_mode_relaunch_fixture.py',
     'scripts/viewer-fixture-signals.py',
     'scripts/viewer-fixture-worker.py',
     'scripts/test-viewer-fixture-signals.py',
