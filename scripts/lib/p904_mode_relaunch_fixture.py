@@ -35,7 +35,17 @@ def qualify_mode_relaunch(env, artifacts, task, peer, daemon, arrow):
         keyboard('type','--clearmodifiers',url)
         keyboard('key','Return')
         title_contains('Mode input')
-        keyboard('type','--delay','35','--clearmodifiers',marker)
+        # Chromium may finish swapping the document after its first autofocus.
+        # Wait for one independently delivered key before replacing the field.
+        for _ in range(30):
+            keyboard('key','x')
+            if 'x' in keyboard('getactivewindow','getwindowname'):
+                break
+            time.sleep(.1)
+        else:
+            raise AssertionError('The page never received a physical keyboard event')
+        keyboard('key','ctrl+a')
+        keyboard('type','--delay','60','--clearmodifiers',marker)
         title_contains(marker)
     evidence=[]
     try:
@@ -57,12 +67,13 @@ def qualify_mode_relaunch(env, artifacts, task, peer, daemon, arrow):
             assert changed['selectedTabId']==task['tabId']
             assert arrow('automation_status') is False
             type_as_human('Human input '+mode)
-            blocked=daemon('clipboard',operation='paste')
+            blocked=(daemon('native_input',actions=[{'type':'key','key':'x'}]) if mode=='cdp_free'
+                     else daemon('clipboard',operation='paste'))
             assert not blocked['success'] and 'automation_input_blocked' in json.dumps(blocked),blocked
             title_contains('Human input '+mode)
             status=daemon('browser_session_status')['data']
             assert task['tabId'] in status['tabs'] and peer['tabId'] in status['tabs']
-            evidence.append({'observedMode':mode,'sameLogicalTab':True,'peerRetained':True,'automationInputEnabled':False,'humanKeyboardObserved':True,'agentPasteBlocked':True})
+            evidence.append({'observedMode':mode,'sameLogicalTab':True,'peerRetained':True,'automationInputEnabled':False,'humanKeyboardObserved':True,'agentInputBlocked':True})
         (artifacts/'mode-input-evidence.json').write_text(json.dumps(evidence,indent=2)+'\n')
     finally:
         server.shutdown()

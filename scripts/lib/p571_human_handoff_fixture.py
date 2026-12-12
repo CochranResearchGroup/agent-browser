@@ -139,6 +139,8 @@ def run_human_handoff_fixture(env, artifacts, sockets, spawn, cli, log, token):
         from lib.p904_mode_relaunch_fixture import qualify_mode_relaunch
         try:
             qualify_mode_relaunch(env, artifacts, task, peer, daemon, arrow)
+            log.write('runtime-host-workflow: passed (shared browser mode relaunch and input)\n')
+            log.flush()
         finally:
             client.stdin.close()
             client.wait(timeout=10)
