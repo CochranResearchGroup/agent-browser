@@ -73,9 +73,13 @@ logging, broad process cleanup, hosted CI or formal release is in scope.
 - Original consumer: no original-user-profile round trip was approved or performed.
   Synthetic success cannot establish its acceptance.
 
-Keep PR 918 draft until the agreed source/runtime gates pass. Select only a source
-and installation path authorized under current policy; a diagnostic installation
-receipt alone does not grant a new production effect. Recheck exact installed
+The initial draft gate retained source and runtime acceptance together. For the
+qualified Native follow-up, policy 0050 requires canonical source provenance
+before production installation. After the sealed-binary installer fixture passes,
+self-check and merge the source repair through PR 918 before installation. Keep
+issue 917 open until the bounded live Native workflow passes; source integration
+does not claim runtime acceptance. A diagnostic installation receipt alone does
+not grant a new production effect. Recheck exact installed
 identity, active upgrade custody and protected process tokens before any effect.
 Close only the synthetic task through supported browser close after acceptance,
 then report exact process absence and retained profile residue separately.
@@ -180,7 +184,7 @@ required repository guidance/help surfaces describe the repaired continuity.
 
 Use the same retained synthetic named profile and the same still-valid handoff.
 Read-only authenticated owner inspection has passed; its last catalog mode is
-CDP-free and its profile bytes remain. After exact candidate publication and
+CDP-free and its profile bytes remain. After exact candidate publication, source integration and
 preserving installation, explicitly reopen that same closed-task handoff with
 its existing profile. Never select a new profile. Require an Off baseline;
 otherwise stop and revise the fixture before consuming another conversion.
