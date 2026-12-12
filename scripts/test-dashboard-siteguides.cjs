@@ -11,7 +11,8 @@ const {chromium}=require('playwright');const {buildWorkspaceViewportFixture}=req
   const routeHandler=async route=>{const request=route.request().postDataJSON();
    let data;
    if (request.operation === 'list_capture_jobs') {
-     data = {jobs:[{draftId:'demo',name:'Recorded task',status:teachingStatus,
+     if (request.before === 42) return route.fulfill({json:{success:true,data:{jobs:[{draftId:'old',name:'Earlier demonstration',status:'failed'}]}}});
+     data = {nextCursor:42,jobs:[{draftId:'demo',name:'Recorded task',status:teachingStatus,
        conflict:materialConflict,question:materialConflict?'Keep Posted or use Regional sales?':teachingStatus==='needs_answer'?'Use the newest unpaid invoice?':null,
        failure:teachingStatus==='failed'?'Gateway unavailable':null}]};
    } else if(request.operation === 'retry_capture') {
@@ -40,6 +41,14 @@ const {chromium}=require('playwright');const {buildWorkspaceViewportFixture}=req
   await page.route('**/api/dashboard/siteguides',routeHandler);
   const url=`http://127.0.0.1:${server.address().port}`;await page.goto(url);
   await page.getByRole('status').filter({hasText:'Processing'}).first().waitFor();assert.equal(legacyLists,0);
+  const progressRequest = await page.waitForRequest(r => r.url().endsWith('/api/dashboard/siteguides') && r.method()==='POST');
+  assert.deepEqual(progressRequest.postDataJSON().draftIds,['demo'],'progress refresh requests only visible unfinished drafts');
+  const older = page.getByRole('button',{name:'Older teaching jobs'});
+  assert.equal(await older.count(),1,'older jobs should be reachable');
+  await older.click();
+  await page.getByText('Earlier demonstration').waitFor();
+  await page.getByRole('button',{name:'Newest teaching jobs'}).click();
+  await page.getByText('Recorded task').waitFor();
   await page.getByText('Previously staged guides',{exact:true}).click();
   assert(await page.getByRole('button',{name:'Open native Remote View'}).isDisabled());await page.getByText('Select a browser task to teach this site.').waitFor();
   await page.goto(url+'?selected');await page.getByText('Previously staged guides',{exact:true}).click();await page.getByText('Intended identity does not establish authentication freshness.',{exact:false}).waitFor();

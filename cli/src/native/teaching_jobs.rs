@@ -14,7 +14,7 @@ pub(super) fn initialize(db: &Connection) -> Result<(), String> {
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(|e| e.to_string())?;
-    if version >= 2 {
+    if version >= 3 {
         return Ok(());
     }
     // Upgrade attachments predating the queue once. Table creation, pending
@@ -36,10 +36,19 @@ pub(super) fn initialize(db: &Connection) -> Result<(), String> {
          COMMIT;"
     ).map_err(|e|e.to_string())?;
     }
-    db.execute_batch("BEGIN IMMEDIATE;
+    if version < 2 {
+        db.execute_batch("BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS teaching_revisions(root TEXT NOT NULL,revision INTEGER NOT NULL,guide TEXT NOT NULL,actor TEXT NOT NULL,PRIMARY KEY(root,revision));
         CREATE TABLE IF NOT EXISTS teaching_conflicts(draft TEXT PRIMARY KEY,base_revision INTEGER NOT NULL);
         PRAGMA user_version=2;
+        COMMIT;").map_err(|e|e.to_string())?;
+    }
+    db.execute_batch("BEGIN IMMEDIATE;
+        CREATE INDEX IF NOT EXISTS teaching_capture_history ON teaching_captures(actor);
+        CREATE INDEX IF NOT EXISTS teaching_ready_revision ON teaching_jobs(
+            json_extract(guide,'$.guideId'),CAST(json_extract(guide,'$.revision') AS INTEGER) DESC,draft DESC
+        ) WHERE status='ready';
+        PRAGMA user_version=3;
         COMMIT;").map_err(|e|e.to_string())
 }
 
@@ -86,7 +95,7 @@ pub(super) fn operation(input: &Value, actor: &str) -> Result<Value, String> {
         return revisions::manage(&mut db, input, actor);
     }
     if input["operation"] == "list_capture_jobs" {
-        return list(&db, actor);
+        return list_page(&db, actor, input);
     }
     update(&db, input, actor)?;
     start(
@@ -96,45 +105,69 @@ pub(super) fn operation(input: &Value, actor: &str) -> Result<Value, String> {
     Ok(json!({"status":"processing"}))
 }
 
+#[cfg(test)]
 fn list(db: &Connection, actor: &str) -> Result<Value, String> {
-    let mut q = db
-        .prepare(
-            "WITH owned AS (
-                 SELECT draft,status,target,guide,question,failure,teaching_jobs.rowid AS sequence,
-                     row_number() OVER (
-                         PARTITION BY CASE status WHEN 'ready' THEN json_extract(guide,'$.guideId') ELSE draft END
-                         ORDER BY json_extract(guide,'$.revision') DESC,teaching_jobs.rowid DESC
-                     ) AS version_rank
-                 FROM teaching_jobs JOIN teaching_captures ON id=draft WHERE actor=?
-             )
-             SELECT draft,status,json_extract(target,'$.site'),json_extract(guide,'$.name'),
-                    json_extract(guide,'$.guideId'),question,failure,
-                    EXISTS(SELECT 1 FROM teaching_conflicts WHERE teaching_conflicts.draft=owned.draft)
-             FROM owned WHERE version_rank=1 ORDER BY sequence DESC",
+    list_page(db, actor, &Value::Null)
+}
+
+fn list_page(db: &Connection, actor: &str, input: &Value) -> Result<Value, String> {
+    const PAGE_SIZE: usize = 50;
+    let (source, selection, bound) = if let Some(value) = input.get("draftIds") {
+        let ids = value.as_array().ok_or("Select the drafts to refresh")?;
+        if ids.len() > PAGE_SIZE
+            || ids
+                .iter()
+                .any(|id| id.as_str().is_none_or(|s| s.len() > 256))
+        {
+            return Err("Select up to 50 drafts to refresh".into());
+        }
+        let unique: std::collections::HashSet<_> = ids.iter().filter_map(Value::as_str).collect();
+        if unique.len() != ids.len() {
+            return Err("Select each teaching draft once".into());
+        }
+        ("json_each(?2) requested CROSS JOIN teaching_captures c INDEXED BY teaching_captures_actor", "c.id=requested.value", rusqlite::types::Value::Text(value.to_string()))
+    } else {
+        let before = match input.get("before") {
+            Some(value) => value
+                .as_i64()
+                .filter(|id| *id > 0)
+                .ok_or("Invalid teaching history position")?,
+            None => i64::MAX,
+        };
+        (
+            "teaching_captures c INDEXED BY teaching_capture_history",
+            "c.rowid < ?2",
+            rusqlite::types::Value::Integer(before),
         )
-        .map_err(|e| e.to_string())?;
-    let rows = q
-        .query_map([actor], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, Option<String>>(2)?,
-                r.get::<_, Option<String>>(3)?,
-                r.get::<_, Option<String>>(4)?,
-                r.get::<_, Option<String>>(5)?,
-                r.get::<_, Option<String>>(6)?,
-                r.get::<_, bool>(7)?,
-            ))
-        })
-        .map_err(|e| e.to_string())?;
+    };
+    let query = format!("SELECT j.draft,j.status,json_extract(c.target,'$.site'),json_extract(j.guide,'$.name'),
+           json_extract(j.guide,'$.guideId'),j.question,j.failure,
+           EXISTS(SELECT 1 FROM teaching_conflicts WHERE draft=j.draft),c.rowid
+        FROM {source} CROSS JOIN teaching_jobs j ON j.draft=c.id
+        WHERE c.actor=?1 AND {selection} AND (j.status!='ready' OR j.draft=(
+           SELECT v.draft FROM teaching_jobs v JOIN teaching_captures owner ON owner.id=v.draft
+           WHERE v.status='ready' AND owner.actor=c.actor AND json_extract(v.guide,'$.guideId')=json_extract(j.guide,'$.guideId')
+           ORDER BY CAST(json_extract(v.guide,'$.revision') AS INTEGER) DESC,v.draft DESC LIMIT 1))
+        ORDER BY c.rowid DESC LIMIT ?3");
+    let mut q = db.prepare(&query).map_err(|e| e.to_string())?;
+    let rows = q.query_map(params![actor,bound,PAGE_SIZE+1], |r| {
+        let text = |i| r.get::<_, Option<String>>(i);
+        Ok((r.get::<_,i64>(8)?,json!({"draftId":text(0)?,"status":text(1)?,"site":text(2)?,
+            "name":text(3)?,"guideId":text(4)?,"question":text(5)?,"failure":text(6)?,"conflict":r.get::<_,bool>(7)?})))
+    }).map_err(|e|e.to_string())?;
     let mut jobs = Vec::new();
+    let mut last = None;
+    let mut next = None;
     for row in rows {
-        let (id, status, site, name, guide_id, question, failure, conflict) =
-            row.map_err(|e| e.to_string())?;
-        jobs.push(json!({"draftId":id,"status":status,"site":site,"name":name,
-            "guideId":guide_id,"question":question,"failure":failure,"conflict":conflict}));
+        let (cursor, job) = row.map_err(|e| e.to_string())?;
+        if jobs.len() == PAGE_SIZE {
+            next = last;
+            break;
+        }
+        jobs.push(job);
+        last = Some(cursor);
     }
-    Ok(json!({"jobs":jobs}))
+    Ok(json!({"jobs":jobs,"nextCursor":next}))
 }
 
 fn update(db: &Connection, input: &Value, actor: &str) -> Result<(), String> {
@@ -316,6 +349,35 @@ fn procedure(target: &Value, result: &Value) -> Result<(Value, Option<String>), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn teaching_progress_reads_only_requested_drafts_and_pages_history() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let db = open(&dir.join("drafts.sqlite3")).unwrap();
+        for n in 0..53 {
+            let actor = if n == 51 { "other" } else { "owner" };
+            db.execute(
+                "INSERT INTO teaching_captures(id,actor,target) VALUES(?,?,'{}')",
+                params![n.to_string(), actor],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE teaching_captures SET media='{}' WHERE id=?",
+                [n.to_string()],
+            )
+            .unwrap();
+        }
+        let first = list_page(&db, "owner", &json!({})).unwrap();
+        assert_eq!(first["jobs"].as_array().unwrap().len(), 50);
+        let second = list_page(&db, "owner", &json!({"before":first["nextCursor"]})).unwrap();
+        assert_eq!(second["jobs"].as_array().unwrap().len(), 2);
+        assert!(second["nextCursor"].is_null());
+        let exact = list_page(&db, "owner", &json!({"draftIds":["0","51","missing"]})).unwrap();
+        assert_eq!(exact["jobs"].as_array().unwrap().len(), 1);
+        assert_eq!(exact["jobs"][0]["draftId"], "0");
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn teaching_jobs_keep_prior_work_private_until_the_answer_is_resolved() {

@@ -7509,6 +7509,7 @@ Commands:
   The rail shows the opening browser. Retry checks the original launch after a lost reply.
   Unrelated session metadata does not block activity on an unchanged browser.
   Profiles and SiteGuides manages intended site/account/workspace associations.
+  SiteGuides shows 50 teaching jobs per page. Use Older teaching jobs to browse history.
   Teach this site in the browser rail records the selected desktop and optional microphone.
   Stop queues interpretation. See SiteGuides for progress, questions and Retry.
   Stop attaches finalized Remote View media to the teaching draft.

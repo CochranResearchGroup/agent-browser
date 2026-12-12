@@ -178,6 +178,8 @@ and [diagnostics](references/cli-and-service.md#dashboard-summary-diagnostics).
 
 For an operator-requested fresh start, [runtime reset](references/cli-and-service.md#explicit-runtime-reset)
 ends production tasks and unsaved pages. Read its preview and recovery procedure before applying it.
+SiteGuides shows the newest 50 teaching jobs. Choose **Older teaching jobs** to browse earlier demonstrations. While the library is open, only visible jobs still processing refresh automatically.
+
 For a human demonstration, select the live desktop and choose **Teach this site** in the rail. Remote View captures optional narration and attaches the recording when the operator stops.
 
 Stopping a dashboard teaching recording automatically queues a background job.
