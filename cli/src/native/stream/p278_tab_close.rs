@@ -223,6 +223,11 @@ async fn operator_tab_close_real_headless_owner_preserves_peer_and_closes_last_b
         let rejected = host.handle_command(&make_command(&wrong.to_string()).unwrap());
         assert_eq!(rejected["success"], false);
         let mut command = make_command(&target.to_string()).unwrap();
+        crate::native::browser_host_control::change(&browser.id, "takeover", 0, "operator",
+            "Testing the rail Close while the human controls the browser", false).unwrap();
+        let ordinary = host.handle_command(&command);
+        assert!(ordinary["error"].as_str().is_some_and(|reason| reason.starts_with("browser_control_human")),
+            "ordinary automation must observe the human block: {ordinary}");
         dashboard_auth::sign_session_close(&mut command, "operator").unwrap();
         let mut altered = command.clone();
         altered["scope"] = json!("browser");
