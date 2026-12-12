@@ -10,6 +10,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub(crate) fn operation_is_write(operation: &str) -> Result<bool, String> {
     match operation {
         "list"
+        | "inspect_taught"
         | "list_capture_jobs"
         | "capture_status"
         | "open"
@@ -20,10 +21,12 @@ pub(crate) fn operation_is_write(operation: &str) -> Result<bool, String> {
         | "read_transcript"
         | "agent_packet"
         | "reconcile_narration" => Ok(false),
-        "answer_capture" | "retry_capture" | "begin_capture" | "attach_capture"
-        | "request_agent" | "resume_agent" | "import_narration" | "transcribe" | "stage_draft"
-        | "save" | "prepare_questions" | "answer" | "record_decision" | "record_repeat"
-        | "promote" => Ok(true),
+        "correct_taught" | "recover_taught" | "resolve_taught" | "answer_capture"
+        | "retry_capture" | "begin_capture" | "attach_capture" | "request_agent"
+        | "resume_agent" | "import_narration" | "transcribe" | "stage_draft" | "save"
+        | "prepare_questions" | "answer" | "record_decision" | "record_repeat" | "promote" => {
+            Ok(true)
+        }
         _ => Err("siteguides_operation_unsupported".into()),
     }
 }
@@ -73,7 +76,13 @@ pub(crate) async fn handle_workspace_siteguides(
     }
     if matches!(
         operation,
-        "list_capture_jobs" | "retry_capture" | "answer_capture"
+        "list_capture_jobs"
+            | "inspect_taught"
+            | "correct_taught"
+            | "recover_taught"
+            | "resolve_taught"
+            | "retry_capture"
+            | "answer_capture"
     ) {
         return super::teaching_jobs::operation(input, username);
     }

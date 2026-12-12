@@ -7,16 +7,19 @@ use std::path::{Path, PathBuf};
 
 #[path = "teaching_job_media.rs"]
 mod media;
+#[path = "teaching_revisions.rs"]
+pub(crate) mod revisions;
 
 pub(super) fn initialize(db: &Connection) -> Result<(), String> {
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(|e| e.to_string())?;
-    if version >= 1 {
+    if version >= 2 {
         return Ok(());
     }
     // Upgrade attachments predating the queue once. Table creation, pending
     // jobs and the marker survive or roll back together on a process restart.
+    if version == 0 {
     db.execute_batch(
         "BEGIN IMMEDIATE;
          CREATE TABLE IF NOT EXISTS teaching_jobs(
@@ -31,7 +34,13 @@ pub(super) fn initialize(db: &Connection) -> Result<(), String> {
          INSERT OR IGNORE INTO teaching_jobs(draft) SELECT id FROM teaching_captures WHERE media IS NOT NULL;
          PRAGMA user_version=1;
          COMMIT;"
-    ).map_err(|e|e.to_string())
+    ).map_err(|e|e.to_string())?;
+    }
+    db.execute_batch("BEGIN IMMEDIATE;
+        CREATE TABLE IF NOT EXISTS teaching_revisions(root TEXT NOT NULL,revision INTEGER NOT NULL,guide TEXT NOT NULL,actor TEXT NOT NULL,PRIMARY KEY(root,revision));
+        CREATE TABLE IF NOT EXISTS teaching_conflicts(draft TEXT PRIMARY KEY,base_revision INTEGER NOT NULL);
+        PRAGMA user_version=2;
+        COMMIT;").map_err(|e|e.to_string())
 }
 
 fn parse(s: &str) -> Result<Value, String> {
@@ -55,7 +64,7 @@ pub(crate) fn ready_guides() -> Result<Vec<Value>, String> {
 
 fn published(db: &Connection) -> Result<Vec<Value>, String> {
     let mut q = db
-        .prepare("SELECT guide FROM teaching_jobs WHERE status='ready' ORDER BY draft")
+        .prepare("SELECT guide FROM (SELECT guide,draft,row_number() OVER(PARTITION BY json_extract(guide,'$.guideId') ORDER BY CAST(json_extract(guide,'$.revision') AS INTEGER) DESC) AS rank FROM teaching_jobs WHERE status='ready') WHERE rank=1 ORDER BY draft")
         .map_err(|e| e.to_string())?;
     let rows = q
         .query_map([], |r| r.get::<_, String>(0))
@@ -66,7 +75,13 @@ fn published(db: &Connection) -> Result<Vec<Value>, String> {
 
 pub(super) fn operation(input: &Value, actor: &str) -> Result<Value, String> {
     let path = store_path()?;
-    let db = open(&path)?;
+    let mut db = open(&path)?;
+    if matches!(
+        input["operation"].as_str(),
+        Some("inspect_taught" | "correct_taught" | "recover_taught" | "resolve_taught")
+    ) {
+        return revisions::manage(&mut db, input, actor);
+    }
     if input["operation"] == "list_capture_jobs" {
         return list(&db, actor);
     }
@@ -82,7 +97,7 @@ fn list(db: &Connection, actor: &str) -> Result<Value, String> {
     let mut q = db
         .prepare(
             "SELECT draft,status,json_extract(target,'$.site'),json_extract(guide,'$.name'),
-                json_extract(guide,'$.guideId'),question,failure
+                json_extract(guide,'$.guideId'),question,failure,EXISTS(SELECT 1 FROM teaching_conflicts WHERE teaching_conflicts.draft=teaching_jobs.draft)
          FROM teaching_jobs JOIN teaching_captures ON id=draft
          WHERE actor=? ORDER BY teaching_jobs.rowid DESC",
         )
@@ -97,15 +112,16 @@ fn list(db: &Connection, actor: &str) -> Result<Value, String> {
                 r.get::<_, Option<String>>(4)?,
                 r.get::<_, Option<String>>(5)?,
                 r.get::<_, Option<String>>(6)?,
+                r.get::<_, bool>(7)?,
             ))
         })
         .map_err(|e| e.to_string())?;
     let mut jobs = Vec::new();
     for row in rows {
-        let (id, status, site, name, guide_id, question, failure) =
+        let (id, status, site, name, guide_id, question, failure, conflict) =
             row.map_err(|e| e.to_string())?;
         jobs.push(json!({"draftId":id,"status":status,"site":site,"name":name,
-            "guideId":guide_id,"question":question,"failure":failure}));
+            "guideId":guide_id,"question":question,"failure":failure,"conflict":conflict}));
     }
     Ok(json!({"jobs":jobs}))
 }
@@ -224,23 +240,10 @@ async fn run(path: &Path, id: &str) -> Result<(), String> {
         &parse(&answers)?,
     )
     .await;
-    let db = open(path)?;
+    let mut db = open(path)?;
     match result.and_then(|value| procedure(&target, &value)) {
         Ok((guide, question)) => {
-            db.execute(
-                "UPDATE teaching_jobs SET guide=?,question=?,status=?,failure=NULL WHERE draft=?",
-                params![
-                    guide.to_string(),
-                    question,
-                    if question.is_some() {
-                        "needs_answer"
-                    } else {
-                        "ready"
-                    },
-                    id
-                ],
-            )
-            .map_err(|e| e.to_string())?;
+            revisions::complete(&mut db, id, &target, &guide, question.as_deref())?
         }
         Err(error) => {
             db.execute(

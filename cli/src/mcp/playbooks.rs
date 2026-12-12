@@ -19,7 +19,9 @@ pub(super) const OPERATIONS: &[&str] = &[
 
 pub(super) fn schema(operation: &str) -> Result<Value, JsonRpcError> {
     let mut properties = match operation {
-        "siteguides" => json!({}),
+        "siteguides" => {
+            json!({"site":{"type":"string","description":"Site URL for a learned procedure"},"task":{"type":"string","description":"Task to complete on that site"}})
+        }
         "inspect_guide" => json!({"guideId":{"type":"string"}}),
         "validate_teaching_candidate" => json!({"guide":{"type":"object"}}),
         "collect_posts" => {
@@ -344,7 +346,13 @@ pub(super) fn call(arguments: &Value, transport_session: &str) -> Result<Value, 
         task_context(task_id)?;
     }
     if operation == "siteguides" {
-        let data = json!({"guides":guide_names()?});
+        let data = match (params["site"].as_str(), params["task"].as_str()) {
+            (Some(site), Some(task)) => {
+                json!({"guides":crate::native::teaching_jobs::revisions::discover(site,task).map_err(|_|fault("siteguide_discovery_unavailable"))?})
+            }
+            (None, None) => json!({"guides":guide_names()?}),
+            _ => return Err(fault("siteguide_site_and_task_required")),
+        };
         return Ok(super::tool_response_from_payload(
             "browser_command",
             transport_session,

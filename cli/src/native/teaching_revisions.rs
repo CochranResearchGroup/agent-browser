@@ -1,0 +1,265 @@
+//! Immutable working procedures. A new recording stays private until it has a usable result.
+use super::*;
+use std::collections::BTreeSet;
+
+pub(super) fn current(db: &Connection, id: &str, actor: &str) -> Result<Value, String> {
+    let raw:String=db.query_row("SELECT guide FROM teaching_jobs JOIN teaching_captures ON id=draft WHERE actor=?1 AND status='ready' AND json_extract(guide,'$.guideId')=?2 ORDER BY CAST(json_extract(guide,'$.revision') AS INTEGER) DESC LIMIT 1",params![actor,id],|r|r.get(0)).map_err(|_|"The selected working procedure is unavailable".to_owned())?;
+    parse(&raw)
+}
+
+pub(super) fn actor_for(db: &Connection, id: &str) -> Result<String, String> {
+    db.query_row(
+        "SELECT actor FROM teaching_captures WHERE id=?",
+        [id],
+        |r| r.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn store_revision(db: &Connection, id: &str, guide: &Value) -> Result<(), String> {
+    db.execute("INSERT INTO teaching_revisions(root,revision,guide,actor) VALUES(?1,?2,?3,(SELECT actor FROM teaching_captures WHERE id=?4))",params![guide["guideId"].as_str(),guide["revision"].as_i64(),guide.to_string(),id]).map_err(|e|e.to_string())?;
+    Ok(())
+}
+
+fn preserve(db: &Connection, guide: &Value, actor: &str) -> Result<(), String> {
+    db.execute(
+        "INSERT OR IGNORE INTO teaching_revisions(root,revision,guide,actor) VALUES(?,?,?,?)",
+        params![
+            guide["guideId"].as_str(),
+            guide["revision"].as_i64(),
+            guide.to_string(),
+            actor
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn publish(
+    db: &Connection,
+    id: &str,
+    mut candidate: Value,
+    prior: &Value,
+    actor: &str,
+) -> Result<Value, String> {
+    preserve(db, prior, actor)?;
+    candidate["guideId"] = prior["guideId"].clone();
+    candidate["revision"] = json!(prior["revision"].as_u64().ok_or("Invalid guide revision")? + 1);
+    store_revision(db, id, &candidate)?;
+    db.execute(
+        "UPDATE teaching_jobs SET guide=?,status='ready',question=NULL,failure=NULL WHERE draft=?",
+        params![candidate.to_string(), id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(candidate)
+}
+
+fn difference(prior: &Value, next: &Value) -> Option<String> {
+    if prior["goal"] != next["goal"] {
+        return Some(format!(
+            "Should the goal change from “{}” to “{}”?",
+            prior["goal"].as_str()?,
+            next["goal"].as_str()?
+        ));
+    }
+    let old = prior["steps"].as_array()?;
+    let new = next["steps"].as_array()?;
+    for index in 0..old.len().max(new.len()) {
+        if old.get(index) != new.get(index) {
+            let describe = |s: Option<&Value>| {
+                s.map(|v| {
+                    format!(
+                        "{} (expect {})",
+                        v["action"].as_str().unwrap_or_default(),
+                        v["expectedResult"].as_str().unwrap_or_default()
+                    )
+                })
+                .unwrap_or_else(|| "no step".into())
+            };
+            return Some(format!(
+                "For step {}, keep “{}” or use “{}”?",
+                index + 1,
+                describe(old.get(index)),
+                describe(new.get(index))
+            ));
+        }
+    }
+    None
+}
+
+pub(super) fn complete(
+    db: &mut Connection,
+    id: &str,
+    target: &Value,
+    guide: &Value,
+    question: Option<&str>,
+) -> Result<(), String> {
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let actor = actor_for(&tx, id)?;
+    let root = target["priorGuideId"].as_str();
+    if let (Some(root), None) = (root, question) {
+        let prior = current(&tx, root, &actor)?;
+        if let Some(q) = difference(&prior, guide) {
+            tx.execute("UPDATE teaching_jobs SET guide=?,question=?,status='needs_answer',failure=NULL WHERE draft=?",params![guide.to_string(),q,id]).map_err(|e|e.to_string())?;
+            tx.execute(
+                "INSERT OR REPLACE INTO teaching_conflicts(draft,base_revision) VALUES(?,?)",
+                params![id, prior["revision"].as_i64()],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            publish(&tx, id, guide.clone(), &prior, &actor)?;
+        }
+    } else {
+        tx.execute(
+            "UPDATE teaching_jobs SET guide=?,question=?,status=?,failure=NULL WHERE draft=?",
+            params![
+                guide.to_string(),
+                question,
+                if question.is_some() {
+                    "needs_answer"
+                } else {
+                    "ready"
+                },
+                id
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        if question.is_none() {
+            store_revision(&tx, id, guide)?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
+pub(super) fn manage(db: &mut Connection, input: &Value, actor: &str) -> Result<Value, String> {
+    let id = input["draftId"].as_str().ok_or("Select a teaching job")?;
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    if actor_for(&tx, id)? != actor {
+        return Err("Select your teaching job".into());
+    }
+    let raw: String = tx
+        .query_row("SELECT guide FROM teaching_jobs WHERE draft=?", [id], |r| {
+            r.get(0)
+        })
+        .map_err(|e| e.to_string())?;
+    let saved = parse(&raw)?;
+    let target: String = tx
+        .query_row(
+            "SELECT target FROM teaching_captures WHERE id=?",
+            [id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let target = parse(&target)?;
+    let root = target["priorGuideId"]
+        .as_str()
+        .or(saved["guideId"].as_str())
+        .ok_or("Select a procedure")?;
+    let prior = current(&tx, root, actor)?;
+    preserve(&tx, &prior, actor)?;
+    let op = input["operation"].as_str().unwrap_or_default();
+    let result = if op == "inspect_taught" {
+        let mut q=tx.prepare("SELECT revision FROM teaching_revisions WHERE root=? AND actor=? ORDER BY revision DESC").map_err(|e|e.to_string())?;
+        let history = q
+            .query_map(params![root, actor], |r| r.get::<_, u64>(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        json!({"guide":prior,"history":history})
+    } else {
+        if input["expectedRevision"] != prior["revision"] {
+            return Err(
+                "The working revision changed. Inspect it before applying this change.".into(),
+            );
+        }
+        let next = match op {
+            "correct_taught" => procedure(&target, &input["guide"])?.0,
+            "recover_taught" => {
+                let raw:String=tx.query_row("SELECT guide FROM teaching_revisions WHERE root=? AND actor=? AND revision=?",params![root,actor,input["revision"].as_i64()],|r|r.get(0)).map_err(|_|"Select a retained revision")?;
+                parse(&raw)?
+            }
+            "resolve_taught" => {
+                let base:i64=tx.query_row("SELECT base_revision FROM teaching_conflicts JOIN teaching_jobs USING(draft) WHERE draft=? AND status='needs_answer' AND question=?",params![id,input["question"].as_str()],|r|r.get(0)).map_err(|_|"Reopen the current question")?;
+                if Some(base) != prior["revision"].as_i64() {
+                    let q = difference(&prior, &saved).unwrap_or_else(|| {
+                        "Use the recorded instructions as the next revision?".into()
+                    });
+                    tx.execute(
+                        "UPDATE teaching_jobs SET question=? WHERE draft=?",
+                        params![q, id],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    tx.execute(
+                        "UPDATE teaching_conflicts SET base_revision=? WHERE draft=?",
+                        params![prior["revision"].as_i64(), id],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    tx.commit().map_err(|e| e.to_string())?;
+                    return Ok(json!({"status":"needs_answer","question":q}));
+                }
+                match input["choice"].as_str() {
+                    Some("recorded") => saved,
+                    Some("working") => prior.clone(),
+                    _ => return Err("Select the working or recorded instructions".into()),
+                }
+            }
+            _ => return Err("Unsupported guide revision operation".into()),
+        };
+        let mut next = next;
+        next["allowedOrigins"] = prior["allowedOrigins"].clone();
+        let guide = publish(&tx, id, next, &prior, actor)?;
+        tx.execute("DELETE FROM teaching_conflicts WHERE draft=?", [id])
+            .map_err(|e| e.to_string())?;
+        json!({"guide":guide})
+    };
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(result)
+}
+
+pub(crate) fn discover(site: &str, task: &str) -> Result<Vec<Value>, String> {
+    let url = url::Url::parse(site).map_err(|_| "Enter a site URL")?;
+    if !matches!(url.scheme(), "https" | "http") {
+        return Err("Enter an HTTP site URL".into());
+    }
+    let origin = url.origin().ascii_serialization();
+    fn words(s: &str) -> BTreeSet<String> {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.len() > 1)
+            .map(str::to_lowercase)
+            .filter(|w| {
+                !matches!(
+                    w.as_str(),
+                    "the" | "an" | "and" | "for" | "to" | "of" | "on" | "with"
+                )
+            })
+            .collect()
+    }
+    let terms = words(task);
+    if terms.is_empty() {
+        return Err("Describe the task".into());
+    }
+    let mut matches = Vec::new();
+    for guide in ready_guides()? {
+        if !guide["allowedOrigins"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(&origin)))
+        {
+            continue;
+        }
+        let description = format!(
+            "{} {}",
+            guide["name"].as_str().unwrap_or_default(),
+            guide["goal"].as_str().unwrap_or_default()
+        );
+        let score = words(&description).intersection(&terms).count();
+        if score > 0 {
+            matches.push((std::cmp::Reverse(score), guide));
+        }
+    }
+    matches.sort_by_key(|(score, _)| *score);
+    Ok(matches.into_iter().map(|(_, g)| g).collect())
+}
