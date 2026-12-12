@@ -31,6 +31,8 @@ Review compared the Agent Browser changes from 7ada2e3ce through 38497c5a8 and t
 - Spec findings covered unknown expiry eligibility during hold removal and a SiteGuide answer that replaced edits outside the disputed step.
 - Remediation: https://github.com/CochranResearchGroup/agent-browser/pull/916 and https://github.com/CochranResearchGroup/remote-view/pull/1111
 
+The progress-query fixture counted 115 SQLite VM operations for one visible pending draft at both 100 and 10,000 stored jobs. The prior history refresh used 11,846 and 1,180,046 operations respectively. The mounted browser regression also verifies a newly published guide replaces the previous revision in the open library.
+
 ## Implementation history
 
 
