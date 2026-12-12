@@ -133,6 +133,8 @@ Read [Workspace](references/cli-and-service.md#operator-workspace) for tabs, sha
 
 Use **Use normal expiry** in the dashboard rail to preview and restore selected held tabs. A green line shows the remaining lifetime of each timed tab. Hover or focus the row for its expiry or hold reason.
 
+Use the code-brackets control on a selected browser to inspect the observed CDP setting or request a relaunch. Review affected tabs and unsaved changes first. Remote View keeps the operator’s automation-input setting for that desktop.
+
 Manual workspace tabs use normal inactivity expiry unless the operator selects **Keep open after inactivity**.
 
 [Manual login](references/cli-and-service.md#manual-login) is CDP-free. For CDP, end the process with browser scope and actor/reason, then reopen that profile.

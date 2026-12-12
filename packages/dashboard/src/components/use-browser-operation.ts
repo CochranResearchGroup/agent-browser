@@ -10,7 +10,7 @@ export type BrowserOperation = {
   profileId?: string; browserId?: string; taskId?: string; requestedMode?: "cdp" | "cdp_free"; effectiveMode?: "cdp" | "cdp_free";
   source?: { id: string }; destination?: { id: string; name: string }; launchRequested?: boolean;
   selectedBuild?: { name?: string; family?: string; version?: string }; effectiveBuild?: { name?: string; version?: string }; targetBuild?: { name?: string; version?: string }; migrationWarning?: string;
-  affectedTaskIds?: string[]; copyComplete?: boolean; profilePublished?: boolean; failure?: string | null;
+  selectedTabId?:string; affectedTabs?:string[]; observedMode?:"cdp"|"cdp_free"; affectedTaskIds?: string[]; copyComplete?: boolean; profilePublished?: boolean; failure?: string | null;
   actions?: { action: string; requiresConfirmation: boolean }[];
 };
 type Scope = { action: string; kind: "mode_convert" | "profile_duplicate"; schemaVersion: string; sessionId?: string; sessionName?: string; sourceProfileId?: string; browserId?: string };
@@ -72,6 +72,7 @@ export function useBrowserOperation(open: boolean, scope: Scope, onRefresh: () =
       if ((reply.success !== true || reply.data?.operationId !== operationId || reply.data?.schemaVersion !== scope.schemaVersion) || responseFailureMetadata(reply)) throw dashboardConfirmationFailure(reply,"dashboard_browser_operation_unconfirmed",{source:"packages/dashboard/src/components/use-browser-operation.ts",owningFunction:"run",...{operationId,taskId:scope.sessionId,profileId:scope.sourceProfileId,browserId:scope.browserId}});
       accept(reply.data);
       if (reply.data.phase === "completed" || reply.data.profilePublished === true) await onRefresh().catch(() => setError("The operation is published, but inventory could not refresh. Refresh browsers."));
+      return reply.data as BrowserOperation;
       return reply.data as BrowserOperation;
     } catch (error) {void reportDashboardComponentFailure(error,"use-browser-operation.ts"); setUnknown(true); setError("The result could not be confirmed. Reconcile this operation before selecting another browser action."); }
     finally { pending.current = false; setBusy(false); }
