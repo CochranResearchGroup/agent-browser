@@ -165,6 +165,8 @@ and [diagnostics](references/cli-and-service.md#dashboard-summary-diagnostics).
 
 For an operator-requested fresh start, [runtime reset](references/cli-and-service.md#explicit-runtime-reset)
 ends production tasks and unsaved pages. Read its preview and recovery procedure before applying it.
+For a human demonstration, select the live desktop and choose **Teach this site** in the rail. Remote View captures optional narration and attaches the recording when the operator stops.
+
 Read [builds, modes, teaching and owner waits](references/cli-and-service.md#browser-mode-and-builds)
 before those operations. Copies do not prove login; never replay pending or uncertain input.
 
