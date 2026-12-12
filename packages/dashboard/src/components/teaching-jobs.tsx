@@ -20,6 +20,7 @@ const labels: Record<Status, string> = {
 
 /** Poll only while this library is open and has unfinished interpretation. */
 export function TeachingJobs({ transport }: { transport: SiteGuidesTransport }) {
+  const [loaded, setLoaded] = useState(false);
   const [jobs, setJobs] = useState<TeachingJob[]>([]);
   const [version, refresh] = useState(0);
   const [error, setError] = useState('');
@@ -33,6 +34,7 @@ export function TeachingJobs({ transport }: { transport: SiteGuidesTransport }) 
         const response = await transport({ operation: 'list_capture_jobs' });
         if (!current) return;
         setJobs(response.jobs);
+        setLoaded(true);
         setError('');
         if (response.jobs.some((job: TeachingJob) => job.status === 'processing')) {
           timer = setTimeout(load, 5000);
@@ -60,7 +62,9 @@ export function TeachingJobs({ transport }: { transport: SiteGuidesTransport }) 
     }
   }
 
-  if (!jobs.length && !error) return null;
+  if (!jobs.length && !error) {
+    return loaded ? <p>Stop a teaching recording in the browser rail to add a guide.</p> : null;
+  }
   return <section aria-label="Teaching progress" className="space-y-2">
     {error && <p role="status">{error} <Button onClick={() => refresh(v => v + 1)}>Reload</Button></p>}
     {jobs.map(job => <article key={job.draftId} className="rounded border px-3 py-2">
