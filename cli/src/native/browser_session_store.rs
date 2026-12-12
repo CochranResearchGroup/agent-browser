@@ -1961,6 +1961,10 @@ pub(super) fn validate_runtime_schema_with_max(
     Ok(())
 }
 
+#[path = "sqlite_save_diagnostics.rs"]
+mod sqlite_save_diagnostics;
+use sqlite_save_diagnostics::{document_save_diagnostic, document_save_error};
+
 pub(super) fn save_document(
     connection: &Connection,
     kind: &str,
@@ -1976,7 +1980,7 @@ pub(super) fn save_document(
     if session {
         connection
             .execute_batch("SAVEPOINT qualified_handoff_session_document")
-            .map_err(|error| format!("browser_runtime_document_save_failed:{error}"))?;
+            .map_err(|error| document_save_error("savepoint", &error))?;
     }
     let result: Result<(), String> = (|| {
         let json = if session {
@@ -2001,7 +2005,7 @@ pub(super) fn save_document(
                 if has_retention_authority {
                     connection
                         .pragma_update(None, "user_version", 8)
-                        .map_err(|error| format!("browser_runtime_document_save_failed:{error}"))?;
+                        .map_err(|error| document_save_error("schema_promotion", &error))?;
                 }
             }
         }
@@ -2009,17 +2013,20 @@ pub(super) fn save_document(
             "INSERT INTO state_documents(kind, schema_version, json) VALUES (?1, ?2, ?3)
              ON CONFLICT(kind) DO UPDATE SET schema_version=excluded.schema_version, json=excluded.json",
             params![kind, schema_version, json],
-        ).map_err(|error| format!("browser_runtime_document_save_failed:{error}"))?;
+        ).map_err(|error| document_save_error(if session { "session_upsert" } else { "other_document_upsert" }, &error))?;
         if session {
             connection
                 .execute_batch("RELEASE qualified_handoff_session_document")
-                .map_err(|error| format!("browser_runtime_document_save_failed:{error}"))?;
+                .map_err(|error| document_save_error("savepoint_release", &error))?;
         }
         Ok(())
     })();
     if session && result.is_err() {
         connection.execute_batch("ROLLBACK TO qualified_handoff_session_document; RELEASE qualified_handoff_session_document")
-            .map_err(|error| format!("browser_runtime_document_save_failed:rollback_failed:{error}"))?;
+            .map_err(|error| {
+                eprintln!("{}", document_save_diagnostic("savepoint_rollback", &error));
+                format!("browser_runtime_document_save_failed:rollback_failed:{error}")
+            })?;
     }
     result
 }
