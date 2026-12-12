@@ -1515,12 +1515,17 @@ fn dashboard_ingress_request_identity(request: &[u8]) -> (String, String, String
 /// timeout plus a small response grace so a committed request is not reported
 /// as a retryable backend failure.
 fn dashboard_ingress_first_response_timeout(request: &[u8]) -> Duration {
-    let workspace_launch = request.starts_with(b"POST ")
+    let workspace_lifecycle = request.starts_with(b"POST ")
         && std::str::from_utf8(request)
             .ok()
             .and_then(|request| request.lines().next()?.split_whitespace().nth(1))
-            .is_some_and(|path| path.split('?').next() == Some("/api/dashboard/browser-launch"));
-    if workspace_launch {
+            .is_some_and(|path| {
+                matches!(
+                    path.split('?').next(),
+                    Some("/api/dashboard/browser-launch" | "/api/dashboard/session-close")
+                )
+            });
+    if workspace_lifecycle {
         return DASHBOARD_INGRESS_WORKSPACE_LAUNCH_TIMEOUT;
     }
     let browser_command = request.starts_with(b"POST ")
@@ -3357,10 +3362,11 @@ mod tests {
     }
 
     #[test]
-    fn workspace_launch_deadline_matches_only_the_launch_post() {
+    fn workspace_lifecycle_deadline_matches_only_owned_posts() {
         for path in [
             "/api/dashboard/browser-launch",
             "/api/dashboard/browser-launch?source=toolbar",
+            "/api/dashboard/session-close",
         ] {
             assert_eq!(
                 dashboard_ingress_first_response_timeout(
@@ -3371,6 +3377,7 @@ mod tests {
         }
         for request in [
             "POST /api/dashboard/browser-launch/other HTTP/1.1\r\n\r\n",
+            "POST /api/dashboard/session-close-extra HTTP/1.1\r\n\r\n",
             "POST /api/dashboard/browser-launch-extra HTTP/1.1\r\n\r\n",
             "PUT /api/dashboard/browser-launch HTTP/1.1\r\n\r\n",
             "POST /api/other HTTP/1.1\r\n\r\n",
@@ -3391,6 +3398,11 @@ mod tests {
     #[tokio::test]
     async fn workspace_launch_waits_for_owner_without_replaying_to_fallback() {
         assert_owner_reply_without_fallback("/api/dashboard/browser-launch").await;
+    }
+
+    #[tokio::test]
+    async fn session_close_waits_for_owner_without_replaying_to_fallback() {
+        assert_owner_reply_without_fallback("/api/dashboard/session-close").await;
     }
 
     #[tokio::test]
