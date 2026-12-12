@@ -12,8 +12,8 @@ Integration branch p314/integration, base 7ada2e3ced0f549d6ff94a31d6f9381041a6d5
 
 | Ticket | State | Owner and write scope |
 | --- | --- | --- |
-| 896 | CDP physical expiry passed, native expiry under test | expiry896, p314/896, launch policy and expiry |
-| 897 | mounted rail passed, persistent owner and model tests running | build903, tab retention rail |
+| 896 | CDP and native physical expiry passed, PR 915 open | expiry896, p314/896, launch policy and expiry |
+| 897 | mounted rail and restart model passed, owner test running | build903, tab retention rail |
 | 898 | integrated, final-tab physical regression under test | rail898, session Close |
 | 899 | validated and closed | Coordinator, native health source and drawer |
 | 900 | validated and closed | diagnostics900, Remote View PR 1108 |
@@ -22,8 +22,8 @@ Integration branch p314/integration, base 7ada2e3ced0f549d6ff94a31d6f9381041a6d5
 | 903 | integrated, HTTP regression pending | build903, host executable and build switching |
 | 904 | integrated, physical relaunch under test | build903, CDP relaunch |
 | 905 | validated and closed in PR 913 | teach905, recording integration |
-| 906 | integrated, worker acceptance running | interpret906, recording interpretation |
-| 907 | pending | Depends on 906, guide discovery and revision |
+| 906 | actual model and retry acceptance passed | interpret906, recording interpretation |
+| 907 | integrated, fresh-agent physical acceptance running | expiry896, guide discovery and revision |
 
 Worker checkouts use /var/tmp/p314-N. Coordinator owns shared integration and cross-ticket validation. Tracker closure follows acceptance.
 
