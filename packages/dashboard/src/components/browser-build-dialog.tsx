@@ -2,6 +2,7 @@
 import {dashboardConfirmationFailure,responseFailureMetadata} from "@/lib/response-failure";
 import {reportDashboardComponentFailure} from "@/lib/failure-observation";
 
+import {Copy, Play, Save, RotateCw} from "lucide-react";
 import { useRef, useState } from "react";
 import { BrowserBuildPicker, type BrowserBuildEvidence, type BrowserBuildInspection } from "@/components/browser-build-picker";
 import { BrowserModeDialog } from "@/components/browser-mode-dialog";
@@ -46,16 +47,16 @@ export function BrowserBuildDialog({ open, onOpenChange, profileId, taskId, onRe
     finally { pending.current = false; setBusy(false); }
   };
   return <><Dialog open={open && child === null} onOpenChange={onOpenChange}><DialogContent style={{ maxWidth: 560, maxHeight: "90vh", overflowY: "auto" }}>
-    <DialogHeader><DialogTitle>Choose browser build</DialogTitle><DialogDescription>Review the build and profile evidence before changing a running browser or its next launch.</DialogDescription></DialogHeader>
+    <DialogHeader><DialogTitle>Choose browser build</DialogTitle><DialogDescription>Choose the browser for this profile.</DialogDescription></DialogHeader>
     {open && <BrowserBuildPicker key={profileId} profileId={profileId} onChoose={next => { setBuild(next); setConfirmed(false); }} onInspect={receive} />}
     <fieldset disabled={busy}><legend>Launch mode</legend>{(["cdp", "cdp_free"] as const).map(value => <label key={value}><input type="radio" name={`build-mode-${profileId}`} checked={mode === value} onChange={() => { setMode(value); setModeChosen(true); setConfirmed(false); }} />{value === "cdp" ? "CDP" : "No CDP"}</label>)}</fieldset>
-    {inspection?.activeOperationId && <p role="status">Continue active operation {inspection.activeOperationId} from the browser menu before starting another operation.</p>}
-    <button type="button" disabled={!build || busy || unknown} onClick={() => setChild("copy")}>Duplicate and test selected build</button>
-    {task && <button type="button" disabled={!build || busy || unknown} onClick={() => setChild("mode")}>Review original profile relaunch</button>}
-    {!task && <><label><input type="checkbox" aria-label="Confirm build migration and login risk" checked={confirmed} disabled={busy || unknown} onChange={event => setConfirmed(event.target.checked)} />Confirm migration and login risk for this profile.</label><button type="button" disabled={!build || !confirmed || busy || unknown || !!inspection?.activeOperationId} onClick={() => void select("select_for_next_launch")}>Select for next launch</button></>}
-    {receiptId && <p>Saved build: {inspection?.nextLaunchBuild?.name ?? "Unverified"} {inspection?.nextLaunchBuild?.version ?? ""}; saved mode: {inspection?.nextLaunchMode === "cdp_free" ? "No CDP" : "CDP"}. Operation: {receiptId}. Chooser changes take effect only after selection is confirmed.</p>}
-    {receiptId && <button type="button" disabled={busy || unknown || !!inspection?.activeOperationId} onClick={() => void select("open_selected")}>Open saved build selection</button>}
-    {inspection?.activeTasks.map(task => <p key={task.id}>Active task: {task.name} ({task.id})</p>)}
+    {inspection?.activeOperationId && <p role="status">Continue the active operation from the browser menu before starting another operation.</p>}
+    <button type="button" disabled={!build || busy || unknown} onClick={() => setChild("copy")}><Copy size={16}/>Test with a copy</button>
+    {task && <button type="button" disabled={!build || busy || unknown} onClick={() => setChild("mode")}><RotateCw size={16}/>Use original profile</button>}
+    {!task && <><label><input type="checkbox" aria-label="Confirm build migration and login risk" checked={confirmed} disabled={busy || unknown} onChange={event => setConfirmed(event.target.checked)} />Confirm migration and login risk for this profile.</label><button type="button" disabled={!build || !confirmed || busy || unknown || !!inspection?.activeOperationId} onClick={() => void select("select_for_next_launch")}><Save size={16}/>Select for next launch</button></>}
+    {receiptId && <p>Saved build: {inspection?.nextLaunchBuild?.name ?? "Unverified"} {inspection?.nextLaunchBuild?.version ?? ""}; saved mode: {inspection?.nextLaunchMode === "cdp_free" ? "No CDP" : "CDP"}.  Chooser changes take effect only after selection is confirmed.</p>}
+    {receiptId && <button type="button" disabled={busy || unknown || !!inspection?.activeOperationId} onClick={() => void select("open_selected")}><Play size={16}/>Open saved build selection</button>}
+    {inspection && <details><summary>Diagnostic details</summary>{receiptId&&<p>Selection ID: {receiptId}</p>}{inspection.activeTasks.map(task=><p key={task.id}>Session ID: {task.id}</p>)}</details>}
     {status && <p role="status">{status}. Login and profile readability require separate verification in the browser.</p>}
     {error && <p role="alert">{error}</p>}
   </DialogContent></Dialog>

@@ -166,7 +166,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     await page.getByRole('button',{name:'Open saved build selection',exact:true}).click();
     await page.getByText(/opened\. Login/).waitFor();
     assert.equal(buildCommands.find(command=>command.choice==='open_selected').operationId,selectedReceipt,'reopening reads the retained selection');
-    await page.getByRole('button',{name:'Duplicate and test selected build',exact:true}).click();
+    await page.getByRole('button',{name:'Test with a copy',exact:true}).click();
     await page.getByRole('button',{name:'Review duplication',exact:true}).click();
     await page.getByRole('button',{name:'Cancel operation',exact:true}).waitFor();
     const duplicateBuild=buildCommands.find(command=>command.action==='browser_session_profile_duplicate' && command.choice==='prepare');
@@ -176,7 +176,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     await page.getByRole('button',{name:'Choose another build for this copy',exact:true}).click();
     await page.getByRole('radio',{name:'chromium 150.0.0.0',exact:true}).check();
     assert.equal(buildCommands.filter(command=>command.action==='browser_session_build_select' && command.choice==='inspect').at(-1).profileId,'copy-target');
-    await page.getByRole('button',{name:'Duplicate and test selected build',exact:true}).click();
+    await page.getByRole('button',{name:'Test with a copy',exact:true}).click();
     await page.getByRole('button',{name:'Review duplication',exact:true}).click();
     await page.getByRole('button',{name:'Cancel operation',exact:true}).waitFor();
     const copyFromCopy=buildCommands.filter(command=>command.action==='browser_session_profile_duplicate' && command.choice==='prepare').at(-1);
@@ -188,18 +188,27 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     await openBuild();
     // A user-entered custom path is submitted only after its own inspection;
     // opaque installed choices still expose no path.
-    await page.getByRole('textbox',{name:'Other browser executable'}).fill('/reviewed/custom/chrome');
+    const customPath='/reviewed/custom/chrome';
+    await page.route('**/api/dashboard/browser-launch',async route=>{
+      const input=route.request().postDataJSON();
+      assert.equal(input.action,'inspect_build_path');
+      assert.equal(input.path,customPath);
+      await route.fulfill({json:{success:true,data:{build:{...build,id:'custom',selection:{...choice,executablePath:customPath}}}}});
+    });
+    await page.getByText('Custom browser',{exact:true}).click();
+    await page.getByRole('textbox',{name:'Path on browser host'}).fill(customPath);
     await page.getByRole('button',{name:'Inspect executable',exact:true}).click();
-    await page.getByRole('radio',{name:'chromium 150.0.0.0',exact:true}).check();
+    await page.getByRole('button',{name:'Use browser: Chromium 150.0.0.0',exact:true}).click();
     await page.getByRole('checkbox',{name:'Confirm build migration and login risk'}).check();
     await page.getByRole('button',{name:'Select for next launch',exact:true}).click();
     await page.getByText(/selected_for_next_launch\. Login/).waitFor();
     assert.equal(buildCommands.filter(command=>command.choice==='select_for_next_launch').at(-1).executablePath,'/reviewed/custom/chrome');
     await page.getByRole('button',{name:'Close',exact:true}).click();
-    activeBuildTasks=[{id:'task-one',name:'synthetic-owner',browserId:'browser'}];
+    activeBuildTasks=[{id:'task-one',name:'synthetic-owner',browserId:'browser',tabCount:2}];
     await openBuild();
     await page.getByRole('radio',{name:'No CDP',exact:true}).check();
-    await page.getByRole('button',{name:'Review original profile relaunch',exact:true}).click();
+    await page.getByText(/Relaunch affects 2 open tabs/).waitFor();
+    await page.getByRole('button',{name:'Use original profile',exact:true}).click();
     await page.getByRole('button',{name:'Review relaunch',exact:true}).click();
     await page.getByRole('button',{name:'Cancel operation',exact:true}).waitFor();
     const relaunchBuild=buildCommands.find(command=>command.action==='browser_session_mode_convert' && command.choice==='prepare');

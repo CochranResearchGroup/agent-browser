@@ -3,6 +3,9 @@ import {inspectDashboardBrowserOperation} from "@/lib/browser-operation-readback
 import {dashboardResponseFailureError,responseFailureMetadata} from "@/lib/response-failure";
 import {reportDashboardComponentFailure} from "@/lib/failure-observation";
 
+import {RefreshCw} from 'lucide-react';
+import {BrowserBrandIcon, browserProductName} from './installed-browser-picker';
+import {CustomBrowserPicker} from './custom-browser-picker';
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export type BrowserBuildChoice = { buildId: string; expectedSha256: string; executablePath?: string };
@@ -13,8 +16,8 @@ export type BrowserBuildEvidence = {
 export type BrowserBuildInspection = {
   schemaVersion: string; profileId: string; profileName?: string; profileDataVersion?: string;
   nextLaunchMode: "cdp" | "cdp_free"; nextLaunchBuild?: BrowserBuildEvidence;
-  availableBuilds: BrowserBuildEvidence[]; currentSelectionOperationId?: string;
-  activeTasks: { id: string; name: string; browserId?: string }[]; activeOperationId?: string;
+  runningBuilds?: BrowserBuildEvidence[]; availableBuilds: BrowserBuildEvidence[]; currentSelectionOperationId?: string;
+  activeTasks: { id: string; name: string; browserId?: string; tabLabels?:string[]; tabCount?: number }[]; activeOperationId?: string;
 };
 
 /** Discovery reads evidence only. A choice never asserts storage or credential portability. */
@@ -23,41 +26,51 @@ export function BrowserBuildPicker({ profileId, onChoose, onInspect }: {
   onInspect?: (inspection: BrowserBuildInspection | null) => void;
 }) {
   const [inspection, setInspection] = useState<BrowserBuildInspection | null>(null);
-  const [path, setPath] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState("");
-  const [reviewedPath, setReviewedPath] = useState<string | undefined>();
+  const [custom,setCustom] = useState<BrowserBuildEvidence | null>(null);
   const version = useRef(0);
   const callbacks = useRef({ onChoose, onInspect }); callbacks.current = { onChoose, onInspect };
-  const inspect = useCallback(async (executablePath?: string) => {
+  const inspect = useCallback(async () => {
     const current = ++version.current;
     setBusy(true); setError(null); setInspection(null); setSelected("");
     callbacks.current.onChoose(null); callbacks.current.onInspect?.(null);
     try {
-      const response = await inspectDashboardBrowserOperation({action:"browser_session_build_select",profileId,...(executablePath?{executablePath}:{})});
+      const response = await inspectDashboardBrowserOperation({action:"browser_session_build_select",profileId});
       const reply = await response.json();
       if ((!response.ok || reply.success !== true || reply.data?.schemaVersion !== "agent-browser.build-selection.v1" || reply.data.profileId !== profileId || !Array.isArray(reply.data.availableBuilds) || !Array.isArray(reply.data.activeTasks)) || responseFailureMetadata(reply)) throw dashboardResponseFailureError(reply,"dashboard_build_evidence_unavailable",{source:"packages/dashboard/src/components/browser-build-picker.tsx",owningFunction:"BrowserBuildPicker",...{profileId}});
       if (current !== version.current) return;
-      setInspection(reply.data); setReviewedPath(executablePath); callbacks.current.onInspect?.(reply.data);
+      setInspection(reply.data); setCustom(null); callbacks.current.onInspect?.(reply.data);
     } catch (error) {void reportDashboardComponentFailure(error,"browser-build-picker.tsx"); if (current === version.current) setError(error instanceof Error ? error.message : "Build evidence could not be read."); }
     finally { if (current === version.current) setBusy(false); }
   }, [profileId]);
   useEffect(() => { void inspect(); return () => { version.current += 1; }; }, [inspect]);
-  return <div>
-    <p>Profile data version: {inspection?.profileDataVersion ?? "Unverified"}. Credential storage, data readability and login portability: Unverified.</p>
-    <p>Changing builds may migrate profile data or lose login. Selecting a previous executable does not restore profile bytes. Duplicate and test first, choose another build, or explicitly confirm the original profile. Family warnings are advisory.</p>
+  function choose(build:BrowserBuildEvidence) {
+    setSelected(build.id);
+    callbacks.current.onChoose(build);
+  }
+  const running=inspection?.runningBuilds??[];
+  const current=running[0]??inspection?.nextLaunchBuild;
+  const rows=(inspection?.availableBuilds ?? []).filter(row=>row.available && row.nativeBinary!==false && row.selection?.expectedSha256);
+  const target=custom?.id===selected?custom:rows.find(row=>row.id===selected);
+  const relation=target?.compatibility?.versionRelation;
+  return <section className="profile-build-picker">
     {busy && <p role="status">Reading browser builds…</p>}
-    {error && <p role="alert">{error} Refresh discovery before choosing.</p>}
-    <div role="region" aria-label="Available browser builds" style={{ maxHeight: "min(16rem, 35vh)", overflowY: "auto" }}>
-      {inspection?.availableBuilds.map(build => <label key={build.id} style={{ display: "block" }}>
-        <input type="radio" name={`browser-build-${profileId}`} aria-label={`${build.name ?? "Browser"} ${build.version ?? "Unverified version"}`} disabled={busy || !build.available || build.nativeBinary === false || !build.selection?.expectedSha256} checked={selected === build.id} onChange={() => { setSelected(build.id); callbacks.current.onChoose({ ...build, selection: { ...build.selection, ...(reviewedPath ? { executablePath: reviewedPath } : {}) } }); }} />
-        {build.name ?? "Browser"} · {build.family ?? "Unverified family"} · {build.version ?? "Unverified version"}
-        <small style={{ display: "block" }}>Version relation: {build.compatibility?.versionRelation ?? "unverified"}; family: {build.compatibility?.familyRelation ?? "unverified"}. {build.nativeBinary === false ? "Select the actual browser executable instead of this launcher." : !build.available ? "Unavailable. Choose another build." : ""}</small>
-      </label>)}
+    {error && <p role="alert">{error}</p>}
+    <div role="region" aria-label="Available browser builds" className="installed-build-options">
+      {rows.map(build=><label key={build.id}><input type="radio" name={`browser-build-${profileId}`} aria-label={`${build.name ?? "Browser"} ${build.version ?? "Unverified version"}`} checked={selected===build.id} onChange={()=>choose(build)}/><BrowserBrandIcon build={build}/><span>{browserProductName(build)} <small>{build.version ?? "Version unknown"}</small></span></label>)}
     </div>
-    <label>Other executable<input aria-label="Other browser executable" value={path} onChange={event => setPath(event.target.value)} placeholder="Absolute executable path" /></label>
-    <button type="button" disabled={busy || !path.startsWith("/")} onClick={() => void inspect(path)}>Inspect executable</button>
-    <button type="button" disabled={busy} onClick={() => void inspect()}>Refresh browser builds</button>
-  </div>;
+    <CustomBrowserPicker disabled={busy} onChoose={build=>{setCustom(build);choose(build);}}/>
+    <button type="button" aria-label="Refresh browser builds" title="Refresh browser builds" disabled={busy} onClick={()=>void inspect()}><RefreshCw size={16}/></button>
+    {inspection&&<><div className="build-comparison" role="group" aria-label="Build comparison">
+      {[{title:running.length?'Running build':'Current configured build',rows:running.length?running:current?[current]:[]},{title:'Selected build',rows:target?[target]:[]}].map(({title,rows:builds})=>{
+        return <div key={title}><small>{title}</small>{builds.length?builds.map(row=><span key={row.id}><BrowserBrandIcon build={row}/> <strong>{browserProductName(row)}</strong> {row.version??'Version unknown'}</span>):<span>{title==='Selected build'?'Choose a browser':'Unknown'}</span>}</div>;
+      })}
+    </div>
+    {target&&target.id!==current?.id&&<p role="status">{relation==='older_major'?'This older browser may be unable to read this profile.':relation==='newer_major'?'This newer browser may migrate the profile.':'Using the original profile may change its data or require signing in again.'} Testing a copy preserves the original data. Switching back does not restore profile bytes.</p>}
+    <p>{inspection.activeTasks.length===0?'No open tabs will be interrupted.':`Relaunch affects ${inspection.activeTasks.every(task=>typeof task.tabCount==='number')?inspection.activeTasks.reduce((n,t)=>n+(t.tabCount??0),0)+' open tabs':'open tabs'} in ${inspection.activeTasks.length} session(s).`}</p>
+    {inspection.activeTasks.some(t=>t.tabLabels?.length)&&<ul aria-label="Affected tabs">{inspection.activeTasks.flatMap(t=>(t.tabLabels??[]).map((label,index)=><li key={t.id+index}>{label}</li>))}</ul>}
+    </>}
+  </section>;
 }

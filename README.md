@@ -4113,6 +4113,8 @@ agent-browser set headers '{"X-Custom-Header": "value"}'
 
 ## Custom Browser Executable
 
+In the dashboard, open **Custom browser** to browse install folders on the browser host or paste an absolute executable path. Inspect its name and version before opening. For an existing profile, compare the configured build with the selected build, check the affected tabs, and choose whether to test a copy or use the original profile. Fresh disposable launches open directly.
+
 Use a custom browser executable instead of the bundled Chromium. This is useful for:
 
 - **Serverless deployment**: Use lightweight Chromium builds like `@sparticuz/chromium` (~50MB vs ~684MB)

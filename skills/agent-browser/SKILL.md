@@ -58,6 +58,8 @@ New disposable-profile handoffs expire after seven days by default. Include the 
 handoff expiry when sharing the link. Durable-profile links default to perpetual validity.
 The Handoffs drawer lets the operator extend a link or keep it indefinitely.
 
+In **Open browser**, expand **Custom browser** to browse folders on the browser host or paste an absolute executable path. Inspect the browser and version, then open it. A fresh disposable launch skips migration review. In **Choose browser build**, compare the current configuration and selected build, check the affected tabs, and choose **Test with a copy** or **Use original profile**.
+
 ## Handoff creator context
 
 A compatible Remote View gateway can open an administrator handoff directly on its verified desktop generation. Browser focus and usage registration are unnecessary for this redirect. Opening the desktop alone does not record first human use.
