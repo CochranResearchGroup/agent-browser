@@ -6078,7 +6078,9 @@ The authenticated dashboard summarizes multiplicity, protected, reclaimable,
 and unowned RSS, cleanup obligations, retention, monitor freshness, and blocking
 incidents from these same receipts. Its Subsystem health SVG opens a detail
 drawer separating inventory, runtime diagnostics, Native readiness and viewer
-evidence. Checks run only on open or refresh, expire after 30 seconds and never
+evidence. Intentionally stopped desktops count as capacity. Failed starts and
+verification checks identify the desktop and recovery action. Checks run only
+on open or refresh, expire after 30 seconds and never
 repair services automatically. Embedded desktop failures distinguish handoff
 preparation, unreadable access and a non-viewer page. Refresh reads inventory;
 Retry explicitly prepares the selected task again without automatic focus replay.
@@ -7504,7 +7506,8 @@ Commands:
   Lost launch replies retain the original operation; inspect before another creation.
   Unrelated session metadata does not block activity on an unchanged browser.
   Profiles and SiteGuides manages intended site/account/workspace associations.
-  Teach this site consumes finalized Native video and selected human narration.
+  Teach this site in the browser rail records the selected desktop and optional microphone.
+  Stop attaches finalized Remote View media to the teaching draft.
   Choose exact task/profile/site and intended identity; labels are not login proof.
   Scoped recording references require private server configuration; no automatic
   Remote View source discovery or new viewer/recording controls are introduced.

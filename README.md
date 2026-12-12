@@ -3554,7 +3554,7 @@ its current browser, profile and native desktop. The tab menu provides
 Properties, Copy URL, Share and scoped Close Tab. The rail can collapse and
 resize; Handoffs opens retained records and their independent policies on demand.
 
-The toolbar Subsystem health SVG opens a side drawer with separate inventory, browser runtime, Native desktop readiness and selected viewer evidence. Gray means unverified or stale, amber means attention, red means unavailable and green means the reported checks pass. Detailed read-only checks run only when opening or refreshing the drawer, expire after 30 seconds and time out after eight seconds. They add no recurring diagnostic polling or automatic repair. A reachable service or prepared handoff does not prove a connected Native display.
+The toolbar Subsystem health SVG opens a side drawer with separate inventory, browser runtime, Native desktop readiness and selected viewer evidence. The drawer counts ready and intentionally stopped desktops separately. A failed start or verification names the desktop and gives a recovery action. Gray means unverified or stale, amber means attention, red means unavailable and green means the reported checks pass. Detailed read-only checks run only when opening or refreshing the drawer, expire after 30 seconds and time out after eight seconds. They add no recurring diagnostic polling or automatic repair. A reachable service or prepared handoff does not prove a connected Native display.
 
 The selected desktop error distinguishes handoff preparation from a prepared link whose Native page did not load. An unreadable embedded page offers a Remote View access check without claiming that login expired. Open Remote View reuses the opaque handoff. Refresh browsers reads inventory; Retry explicitly prepares the selected task again. Neither failure starts automatic repair or focus replay.
 
@@ -8048,19 +8048,17 @@ repository tooling does not merge, deploy or authorize live browser effects.
 
 ## Teaching from the workspace
 
-Choose **Teach this site** in the compact toolbar after selecting a managed
-browser task, or open the **SiteGuides** library tab. Select a configured site
-and explicitly choose the intended account and organization/workspace, or mark
-account unknown and personal/no organization. These
-labels do not prove the signed-in identity. Use the existing Native Remote View
-recording and human-narration controls, then select finalized evidence. The
-workspace consumes those recordings; it does not add a viewer or recorder.
+Select a live tab and choose **Teach this site** in the browser rail. The
+dashboard keeps the selected desktop visible and prepares its native Remote
+View recorder. Narration uses the selected microphone or system default.
+Approve the microphone prompt on first use. If capture fails, choose **Retry
+microphone** or **Record screen only**. The dashboard remembers the choice.
 
-Recording choices currently require server-configured, scoped references in the
-private SiteGuides configuration. Automatic discovery from the Remote View
-producer is not available. Never paste recording bearer credentials into the
-workspace. Missing source, Speech or receiving-verifier configuration is an
-explicit prerequisite, not permission to substitute synthetic evidence.
+Demonstrate on that desktop, including its other tabs and popups. Use the rail
+to mute narration or stop. **Recording saved** confirms that Remote View
+finalized the media and Agent Browser attached its video and optional narration
+to the teaching draft. The draft retains its starting tab and site. Operators
+can teach a live browser even when inventory lacks a managed task label.
 
 The installed teaching support uses Node 18 or later and ffmpeg to consume
 bounded visual samples from authorized finalized video. The configured chat
