@@ -88,7 +88,7 @@ Object.assign(env, {
   AGENT_BROWSER_EXECUTABLE_PATH: chrome,
   AGENT_BROWSER_SMOKE_AGENT_BROWSER_CMD: binary,
   AGENT_BROWSER_PUBLIC_ORIGIN: 'https://browser.p238.test:55440',
-  AGENT_BROWSER_REMOTE_VIEW_PUBLIC_ORIGIN: 'https://native.p238.test:55440',
+  AGENT_BROWSER_REMOTE_VIEW_PUBLIC_ORIGIN: measurePicker ? 'https://browser.p238.test:55440' : 'https://native.p238.test:55440',
   AGENT_BROWSER_REMOTE_VIEW_ORIGIN: 'http://127.0.0.1:55444',
   AGENT_BROWSER_REMOTE_VIEW_POOL: 'p238',
   AGENT_BROWSER_REMOTE_VIEW_APPLICATION: 'agent-browser',
@@ -169,11 +169,21 @@ function headers(req, native) {
   }
   return h;
 }
+// The deployed workspace exposes the native inventory, numbered desktop, and
+// viewer assets on the dashboard origin. Reproduce that ingress for the picker.
+function isWorkspaceViewerRequest(req) {
+  return measurePicker && req.headers.host === 'browser.p238.test:55440'
+    && /^\/(?:\d+(?:[/?]|$)|api\/v1\/|assets\/|guacamole\/)/.test(req.url);
+}
+function allowsNativeRequest(req) {
+  return authenticated(req.headers)
+    || (isWorkspaceViewerRequest(req) && req.headers.cookie === dashboardCookie);
+}
 const edge = httpsServer(
   { key: readFileSync(`${root}/tls.key`), cert: readFileSync(`${root}/tls.crt`) },
   (req, res) => {
-    const native = req.headers.host === 'native.p238.test:55440';
-    if (native && !authenticated(req.headers)) {
+    const native = req.headers.host === 'native.p238.test:55440' || isWorkspaceViewerRequest(req);
+    if (native && !allowsNativeRequest(req)) {
       res.writeHead(401);
       res.end('Native fixture authentication required');
       return;
@@ -203,7 +213,7 @@ const edge = httpsServer(
   }
 );
 edge.on('upgrade', (req, socket, head) => {
-  if (req.headers.host !== 'native.p238.test:55440' || !authenticated(req.headers)) {
+  if ((req.headers.host !== 'native.p238.test:55440' && !isWorkspaceViewerRequest(req)) || !allowsNativeRequest(req)) {
     socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
     return;
   }
