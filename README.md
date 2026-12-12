@@ -8057,6 +8057,13 @@ repository tooling does not merge, deploy or authorize live browser effects.
 
 ## Teaching from the workspace
 
+Agents can find a working procedure before opening a browser. Call `browser_discover` with `{"category":"playbooks","site":"https://example.com","task":"Export the warehouse overdue receivables report"}`. The result contains the current instructions for that site, ranked by the task description. Choose the matching goal and follow its steps in the browser. The client equivalent is `findProcedures(site, task)`.
+
+In **SiteGuides**, choose **Inspect instructions** to edit steps or restore an earlier revision. Choose **Reteach this procedure**, return to its site and select **Reteach** on the browser rail. The working revision stays available during recording and interpretation. If the demonstration changes an instruction, choose the working or recorded instructions when prompted. The resulting revision is immediately discoverable.
+
+For the physical discovery test, set `AGENT_BROWSER_BIN` to the candidate executable and `AGENT_BROWSER_TEST_AGENT_MODEL` to an installed local Ollama chat model, then run `pnpm test:taught-guide-discovery`. The test starts a private loopback site, real Chrome, a fresh model conversation and a fresh MCP server. It verifies the downloaded report against the selected procedure’s assigned source.
+
+
 Select a live tab and choose **Teach this site** in the browser rail. The
 dashboard keeps the selected desktop visible and prepares its native Remote
 View recorder. Narration uses the selected microphone or system default.
