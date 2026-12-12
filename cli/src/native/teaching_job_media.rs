@@ -120,10 +120,15 @@ async fn execute(command: &mut Command, failure: &str, seconds: u64) -> Result<(
             .status(),
     )
     .await;
-    if matches!(result,Ok(Ok(status)) if status.success()) {
-        Ok(())
-    } else {
-        Err(failure.into())
+    match result {
+        Ok(Ok(status)) if status.success() => Ok(()),
+        Ok(Ok(status)) => Err(format!("{failure} The media tool returned {status}.")),
+        Ok(Err(error)) => Err(format!(
+            "{failure} The media tool could not start ({error})."
+        )),
+        Err(_) => Err(format!(
+            "{failure} The media tool exceeded its {seconds}-second time limit."
+        )),
     }
 }
 
@@ -244,7 +249,11 @@ async fn narration(dir: &Path, audio: &Path) -> Result<String, String> {
             .args(["--model", "turbo", "--output_format", "srt", "--output_dir"])
             .arg(&tmp);
         execute(&mut speech,"Could not transcribe the saved narration. Check Whisper and its turbo model on the dashboard backend, then retry.",3600).await?;
-        std::fs::rename(tmp.join("audio.srt"), &dest).map_err(io_error)?;
+        let transcript = tmp.join("audio.srt");
+        if !transcript.is_file() {
+            return Err("Whisper did not produce a transcript. Check that its turbo model can read the saved narration, then retry.".into());
+        }
+        std::fs::rename(transcript, &dest).map_err(io_error)?;
     }
     std::fs::read_to_string(dest).map_err(io_error)
 }
