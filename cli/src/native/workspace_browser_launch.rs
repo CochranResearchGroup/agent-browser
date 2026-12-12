@@ -97,7 +97,10 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
             .ok_or("workspace_build_required")?;
         let selected = browser_build_selection::requested_build(selection, &[])?
             .ok_or("workspace_build_required")?;
-        if !matches!(selected.family.as_deref(), Some("chrome" | "chromium")) {
+        if !matches!(
+            selected.family.as_deref(),
+            Some("chrome" | "chromium" | "brave")
+        ) {
             return Err("workspace_browser_family_unsupported".into());
         }
         let profile_id = match kind {
@@ -264,7 +267,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
 
 /// Joins public policy-filtered profile rows to the existing session owner.
 /// Intended account labels remain separate from live authentication evidence.
-pub(crate) fn catalog(library: Value) -> Result<Value, String> {
+pub(crate) fn catalog_profiles(library: Value) -> Result<Vec<Value>, String> {
     let store = BrowserSessionSqliteStore::default_sqlite()?;
     let state = store.load_session_state()?;
     let catalog = store.load_profile_catalog()?.catalog;
@@ -325,16 +328,14 @@ pub(crate) fn catalog(library: Value) -> Result<Value, String> {
         // The executable pin is next-launch configuration, not observed login
         // or proof of the bytes loaded by a currently running browser.
         if let Some(path) = state.profile_executables.get(id) {
-            let build = browser_build_selection::inspect_executable(Path::new(path));
+            let build = browser_build_selection::inventory_executable(Path::new(path));
             item["buildId"] = json!(build.id);
             item["family"] = json!(build.family);
             item["version"] = json!(build.version);
         }
         profiles.push(item);
     }
-    Ok(
-        json!({"schemaVersion":"agent-browser.workspace-browser-catalog.v1","builds":browser_build_selection::workspace_builds()?,"profiles":profiles}),
-    )
+    Ok(profiles)
 }
 
 /// Inspect the original launcher allocation without constructing a runtime host.

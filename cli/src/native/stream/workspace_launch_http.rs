@@ -39,8 +39,19 @@ pub(super) async fn handle(
                 let username=username.to_string();
                 return tokio::task::spawn_blocking(move || crate::native::browser_session_host::workspace_browser_launch::inspect(&username,&id)).await.map_err(|_|"workspace_launch_read_failed".to_string())?;
             }
-            let library=crate::native::workspace_profile_library::handle_workspace_profile_library(&json!({"operation":"list","servicePrincipalId":principal,"servicePrincipalProvenance":"authenticated_transport"})).await?;
-            return tokio::task::spawn_blocking(move ||crate::native::browser_session_host::workspace_browser_launch::catalog(library)).await.map_err(|_|"workspace_catalog_read_failed".to_string())?;
+            use crate::native::browser_session_host::{browser_build_selection::workspace_builds, workspace_browser_launch::catalog_profiles};
+            let part = query.and_then(|q| url::form_urlencoded::parse(q.as_bytes()).find(|(k,_)| k == "part").map(|(_,v)| v.into_owned()));
+            let include_profiles = matches!(part.as_deref(), None | Some("profiles"));
+            let include_builds = matches!(part.as_deref(), None | Some("builds"));
+            if !include_profiles && !include_builds {return Err("workspace_catalog_part_invalid".into());}
+            let builds = if include_builds {
+                tokio::task::spawn_blocking(workspace_builds).await.map_err(|_|"workspace_catalog_read_failed".to_string())??
+            } else { Vec::new() };
+            let profiles = if include_profiles {
+                let library = crate::native::workspace_profile_library::handle_workspace_profile_library(&json!({"operation":"list","servicePrincipalId":principal,"servicePrincipalProvenance":"authenticated_transport"})).await?;
+                tokio::task::spawn_blocking(move || catalog_profiles(library)).await.map_err(|_|"workspace_catalog_read_failed".to_string())??
+            } else { Vec::new() };
+            return Ok(json!({"schemaVersion":"agent-browser.workspace-browser-catalog.v1","builds":builds,"profiles":profiles}));
         }
         let intent:Value=serde_json::from_str(body).map_err(|_|"workspace_launch_body_invalid")?;
         let operation=intent["operationId"].as_str().ok_or("workspace_launch_id_required")?;
@@ -137,6 +148,13 @@ mod tests {
             assert!(status.contains("200"),"{status} {catalog}");
             assert_eq!(catalog["data"]["schemaVersion"],"agent-browser.workspace-browser-catalog.v1");
             assert!(catalog["data"]["profiles"].as_array().unwrap().is_empty());
+            let (status,profiles_only)=exchange("GET",&format!("{endpoint}?part=profiles"),cookie,Value::Null).await;
+            assert!(status.contains("200"));
+            assert!(profiles_only["data"]["builds"].as_array().unwrap().is_empty());
+            let (status,builds_only)=exchange("GET",&format!("{endpoint}?part=builds"),cookie,Value::Null).await;
+            assert!(status.contains("200"));
+            assert_eq!(builds_only["data"]["builds"],catalog["data"]["builds"]);
+            assert!(builds_only["data"]["profiles"].as_array().unwrap().is_empty());
             let(status,refused)=exchange("POST",endpoint,cookie,json!({"operationId":"not-an-id","operator":"forged","profileMode":"disposable"})).await;
             assert!(status.contains("409"));assert_eq!(refused["outcome"],"refused_no_effect");
             let operation="c871220c-496c-4722-b772-08ad5781a78d";

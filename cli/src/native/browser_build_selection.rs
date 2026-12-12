@@ -112,6 +112,17 @@ fn candidate_paths(command: &Value, additional: &[String]) -> Result<Vec<PathBuf
         }
         for path in [
             "/opt/google/chrome/chrome",
+            "/opt/google/chrome-beta/chrome",
+            "/opt/google/chrome-unstable/chrome",
+            "/opt/brave.com/brave/brave",
+            "/opt/brave.com/brave-beta/brave",
+            "/opt/brave.com/brave-nightly/brave",
+            "/usr/lib/brave-browser/brave",
+            "/usr/lib/brave/brave",
+            "/usr/lib64/brave-browser/brave",
+            "/Applications/Brave Browser Beta.app/Contents/MacOS/Brave Browser Beta",
+            "/Applications/Brave Browser Nightly.app/Contents/MacOS/Brave Browser Nightly",
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
             "/usr/lib/chromium/chromium",
             "/usr/lib/chromium-browser/chromium-browser",
             // Inspect the native executable directly. The snap launcher can
@@ -120,6 +131,26 @@ fn candidate_paths(command: &Value, additional: &[String]) -> Result<Vec<PathBuf
         ] {
             if Path::new(path).is_file() {
                 paths.insert(PathBuf::from(path));
+            }
+        }
+        #[cfg(windows)]
+        for root in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+        {
+            for channel in [
+                "Brave-Browser",
+                "Brave-Browser-Beta",
+                "Brave-Browser-Nightly",
+            ] {
+                let path = PathBuf::from(&root)
+                    .join("BraveSoftware")
+                    .join(channel)
+                    .join("Application")
+                    .join("brave.exe");
+                if path.is_file() {
+                    paths.insert(path);
+                }
             }
         }
     }
@@ -297,6 +328,8 @@ fn version_output(path: &Path) -> Option<(String, String)> {
         || text.starts_with("Chrome for Testing ")
     {
         "chrome_for_testing"
+    } else if text.starts_with("Brave Browser ") {
+        "brave"
     } else if text.starts_with("Chromium ") {
         "chromium"
     } else if text.starts_with("Google Chrome ") {
@@ -382,6 +415,8 @@ pub(super) fn inspect_executable(path: &Path) -> ExecutableEvidence {
         .to_ascii_lowercase();
     let family = if retired_testing_path(&hint) {
         Some("chrome_for_testing".into())
+    } else if hint.contains("brave") {
+        Some("brave".into())
     } else if hint.contains("chromium") {
         Some("chromium".into())
     } else if hint.contains("chrome") {
@@ -732,19 +767,65 @@ pub(super) fn verify_build(path: &str, expected: Option<&str>) -> Result<(), Str
     Ok(())
 }
 
-/// Supported Chrome/Chromium choices without allocating a profile or opening
-/// a browser. Chrome for Testing has a distinct identity and is excluded.
-pub(super) fn workspace_builds() -> Result<Vec<Value>, String> {
+/// Inventory is descriptive. Reuse an observation while the host file identity
+/// is unchanged. Opening a selected build still verifies its bytes at the owner.
+pub(super) fn inventory_executable(path: &Path) -> ExecutableEvidence {
+    #[cfg(unix)]
+    {
+        use std::collections::HashMap;
+        use std::os::unix::fs::MetadataExt;
+        use std::sync::{LazyLock, Mutex};
+        type Stamp = (u64, u64, u64, i64, i64);
+        type Observations = HashMap<PathBuf, (Stamp, ExecutableEvidence)>;
+        static CACHE: LazyLock<Mutex<Observations>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+        let stamp = |meta: std::fs::Metadata| {
+            (
+                meta.dev(),
+                meta.ino(),
+                meta.size(),
+                meta.ctime(),
+                meta.ctime_nsec(),
+            )
+        };
+        let before = path.metadata().ok().map(stamp);
+        if let Some((_, evidence)) = CACHE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(path)
+            .filter(|(saved, _)| Some(*saved) == before)
+        {
+            return evidence.clone();
+        }
+        let evidence = inspect_executable(path);
+        if let Some(key) = before.filter(|key| path.metadata().ok().map(stamp) == Some(*key)) {
+            let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+            if cache.len() >= 128 && !cache.contains_key(path) {
+                cache.clear();
+            }
+            cache.insert(path.to_owned(), (key, evidence.clone()));
+        }
+        evidence
+    }
+    #[cfg(not(unix))]
+    inspect_executable(path)
+}
+
+/// Installed native browser choices. Script launchers are aliases and must
+/// never be executed to populate this list.
+pub(crate) fn workspace_builds() -> Result<Vec<Value>, String> {
+    let chromium_q = launch_build_executable("chromiumQ").ok();
     Ok(candidate_paths(&json!({}), &[])?
         .into_iter()
-        .map(|path| inspect_executable(&path))
+        .filter(|path| native_binary(path) != Some(false))
+        .map(|path| inventory_executable(&path))
         .filter(|row| {
-            row.available
-                && row.native_binary != Some(false)
-                && matches!(row.family.as_deref(), Some("chrome" | "chromium"))
+            row.available && matches!(row.family.as_deref(), Some("chrome" | "chromium" | "brave"))
         })
         .map(|row| {
             let mut public = row.public();
+            if chromium_q.as_deref() == Some(Path::new(&row.path)) {
+                public["product"] = json!("chromiumQ");
+            }
             public["selection"] = json!({"buildId":row.id,"expectedSha256":row.sha256});
             public
         })
@@ -755,6 +836,35 @@ pub(super) fn workspace_builds() -> Result<Vec<Value>, String> {
 mod testing_brand_tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn picker_inventory_rechecks_replaced_or_missing_executables() {
+        let root = std::env::temp_dir().join(format!("picker-brave-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("brave");
+        let install = |version: &str| {
+            let staged = root.join("next");
+            std::fs::write(
+                &staged,
+                format!("#!/bin/sh\necho 'Brave Browser {version}'\n"),
+            )
+            .unwrap();
+            std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::rename(&staged, &path).unwrap();
+        };
+        install("157.1.99.57");
+        let first = inventory_executable(&path);
+        assert_eq!(first.family.as_deref(), Some("brave"));
+        assert_eq!(first.version.as_deref(), Some("157.1.99.57"));
+        assert_eq!(inventory_executable(&path).id, first.id);
+        install("158.1.99.57");
+        let next = inventory_executable(&path);
+        assert_eq!(next.version.as_deref(), Some("158.1.99.57"));
+        assert_ne!(next.id, first.id);
+        std::fs::remove_file(&path).unwrap();
+        assert!(!inventory_executable(&path).available);
+        std::fs::remove_dir(&root).unwrap();
+    }
 
     #[test]
     fn testing_brand_is_distinct_from_supported_chrome() {

@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 export type BrowserBuildChoice = { buildId: string; expectedSha256: string; executablePath?: string };
 export type BrowserBuildEvidence = {
-  id: string; name?: string; family?: string; version?: string; available: boolean; nativeBinary?: boolean;
+  id: string; name?: string; family?: string; product?: string; version?: string; available: boolean; nativeBinary?: boolean;
   selection: BrowserBuildChoice; compatibility?: { versionRelation?: string; familyRelation?: string };
 };
 export type BrowserBuildInspection = {
