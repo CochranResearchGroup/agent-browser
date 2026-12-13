@@ -48,6 +48,8 @@ pub enum ServiceRetryDisposition {
     DoNotRetry,
     #[default]
     InspectBeforeRetry,
+    /// A new download is allowed immediately. Never repeat a combined upload.
+    RetryDownloadWithWarning,
     RetrySameRequest,
     RefreshAccessPlan,
 }
@@ -142,6 +144,28 @@ pub fn operator_focus_failure_code(error: &str) -> Option<&str> {
             | "operator_controller_authority_required"
     )
     .then_some(code)
+}
+
+pub const DOWNLOAD_RETRY_WARNING: &str = "You can retry the download now. The first attempt may have saved a copy. Check browser Downloads and the requested destination to recover it. Use an unused path and retry only the download, without repeating any upload.";
+
+impl ServiceFailureRecourse {
+    /// The retry is a separate download. Preserve the original effect, cause
+    /// and evidence even if a combined transfer already completed its upload.
+    pub fn with_download_retry(mut self) -> Self {
+        self.retry_disposition = ServiceRetryDisposition::RetryDownloadWithWarning;
+        self.recommended_action = "recover_or_retry_download".into();
+        self.subject = Some(serde_json::json!({
+            "warning": DOWNLOAD_RETRY_WARNING, "retryScope": "download_only"
+        }));
+        self.safe_next_actions = vec![
+            "retry_download_only".into(),
+            "check_browser_downloads".into(),
+            "check_requested_destination".into(),
+            "inspect_service_trace".into(),
+        ];
+        self.hard_stops.retain(|stop| stop != "blind_retry");
+        self
+    }
 }
 
 /// Classify current operation failures. Installer history has no admission role.
@@ -244,6 +268,8 @@ pub fn classify_service_failure(error: &str) -> ServiceFailureRecourse {
     let download_code = match error {
         "Download was canceled" => Some("download_canceled"),
         "Downloaded file not found at captured path" => Some("download_completion_path_missing"),
+        "Timeout waiting for download to complete" => Some("download_events_unavailable"),
+        "file_transfer fetch download timed out" => Some("download_outcome_uncertain"),
         "file_transfer download click timed out" => Some("download_click_uncertain"),
         _ => error.split_once(':').map(|(code, _)| code).filter(|code| {
             matches!(
@@ -259,6 +285,7 @@ pub fn classify_service_failure(error: &str) -> ServiceFailureRecourse {
                     | "download_destination_exists"
                     | "download_artifact_delivery_failed"
                     | "download_events_unavailable"
+                    | "download_outcome_uncertain"
                     | "download_click_uncertain"
                     | "download_subscription_failed"
                     | "download_subscription_cleanup_failed"
@@ -279,21 +306,10 @@ pub fn classify_service_failure(error: &str) -> ServiceFailureRecourse {
                 _ => ServiceFailureAxis::Unknown,
             },
             phase: ServiceFailurePhase::Finalize,
-            // A combined transfer may already have uploaded or clicked. Never
-            // advertise a safe blind replay after missing completion evidence.
             effect_state: ServiceEffectState::EffectUncertain,
-            retry_disposition: ServiceRetryDisposition::InspectBeforeRetry,
-            recommended_action: "inspect_download_capture".into(),
-            safe_next_actions: vec![
-                "inspect_service_trace".into(),
-                "verify_browser_download_policy_and_artifact_identity".into(),
-            ],
-            hard_stops: vec![
-                "blind_retry".into(),
-                "overwrite_unknown_context_download_policy".into(),
-            ],
             ..ServiceFailureRecourse::default()
-        };
+        }
+        .with_download_retry();
     }
     let code = error.split(':').next().unwrap_or_default();
     if matches!(
@@ -1465,20 +1481,39 @@ mod tests {
             "inspect_desktop_interaction_authority"
         );
         assert!(denied.hard_stops.iter().any(|stop| stop == "blind_retry"));
+    }
 
-        let uncertain = classify_service_failure("download_click_uncertain: diagnostic");
-        assert_eq!(uncertain.code, "download_click_uncertain");
-        assert_eq!(uncertain.axis, ServiceFailureAxis::Unknown);
-        assert_eq!(uncertain.effect_state, ServiceEffectState::EffectUncertain);
-        assert_eq!(
-            uncertain.retry_disposition,
-            ServiceRetryDisposition::InspectBeforeRetry
-        );
-        assert_eq!(uncertain.recommended_action, "inspect_download_capture");
-        assert!(uncertain
-            .hard_stops
-            .iter()
-            .any(|stop| stop == "blind_retry"));
+    #[test]
+    fn uncertain_download_allows_a_new_attempt_without_replaying_a_combined_transfer() {
+        for error in [
+            "download_click_uncertain: diagnostic",
+            "download_events_unavailable: deadline",
+            "download_outcome_uncertain: lost reply",
+            "Timeout waiting for download to complete",
+            "file_transfer fetch download timed out",
+            "download_event_ambiguous: diagnostic",
+            "download_event_unproven: lost events",
+            "download_completion_path_missing: missing",
+            "Download was canceled",
+        ] {
+            let failure = classify_service_failure(error);
+            assert_eq!(failure.axis, ServiceFailureAxis::Unknown);
+            assert_eq!(failure.effect_state, ServiceEffectState::EffectUncertain);
+            assert_eq!(
+                serde_json::to_value(failure.retry_disposition).unwrap(),
+                "retry_download_with_warning"
+            );
+            assert!(!failure.reuse_allowed);
+            assert!(failure.hard_stops.is_empty());
+            assert!(failure
+                .safe_next_actions
+                .iter()
+                .any(|a| a == "retry_download_only"));
+            assert!(failure
+                .safe_next_actions
+                .iter()
+                .any(|a| a == "check_browser_downloads"));
+        }
     }
 
     #[test]

@@ -310,7 +310,7 @@ pub(super) fn inspect_briefing(task_id: &str) -> Result<Value, String> {
                 .map(|operation| {
                     json!({"source":"task_operation","operationId":operation.request_id,
                 "state":operation.state,"action":operation.action,"occurredAtMs":operation.created_at_ms,
-                "investigation":super::task_operations::investigation_summary(operation),"retryAllowed":false})
+                "investigation":super::task_operations::investigation_summary(operation),"retryAllowed":super::task_operations::can_retry_download(operation)})
                 }),
         );
     }

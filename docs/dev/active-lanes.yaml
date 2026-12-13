@@ -2,6 +2,21 @@
 schema_version: 1
 work_item_tracking: required
 lanes:
+  - id: DOWNLOAD-RETRY-920
+    product_lane: PL-BUGFIX
+    objective: Allow explicit download retries and recover evidence after lost replies
+    plan: docs/dev/maintenance/download-retry920.md
+    branch: fix/download-retry-warning
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#920]
+    plan_state: IN_PROGRESS
+    custody_state: ACTIVE_WORKTREE
+    dependencies: []
+    overlaps: [CDP-SAVE-917]
+    reconciled_overlaps: ["Reuse the clean merged checkout from current main. Own download recourse, task operations, recovery inventories and docs here. Preserve pinned candidates, primary authentication changes and peer task work."]
+    validation_status: "Local validation and preserving deployment tracked on issue 920"
+    updated_at: 2026-12-13
   - id: CDP-SAVE-917
     product_lane: PL-BUGFIX
     objective: Reproduce and repair CDP restart persistence failure without closing peer work

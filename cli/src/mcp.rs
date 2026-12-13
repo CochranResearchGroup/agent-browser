@@ -4564,7 +4564,7 @@ fn browser_download_tool_schema() -> Value {
     json!({
         "name": "browser_download",
         "title": "Download by clicking",
-        "description": "Queue clicking an element that triggers a browser download and save it to the requested path. Include serviceName, agentName, and taskName when available so the retained service job is traceable.",
+        "description": "Click to download and save to the requested path. If completion is uncertain, warn about duplicates and allow an immediate new attempt. Check browser Downloads or the destination to recover a copy. Include serviceName, agentName, and taskName when available so the retained service job is traceable.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": false,

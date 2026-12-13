@@ -85,7 +85,7 @@ pub(crate) mod action_commands {
         .map_err(|_| "download_subscription_failed: setup deadline elapsed")??;
         crate::native::service_download_artifact::verify_process(&owner)?;
         let mut rx = observer.subscribe();
-        tokio::time::timeout(
+        let click = tokio::time::timeout(
             deadline.saturating_duration_since(tokio::time::Instant::now()),
             interaction::click(
                 &mgr.client,
@@ -97,30 +97,18 @@ pub(crate) mod action_commands {
                 &state.iframe_sessions,
             ),
         )
-        .await
-        .map_err(|_| "download_click_uncertain: click deadline elapsed".to_string())??;
-        loop {
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() {
-                return Err("Timeout waiting for download to complete".to_string());
+        .await;
+        let click_timed_out = match click {
+            Ok(result) => {
+                result?;
+                false
             }
-            match tokio::time::timeout(remaining, rx.recv()).await {
-                Ok(Ok(event)) => {
-                    if observation.observe(&event.method, &event.params)? {
-                        break;
-                    }
-                }
-                Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
-                    return Err("download_event_unproven: download observation lost events".into());
-                }
-                Ok(Err(_)) => {
-                    return Err("download_event_unproven: event stream closed".to_string())
-                }
-                Err(_) => {
-                    return Err("download_events_unavailable: no exact completion observed; inspect existing context policy and trace before retry".to_string());
-                }
-            }
-        }
+            Err(_) => true,
+        };
+
+        observation
+            .complete(&mut rx, deadline, click_timed_out)
+            .await?;
         let source = observation
             .path
             .as_deref()

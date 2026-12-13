@@ -6,6 +6,8 @@ allowed-tools: Bash(agent-browser:*)
 
 # Agent Browser
 
+Warn about possible duplicate downloads and help locate the first copy in browser Downloads or at the destination. Honor retries immediately even if completion remains uncertain. Omit `requestId` or use a fresh one. Retry only the download.
+
 For an uncertain browser action, inspect its original with `agent-browser --json mcp task-operation TASK REQUEST`. After background reconciliation checks the available evidence, **Outcome unknown** includes the action and its original time. Agent Browser stops checking that action and the browser remains usable. New owner evidence or an operator's `reconcile` request checks the original again. A new attempt requires a fresh instruction and a new request ID.
 
 Change operation, artifact, reconnect and lane budgets live: [capacity guide](references/cli-and-service.md#task-operation-capacity).
