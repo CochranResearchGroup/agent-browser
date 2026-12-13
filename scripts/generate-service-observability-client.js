@@ -149,7 +149,7 @@ ${stringUnionType('ServiceBrowserHealthState', constants.SERVICE_BROWSER_HEALTH_
 export type ServiceFailureAxis = 'request' | 'service_state' | 'lifecycle_owner' | 'profile_lease' | 'profile_access' | 'presentation' | 'unknown';
 export type ServiceFailurePhase = 'ingress_validation' | 'process_mutex_wait' | 'file_lock_wait' | 'launch_admission' | 'child_admission' | 'commit' | 'finalize' | 'unknown';
 export type ServiceEffectState = 'no_effect' | 'effect_uncertain' | 'verified_effect';
-export type ServiceRetryDisposition = 'do_not_retry' | 'inspect_before_retry' | 'retry_same_request' | 'refresh_access_plan';
+export type ServiceRetryDisposition = 'do_not_retry' | 'inspect_before_retry' | 'retry_download_with_warning' | 'retry_same_request' | 'refresh_access_plan';
 
 export interface ServiceFailureRecourse {
   occurrenceId?: string;

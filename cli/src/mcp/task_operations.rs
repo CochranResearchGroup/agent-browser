@@ -15,6 +15,19 @@ pub(super) fn investigation_summary(operation: &BrowserTaskOperation) -> Option<
     }))
 }
 
+/// A duplicate delivery of the same ID reads the journal. A requested
+/// download retry is a fresh operation even while the first is unsettled.
+pub(super) fn can_retry_download(operation: &BrowserTaskOperation) -> bool {
+    operation.action == "download" && !operation.state.is_terminal()
+}
+
+fn download_warning(original: &BrowserTaskOperation, cause: &str) -> String {
+    format!(
+        "download_outcome_uncertain: {} Omit requestId or use a fresh one to retry. Original requestId={}; taskId={}; cause={cause}",
+        agent_browser_service_model::DOWNLOAD_RETRY_WARNING, original.request_id, original.task_id
+    )
+}
+
 pub(super) fn projection(operation: &BrowserTaskOperation) -> Value {
     let references = operation
         .evidence_references
@@ -31,7 +44,7 @@ pub(super) fn projection(operation: &BrowserTaskOperation) -> Value {
         .collect::<std::collections::BTreeMap<_, _>>();
     let no_effect = operation.state
         == agent_browser_service_model::BrowserTaskOperationState::OwnerRefusedNoEffect;
-    json!({"requestId":operation.request_id,"taskId":operation.task_id,
+    let mut receipt = json!({"requestId":operation.request_id,"taskId":operation.task_id,
         "profileId":operation.profile_id,"browserId":operation.browser_id,
         "tabId":operation.tab_id,"targetId":operation.target_id,
         "processPid":operation.process_pid,"controlEpoch":operation.control_epoch,
@@ -41,7 +54,13 @@ pub(super) fn projection(operation: &BrowserTaskOperation) -> Value {
         "investigation":investigation_summary(operation),
         "effectStatus":if no_effect {"no_effect"} else if operation.state == agent_browser_service_model::BrowserTaskOperationState::OwnerAcknowledged {"acknowledged"} else {"uncertain"},
         "originalResponse":crate::native::browser_task_operations::original_no_effect_failure(operation).map(|error| json!({"success":false,"error":error})),
-        "siteOutcome":"unverified"})
+        "siteOutcome":"unverified"});
+    if can_retry_download(operation) {
+        receipt["retryAllowed"] = json!(true);
+        receipt["warning"] = json!(agent_browser_service_model::DOWNLOAD_RETRY_WARNING);
+        receipt["retryWithNewRequestId"] = json!(true);
+    }
+    receipt
 }
 
 pub(super) fn lookup(task_id: &str, request_id: &str) -> Result<Value, String> {
@@ -53,7 +72,7 @@ pub(super) fn lookup(task_id: &str, request_id: &str) -> Result<Value, String> {
     if investigation_summary(&operation).is_some() {
         return Ok(json!({"schemaVersion":"agent-browser.task-operation.v1",
             "operation":projection(&operation),"currentContext":"not_requested",
-            "liveObservation":"not_performed","nextAction":"await_new_evidence_or_fresh_instruction"}));
+            "liveObservation":"not_performed","nextAction":if can_retry_download(&operation) {"recover_or_retry_download"} else {"await_new_evidence_or_fresh_instruction"}}));
     }
     let current = state.sessions.get(task_id);
     let unchanged = current.is_some_and(|task| {
@@ -77,7 +96,7 @@ pub(super) fn lookup(task_id: &str, request_id: &str) -> Result<Value, String> {
     Ok(
         json!({"schemaVersion":"agent-browser.task-operation.v1","operation":projection(&operation),
         "currentContext":if unchanged {"retained_matches"} else {"changed_or_missing"},
-        "liveObservation":"not_performed","nextAction":"inspect_current_task_do_not_replay_original"}),
+        "liveObservation":"not_performed","nextAction":if can_retry_download(&operation) {"recover_or_retry_download"} else {"inspect_current_task_do_not_replay_original"}}),
     )
 }
 
@@ -299,7 +318,11 @@ fn existing_response(original: &BrowserTaskOperation) -> crate::connection::Resp
             .then(|| {
                 crate::native::browser_task_operations::original_no_effect_failure(original)
                     .unwrap_or_else(|| {
-                        "browser_task_operation_uncertain: inspect original; no retry".into()
+                        if can_retry_download(original) {
+                            download_warning(original, "original_request_readback")
+                        } else {
+                            "browser_task_operation_uncertain: inspect original; no retry".into()
+                        }
                     })
             }),
         ..Default::default()
@@ -542,15 +565,24 @@ pub(super) fn transport_with_latency(
                         "task operation completion store transaction",
                         &mut samples,
                     );
-                    let completed=completed.map_err(|error| {
-                    let clock=completion_failure_clock(&error).map(|value|format!(";observationClock={value}")).unwrap_or_default();
-                    format!("browser_task_operation_completion_unavailable:{}:inspect original; no retry;cause={}{}",original.request_id,completion_failure_cause(&error),clock)
-                })?;
+                    let completed = completed.map_err(|error| {
+                        let cause = completion_failure_cause(&error);
+                        if original.action == "download" {
+                            return download_warning(&original, cause);
+                        }
+                        let clock = completion_failure_clock(&error)
+                            .map(|value| format!(";observationClock={value}"))
+                            .unwrap_or_default();
+                        format!("browser_task_operation_completion_unavailable:{}:inspect original; no retry;cause={cause}{clock}", original.request_id)
+                    })?;
                     response_data(&mut response, &completed, false);
                     Ok(response)
                 }
                 Err(error) => {
                     let _ = operations::finish(&original, None);
+                    if original.action == "download" {
+                        return Err(download_warning(&original, transport_failure_cause(&error)));
+                    }
                     Err(format!(
                             "browser_task_operation_uncertain:{}:inspect original; no retry;cause={}; taskId={}; use browser_command task_operation with original requestId, then browser_reconnect status on the same task through an initialized or fresh facade",
                             original.request_id, transport_failure_cause(&error), original.task_id

@@ -886,9 +886,9 @@
       "maximumAutomaticAttempts": 1
     },
     "service_download_owner": {
-      "rationale": "Download click/event/artifact failures can occur after a physical click or completed download; prefix alone is never replay proof.",
+      "rationale": "The file may already be in browser Downloads even if the click or completion event was lost. Another attempt may create a duplicate.",
       "requiredActor": "existing_scoped_service_owner",
-      "evidenceRequirement": "The exact original job/request/target, current service trace, specific owner-check details, and actual configured profile permissions or limits. Projection does not observe freshness or grant permission.",
+      "evidenceRequirement": "Use the original job, browser Downloads and requested destination to help locate the file. These checks are optional for a new attempt.",
       "inspect": {
         "interface": "@agent-browser/client/service-observability#getServiceJob",
         "arguments": {
@@ -899,8 +899,8 @@
       },
       "remediation": [
         {
-          "instruction": "Inspect the exact original download job, source identity, captured event and governed artifact metadata. Reconcile existing file completion/delivery through the original file-transfer owner; correct a reviewed destination or byte limit only for a new explicit intent. Never re-click on missing events, overwrite a pre-existing file, expose private artifact bytes in logs, or treat capture absence as no effect.",
-          "precondition": "Existing scoped owner authority applies; no uncertain original is replayed and foreign workloads are preserved.",
+          "instruction": "Warn about a possible duplicate. Help locate a completed file in browser Downloads or at the requested destination. For a requested retry, run only the download with a fresh request ID. Choose an unused destination if needed and leave earlier files intact.",
+          "precondition": "The same task can request a new download immediately. Preserve existing files, peer settings and any prior upload.",
           "interface": "original_public_request"
         }
       ],
@@ -915,8 +915,8 @@
         },
         "precondition": "Read through the original authenticated configured service transport, retaining the exact original request/job/profile identity and current permission scope. Resolve configuredServiceBaseUrl from the original reviewed authenticated client configuration; this placeholder is not executable until supplied. Keep credentials in that client, never in failure records."
       },
-      "resumeCondition": "The original click/event/artifact/delivery outcome is proven and retained; only a separately chosen authorized new transfer may dispatch.",
-      "maximumAutomaticAttempts": 1
+      "resumeCondition": "Retry the download on request even if the first outcome remains unknown. No confirmation or reconciliation is required.",
+      "maximumAutomaticAttempts": 0
     },
     "service_profile_selector": {
       "rationale": "A runtime/profile selector must remain explicit and preserve the existing profile owner/build constraints.",
@@ -3002,6 +3002,18 @@
       "evidenceClass": "uncertain"
     },
     "download_click_uncertain": {
+      "recipe": "service_download_owner",
+      "owningChecks": [
+        {
+          "path": "crates/agent-browser-service-model/src/failure_recourse.rs",
+          "owningFunction": "classify_service_failure exact owner classification"
+        }
+      ],
+      "policySource": "crates/agent-browser-service-model/src/failure_recourse.rs",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "uncertain"
+    },
+    "download_outcome_uncertain": {
       "recipe": "service_download_owner",
       "owningChecks": [
         {

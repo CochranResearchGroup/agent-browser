@@ -62,10 +62,12 @@
       ]
     },
     "retryDisposition": {
+      "description": "retry_download_with_warning allows an explicit new download even when the first outcome is unknown. Warn about duplicate files. Never automatically replay a combined upload and download.",
       "type": "string",
       "enum": [
         "do_not_retry",
         "inspect_before_retry",
+        "retry_download_with_warning",
         "retry_same_request",
         "refresh_access_plan"
       ]

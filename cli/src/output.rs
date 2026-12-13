@@ -4515,7 +4515,9 @@ Usage: agent-browser download <selector> <path>
 
 Clicks an element that triggers a download and saves the file to the specified path.
 Preserves the browser download policy and peer destinations. Only the requested
-target's completed download is delivered; existing destination files are preserved.
+target's completed download is delivered. Existing destination files are preserved.
+You can retry immediately if completion is uncertain. A copy may already exist.
+Check browser Downloads and the destination to recover it, or use a new filename.
 Uses the current browser process; no historical owner binding is required.
 Ordinary task continuation reconciles interrupted publication of its live browser.
 Ordinary updates ignore malformed launch history and unchanged peer release fences.

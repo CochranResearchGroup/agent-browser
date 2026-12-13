@@ -535,6 +535,11 @@ agent-browser wait --download [path]  # Wait for any download to complete
 
 `download <selector> <path>` treats `<path>` as the delivery destination. It preserves the browser's existing download policy and peer destinations, and delivers only the completed download correlated to the requested target. Existing destination files are preserved. Artifact delivery checks the current local browser process; cancellation or missing identity fails explicitly. Existing-profile tasks do not require historical owner bindings or manual recovery before downloading. Qualified local attachments retain their original process/endpoint proof without acquiring child-process ownership; changed or unverified sources remain unavailable.
 
+If completion is uncertain, you can retry immediately. A second copy may result.
+To recover the first copy, check the browser's Downloads list and the destination.
+Use a free filename. For a new MCP attempt, omit `requestId` or supply a fresh one.
+The original ID retrieves the recorded outcome without clicking again.
+
 Use `--download-path <dir>` (or `AGENT_BROWSER_DOWNLOAD_PATH` env) to set a default download directory. Without it, newly launched Chrome uses `agent-browser-downloads` under its profile directory.
 
 ## Mouse

@@ -51,6 +51,27 @@ pub fn attach_service_failure_recourse(response: &mut Value) {
 /// boundary. The same fence error from a compound input action stays uncertain.
 pub fn attach_service_failure_recourse_for_action(response: &mut Value, action: &str) {
     attach_service_failure_recourse(response);
+    // Selector and CDP errors also occur outside downloads. Only change
+    // guidance for the download itself, never a prior upload or other input.
+    if (action == "download"
+        || (action == "file_transfer" && response["data"]["failedPhase"] == "download"))
+        && response["success"] == false
+        && matches!(
+            response["failure"]["code"].as_str(),
+            Some(
+                "browser_action_selector_not_found"
+                    | "browser_action_reference_stale"
+                    | "browser_action_cdp_timeout"
+                    | "browser_action_cdp_transport_lost"
+            )
+        )
+    {
+        if let Ok(failure) =
+            serde_json::from_value::<ServiceFailureRecourse>(response["failure"].clone())
+        {
+            response["failure"] = serde_json::json!(failure.with_download_retry());
+        }
+    }
     if action == "service_controller_lease_takeover"
         && response.get("success").and_then(Value::as_bool) == Some(false)
         && response.get("error").and_then(Value::as_str)
@@ -165,6 +186,40 @@ mod tests {
                         "inspect_desktop_controller_contention"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn download_selector_recovery_does_not_authorize_other_actions() {
+        for (action, phase, allowed) in [
+            ("download", "", true),
+            ("file_transfer", "download", true),
+            ("file_transfer", "upload", false),
+            ("click", "", false),
+        ] {
+            let mut response = json!({"success":false,"error":"Element not found: #report","data":{"failedPhase":phase}});
+            attach_service_failure_recourse_for_action(&mut response, action);
+            let failure = &mut response["failure"];
+            assert_eq!(failure["code"], "browser_action_selector_not_found");
+            assert_eq!(
+                failure["retryDisposition"] == "retry_download_with_warning",
+                allowed
+            );
+            if allowed {
+                enrich_recovery_contract(
+                    failure,
+                    &json!({"action":action,"taskId":"task","requestId":"original"}),
+                );
+                assert_eq!(failure["recoveryPlan"]["maximumAutomaticAttempts"], 0);
+                assert_eq!(
+                    failure["executableNextAction"]["arguments"]["params"]["requestId"],
+                    "original"
+                );
+                assert!(failure["recoveryPlan"]["resumeCondition"]
+                    .as_str()
+                    .unwrap()
+                    .contains("even if"));
             }
         }
     }

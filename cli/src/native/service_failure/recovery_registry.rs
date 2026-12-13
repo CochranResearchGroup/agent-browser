@@ -182,7 +182,36 @@ pub(super) fn enrich(failure: &mut Value, command: &Value) {
         .and_then(|action| entry["recipesByAction"][action].as_str())
         .or_else(|| entry["recipe"].as_str())
         .unwrap_or_default();
-    let recipe = &source["recipes"][recipe_name];
+    let recipe = if failure["retryDisposition"] == "retry_download_with_warning" {
+        // The public page operation may have failed before producing a job.
+        // Offer an optional, exact, read-only lookup when the caller has an ID.
+        if let (Some(task), Some(request)) =
+            (command["taskId"].as_str(), command["requestId"].as_str())
+        {
+            if failure["executableNextAction"].is_null() {
+                failure["executableNextAction"] = json!({
+                    "tool":"browser_command","executable":true,
+                    "arguments":{"taskId":task,"action":"task_operation","params":{"requestId":request}},
+                    "purpose":"Optional original download lookup. You can retry immediately with a new request ID."
+                });
+            }
+        }
+        if failure["executableNextAction"].is_null() {
+            if let Some(job) = command["jobId"]
+                .as_str()
+                .or_else(|| failure["jobId"].as_str())
+            {
+                failure["executableNextAction"] = json!({
+                    "interface":"cli","command":"agent-browser","executable":true,
+                    "arguments":["--json","service","jobs","--id",job],
+                    "purpose":"Optional original download job lookup. A new download can proceed immediately."
+                });
+            }
+        }
+        &source["recipes"]["service_download_owner"]
+    } else {
+        &source["recipes"][recipe_name]
+    };
     let inspect = step(&recipe["inspect"], command);
     let verification = step(&recipe["verification"], command);
     let mut remediation = recipe["remediation"].clone();

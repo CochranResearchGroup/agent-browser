@@ -156,7 +156,8 @@ pub use entity_source::{ServiceEntitySource, ServiceEntitySources};
 pub use failure_recourse::{
     child_access_failure_evidence, classify_service_failure, operator_focus_failure_code,
     profile_child_denial_error, ServiceEffectState, ServiceFailureAxis, ServiceFailurePhase,
-    ServiceFailureRecourse, ServiceRetryDisposition, SERVICE_FAILURE_RECOURSE_SCHEMA_VERSION,
+    ServiceFailureRecourse, ServiceRetryDisposition, DOWNLOAD_RETRY_WARNING,
+    SERVICE_FAILURE_RECOURSE_SCHEMA_VERSION,
 };
 pub use incident::{
     ServiceIncident, ServiceIncidentEscalation, ServiceIncidentSeverity, ServiceIncidentState,

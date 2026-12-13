@@ -36,7 +36,7 @@ export interface TaskBriefing {
   } | null;
   assistance: { status: string; [key: string]: unknown };
   control: { epoch: number; owner: string; pauseReads: boolean; cooperativeOnly: true };
-  uncertainOperations: Array<{source: string; operationId: string; retryAllowed: false; scope?: string; state?: string}>;
+  uncertainOperations: Array<{source: string; operationId: string; action?: string; retryAllowed: boolean; scope?: string; state?: string}>;
   uncertaintyTruncated: boolean;
   legacyRequestAttribution: 'exact_retained_lane' | 'ambiguous_excluded';
   browserEffects: 'none';
@@ -64,7 +64,10 @@ export interface TaskOperation {
   createdAtMs: number;
   completedAtMs: number | null;
   evidenceReferences: Record<string, string>;
-  retryAllowed: false;
+  /** Only an explicit new download can be retried. The original ID always reads history. */
+  retryAllowed: boolean;
+  retryWithNewRequestId?: true;
+  warning?: string;
   siteOutcome: 'unverified';
 }
 export interface TaskOperationResponse {
@@ -72,6 +75,6 @@ export interface TaskOperationResponse {
   operation: TaskOperation;
   currentContext: 'retained_matches' | 'changed_or_missing';
   liveObservation: 'not_performed';
-  nextAction: 'inspect_current_task_do_not_replay_original';
+  nextAction: 'inspect_current_task_do_not_replay_original' | 'recover_or_retry_download';
 }
 export function getTaskOperation(options: {baseUrl: string; taskId: string; requestId: string; headers?: Record<string,string>; signal?: AbortSignal; fetch?: typeof globalThis.fetch}): Promise<TaskOperationResponse>;

@@ -5007,7 +5007,15 @@ mod tests {
         assert_eq!(response["failure"]["code"], "download_canceled");
         assert_eq!(
             response["failure"]["retryDisposition"],
-            "inspect_before_retry"
+            "retry_download_with_warning"
+        );
+        assert_eq!(
+            response["terminalOutcome"]["retryDisposition"],
+            "retry_download_with_warning"
+        );
+        assert_eq!(
+            response["failure"]["subject"]["retryScope"],
+            "download_only"
         );
         let store = JsonServiceStateStore::new(JsonServiceStateStore::default_path().unwrap());
         let persisted = store.load().unwrap();

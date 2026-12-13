@@ -133,6 +133,11 @@ fn public_original_task_operation_readback_does_not_start_transport() {
 #[cfg(target_os = "linux")]
 #[test]
 fn native_capture_completion_failure_keeps_pending_original_without_replay() {
+    with_task_transport_fixture(check_native_capture_completion_failure);
+}
+
+#[cfg(target_os = "linux")]
+fn with_task_transport_fixture(run: impl FnOnce()) {
     use crate::native::browser_session_store::BrowserSessionSqliteStore;
     use agent_browser_service_model::BrowserSessionState;
     struct OwnedProcess(std::process::Child);
@@ -175,6 +180,62 @@ fn native_capture_completion_failure_keeps_pending_original_without_replay() {
     let state: BrowserSessionState = serde_json::from_value(value).unwrap();
     let store = BrowserSessionSqliteStore::default_sqlite().unwrap();
     store.save_session_state(&state).unwrap();
+    run();
+    drop(store);
+    drop(child);
+    crate::test_utils::remove_owned_fixture_dir(&directory).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn download_lost_reply_warns_and_a_fresh_attempt_dispatches_once() {
+    with_task_transport_fixture(|| {
+        let args = json!({"name":"browser_command","arguments":{"taskId":"task","action":"download","requestId":"first"}});
+        let command =
+            json!({"action":"download","selector":"#report","path":"/private/report.csv"});
+        task_operations::with_context(Some(&args), || {
+            let error = task_operations::transport(command.clone(), |_| {
+                Err("transport closed: private".into())
+            })
+            .err()
+            .unwrap();
+            assert!(error.contains("retry the download now"));
+            assert!(!error.contains("private"));
+            let readback =
+                task_operations::transport(command.clone(), |_| panic!("redelivery is readback"))
+                    .unwrap();
+            assert!(readback.error.unwrap().contains("fresh"));
+            assert_eq!(readback.data.unwrap()["dispatchAttempted"], false);
+            Ok(Value::Null)
+        })
+        .unwrap();
+        let first = task_operations::lookup("task", "first").unwrap();
+        assert_eq!(first["operation"]["retryAllowed"], true);
+        assert_eq!(first["operation"]["state"], "uncertain");
+        assert_eq!(first["nextAction"], "recover_or_retry_download");
+        assert!(!first.to_string().contains("report.csv"));
+        let retry = json!({"name":"browser_command","arguments":{"taskId":"task","action":"download","requestId":"second"}});
+        task_operations::with_context(Some(&retry), || {
+            let response = task_operations::transport(command, |sent| {
+                assert_eq!(sent["id"], "second");
+                assert_eq!(sent["action"], "download");
+                Ok(crate::connection::Response {
+                    success: true,
+                    ..Default::default()
+                })
+            })
+            .unwrap();
+            assert!(response.success);
+            assert_eq!(response.data.unwrap()["dispatchAttempted"], true);
+            Ok(Value::Null)
+        })
+        .unwrap();
+        assert_eq!(task_operations::lookup("task", "first").unwrap(), first);
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn check_native_capture_completion_failure() {
     let params = json!({"name":"browser_command","arguments":{"taskId":"task","action":"native_capture","requestId":"original-capture","params":{"classifyChallenges":true,"registeredActionId":"hcaptcha-checkbox-p181-v2"}}});
     let command = json!({"action":"native_capture","classifyChallenges":true,"registeredActionId":"hcaptcha-checkbox-p181-v2"});
     let mut dispatched = 0;

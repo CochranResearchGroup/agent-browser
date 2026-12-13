@@ -10,7 +10,7 @@
     "state": { "enum": ["succeeded", "failed", "cancelled", "timed_out", "rejected"] },
     "phase": { "enum": ["ingress", "queue_admission", "scheduler_admission", "dispatch", "execution", "commit", "finalize"] },
     "effectState": { "enum": ["no_effect", "effect_uncertain", "verified_effect"] },
-    "retryDisposition": { "enum": ["do_not_retry", "inspect_before_retry", "retry_same_request", "refresh_access_plan"] },
+    "retryDisposition": { "enum": ["do_not_retry", "inspect_before_retry", "retry_download_with_warning", "retry_same_request", "refresh_access_plan"] },
     "failure": {
       "oneOf": [
         { "$ref": "service-failure-recourse.v1.schema.json" },

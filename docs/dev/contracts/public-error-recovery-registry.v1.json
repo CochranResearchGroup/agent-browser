@@ -22242,6 +22242,12 @@
   "knownCoverageGaps": [],
   "exclusions": [
     {
+      "code": "download_only",
+      "source": "crates/agent-browser-service-model/src/failure_recourse.rs",
+      "sourceEvidence": "\"retryScope\": \"download_only\"",
+      "reason": "The retryScope value restricts retry guidance to the download within a transfer."
+    },
+    {
       "code": "browser_command",
       "source": "cli/src/native/browser_launch_custody_store.rs",
       "sourceEvidence": "\"tool\":\"browser_command\", \"action\":\"launch_status\",",
