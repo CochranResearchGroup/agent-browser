@@ -10,12 +10,12 @@ lanes:
     target: main
     accountable_owner: ecochran76
     work_items: [CochranResearchGroup/agent-browser#920]
-    plan_state: IN_PROGRESS
-    custody_state: ACTIVE_WORKTREE
+    plan_state: CLOSED
+    custody_state: MERGED_RETAINED
     dependencies: []
     overlaps: [CDP-SAVE-917]
     reconciled_overlaps: ["Reuse the clean merged checkout from current main. Own download recourse, task operations, recovery inventories and docs here. Preserve pinned candidates, primary authentication changes and peer task work."]
-    validation_status: "Local validation and preserving deployment tracked on issue 920"
+    validation_status: "PR 921 merged and preserving install accepted. Sealed and installed retry workflows passed. Retain checkout for pinned candidates and review by 2026-12-20."
     updated_at: 2026-12-13
   - id: CDP-SAVE-917
     product_lane: PL-BUGFIX
