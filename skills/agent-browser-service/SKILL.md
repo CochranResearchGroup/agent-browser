@@ -1,5 +1,6 @@
 ---
 name: agent-browser-service
+disable-model-invocation: true
 description: Operate shared, authenticated, service-owned Agent Browser work when profile selection, retained-browser reuse, native Remote View presentation, route capacity, doctor findings, or runtime cleanup could affect the request. Use for persistent browser work and troubleshooting; use the general agent-browser skill for isolated throwaway page automation.
 ---
 

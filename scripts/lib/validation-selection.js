@@ -114,6 +114,7 @@ function surfacesFor(file) {
 function isDocsOrGovernance(file) {
   return (
     file.startsWith('docs/') ||
+    file === 'agent-surface.json' ||
     file === 'AGENTS.md' || file === 'CONTEXT.md' ||
     file === '.governance/policy-context.json' ||
     file === 'README.md' ||

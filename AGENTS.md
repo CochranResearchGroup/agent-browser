@@ -138,6 +138,8 @@ and can install Linux dependencies. Chrome for Testing is unsupported.
 
 ## Isolated Development Runtime
 
+- Publish user-scope skills only from pushed `origin/main` through `skill-publishing`. Feature branches and worktrees never install user-scope skills.
+
 - Use `agent-browser-dev` and the `development-runtime:*` package scripts for
   experimental installed validation. Do not publish experimental binaries into
   production.
