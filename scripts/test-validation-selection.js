@@ -54,6 +54,7 @@ function expectSelection(name, files, expected) {
 }
 
 expectSelection('docs and governance only', [
+  'agent-surface.json',
   'docs/dev/policies/0042-code-testing-discipline.md',
   'docs/src/app/guides/validation/page.mdx',
   'ROADMAP.md',

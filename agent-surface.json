@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "package": "agent-browser",
+  "release_branch": "main",
+  "command": "agent-browser",
+  "families": [
+    {
+      "trunk": {
+        "name": "agent-browser",
+        "path": "skills/agent-browser"
+      },
+      "leaves": [
+        {
+          "name": "agent-browser-service",
+          "path": "skills/agent-browser-service"
+        },
+        {
+          "name": "agentcore",
+          "path": "skills/agentcore"
+        },
+        {
+          "name": "dogfood",
+          "path": "skills/dogfood"
+        },
+        {
+          "name": "electron",
+          "path": "skills/electron"
+        },
+        {
+          "name": "vercel-sandbox",
+          "path": "skills/vercel-sandbox"
+        }
+      ]
+    }
+  ]
+}

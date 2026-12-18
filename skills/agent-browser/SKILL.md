@@ -6,6 +6,12 @@ allowed-tools: Bash(agent-browser:*)
 
 # Agent Browser
 
+- Choose a shared profile, reuse a browser or troubleshoot native Remote View with `~/.local/share/agent-skills/store/agent-browser-service/current/SKILL.md`.
+- Run a browser on AWS Bedrock AgentCore with `~/.local/share/agent-skills/store/agentcore/current/SKILL.md`.
+- Test a web app and document reproducible bugs with `~/.local/share/agent-skills/store/dogfood/current/SKILL.md`.
+- Automate an Electron desktop app over CDP with `~/.local/share/agent-skills/store/electron/current/SKILL.md`.
+- Run Chrome in a Vercel Sandbox microVM with `~/.local/share/agent-skills/store/vercel-sandbox/current/SKILL.md`.
+
 Warn about possible duplicate downloads and help locate the first copy in browser Downloads or at the destination. Honor retries immediately even if completion remains uncertain. Omit `requestId` or use a fresh one. Retry only the download.
 
 For an uncertain browser action, inspect its original with `agent-browser --json mcp task-operation TASK REQUEST`. After background reconciliation checks the available evidence, **Outcome unknown** includes the action and its original time. Agent Browser stops checking that action and the browser remains usable. New owner evidence or an operator's `reconcile` request checks the original again. A new attempt requires a fresh instruction and a new request ID.

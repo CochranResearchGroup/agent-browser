@@ -54,7 +54,7 @@
   "governance_inventory": [
     {
       "path": "AGENTS.md",
-      "sha256": "d317b7730115427c459fa047440b86eb239f9de101204f4b2a2739bfcdc77540"
+      "sha256": "8c1848a09a5df24e5dea5487f3be02155adeb83c34df108c6613eb4b306616b7"
     },
     {
       "path": "docs/dev/policies/0001-policy-management.md",
@@ -325,7 +325,7 @@
         },
         {
           "path": "AGENTS.md",
-          "sha256": "d317b7730115427c459fa047440b86eb239f9de101204f4b2a2739bfcdc77540",
+          "sha256": "8c1848a09a5df24e5dea5487f3be02155adeb83c34df108c6613eb4b306616b7",
           "sections": [
             {
               "heading_path": [
@@ -662,7 +662,7 @@
         },
         {
           "path": "AGENTS.md",
-          "sha256": "d317b7730115427c459fa047440b86eb239f9de101204f4b2a2739bfcdc77540",
+          "sha256": "8c1848a09a5df24e5dea5487f3be02155adeb83c34df108c6613eb4b306616b7",
           "sections": [
             {
               "heading_path": [
@@ -1031,7 +1031,7 @@
         },
         {
           "path": "AGENTS.md",
-          "sha256": "d317b7730115427c459fa047440b86eb239f9de101204f4b2a2739bfcdc77540",
+          "sha256": "8c1848a09a5df24e5dea5487f3be02155adeb83c34df108c6613eb4b306616b7",
           "sections": [
             {
               "heading_path": [
@@ -1367,7 +1367,7 @@
         },
         {
           "path": "AGENTS.md",
-          "sha256": "d317b7730115427c459fa047440b86eb239f9de101204f4b2a2739bfcdc77540",
+          "sha256": "8c1848a09a5df24e5dea5487f3be02155adeb83c34df108c6613eb4b306616b7",
           "sections": [
             {
               "heading_path": [
