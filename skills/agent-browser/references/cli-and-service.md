@@ -1,5 +1,11 @@
 # Advanced CLI and service reference
 
+Use the tools advertised by the connected client. The service API examples
+below include older MCP names. For ordinary browser work use `browser_open`,
+then `browser_command` with the returned task ID. Use `browser_discover` to
+check capabilities. Where a service tool is absent, consult the installed
+CLI help or the supported service client before using an equivalent operation.
+
 ### Task operation capacity
 
 Inspect or update capacity through the existing task-operation interface:
@@ -648,22 +654,12 @@ The CLI uses Chrome/Chromium via CDP directly. For this fork, install the native
 
 ## Shared service operating contract
 
-For shared, authenticated, persistent, profile-sensitive, or operator-visible
-work, use the focused `agent-browser-service` skill when it is installed. It
-keeps three readiness axes separate:
-
-1. browser acquisition selects or reuses the profile, browser, session, and
-   tab;
-2. operator presentation attaches that browser to Guacamole or RDP only when a
-   person needs it; and
-3. runtime maintenance reports installation, multiplicity, cleanup, and
-   retention health.
-
-Start with `service_access_plan` or `agent-browser service access-plan`, then
-submit the returned intent through `service_request`. Do not infer that browser
-acquisition is blocked merely because every Guacamole route is checked out or
-install doctor reports a global advisory. Require a blocker from the requested
-action, requested profile, scoped remote-view doctor, or route preflight.
+Read [Service troubleshooting](service-troubleshooting.md) for shared
+profiles and human handoffs. Start with the task workflow in the main guide.
+When a software client needs a recommendation before opening a browser,
+use `agent-browser service access-plan` and follow its profile and reuse
+decision. A lease conflict, an unavailable viewer and an installation
+advisory each require different remedies.
 
 For a principal-bound profile, pass the lease capability ephemerally. A
 canonical active claim is authoritative even when no client session remains;
@@ -4763,7 +4759,7 @@ After verification and normal task close, `profile_duplicate` choice `dispose_co
 Read task_briefing / task_operation via browser_command (params.requestId).
 Never replay pending/uncertain input.
 See [recovery](session-management.md).
-Teaching: [A/V/Speech](../../../docs/src/app/teaching-evidence/page.mdx),
+Teaching: [A/V/Speech](https://github.com/CochranResearchGroup/agent-browser/blob/main/docs/src/app/teaching-evidence/page.mdx),
 inert [drafts](teaching-drafts.md), [review](teaching-review.md),
 [grilling](teaching-grilling.md), [repeat](report-repeat.md).
 Recheck Saved provenance; keep gaps. Proposals are not consent. Promotion needs fresh-repeat proof.

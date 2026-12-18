@@ -6,11 +6,9 @@ allowed-tools: Bash(agent-browser:*)
 
 # Agent Browser
 
-- Choose a shared profile, reuse a browser or troubleshoot native Remote View with `~/.local/share/agent-skills/store/agent-browser-service/current/SKILL.md`.
-- Run a browser on AWS Bedrock AgentCore with `~/.local/share/agent-skills/store/agentcore/current/SKILL.md`.
-- Test a web app and document reproducible bugs with `~/.local/share/agent-skills/store/dogfood/current/SKILL.md`.
-- Automate an Electron desktop app over CDP with `~/.local/share/agent-skills/store/electron/current/SKILL.md`.
-- Run Chrome in a Vercel Sandbox microVM with `~/.local/share/agent-skills/store/vercel-sandbox/current/SKILL.md`.
+- For shared profiles, retention and native Remote View, read [Service troubleshooting](references/service-troubleshooting.md).
+- To develop or repair a SiteGuide, explore an app or report a defect, read [SiteGuide testing](references/siteguide-testing.md).
+- To inspect an authorized Electron app, read [Electron](references/electron.md).
 
 Warn about possible duplicate downloads and help locate the first copy in browser Downloads or at the destination. Honor retries immediately even if completion remains uncertain. Omit `requestId` or use a fresh one. Retry only the download.
 
