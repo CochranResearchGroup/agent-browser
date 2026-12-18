@@ -1,15 +1,14 @@
-# Publish the browser skill family
+# Publish one browser skill
 
 Product lane: PL-PLATFORM
 Work item: https://github.com/CochranResearchGroup/agent-browser/issues/923
-Branch: platform/skill-publishing-923
+Branch: platform/skill-consolidation-923
 
-A browser agent can reach the shared service guide or an exploratory test
-procedure in one step from the listed browser skill. Check that the five
-paths resolve in the declared package and both clients hide each leaf.
-Keep Slack Receipts in charge of Slack and leave browser Slack unpublished.
+PR 924 staged six skills. The operator subsequently chose one self-contained
+agent-browser skill. A tester can go from a failed SiteGuide step to a defect
+report or a guide correction without switching skills. Keep service diagnostics
+and Electron attachment in the same package. Leave standalone guides in Git.
 
-Validate the declaration with skill-publishing, merge through the fork and
-stage the fetched main commit. Record the dry run on the work item and wait
-for operator approval before promotion. Machine profile changes and old
-copy archival belong to the agent-skills maintainer.
+Check the declaration, local references and staged contents against pushed
+main. Hold promotion for operator review. The agent-skills maintainer handles
+client profiles and archives. Keep the Slack Receipts router.

@@ -4,6 +4,8 @@ Use one existing taskId for software and agent work. A SiteGuide supplies site
 knowledge; routines execute subtasks; playbooks compose routines. A browser
 window at a login page is not an authenticated intended account/company.
 
+For coverage, defect reports and retesting a correction, use [SiteGuide testing](siteguide-testing.md).
+
 ## Discover and verify
 
 1. `browser_discover({category:"playbooks"})` lists operations.

@@ -6,7 +6,7 @@ lanes:
     product_lane: PL-PLATFORM
     objective: Route browser work through one listed skill from pushed main
     plan: docs/dev/maintenance/skill-publishing923.md
-    branch: platform/skill-publishing-923
+    branch: platform/skill-consolidation-923
     target: main
     accountable_owner: ecochran76
     work_items: [CochranResearchGroup/agent-browser#923]
@@ -14,7 +14,7 @@ lanes:
     custody_state: BRANCH_OWNED
     dependencies: []
     overlaps: [DOWNLOAD-RETRY-920]
-    reconciled_overlaps: ["Own only publication guidance, declaration, routing and leaf markers. Preserve download guidance and development skill sync."]
+    reconciled_overlaps: ["Own the declaration and browser skill references after PR 924. Preserve download guidance and development skill sync."]
     validation_status: "Source checks recorded on issue 923 and its PR. Promotion requires separate operator approval."
     updated_at: 2026-12-18
   - id: DOWNLOAD-RETRY-920
