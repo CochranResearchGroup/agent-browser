@@ -36,4 +36,4 @@ After a lost reply, recover by operation ID and reopen the original revision.
 Never discard an answer or fabricate a second consent event. Reopen verifies
 stored receipts with their original authority. Missing/changed authority marks
 answers unverified and blocks rounds without erasing or reasking settled answers.
-Full receiving-application contract and examples: [teaching grilling](../../../docs/src/app/teaching-grilling/page.mdx).
+Full receiving-application contract and examples: [teaching grilling](https://github.com/CochranResearchGroup/agent-browser/blob/main/docs/src/app/teaching-grilling/page.mdx).

@@ -4759,7 +4759,7 @@ After verification and normal task close, `profile_duplicate` choice `dispose_co
 Read task_briefing / task_operation via browser_command (params.requestId).
 Never replay pending/uncertain input.
 See [recovery](session-management.md).
-Teaching: [A/V/Speech](../../../docs/src/app/teaching-evidence/page.mdx),
+Teaching: [A/V/Speech](https://github.com/CochranResearchGroup/agent-browser/blob/main/docs/src/app/teaching-evidence/page.mdx),
 inert [drafts](teaching-drafts.md), [review](teaching-review.md),
 [grilling](teaching-grilling.md), [repeat](report-repeat.md).
 Recheck Saved provenance; keep gaps. Proposals are not consent. Promotion needs fresh-repeat proof.
