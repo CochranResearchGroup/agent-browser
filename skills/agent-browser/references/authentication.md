@@ -7,6 +7,7 @@ Login flows, session persistence, OAuth, 2FA, and authenticated browsing.
 ## Contents
 
 - [Choose an authentication path](#choose-an-authentication-path)
+- [Redirects and SMS MFA](#redirects-and-sms-mfa)
 - [Standalone Auth Receipts](#standalone-auth-receipts)
 
 - [Managed Runtime Profiles](#managed-runtime-profiles)
@@ -44,6 +45,23 @@ already-authorized credential file or saved login does not need migration into
 Auth before use.
 
 Examples: use a service skill's dedicated agent username with its matching private password file; use a password manager's saved username with that saved password; retain an existing authenticated session; or follow an explicit user-directed SSO/manual flow. Use Auth for generic discovery and owner-reviewed login when those paths do not already resolve the task. A failure in Auth does not cancel a separately authorized path, and a source-specific permission or actual rejected login still needs its own resolution.
+
+## Redirects and SMS MFA
+
+Use the service's site guide for the expected relying party, broker, identity
+provider, and authenticated return. Follow observed transitions and check the
+exact authorized receiving origin and account before each secret. An authorized
+alternate sign-in method may be behind a native credential dialog or a
+**Show more verification methods** control. Dismiss only the observed dialog,
+then confirm the expected choices before acting.
+
+For a provider-offered and authorized SMS path, use the im-receipts MFA
+workflow. Confirm the receiving account, test the sealed response parser before
+requesting delivery, wait for `live_armed`, request one code, and fence the
+watch immediately. Apply the numeric code directly to the observed field on
+the same bound challenge and verify the authenticated return. SMS wording can
+vary. When consumption has occurred and submission is uncertain, inspect the
+current challenge before considering a fresh attempt.
 
 ## Standalone Auth Receipts
 

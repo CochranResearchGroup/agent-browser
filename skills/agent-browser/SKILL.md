@@ -123,7 +123,7 @@ A mode change keeps the desktop and generation of an existing Native handoff. If
 For Iowa State Outlook, follow the [Iowa State sign-in steps](references/authentication.md#iowa-state-outlook-sign-in)
 through native security-key dismissal, password entry and the SMS option under additional verification methods.
 
-Follow explicit service authentication instructions and authorized credential paths. Keep credential pairs together and secrets inside private input channels. Read [standalone authentication](references/cli-and-service.md#standalone-authentication) before Auth discovery or saved-password use.
+Follow explicit service authentication instructions and authorized credential paths. Keep credential pairs together and secrets inside private input channels. Read [standalone authentication](references/cli-and-service.md#standalone-authentication) before Auth discovery or saved-password use. For cross-origin SSO, native credential dialogs, or SMS MFA, read [redirects and SMS MFA](references/authentication.md#redirects-and-sms-mfa).
 
 ## Hosted workflow guidance v1
 
