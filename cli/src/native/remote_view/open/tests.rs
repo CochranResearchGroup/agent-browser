@@ -35,6 +35,8 @@ struct ScriptedRuntime {
     visible_window_issue: Option<RouteBoundRuntimeIssue>,
     adoption_observation: Option<RouteBoundBrowserObservation>,
     adoption_issue: Option<RouteBoundRuntimeIssue>,
+    final_operator_access: Option<Value>,
+    checkout_response: Value,
 }
 
 impl ScriptedRuntime {
@@ -57,6 +59,8 @@ impl ScriptedRuntime {
             operator_access: Some(json!({ "state": "ready" })),
             visible_window_issue: None,
             adoption_observation: None,
+            final_operator_access: None,
+            checkout_response: json!({"status": "ready"}),
             adoption_issue: Some(RouteBoundRuntimeIssue::EffectFailed {
                 operation: "adopt_retained_browser",
                 message: "scripted retained browser is unavailable".to_string(),
@@ -73,6 +77,13 @@ impl ScriptedRuntime {
 }
 
 impl RouteBoundOpenRuntime for ScriptedRuntime {
+    fn retained_process_is_live(
+        &self,
+        identity: &crate::process_identity::RecordedProcessIdentity,
+    ) -> bool {
+        self.observation.browser_pid == Some(identity.pid)
+    }
+
     fn observe_browser(&mut self) -> RouteBoundOpenFuture<'_, RouteBoundBrowserObservation> {
         Box::pin(async move {
             self.events.lock().unwrap().push("observe_browser");
@@ -214,7 +225,7 @@ impl RouteBoundOpenRuntime for ScriptedRuntime {
         _request: CheckoutRouteRequest,
     ) -> RouteBoundOpenFuture<'_, CheckoutRouteResult> {
         Box::pin(async move {
-            self.effect("checkout_route", json!({ "status": "ready" }))
+            self.effect("checkout_route", self.checkout_response.clone())
                 .await
                 .map(|value| CheckoutRouteResult::from_compatibility(value).unwrap())
         })
@@ -260,10 +271,17 @@ impl RouteBoundOpenRuntime for ScriptedRuntime {
         _request: OperatorAccessRequest,
     ) -> RouteBoundOpenFuture<'_, Option<OperatorAccessResult>> {
         Box::pin(async move {
-            self.events.lock().unwrap().push("observe_operator_access");
-            Ok(self
-                .operator_access
-                .clone()
+            let mut events = self.events.lock().unwrap();
+            let access = if events.contains(&"checkout_route") {
+                self.final_operator_access
+                    .as_ref()
+                    .or(self.operator_access.as_ref())
+            } else {
+                self.operator_access.as_ref()
+            };
+            events.push("observe_operator_access");
+            Ok(access
+                .cloned()
                 .map(|value| OperatorAccessResult::from_compatibility(value).unwrap()))
         })
     }
@@ -1003,7 +1021,7 @@ fn manual_seeding_visibility_requires_process_bound_ready_proof_without_auth_cla
 }
 
 #[test]
-fn durable_handoff_observation_accepts_reacquired_intent_target() {
+fn durable_handoff_observation_rejects_same_url_replacement_target() {
     let handoff = RemoteViewHandoff {
         browser_id: Some("session:qbo".to_string()),
         session_name: Some("qbo-owner".to_string()),
@@ -1030,7 +1048,7 @@ fn durable_handoff_observation_accepts_reacquired_intent_target() {
         }],
     };
 
-    assert!(durable_handoff_observation_matches(&observation, &handoff));
+    assert!(!durable_handoff_observation_matches(&observation, &handoff));
 }
 
 #[tokio::test]
@@ -1185,6 +1203,17 @@ async fn durable_resolution_adopts_the_exact_browser_without_provider_redirect()
         ),
         ..RemoteViewHandoff::default()
     };
+    let identity = crate::process_identity::RecordedProcessIdentity {
+        pid: 4242,
+        start_token: "synthetic-process-birth".to_string(),
+        executable_path: None,
+        browser_family: Some("chrome".to_string()),
+    };
+    use sha2::{Digest, Sha256};
+    let process_digest = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&identity).unwrap())
+    );
     let initial = ServiceState {
         remote_view_handoffs: BTreeMap::from([(handoff.id.clone(), handoff)]),
         display_allocations: BTreeMap::from([(
@@ -1239,7 +1268,7 @@ async fn durable_resolution_adopts_the_exact_browser_without_provider_redirect()
                 owner_generation: 8,
                 browser_id: "session:im-receipts".to_string(),
                 daemon_session_route: "im-receipts".to_string(),
-                process_instance_digest: "process-digest".to_string(),
+                process_instance_digest: process_digest.clone(),
                 browser_family: "chrome".to_string(),
                 cdp_endpoint_identity_digest: "cdp-digest".to_string(),
                 target_set_digest: "target-digest".to_string(),
@@ -1271,6 +1300,17 @@ async fn durable_resolution_adopts_the_exact_browser_without_provider_redirect()
     .unwrap();
 
     assert!(matches!(outcome, RouteBoundOpenOutcome::Converging { .. }));
+    let absent = outcome.into_compatibility_result().unwrap();
+    assert_eq!(absent["handoffId"], "handoff-a");
+    assert_eq!(
+        absent["handoffUrl"],
+        initial.remote_view_handoffs["handoff-a"]
+            .handoff_url
+            .as_deref()
+            .unwrap()
+    );
+    assert_eq!(absent["operatorVisible"]["state"], "not_ready");
+    assert_eq!(absent["presentationReceipt"]["generation"], 4);
     assert_eq!(
         *runtime.events.lock().unwrap(),
         vec!["observe_browser", "adopt_retained_browser"]
@@ -1366,7 +1406,32 @@ async fn durable_resolution_adopts_the_exact_browser_without_provider_redirect()
             ..BrowserProcess::default()
         },
     );
+    recovery.browser_process_identities.insert(
+        "session:im-receipts".into(),
+        crate::native::service_model::ServiceBrowserProcessIdentity {
+            process_identity: identity,
+            user_data_dir: None,
+            runtime_profile: Some("im-receipts-main".into()),
+        },
+    );
     store.save(&recovery).unwrap();
+    // The installed adapter publishes the final display binding with checkout.
+    // Retain it across calls so the retry exercises viewer verification.
+    runtime.checkout_response = json!({
+        "status": "checked_out",
+        "routeBinding": RemoteViewRouteBinding {
+            route_id: "route-a".into(),
+            route_pool_entry_id: Some("pool-a".into()),
+            display_allocation_id: "display-a".into(),
+            route_pool_entry_state: Some("checked_out".into()),
+            current_route_allocation_id: Some("route-a".into()),
+            display_name: Some(":31".into()),
+            launch_display_name: Some(":31".into()),
+            display_isolation: "shared_display".into(),
+            ..test_binding()
+        },
+    });
+
     runtime.adoption_issue = None;
     runtime.adoption_observation = Some(RouteBoundBrowserObservation {
         browser_present: true,
@@ -1385,6 +1450,48 @@ async fn durable_resolution_adopts_the_exact_browser_without_provider_redirect()
             target_type: "page".to_string(),
         }],
     });
+    let verified_observation = runtime.adoption_observation.clone().unwrap();
+    let mut replacement = verified_observation.clone();
+    replacement.active_target_id = Some("same-url-replacement".into());
+    replacement.pages[0].target_id = "same-url-replacement".into();
+    let mut replacement_process = verified_observation;
+    replacement_process.browser_pid = Some(4243);
+    for (observation, reason) in [
+        (replacement, "retained_target_unverified"),
+        (replacement_process, "retained_owner_unverified"),
+    ] {
+        runtime.observation = observation;
+        runtime.events.lock().unwrap().clear();
+        let replaced = RouteBoundOpenCoordinator::open(
+            RouteBoundOpenInvocation::durable_resolution(
+                "handoff-a".into(),
+                false,
+                authorized_attribution(),
+            )
+            .unwrap(),
+            &mut runtime,
+            &repository,
+            &supervisor,
+        )
+        .await
+        .unwrap()
+        .into_compatibility_result()
+        .unwrap();
+        assert_eq!(replaced["handoffUrl"], absent["handoffUrl"]);
+        assert_eq!(replaced["operatorVisible"]["state"], "not_ready");
+        assert_eq!(replaced["operatorVisible"]["reason"], reason);
+        assert_eq!(
+            replaced["presentationReceipt"],
+            absent["presentationReceipt"]
+        );
+        assert_eq!(*runtime.events.lock().unwrap(), vec!["observe_browser"]);
+    }
+    runtime.observation.browser_present = false;
+    let original_target = runtime.adoption_observation.as_mut().unwrap();
+    let current_url = "https://current.example.test/after-navigation";
+    original_target.active_url = Some(current_url.into());
+    original_target.pages[0].url = current_url.into();
+
     runtime.events.lock().unwrap().clear();
     let adopted = RouteBoundOpenCoordinator::open(
         RouteBoundOpenInvocation::durable_resolution(
@@ -1410,8 +1517,11 @@ async fn durable_resolution_adopts_the_exact_browser_without_provider_redirect()
     assert!(!adoption_events.contains(&"navigate_target"));
     let adopted_value = adopted.clone().into_compatibility_result().unwrap();
     assert_eq!(adopted_value["presentationGeneration"], 5);
+    assert_eq!(adopted_value["handoffUrl"], absent["handoffUrl"]);
+    assert_eq!(adopted_value["operatorVisible"]["state"], "ready");
     assert_eq!(adopted_value["tabId"], "target:tab-a");
     assert_eq!(adopted_value["targetId"], "tab-a");
+    assert_eq!(adopted_value["tab"]["url"], current_url);
     assert_eq!(
         adopted_value["presentationReceipt"]["dashboardDeploymentGeneration"],
         "dashboard-test"
@@ -1440,7 +1550,36 @@ async fn durable_resolution_adopts_the_exact_browser_without_provider_redirect()
     assert_eq!(adopted_receipt.daemon_owner_generation, Some(8));
     assert_eq!(
         adopted_receipt.process_instance_digest.as_deref(),
-        Some("process-digest")
+        Some(process_digest.as_str())
+    );
+
+    runtime.final_operator_access = Some(json!({"state": "timed_out"}));
+    runtime.events.lock().unwrap().clear();
+    let error = RouteBoundOpenCoordinator::open(
+        RouteBoundOpenInvocation::durable_resolution(
+            "handoff-a".into(),
+            false,
+            authorized_attribution(),
+        )
+        .unwrap(),
+        &mut runtime,
+        &repository,
+        &supervisor,
+    )
+    .await
+    .unwrap()
+    .into_compatibility_result()
+    .expect_err("a stale pre-checkout viewer response cannot qualify the final route");
+    assert!(error.contains("timed_out"), "{error}");
+    let events = runtime.events.lock().unwrap();
+    let checkout_index = events
+        .iter()
+        .position(|event| *event == "checkout_route")
+        .unwrap();
+    assert!(events[checkout_index + 1..].contains(&"observe_operator_access"));
+    assert_eq!(
+        store.load().unwrap().remote_view_handoffs["handoff-a"],
+        adopted_state.remote_view_handoffs["handoff-a"],
     );
 
     let _ = std::fs::remove_dir_all(root);

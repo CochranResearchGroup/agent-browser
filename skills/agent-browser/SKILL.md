@@ -142,8 +142,11 @@ attachment, sharing or takeover. Preserve existing task ownership. Discover
 runtime schemas; visible pixels do not prove account or input ownership.
 For advanced operations and recovery, read [workflow transport](references/cli-and-service.md#retained-workflow-transport).
 Return, store, and reopen only `handoffUrl`, the opaque `/remote-view/<handoff-id>` URL.
+For route-bound reconnect, require fresh `operatorVisible.state=ready` for the original target. A retained receipt or matching URL alone cannot prove visibility.
 Never send providerExternalUrl or raw Guacamole URLs.
 Page actions require `taskId`; retries keep the same task and request identity.
+
+After a reboot, let Service verify host and occupancy before reacquiring a profile. For `service_job_lookup_interrupted`, repeat only the authorized profile query. For `service_job_outcome_unknown`, verify the original job and request IDs with the effect owner before any retry.
 
 ## Operator workspace
 

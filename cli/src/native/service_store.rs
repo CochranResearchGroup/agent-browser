@@ -2,6 +2,9 @@
 //!
 //! The first service-mode store is JSON-backed and intentionally small. It gives
 //! later lifecycle work a durable contract without forcing a database choice yet.
+// Staging remains unreachable from production until the migration gate in #936.
+#[cfg_attr(not(test), allow(dead_code))]
+mod sqlite;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, File, OpenOptions};

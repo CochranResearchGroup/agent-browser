@@ -1492,6 +1492,131 @@ fn exact_terminal_custom_profile_can_reopen_after_proven_close() {
     let _ = fs::remove_dir_all(&home);
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn previous_boot_reconciliation_restores_route_admission_only_while_profile_is_free() {
+    use crate::native::service_model::{BrowserHealth, BrowserTab, TabLifecycle};
+    use crate::runtime_owner_transfer::{
+        CleanupObligationState, ProfileOwner, ProfileOwnerState, RuntimeLaneLifecycleState,
+        RuntimeLifecycleRecord, RuntimeOwnerRegistry,
+    };
+
+    let guard = EnvGuard::new(&["HOME"]);
+    let home = unique_socket_dir("previous-boot-relaunch-home");
+    let user_data_dir = home.join("custom-profile");
+    fs::create_dir_all(&user_data_dir).unwrap();
+    guard.set("HOME", home.to_str().unwrap());
+    let profile_id = "custom:fixture";
+    let session_id = "previous-boot-session";
+    let browser_id = format!("session:{session_id}");
+    let tab_id = "closed-by-reboot";
+    let previous_boot = "linux:2ff78a5b-6553-40e9-8f5d-5118f6a09179";
+    let profile_digest =
+        agent_browser_lease_authority::canonical_profile_identity_digest(&user_data_dir).unwrap();
+    let mut runtime_owner_registry = RuntimeOwnerRegistry::from_owner(ProfileOwner {
+        owner_id: "previous-boot-owner".into(),
+        profile_identity_digest: profile_digest.clone(),
+        state: ProfileOwnerState::Ready,
+        owner_generation: 5,
+        browser_id: browser_id.clone(),
+        daemon_session_route: session_id.into(),
+        process_instance_digest: "1".repeat(64),
+        browser_family: "chrome".into(),
+        cdp_endpoint_identity_digest: "2".repeat(64),
+        target_set_digest: "3".repeat(64),
+        pending_transfer: None,
+        last_transition: None,
+    });
+    crate::runtime_owner_transfer::edit_registry_fixture(&mut runtime_owner_registry)
+        .lifecycle_rows
+        .insert(
+            browser_id.clone(),
+            RuntimeLifecycleRecord {
+                logical_browser_id: browser_id.clone(),
+                boot_epoch: Some(previous_boot.into()),
+                profile_identity_digest: profile_digest,
+                owner_generation: 5,
+                lifecycle_state: RuntimeLaneLifecycleState::Ready,
+                cleanup_obligation_state: CleanupObligationState::Owned,
+                process_group_id: Some(std::process::id()),
+                ..Default::default()
+            },
+        );
+    let mut state = ServiceState {
+        boot_hosts: BTreeMap::from([(
+            previous_boot.into(),
+            crate::process_identity::current_boot_host_id().unwrap(),
+        )]),
+        profiles: BTreeMap::from([(
+            profile_id.into(),
+            BrowserProfile {
+                id: profile_id.into(),
+                user_data_dir: Some(user_data_dir.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        )]),
+        sessions: BTreeMap::from([(
+            session_id.into(),
+            BrowserSession {
+                id: session_id.into(),
+                boot_epoch: Some(previous_boot.into()),
+                lease: LeaseState::Exclusive,
+                browser_ids: vec![browser_id.clone()],
+                tab_ids: vec![tab_id.into()],
+                profile_id: Some(profile_id.into()),
+                ..Default::default()
+            },
+        )]),
+        browsers: BTreeMap::from([(
+            browser_id.clone(),
+            BrowserProcess {
+                id: browser_id.clone(),
+                boot_epoch: Some(previous_boot.into()),
+                health: BrowserHealth::Launching,
+                pid: Some(std::process::id()),
+                active_session_ids: vec![session_id.into()],
+                profile_id: Some(profile_id.into()),
+                ..Default::default()
+            },
+        )]),
+        tabs: BTreeMap::from([(
+            tab_id.into(),
+            BrowserTab {
+                id: tab_id.into(),
+                browser_id,
+                owner_session_id: Some(session_id.into()),
+                session_id: Some(session_id.into()),
+                lifecycle: TabLifecycle::Ready,
+                ..Default::default()
+            },
+        )]),
+        runtime_owner_registry,
+        ..Default::default()
+    };
+    let store = JsonServiceStateStore::new(JsonServiceStateStore::default_path().unwrap());
+    let command = json!({"action":"launch", "profile":user_data_dir});
+    let apply = || {
+        let mut options = LaunchOptions {
+            profile: Some(user_data_dir.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        apply_service_profile_selection(&mut options, &command, Some(session_id))
+    };
+
+    crate::native::service_health::reconcile_service_state(&mut state).await;
+    assert_eq!(state.sessions[session_id].lease, LeaseState::Expired);
+    assert_eq!(state.tabs[tab_id].lifecycle, TabLifecycle::Closed);
+    store.save(&state).unwrap();
+    assert_eq!(apply().unwrap(), None);
+
+    fs::write(user_data_dir.join("SingletonLock"), b"current occupancy").unwrap();
+    assert_eq!(
+        apply().unwrap_err(),
+        "existing_session_profile_reboot_reacquisition_blocked"
+    );
+    fs::remove_dir_all(home).unwrap();
+}
+
 #[test]
 fn exact_terminal_owner_without_live_projection_allows_explicit_profile_relaunch() {
     let guard = EnvGuard::new(&["HOME"]);

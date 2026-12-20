@@ -63,6 +63,35 @@ fn process_start_epoch(pid: u32) -> Option<String> {
     }
 }
 
+/// Stable Linux host evidence for associating a currently observed boot.
+pub(crate) fn current_boot_host_id() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        use sha2::{Digest, Sha256};
+
+        let machine_id = std::fs::read_to_string("/etc/machine-id").ok()?;
+        let machine_id = machine_id.trim();
+        if machine_id.len() != 32
+            || !machine_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || machine_id.bytes().all(|byte| byte == b'0')
+        {
+            return None;
+        }
+        return Some(format!(
+            "sha256:{:x}",
+            Sha256::digest(
+                [
+                    b"agent-browser.boot-host.v1\0".as_slice(),
+                    machine_id.as_bytes()
+                ]
+                .concat()
+            )
+        ));
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
 pub(crate) fn boot_epoch_status(
     recorded_boot_epoch: Option<&str>,
     current_boot_epoch: Option<&str>,

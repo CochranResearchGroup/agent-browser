@@ -119,6 +119,11 @@ pub(crate) struct OperatorAccessRequest {
 /// execute command or daemon-state escape hatch.
 pub(crate) trait RouteBoundOpenRuntime {
     fn observe_browser(&mut self) -> RouteBoundOpenFuture<'_, RouteBoundBrowserObservation>;
+    fn retained_process_is_live(
+        &self,
+        identity: &crate::process_identity::RecordedProcessIdentity,
+    ) -> bool;
+
     /// Attach this daemon to a verified surviving browser through the runtime
     /// owner registry. Durable resolution never substitutes a browser launch.
     fn adopt_retained_browser(
@@ -336,6 +341,13 @@ pub(crate) fn route_bound_runtime_issue(
     RouteBoundRuntimeIssue::EffectFailed { operation, message }
 }
 impl RouteBoundOpenRuntime for DaemonRouteBoundOpenRuntime<'_> {
+    fn retained_process_is_live(
+        &self,
+        identity: &crate::process_identity::RecordedProcessIdentity,
+    ) -> bool {
+        crate::process_identity::recorded_process_is_running(identity).unwrap_or(false)
+    }
+
     fn observe_browser(&mut self) -> RouteBoundOpenFuture<'_, RouteBoundBrowserObservation> {
         Box::pin(observe_daemon_browser(self.state))
     }

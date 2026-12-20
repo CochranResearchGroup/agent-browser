@@ -33,31 +33,11 @@ pub(crate) fn remote_view_open_reusable_live_target(
 pub(crate) fn remote_view_open_reacquired_live_target(
     pages: &[PageInfo],
     preferred_target_id: Option<&str>,
-    active_target_id: Option<&str>,
-    expected_url: Option<&str>,
 ) -> Option<PageInfo> {
-    let expected_url = expected_url?;
-    let compatible = |page: &&PageInfo| {
-        !is_blank_url(page.url.as_str())
-            && route_bound_handoff_target_url_readiness(Some(expected_url), Some(&page.url))
-                == "ready"
-    };
-    preferred_target_id
-        .and_then(|target_id| {
-            pages
-                .iter()
-                .filter(&compatible)
-                .find(|page| page.target_id == target_id)
-        })
-        .or_else(|| {
-            active_target_id.and_then(|target_id| {
-                pages
-                    .iter()
-                    .filter(&compatible)
-                    .find(|page| page.target_id == target_id)
-            })
-        })
-        .or_else(|| pages.iter().find(compatible))
+    let target_id = preferred_target_id?;
+    pages
+        .iter()
+        .find(|page| page.target_id == target_id)
         .cloned()
 }
 pub(crate) fn remote_view_open_retained_tab_candidate(
@@ -134,39 +114,42 @@ pub(crate) async fn route_bound_open_acquire_target<R: RouteBoundOpenRuntime>(
         remote_view_open_reacquired_live_target(
             &observation.pages,
             cmd.get("preferredTargetId").and_then(Value::as_str),
-            observation.active_target_id.as_deref(),
-            expected_url,
         )
+        .filter(|_| {
+            observation.browser_present
+                && observation.browser_id == browser_id
+                && observation.session_id == session_id
+        })
     } else {
         remote_view_open_reusable_live_target(
             &observation.pages,
             cmd.get("preferredTargetId").and_then(Value::as_str),
             desired_origin.as_deref(),
         )
-    }
-    .or_else(|| {
-        retained_target_id.as_deref().and_then(|target_id| {
-            observation
-                .pages
-                .iter()
-                .find(|page| page.target_id == target_id)
-                .cloned()
+        .or_else(|| {
+            retained_target_id.as_deref().and_then(|target_id| {
+                observation
+                    .pages
+                    .iter()
+                    .find(|page| page.target_id == target_id)
+                    .cloned()
+            })
         })
-    })
-    .or_else(|| {
-        prefer_active_existing_target.then(|| {
-            observation
-                .active_target_id
-                .as_deref()
-                .and_then(|target_id| {
-                    observation
-                        .pages
-                        .iter()
-                        .find(|page| page.target_id == target_id)
-                        .cloned()
-                })
-        })?
-    });
+        .or_else(|| {
+            prefer_active_existing_target.then(|| {
+                observation
+                    .active_target_id
+                    .as_deref()
+                    .and_then(|target_id| {
+                        observation
+                            .pages
+                            .iter()
+                            .find(|page| page.target_id == target_id)
+                            .cloned()
+                    })
+            })?
+        })
+    };
     let mut tab = if let Some(page) = selected {
         let switch = if observation.active_target_id.as_deref() == Some(page.target_id.as_str()) {
             // The page list may still carry the title observed during navigation.
@@ -193,6 +176,13 @@ pub(crate) async fn route_bound_open_acquire_target<R: RouteBoundOpenRuntime>(
             .and_then(Value::as_str)
             .unwrap_or(&page.target_id)
             .to_string();
+        if reacquire_only && selected_target_id != page.target_id {
+            return Err(route_bound_runtime_issue(
+                "validate_retained_browser",
+                "durable_handoff_target_unavailable: target changed during presentation reacquisition".to_string(),
+                Some(cmd),
+            ));
+        }
         let decision = if retained_target_id.as_deref() == Some(selected_target_id.as_str()) {
             "reused_retained_service_tab"
         } else if prefer_active_existing_target

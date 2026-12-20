@@ -39,6 +39,11 @@
     }
   },
   "interfaces": {
+    "@agent-browser/client/service-observability#lookupServiceProfile": {
+      "source": "packages/client/src/service-observability.js",
+      "export": "lookupServiceProfile",
+      "kind": "client_export"
+    },
     "@agent-browser/client/service-observability#getServiceContracts": {
       "source": "packages/client/src/service-observability.js",
       "export": "getServiceContracts",
@@ -91,6 +96,66 @@
     }
   },
   "recipes": {
+    "service_job_unresolved_effect": {
+      "rationale": "A stopped worker does not establish whether the original external operation took effect.",
+      "requiredActor": "existing_scoped_service_owner",
+      "evidenceRequirement": "Original external owner evidence bound to the retained job and request.",
+      "inspect": {
+        "interface": "@agent-browser/client/service-observability#getServiceJob",
+        "arguments": {
+          "id": "$jobId",
+          "baseUrl": "$configuredServiceBaseUrl"
+        },
+        "precondition": "Use the original authenticated Service endpoint and retained job ID."
+      },
+      "remediation": [
+        {
+          "instruction": "Use the job and request IDs to verify the effect with the original external owner before choosing a new action.",
+          "precondition": "The original owner has a read-only check or a receipt for the exact request.",
+          "interface": "original_public_request"
+        }
+      ],
+      "verification": {
+        "interface": "@agent-browser/client/service-observability#getServiceTrace",
+        "arguments": {
+          "baseUrl": "$configuredServiceBaseUrl",
+          "query": {
+            "profile-id": "$profileId",
+            "limit": 50
+          }
+        },
+        "precondition": "Use the original authenticated Service endpoint and scope. Match the trace to the independent owner evidence before choosing a new action."
+      },
+      "resumeCondition": "The original external outcome and any cleanup obligations are established by the owner.",
+      "maximumAutomaticAttempts": 0
+    },
+    "service_job_interrupted_lookup": {
+      "rationale": "A profile lookup with a positively exited worker and no terminal receipt can be submitted again because it does not change external state.",
+      "requiredActor": "original_requester",
+      "evidenceRequirement": "Retained Service job interruption outcome and the original profile lookup query.",
+      "inspect": {
+        "interface": "@agent-browser/client/service-observability#getServiceJob",
+        "arguments": {
+          "id": "$jobId",
+          "baseUrl": "$configuredServiceBaseUrl"
+        },
+        "precondition": "Use the original authenticated Service endpoint and retained job ID."
+      },
+      "remediation": [
+        {
+          "instruction": "Submit a new profile lookup with the original query and current authorization.",
+          "precondition": "Supply the original query from the caller because Service job records do not retain full request inputs.",
+          "interface": "original_public_request"
+        }
+      ],
+      "verification": {
+        "interface": "@agent-browser/client/service-observability#lookupServiceProfile",
+        "arguments": "$originalLookupOptions",
+        "precondition": "Supply the original lookup options and authenticated Service endpoint from the caller. Use the new lookup response."
+      },
+      "resumeCondition": "The new read-only lookup returns its own response.",
+      "maximumAutomaticAttempts": 0
+    },
     "service_request_shape": {
       "rationale": "Shared service admission rejects malformed or unsupported caller intent before service dispatch.",
       "requiredActor": "original_request_caller",
@@ -1677,6 +1742,30 @@
     }
   },
   "codes": {
+    "service_job_lookup_interrupted": {
+      "recipe": "service_job_interrupted_lookup",
+      "owningChecks": [
+        {
+          "path": "cli/src/native/service_jobs/recovery.rs",
+          "owningFunction": "reconcile_stale_running_service_jobs / interrupted_outcome"
+        }
+      ],
+      "policySource": "cli/src/native/service_jobs/recovery.rs",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "unavailable"
+    },
+    "service_job_outcome_unknown": {
+      "recipe": "service_job_unresolved_effect",
+      "owningChecks": [
+        {
+          "path": "cli/src/native/service_jobs/recovery.rs",
+          "owningFunction": "reconcile_stale_running_service_jobs / interrupted_outcome"
+        }
+      ],
+      "policySource": "cli/src/native/service_jobs/recovery.rs",
+      "evidenceFreshness": "not_observed_by_projection",
+      "evidenceClass": "uncertain"
+    },
     "invalid_request": {
       "recipe": "service_request_shape",
       "owningChecks": [

@@ -338,6 +338,13 @@ pub async fn run_daemon(session: &str) {
         .and_then(|s| s.parse::<u64>().ok())
         .filter(|&ms| ms > 0);
 
+    if let Err(error) = super::service_health::reconcile_service_boot_at_startup().await {
+        let _ = writeln!(
+            std::io::stderr(),
+            "Service boot reconciliation error: {error}"
+        );
+    }
+
     let result = run_socket_server(
         #[cfg(unix)]
         socket_listener,

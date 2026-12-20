@@ -139,6 +139,9 @@ pub struct ServiceState {
     pub profile_lease_schema_version: String,
     pub control_plane: Option<ControlPlaneSnapshot>,
     pub reconciliation: Option<ServiceReconciliationSnapshot>,
+    /// Host digests observed alongside boot epochs while they were current.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub boot_hosts: BTreeMap<String, String>,
     pub events: Vec<ServiceEvent>,
     pub incidents: Vec<ServiceIncident>,
     pub display_allocations: BTreeMap<String, DisplayAllocation>,
@@ -232,6 +235,9 @@ pub struct ServiceState {
     pub sessions: BTreeMap<String, BrowserSession>,
     pub tabs: BTreeMap<String, BrowserTab>,
     pub jobs: BTreeMap<String, ServiceJob>,
+    /// Retained worker execution identity, joined to jobs by original job ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub job_execution_workers: BTreeMap<String, crate::ServiceJobWorker>,
     pub monitors: BTreeMap<String, SiteMonitor>,
     pub site_policies: BTreeMap<String, SitePolicy>,
     pub providers: BTreeMap<String, ServiceProvider>,
@@ -1583,6 +1589,19 @@ impl ServiceState {
         observed_at: &str,
         current_boot_epoch: Option<&str>,
     ) -> Vec<String> {
+        self.expire_stale_session_leases_with_orphan_filter(observed_at, current_boot_epoch, |_| {
+            true
+        })
+    }
+
+    /// Expire due leases and only those orphaned leases whose scope allows
+    /// the current census to interpret missing browser records.
+    pub fn expire_stale_session_leases_with_orphan_filter(
+        &mut self,
+        observed_at: &str,
+        current_boot_epoch: Option<&str>,
+        can_expire_orphan: impl Fn(&BrowserSession) -> bool,
+    ) -> Vec<String> {
         let expired_session_ids = self
             .sessions
             .iter()
@@ -1595,6 +1614,7 @@ impl ServiceState {
                     .as_deref()
                     .is_some_and(|expires_at| service_timestamp_is_due(expires_at, observed_at));
                 let browser_ownership_orphaned = !session.browser_ids.is_empty()
+                    && can_expire_orphan(session)
                     && session
                         .browser_ids
                         .iter()

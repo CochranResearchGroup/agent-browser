@@ -27,8 +27,8 @@ use super::service_health::{
     remove_browser_operational_record,
 };
 use super::service_jobs::{
-    cancel_persisted_service_job, load_service_job_in_repository, mutate_persisted_service_jobs,
-    DEFAULT_SERVICE_JOB_TIMEOUT_MS,
+    cancel_persisted_service_job, current_service_job_worker, load_service_job_in_repository,
+    mutate_persisted_service_jobs, DEFAULT_SERVICE_JOB_TIMEOUT_MS,
 };
 use super::service_model::{
     BrowserHealth as ServiceBrowserHealth, BrowserHost as ServiceBrowserHost, BrowserProcess,
@@ -1227,7 +1227,7 @@ fn profile_lease_wait_event_message(
 
 fn persist_service_job_running(request: &ControlRequest) {
     let allocation_refs = service_job_allocation_refs(request, None);
-    persist_service_job(ServiceJob {
+    let job = ServiceJob {
         id: service_job_id(request),
         action: request.action.clone(),
         provenance: request.provenance.clone(),
@@ -1261,6 +1261,17 @@ fn persist_service_job_running(request: &ControlRequest) {
         )),
         timeout_ms: request.timeout_ms,
         ..ServiceJob::default()
+    };
+    let worker = current_service_job_worker(&job);
+    mutate_persisted_service_jobs(|state| {
+        state.jobs.insert(job.id.clone(), job.clone());
+        if let Some(worker) = &worker {
+            state
+                .job_execution_workers
+                .insert(job.id.clone(), worker.clone());
+        } else {
+            state.job_execution_workers.remove(&job.id);
+        }
     });
 }
 
@@ -1876,7 +1887,7 @@ fn current_timestamp() -> String {
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
 }
 
-fn lifecycle_timestamp_at_or_after(candidate: &str, floor: &str) -> String {
+pub(super) fn lifecycle_timestamp_at_or_after(candidate: &str, floor: &str) -> String {
     match (
         chrono::DateTime::parse_from_rfc3339(candidate),
         chrono::DateTime::parse_from_rfc3339(floor),
