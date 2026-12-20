@@ -67,15 +67,8 @@ async function fail(message) {
   process.exit(1);
 }
 
-async function seedIncidentEvents() {
-  seedIncidentSummarySmokeEvents(context, { serviceName, agentName, taskName });
-  const result = await runCli(context, ['--json', '--session', session, 'service', 'status']);
-  const status = parseJsonOutput(result.stdout, 'service status');
-  assert(status.success === true, `service status failed before seed: ${result.stdout}${result.stderr}`);
-}
-
 try {
-  await seedIncidentEvents();
+  seedIncidentSummarySmokeEvents(context, { serviceName, agentName, taskName });
   mcp = createMcpStdioClient({
     context,
     args: ['--session', session, 'mcp', 'serve'],
@@ -104,6 +97,8 @@ try {
   const stream = parseJsonOutput((await runCli(context, ['--json', '--session', session, 'stream', 'enable'])).stdout, 'private diagnostic transport');
   assert(stream.success && Number.isInteger(stream.data.port), 'private diagnostic transport unavailable');
   const port = stream.data.port;
+  const status = await httpJson(port, 'GET', '/api/service/status');
+  assert(status.success === true, 'service status failed after importing the incident fixture');
   const query = new URLSearchParams({ summary: 'true', limit: '20', 'service-name': serviceName,
     'agent-name': agentName, 'task-name': taskName });
   const incidents = await httpJson(port, execution.api.method, execution.api.route + '?' + query);

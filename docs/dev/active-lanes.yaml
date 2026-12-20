@@ -15,7 +15,7 @@ lanes:
     dependencies: []
     overlaps: [PRIVATE-NATIVE-PASTE-786]
     reconciled_overlaps: ["P315 owns Service persistence and reconciliation. Preserve private paste evidence and do not change its integration checkout."]
-    validation_status: "PRs 940, 941 and 942 landed. Require disposable Linux launch after record damage for 939."
+    validation_status: "PRs 940 through 942 landed. Linux clean and damaged-record launch passed for PR 943. Post-closure review pending."
     updated_at: 2026-12-20
   - id: SKILLS-923
     product_lane: PL-PLATFORM
