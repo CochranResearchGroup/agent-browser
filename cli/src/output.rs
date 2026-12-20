@@ -7287,7 +7287,9 @@ Notes:
   - service browser-capability preflight evaluates the same local host, executable, profile compatibility, and validation-evidence gates used by launch routing against effective configured service state, then prints whether a browser capability binding would be applied and why. Manifest-derived default executables do not count as explicit operator overrides.
   - service browser-capability guide is the read-only discovery step before prefer. It lists matching browserExecutables rows, existing bindings that already reference each executable, and an exact command when target/account/service/task filters are supplied.
   - service browser-capability prefer writes one browserPreferenceBindings row without hand-authored JSON. Populated filters are conjunctive, so passing --target-service-id and --account-id creates a primary browser route only for that site plus account combination.
-  - Persisted service state is loaded from ~/.agent-browser/service/state.json.
+  - On Linux, Service State automatically upgrades to ~/.agent-browser/service/state.json/service.sqlite3.
+  - Keep the retained source and journal. Resume with a compatible binary after storage repair.
+  - Other platforms retain JSON. Never overwrite the selected directory with legacy JSON.
   - The current control-plane snapshot is refreshed in the persisted service state.
   - Recent control-plane requests are retained as bounded job records with timestamps and final state.
   - Derived grouped incidents are retained with incident state, latest kind, and related event/job ids.

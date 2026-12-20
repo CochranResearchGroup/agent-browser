@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
@@ -13,6 +13,7 @@ import {
   assert,
   closeSession,
   createSmokeContext,
+  readLaunchRecords,
   httpJson,
   parseJsonOutput,
   readResourceContents,
@@ -182,7 +183,7 @@ function assertNoBrowserLaunchState() {
     return;
   }
 
-  const state = JSON.parse(readFileSync(statePath, 'utf8'));
+  const state = readLaunchRecords(statePath);
   const jobs = Object.values(state.jobs ?? {});
   assert(
     jobs.every((job) => !['launch', 'navigate', 'tab_new'].includes(job.action)),

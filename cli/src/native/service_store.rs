@@ -1,8 +1,7 @@
 //! Persistent service-state storage.
 //!
-//! The first service-mode store is JSON-backed and intentionally small. It gives
-//! later lifecycle work a durable contract without forcing a database choice yet.
-// Staging remains unreachable from production until the migration gate in #936.
+//! Linux installations select transactional records through the legacy cutover.
+//! The explicit JSON store remains available for migration and compatibility fixtures.
 #[cfg_attr(not(test), allow(dead_code))]
 mod sqlite;
 
@@ -269,6 +268,7 @@ pub trait ServiceStateRepository {
 pub struct JsonServiceStateStore {
     path: PathBuf,
     save_fault: Option<Arc<Mutex<Option<ServiceStateSaveBoundary>>>>,
+    sqlite: Option<sqlite::cutover::SqliteServiceStateStore>,
 }
 
 #[derive(Debug, Clone)]
@@ -282,6 +282,7 @@ impl JsonServiceStateStore {
         Self {
             path: path.into(),
             save_fault: None,
+            sqlite: None,
         }
     }
 
@@ -299,6 +300,7 @@ impl JsonServiceStateStore {
         Self {
             path: path.into(),
             save_fault: Some(Arc::new(Mutex::new(Some(boundary)))),
+            sqlite: None,
         }
     }
 
@@ -347,7 +349,8 @@ impl LockedServiceStateRepository<JsonServiceStateStore> {
         &self,
         command: &serde_json::Value,
     ) -> Result<ServiceState, String> {
-        if command["operatorFocus"] != true
+        if self.store.sqlite.is_some()
+            || command["operatorFocus"] != true
             || !command["browserId"]
                 .as_str()
                 .is_some_and(|id| id.starts_with("browser:"))
@@ -398,8 +401,25 @@ impl LockedServiceStateRepository<JsonServiceStateStore> {
         self.load_snapshot()
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn for_installation(path: PathBuf) -> Result<Self, String> {
+        let sqlite = sqlite::cutover::open_installation(&path)?;
+        let mut store = JsonServiceStateStore::new(path);
+        store.sqlite = Some(sqlite);
+        Ok(Self::new(store))
+    }
+
     pub fn default_json() -> Result<Self, String> {
-        let mut repository = Self::new(JsonServiceStateStore::new(default_service_state_path()?));
+        let path = default_service_state_path()?;
+        #[cfg(target_os = "linux")]
+        let mut repository =
+            if !cfg!(test) || path.is_dir() || service_state_transaction_path(&path).is_dir() {
+                Self::for_installation(path)?
+            } else {
+                Self::new(JsonServiceStateStore::new(path))
+            };
+        #[cfg(not(target_os = "linux"))]
+        let mut repository = Self::new(JsonServiceStateStore::new(path));
         let override_ms = SERVICE_STATE_COMMAND_LOCK_TIMEOUT_OVERRIDES
             .get_or_init(|| Mutex::new(BTreeMap::new()))
             .lock()
@@ -468,12 +488,18 @@ fn owner_evidence(state: &ServiceState) -> RuntimeOwnerPersistenceParts {
 
 impl ServiceStateStore for JsonServiceStateStore {
     fn load(&self) -> Result<ServiceState, String> {
+        if let Some(store) = &self.sqlite {
+            return store.load();
+        }
         recover_service_state_transaction(&self.path)
             .map_err(|error| format!("recovering prior transaction: {error}"))?;
         self.load_without_recovery()
     }
 
     fn load_without_recovery(&self) -> Result<ServiceState, String> {
+        if let Some(store) = &self.sqlite {
+            return store.load_without_recovery();
+        }
         #[cfg(test)]
         wait_for_production_scale_full_load_delay()?;
         let mut state_file_missing = false;
@@ -533,6 +559,9 @@ impl ServiceStateStore for JsonServiceStateStore {
     }
 
     fn load_revision_without_recovery(&self) -> Result<u64, String> {
+        if let Some(store) = &self.sqlite {
+            return store.load_revision_without_recovery();
+        }
         let raw = match fs::read(&self.path) {
             Ok(raw) => raw,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
@@ -564,10 +593,16 @@ impl ServiceStateStore for JsonServiceStateStore {
     }
 
     fn recovery_required(&self) -> bool {
+        if let Some(store) = &self.sqlite {
+            return store.recovery_required();
+        }
         service_state_transaction_path(&self.path).exists()
     }
 
     fn save(&self, state: &ServiceState) -> Result<(), String> {
+        if let Some(store) = &self.sqlite {
+            return store.save(state);
+        }
         let transaction = prepare_service_state_transaction(state)?;
         commit_service_state_transaction(self, &transaction)
     }
@@ -580,6 +615,9 @@ impl ServiceStateStore for JsonServiceStateStore {
         &self,
         state: &ServiceState,
     ) -> Result<Option<ServiceStateTransaction>, String> {
+        if let Some(store) = &self.sqlite {
+            return store.prepare_save(state);
+        }
         #[cfg(test)]
         wait_for_production_scale_prepare_barrier()?;
         let mut transaction = prepare_service_state_transaction(state)?;
@@ -592,6 +630,9 @@ impl ServiceStateStore for JsonServiceStateStore {
     }
 
     fn save_prepared(&self, transaction: &ServiceStateTransaction) -> Result<(), String> {
+        if let Some(store) = &self.sqlite {
+            return store.save_prepared(transaction);
+        }
         commit_service_state_transaction(self, transaction)
     }
 }
@@ -1386,7 +1427,15 @@ pub fn default_service_state_path() -> Result<PathBuf, String> {
         .join(SERVICE_STATE_FILENAME))
 }
 
-/// Load a stable point-in-time snapshot of the default JSON service state.
+/// Read a selected SQLite snapshot without driving migration, taking a write
+/// lock, or replaying a hot journal. An incomplete cutover returns its error.
+pub(crate) fn selected_service_state(path: &Path) -> Result<Option<ServiceState>, String> {
+    sqlite::cutover::selected(path)?
+        .map(|store| store.load_without_recovery())
+        .transpose()
+}
+
+/// Load a stable point-in-time snapshot of the default Service State repository.
 ///
 /// Readers take a shared cross-process file lock and do not take the process
 /// mutation mutex. A snapshot therefore resolves to one complete durable
@@ -1397,12 +1446,7 @@ pub fn load_default_service_state_snapshot() -> Result<ServiceState, String> {
     LockedServiceStateRepository::default_json()?.load_snapshot()
 }
 
-/// Serialize read-modify-write operations against the default JSON service state.
-///
-/// The JSON store is intentionally simple, but callers that mutate state must
-/// not race independent load/save cycles. This helper provides the narrow
-/// service-state control point used by queued service mutations and job audit
-/// updates until a dedicated service database exists.
+/// Serialize read-modify-write operations against the default Service State repository.
 pub fn mutate_default_service_state<R>(
     mutator: impl FnMut(&mut ServiceState) -> Result<R, String>,
 ) -> Result<R, String> {

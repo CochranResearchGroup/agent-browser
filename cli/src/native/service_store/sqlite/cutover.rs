@@ -1,4 +1,4 @@
-//! Disposable upgrade from the legacy Service State files.
+//! Select transactional Service State and fence legacy publication.
 
 use super::super::{ServiceState, ServiceStateStore};
 use std::path::{Path, PathBuf};
@@ -9,12 +9,6 @@ pub(in crate::native::service_store) struct SqliteServiceStateStore(PathBuf);
 #[cfg(not(target_os = "linux"))]
 mod unsupported {
     use super::*;
-
-    pub(in crate::native::service_store) fn upgrade(
-        _path: &Path,
-    ) -> Result<SqliteServiceStateStore, String> {
-        Err("sqlite_cutover_atomic_exchange_unavailable".into())
-    }
 
     pub(in crate::native::service_store) fn selected(
         path: &Path,
@@ -41,18 +35,22 @@ mod unsupported {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(in crate::native::service_store) use unsupported::{selected, upgrade};
+pub(in crate::native::service_store) use unsupported::selected;
 
 #[cfg(target_os = "linux")]
 pub(in crate::native::service_store) use linux::{selected, upgrade};
 
-/// Upgrade a dedicated installation, resuming an interrupted selection before use.
+/// Select the installation store, resuming a cutover if necessary.
+#[cfg(target_os = "linux")]
 pub(in crate::native::service_store) fn open_installation(
     path: &Path,
-) -> Result<super::super::LockedServiceStateRepository<SqliteServiceStateStore>, String> {
-    upgrade(path)?;
-    let store = selected(path)?.ok_or_else(|| "sqlite_cutover_selection_missing".to_owned())?;
-    Ok(super::super::LockedServiceStateRepository::new(store))
+) -> Result<SqliteServiceStateStore, String> {
+    match selected(path) {
+        Ok(Some(store)) => Ok(store),
+        Ok(None) => upgrade(path),
+        Err(error) if error == "sqlite_cutover_resume_required" => upgrade(path),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -150,6 +148,7 @@ mod linux {
                 return selected(path)?.ok_or_else(|| "sqlite_cutover_selection_missing".into());
             }
             Some(kind) if kind.is_file() => {}
+            None if !journal_fenced(path)? => {}
             _ => return Err("sqlite_cutover_legacy_primary_required".into()),
         }
         let fenced = journal_fenced(path)?;
@@ -162,6 +161,10 @@ mod linux {
         )?;
         if !fenced {
             replay_legacy_journal(path, &archive, &mut checkpoint)?;
+            if kind(path)?.is_none() {
+                let empty = prepare_service_state_transaction(&ServiceState::default())?;
+                publish_exact(path, empty.state_payload.as_bytes())?;
+            }
             if archived_source_changed(path, &archive)? {
                 let historical =
                     suffixed(&staging, &format!(".superseded-{}", uuid::Uuid::new_v4()));
@@ -292,6 +295,7 @@ mod linux {
                 write_revision(&tx, active.state_revision, &archived.digest, &rows)?;
             }
         }
+        sync_disposable_records(&tx)?;
         let rebuilt = decode_records(read_verified_rows(&tx, &expected_digest)?)?;
         validate_service_state_invariants(&rebuilt)?;
         if collect_records(&rebuilt)? != rows {
@@ -559,7 +563,9 @@ mod linux {
     }
 
     fn collect_records_inner(state: &ServiceState) -> Result<Records, String> {
-        let owner = owner_evidence(state);
+        let agent_browser_service_model::RuntimeOwnerPersistenceParts {
+            lifecycle_records, ..
+        } = owner_evidence(state);
         let mut clone = state.clone();
         strip_owner_lifecycle(&mut clone);
         let fields = serde_json::to_value(clone).map_err(|error| error.to_string())?;
@@ -589,7 +595,7 @@ mod linux {
                 result.insert(("field".into(), family, String::new()), body.to_string());
             }
         }
-        for (id, record) in owner.lifecycle_records {
+        for (id, record) in lifecycle_records {
             let body = serde_json::to_string(&record).map_err(|error| error.to_string())?;
             result.insert(("lifecycle".into(), String::new(), id), body);
         }
@@ -701,21 +707,122 @@ mod linux {
     }
 
     fn read_verified_rows(connection: &Connection, digest: &[u8; 32]) -> Result<Records, String> {
-        let mut statement = connection
-            .prepare("SELECT kind,family,id,body FROM service_records")
-            .map_err(sqlite_error)?;
+        let rows = read_rows(
+            connection,
+            "SELECT kind,family,id,body FROM service_records",
+        )?;
+        if &rows_digest(&rows) != digest {
+            return Err("sqlite_service_records_digest_mismatch".into());
+        }
+        Ok(rows)
+    }
+
+    fn read_rows(connection: &Connection, query: &str) -> Result<Records, String> {
+        let mut statement = connection.prepare(query).map_err(sqlite_error)?;
         let rows = statement
             .query_map([], |row| {
                 Ok(((row.get(0)?, row.get(1)?, row.get(2)?), row.get(3)?))
             })
             .map_err(sqlite_error)?;
-        let records = rows
-            .collect::<rusqlite::Result<Records>>()
-            .map_err(sqlite_error)?;
-        if &rows_digest(&records) != digest {
-            return Err("sqlite_service_records_digest_mismatch".into());
+        rows.collect::<rusqlite::Result<Records>>()
+            .map_err(sqlite_error)
+    }
+
+    fn read_active_rows(
+        connection: &Connection,
+        digest: &[u8; 32],
+    ) -> Result<(Records, bool), String> {
+        match read_verified_rows(connection, digest) {
+            Ok(rows) => Ok((rows, false)),
+            Err(original) => {
+                let mut reconstructed = read_rows(
+                    connection,
+                    "SELECT kind,family,id,body FROM service_records
+                     WHERE NOT ((kind='map' AND family='tabs') OR (kind='array' AND family='events'))",
+                )
+                .map_err(|_| original.clone())?;
+                let copies = read_rows(
+                    connection,
+                    "SELECT kind,family,id,body FROM service_disposable_records",
+                )
+                .map_err(|_| original.clone())?;
+                reconstructed.extend(copies);
+                if &rows_digest(&reconstructed) != digest {
+                    return Err(original);
+                }
+                Ok((reconstructed, true))
+            }
         }
-        Ok(records)
+    }
+
+    // The tab and event copies participate in the same transaction as the
+    // primary records. The committed aggregate digest verifies the complete
+    // reconstruction, including the authority records that came from primary.
+    fn sync_disposable_records(connection: &Connection) -> Result<(), String> {
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS service_disposable_records(
+                    kind TEXT NOT NULL, family TEXT NOT NULL, id TEXT NOT NULL,
+                    body TEXT NOT NULL CHECK(json_valid(body)),
+                    CHECK ((kind='map' AND family='tabs') OR (kind='array' AND family='events')),
+                    PRIMARY KEY (kind,family,id)
+                 ) WITHOUT ROWID;
+                 DELETE FROM service_disposable_records AS copy
+                 WHERE NOT EXISTS (
+                    SELECT 1 FROM service_records AS primary_row
+                    WHERE (copy.kind,copy.family,copy.id)=(primary_row.kind,primary_row.family,primary_row.id)
+                 );
+                 INSERT INTO service_disposable_records(kind,family,id,body)
+                 SELECT kind,family,id,body FROM service_records
+                 WHERE (kind='map' AND family='tabs') OR (kind='array' AND family='events')
+                 ON CONFLICT(kind,family,id) DO UPDATE SET body=excluded.body
+                 WHERE service_disposable_records.body IS NOT excluded.body;",
+            )
+            .map_err(sqlite_error)
+    }
+
+    fn preserve_and_repair_disposable_records(
+        connection: &Connection,
+        revision: u64,
+    ) -> Result<(), String> {
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS service_disposable_damage(
+                    revision TEXT NOT NULL, kind TEXT NOT NULL, family TEXT NOT NULL, id TEXT NOT NULL,
+                    observed_body BLOB, expected_body BLOB
+                 );",
+            )
+            .map_err(sqlite_error)?;
+        connection
+            .execute(
+                "INSERT INTO service_disposable_damage(revision,kind,family,id,observed_body,expected_body)
+                 SELECT ?1,primary_row.kind,primary_row.family,primary_row.id,primary_row.body,copy.body
+                 FROM service_records AS primary_row
+                 LEFT JOIN service_disposable_records AS copy USING(kind,family,id)
+                 WHERE ((primary_row.kind='map' AND primary_row.family='tabs')
+                     OR (primary_row.kind='array' AND primary_row.family='events'))
+                   AND primary_row.body IS NOT copy.body
+                 UNION ALL
+                 SELECT ?1,copy.kind,copy.family,copy.id,NULL,copy.body
+                 FROM service_disposable_records AS copy
+                 LEFT JOIN service_records AS primary_row USING(kind,family,id)
+                 WHERE primary_row.body IS NULL",
+                [revision.to_string()],
+            )
+            .map_err(sqlite_error)?;
+        connection
+            .execute_batch(
+                "DELETE FROM service_records AS primary_row
+                 WHERE ((kind='map' AND family='tabs') OR (kind='array' AND family='events'))
+                   AND NOT EXISTS (
+                     SELECT 1 FROM service_disposable_records AS copy
+                     WHERE (copy.kind,copy.family,copy.id)=(primary_row.kind,primary_row.family,primary_row.id)
+                       AND copy.body IS primary_row.body
+                   );
+                 INSERT OR IGNORE INTO service_records(kind,family,id,body)
+                 SELECT kind,family,id,body FROM service_disposable_records;",
+            )
+            .map_err(sqlite_error)
     }
 
     fn rows_digest(records: &Records) -> [u8; 32] {
@@ -791,7 +898,8 @@ mod linux {
             let db = open_existing(&self.0, flags)?;
             let tx = db.unchecked_transaction().map_err(sqlite_error)?;
             let (revision, _, digest) = bound_revision(&tx, &source)?;
-            let mut state = decode_records(read_verified_rows(&tx, &digest)?)?;
+            let (rows, _) = read_active_rows(&tx, &digest)?;
+            let mut state = decode_records(rows)?;
             if state.state_revision != revision {
                 return Err("sqlite_cutover_revision_mismatch".into());
             }
@@ -885,9 +993,12 @@ mod linux {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(sqlite_error)?;
             let (current_revision, _, current_digest) = bound_revision(&tx, &source)?;
-            let current = read_verified_rows(&tx, &current_digest)?;
+            let (current, found_damage) = read_active_rows(&tx, &current_digest)?;
+            if found_damage {
+                preserve_and_repair_disposable_records(&tx, current_revision)?;
+            }
             if proposed.state_revision == current_revision && current == rows {
-                return Ok(());
+                return tx.commit().map_err(sqlite_error);
             }
             if current_revision.checked_add(1) != Some(proposed.state_revision) {
                 return Err(format!(
@@ -900,6 +1011,7 @@ mod linux {
             previous_projection.state_revision = proposed.state_revision;
             let configuration_changed = previous_projection != registration_projection(&proposed);
             write_rows(&tx, &current, &rows)?;
+            sync_disposable_records(&tx)?;
             write_revision(&tx, proposed.state_revision, &source, &rows)?;
             tx.commit().map_err(sqlite_error)?;
             if configuration_changed {
@@ -917,7 +1029,14 @@ mod linux {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::{selected, upgrade};
-    use crate::native::service_store::{JsonServiceStateStore, ServiceState, ServiceStateStore};
+    use crate::native::{
+        service_model::ServiceEvent,
+        service_store::{
+            selected_service_state, JsonServiceStateStore, LockedServiceStateRepository,
+            ServiceState, ServiceStateRepository, ServiceStateStore,
+        },
+    };
+    use rusqlite::Connection;
     use std::fs;
 
     #[test]
@@ -939,9 +1058,8 @@ mod tests {
         assert!(JsonServiceStateStore::new(&path).load().is_err());
 
         for _ in 0..2 {
-            use crate::native::service_store::ServiceStateRepository;
-            let repository = super::open_installation(&path).unwrap();
-            assert_eq!(repository.load_snapshot().unwrap().state_revision, 12);
+            let store = super::open_installation(&path).unwrap();
+            assert_eq!(store.load().unwrap().state_revision, 12);
             assert_eq!(
                 selected(&path)
                     .unwrap()
@@ -1030,8 +1148,8 @@ mod tests {
                 Boundary::Selected => assert!(selected(&path).unwrap().is_some()),
                 _ => assert!(selected(&path).unwrap().is_none(), "{boundary:?}"),
             }
-            let db = upgrade(&path).unwrap();
-            let mut acknowledged = db.load().unwrap();
+            let repository = LockedServiceStateRepository::for_installation(path.clone()).unwrap();
+            let acknowledged = repository.load_snapshot().unwrap();
             assert_eq!(acknowledged.state_revision, 15, "{boundary:?}");
             assert_eq!(
                 acknowledged.unknown_fields["migrationFixture"],
@@ -1051,11 +1169,12 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(fs::read(journal_copy.path()).unwrap(), journal.as_bytes());
-            acknowledged.state_revision += 1;
-            acknowledged
-                .boot_hosts
-                .insert("epoch-1".into(), "digest-1".into());
-            db.save(&acknowledged).unwrap();
+            repository
+                .mutate(|state| {
+                    state.boot_hosts.insert("epoch-1".into(), "digest-1".into());
+                    Ok(())
+                })
+                .unwrap();
 
             for _ in 0..2 {
                 let state = upgrade(&path).unwrap().load().unwrap();
@@ -1113,13 +1232,154 @@ mod tests {
             "sqlite_cutover_test",
         )
         .unwrap();
-        assert!(upgrade(&path)
+        assert!(LockedServiceStateRepository::for_installation(path.clone())
             .unwrap_err()
             .contains("service_state_lock_timeout"));
         assert!(selected(&path).unwrap().is_none());
         assert_eq!(before, fs::read(&path).unwrap());
         drop(held);
         assert!(upgrade(&path).is_ok());
+    }
+
+    #[test]
+    fn sqlite_installation_bootstraps_empty_state_and_keeps_legacy_fenced() {
+        let fixture = Fixture::new();
+        let path = fixture.primary();
+        let legacy = JsonServiceStateStore::new(&path);
+        assert!(selected_service_state(&path).unwrap().is_none());
+
+        let repository = LockedServiceStateRepository::for_installation(path.clone()).unwrap();
+        let state = repository.load_snapshot().unwrap();
+        assert_eq!(state.state_revision, 0);
+        assert!(state.browsers.is_empty());
+        assert!(state.sessions.is_empty());
+        assert!(state.tabs.is_empty());
+        let retained = path.join("legacy/service-state.json");
+        let original = fs::read(&retained).unwrap();
+        repository
+            .mutate(|state| {
+                state.boot_hosts.insert("fixture".into(), "boot".into());
+                Ok(())
+            })
+            .unwrap();
+
+        let state = selected_service_state(&path).unwrap().unwrap();
+        assert_eq!(state.state_revision, 1);
+        assert!(legacy.save(&state).is_err());
+        assert_eq!(fs::read(&retained).unwrap(), original);
+    }
+
+    #[test]
+    fn sqlite_installation_recovers_exact_events_and_rejects_authority_damage() {
+        let fixture = Fixture::new();
+        let path = fixture.primary();
+        let repository = LockedServiceStateRepository::for_installation(path.clone()).unwrap();
+        let event = ServiceEvent {
+            id: "recorded".into(),
+            timestamp: "2000-01-01T00:00:00Z".into(),
+            message: "committed event".into(),
+            ..Default::default()
+        };
+        repository
+            .mutate(|state| {
+                state.events.push(event.clone());
+                Ok(())
+            })
+            .unwrap();
+
+        let connection = Connection::open(path.join("service.sqlite3")).unwrap();
+        connection
+            .execute(
+                "UPDATE service_records SET body='null' WHERE family='events'",
+                [],
+            )
+            .unwrap();
+        let read_event_body = || {
+            connection
+                .query_row(
+                    "SELECT body FROM service_records WHERE family='events'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(repository.load_snapshot().unwrap().events, [event.clone()]);
+        assert_eq!(
+            read_event_body(),
+            "null",
+            "a read must retain damaged evidence"
+        );
+
+        repository
+            .mutate(|state| {
+                state.boot_hosts.insert("fixture".into(), "boot".into());
+                Ok(())
+            })
+            .unwrap();
+        assert_ne!(read_event_body(), "null");
+        let retained: (String, String) = connection
+            .query_row(
+                "SELECT observed_body,expected_body FROM service_disposable_damage WHERE family='events'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(retained.0, "null");
+        assert_eq!(retained.1, read_event_body());
+
+        connection
+            .execute(
+                "UPDATE service_records SET body='null' WHERE family='bootHosts'",
+                [],
+            )
+            .unwrap();
+        assert!(repository
+            .load_snapshot()
+            .unwrap_err()
+            .contains("sqlite_service_records_digest_mismatch"));
+        assert!(repository
+            .mutate::<()>(|_| panic!("damaged authority admitted"))
+            .is_err());
+    }
+
+    #[test]
+    fn sqlite_installation_fences_only_after_backup_verification() {
+        let fixture = Fixture::new();
+        let path = fixture.primary();
+        let legacy = JsonServiceStateStore::new(&path);
+        legacy.save(&ServiceState::default()).unwrap();
+        let staging = path.with_file_name("service-state.json.sqlite-cutover");
+        fs::create_dir(&staging).unwrap();
+        let backup = staging.join("service.sqlite3.recovery.json");
+        fs::write(&backup, b"damaged backup").unwrap();
+
+        assert!(LockedServiceStateRepository::for_installation(path.clone())
+            .unwrap_err()
+            .contains("sqlite_backup_generation_unusable"));
+        assert!(selected_service_state(&path).unwrap().is_none());
+        assert!(legacy.load().is_ok());
+        fs::remove_file(backup).unwrap();
+
+        let repository = LockedServiceStateRepository::for_installation(path.clone()).unwrap();
+        fs::write(
+            path.join("service.sqlite3.recovery.json"),
+            b"damaged backup",
+        )
+        .unwrap();
+        let error = repository
+            .mutate(|state| {
+                state.unknown_fields.insert("fixture".into(), true.into());
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(error.contains("outcome=committed"));
+        let state = LockedServiceStateRepository::for_installation(path)
+            .unwrap()
+            .load_snapshot()
+            .unwrap();
+        assert_eq!(state.state_revision, 1);
+        assert_eq!(state.unknown_fields["fixture"], true);
+        assert!(legacy.save(&state).is_err());
     }
 
     struct Fixture(std::path::PathBuf);

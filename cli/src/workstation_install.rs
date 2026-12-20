@@ -2349,7 +2349,7 @@ fn install_transaction_classification(
 
 fn workstation_state_schema_compatibility(root: &Path) -> Value {
     let path = root.join(".agent-browser/service/state.json");
-    let raw = match fs::read_to_string(&path) {
+    let raw = match crate::native::service_state_source::read_document(&path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == io::ErrorKind::NotFound => "{}\n".to_string(),
         Err(error) => {
@@ -2943,9 +2943,8 @@ fn workstation_candidate_presentation_prerequisite(
             "nextAction": "not_required_for_fresh_or_isolated_install",
         });
     }
-    use crate::native::service_store::{JsonServiceStateStore, ServiceStateStore};
     let state_path = root.join(".agent-browser/service/state.json");
-    match JsonServiceStateStore::new(state_path).load() {
+    match crate::native::service_state_source::load_existing(&state_path) {
         Ok(state) => {
             let mut prerequisite =
                 crate::dashboard_ingress::candidate_presentation_bootstrap_prerequisite(&state);
@@ -3646,7 +3645,7 @@ fn complete_accepted_upgrade_supervisor_transition_with<T: Serialize>(
 fn workstation_service_state_migration_preview(root: &Path) -> Value {
     let state_path = root.join(".agent-browser/service/state.json");
     let artifact_directory = root.join(".agent-browser/runtime-adoption/transaction-artifacts");
-    let raw = match fs::read_to_string(&state_path) {
+    let raw = match crate::native::service_state_source::read_document(&state_path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == io::ErrorKind::NotFound => "{}\n".to_string(),
         Err(error) => {
@@ -6575,8 +6574,11 @@ fn prepare_service_state_migration_transaction(
     use crate::runtime_adoption::UpgradeServiceStateMigration;
 
     let state_path = root.join(".agent-browser/service/state.json");
-    let authoritative_state_existed = state_path.is_file();
-    let original = match fs::read(&state_path) {
+    let selected = state_path.is_dir();
+    let authoritative_state_existed = selected || state_path.is_file();
+    let original = match crate::native::service_state_source::read_document(&state_path)
+        .map(String::into_bytes)
+    {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => b"{}\n".to_vec(),
         Err(error) => {
@@ -6589,6 +6591,9 @@ fn prepare_service_state_migration_transaction(
     let raw = std::str::from_utf8(&original)
         .map_err(|error| format!("service_state_migration_utf8_invalid:{error}"))?;
     let staged = stage_service_state_migration(raw)?;
+    if selected && staged.plan.status != ServiceStateMigrationStatus::NotRequired {
+        return Err("sqlite_service_state_schema_upgrade_required".into());
+    }
     let artifact_dir = root.join(".agent-browser/runtime-adoption/transaction-artifacts");
     let snapshot_path =
         artifact_dir.join(format!("{}.state.before.json", transaction.transaction_id));
@@ -7956,11 +7961,12 @@ fn transfer_discovered_runtimes(
     migrations: &mut [crate::runtime_adoption::RuntimeMigrationRecord],
     handoffs: &mut Vec<PreparedRuntimeHandoff>,
 ) -> Result<RuntimeTransferOutcome, String> {
-    use crate::native::service_store::{JsonServiceStateStore, ServiceStateStore};
+    use crate::native::service_store::JsonServiceStateStore;
     use crate::runtime_adoption::{BrowserAdoptionMode, RuntimeClassification, RuntimeDisposition};
 
-    let service_state =
-        JsonServiceStateStore::new(JsonServiceStateStore::default_path()?).load()?;
+    let service_state = crate::native::service_state_source::load_existing(
+        &JsonServiceStateStore::default_path()?,
+    )?;
     let old_binary = paths.current_selector.join("bin/agent-browser");
     let candidate_binary = staged.generation_path.join("bin/agent-browser");
     let source_registry = crate::runtime_host_ingress::RuntimeHostIngressRepository::new(
@@ -8428,11 +8434,7 @@ fn abort_one_prepared_runtime_handoff(
         .expected_owner_id
         .as_deref()
         .ok_or_else(|| "runtime_source_prepare_expected_owner_missing".to_string())?;
-    let repository = crate::native::service_store::LockedServiceStateRepository::new(
-        crate::native::service_store::JsonServiceStateStore::new(
-            crate::native::service_store::JsonServiceStateStore::default_path()?,
-        ),
-    );
+    let repository = crate::native::service_store::LockedServiceStateRepository::default_json()?;
     crate::native::runtime_lifecycle::RuntimeLifecycleAuthority::new(&repository).abort_transfer(
         &proposal.request.profile_identity_digest,
         expected_owner_id,
@@ -8943,14 +8945,15 @@ fn quiesce_browserless_shared_runtime_lanes_before_transfer(
     paths: &InstallPaths,
     isolated_root: bool,
 ) -> Result<Vec<String>, String> {
-    use crate::native::service_store::{JsonServiceStateStore, ServiceStateStore};
+    use crate::native::service_store::JsonServiceStateStore;
     use crate::runtime_adoption::RuntimeDisposition;
 
     if isolated_root {
         return Ok(Vec::new());
     }
-    let service_state =
-        JsonServiceStateStore::new(JsonServiceStateStore::default_path()?).load()?;
+    let service_state = crate::native::service_state_source::load_existing(
+        &JsonServiceStateStore::default_path()?,
+    )?;
     let source_registry = crate::runtime_host_ingress::RuntimeHostIngressRepository::new(
         crate::runtime_host_ingress::RuntimeHostIngressRepository::default_path(),
     )
@@ -9106,12 +9109,14 @@ fn require_stable_service_state_revision() -> Result<u64, String> {
     let path = crate::native::service_store::JsonServiceStateStore::default_path()?;
     require_stable_service_state_revision_with(
         || {
-            let bytes = fs::read(&path).map_err(|error| {
-                format!(
-                    "runtime_host_service_state_revision_read_failed:{}:{error}",
-                    path.display()
-                )
-            })?;
+            let bytes = crate::native::service_state_source::read_document(&path)
+                .map(String::into_bytes)
+                .map_err(|error| {
+                    format!(
+                        "runtime_host_service_state_revision_read_failed:{}:{error}",
+                        path.display()
+                    )
+                })?;
             serde_json::from_slice::<Value>(&bytes)
                 .map_err(|error| {
                     format!(
@@ -18134,6 +18139,7 @@ mod tests {
         .unwrap();
 
         let manifest = serde_json::json!({
+            "dashboard": {"assetCount": 82, "totalBytes": 3252390},
             "schemaVersion": "agent-browser.runtime-manifest.v1",
         });
         let manifest_body = manifest.to_string();
@@ -21536,6 +21542,55 @@ mod tests {
             .join(".agent-browser/runtime-adoption/transaction-artifacts")
             .exists());
 
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sqlite_installation_preview_and_upgrade_leave_selected_state_intact() {
+        use crate::native::service_store::{LockedServiceStateRepository, ServiceStateRepository};
+        let root = env::temp_dir().join(format!("sqlite-install-{}", uuid::Uuid::new_v4()));
+        let path = root.join(".agent-browser/service/state.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let repository = LockedServiceStateRepository::for_installation(path.clone()).unwrap();
+        let db = path.join("service.sqlite3");
+        let before = fs::read(&db).unwrap();
+        let preview = workstation_service_state_migration_preview(&root);
+        assert_eq!(preview["mutation"], false, "{preview}");
+        assert_eq!(
+            workstation_state_schema_compatibility(&root)["compatible"],
+            true
+        );
+        assert_eq!(fs::read(&db).unwrap(), before);
+        let mut transaction = new_upgrade_transaction(
+            &install_paths(&root),
+            "generation-candidate".to_string(),
+            "a".repeat(64),
+            "b".repeat(64),
+        );
+        transaction.state = crate::runtime_adoption::UpgradeTransactionState::CensusStable;
+        transaction.runtime_census_digest = Some("census-stable".to_string());
+        let receipt = transaction_path(&root, &transaction.transaction_id);
+        write_private_json_atomic(&receipt, &transaction).unwrap();
+        prepare_service_state_migration_transaction(&root, &receipt, &mut transaction).unwrap();
+        repository
+            .mutate(|state| {
+                state
+                    .unknown_fields
+                    .insert("later".into(), serde_json::json!(true));
+                Ok(())
+            })
+            .unwrap();
+        commit_prepared_service_state_migration(&mut transaction).unwrap();
+        restore_service_state_migration_record(
+            transaction.service_state_migration.as_mut().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            repository.load_snapshot().unwrap().unknown_fields["later"],
+            true
+        );
+        assert!(db.is_file());
         fs::remove_dir_all(root).unwrap();
     }
 

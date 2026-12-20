@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { getServiceContracts } from '../packages/client/src/service-observability.js';
@@ -9,6 +9,7 @@ import {
   assert,
   closeSession,
   createSmokeContext,
+  readLaunchRecords,
   httpJson,
   httpJsonResult,
   parseJsonOutput,
@@ -86,7 +87,7 @@ function assertNoBrowserLaunchState() {
     return;
   }
 
-  const state = JSON.parse(readFileSync(statePath, 'utf8'));
+  const state = readLaunchRecords(statePath);
   const jobs = Object.values(state.jobs ?? {});
   assert(
     jobs.every((job) => !['launch', 'navigate', 'tab_new'].includes(job.action)),

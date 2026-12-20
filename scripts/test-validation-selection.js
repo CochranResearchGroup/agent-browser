@@ -32,6 +32,23 @@ for (const [file, job] of [
   assert.equal(classified.jobs[job], true, `${file}: owning validation lane selected`);
 }
 
+for (const file of [
+  'scripts/smoke-utils.js',
+  'scripts/smoke-service-contracts-no-launch.js',
+  'scripts/smoke-mcp-read-no-launch.js',
+  'scripts/smoke-service-profile-sources.js',
+  'scripts/smoke-service-site-policy-sources.js',
+  'scripts/smoke-service-incident-summary-http.js',
+  'scripts/smoke-service-incident-summary-mcp.js',
+]) {
+  const selected = selection([file]);
+  assert.deepEqual(selected.unknownFiles, [], file);
+  assert.equal(selected.jobs.serviceClient, true, file);
+  assert.equal(selected.jobs.rust, true, file);
+  assert.equal(selected.serviceSmokes, true, file);
+  assert.ok(selected.rustCompartments.includes('cli-native'), file);
+}
+
 function expectSelection(name, files, expected) {
   const actual = selection(files, expected.options);
   assert.equal(actual.schemaVersion, VALIDATION_SELECTION_SCHEMA_VERSION, `${name}: schema version`);

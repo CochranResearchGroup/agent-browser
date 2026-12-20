@@ -1173,12 +1173,18 @@ pub(crate) fn collect_host_runtime_census_round() -> Result<RuntimeCensusRound, 
     use crate::native::service_store::{JsonServiceStateStore, ServiceStateStore};
 
     let service_path = JsonServiceStateStore::default_path()?;
-    let service_store = JsonServiceStateStore::new(service_path);
-    // Observation must never repair a pending durable state transaction.
-    if service_store.recovery_required() {
-        return Err("runtime_observation_pending_service_state_transaction: inspect or explicitly reconcile the pending state transaction".into());
-    }
-    let service_state = service_store.load_without_recovery()?;
+    let service_store = JsonServiceStateStore::new(&service_path);
+    let service_state = if let Some(snapshot) =
+        crate::native::service_store::selected_service_state(&service_path)?
+    {
+        snapshot
+    } else {
+        // Observation must never repair a pending durable state transaction.
+        if service_store.recovery_required() {
+            return Err("runtime_observation_pending_service_state_transaction: inspect or explicitly reconcile the pending state transaction".into());
+        }
+        service_store.load_without_recovery()?
+    };
     let runtime_profiles = crate::runtime_profile::list_runtime_profiles(&[], None)?;
     let supervisor_health = crate::session_supervisor::session_supervisor_health_json();
     let daemon_inventory = crate::install::active_runtime_inventory(None);

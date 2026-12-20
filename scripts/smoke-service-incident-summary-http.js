@@ -58,11 +58,11 @@ async function enableStream() {
 }
 
 function seedIncidentEvents() {
+  seedIncidentSummarySmokeEvents(context, { serviceName, agentName, taskName });
   const statusResult = runCli(context, ['--json', '--session', session, 'service', 'status']);
   return statusResult.then((result) => {
     const status = parseJsonOutput(result.stdout, 'service status');
     assert(status.success === true, `service status failed before seed: ${result.stdout}${result.stderr}`);
-    seedIncidentSummarySmokeEvents(context, { serviceName, agentName, taskName });
   });
 }
 

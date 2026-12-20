@@ -787,12 +787,14 @@ pub(crate) fn commit_dashboard_candidate_from_handoff(
     expected_revision: u64,
     handoff_id: &str,
 ) -> Result<serde_json::Value, String> {
-    use crate::native::service_store::{JsonServiceStateStore, ServiceStateStore};
+    use crate::native::service_store::JsonServiceStateStore;
 
     let repository = DashboardIngressRepository::new(DashboardIngressRepository::default_path());
     let registry = repository.load()?;
     require_revision(&registry, expected_revision)?;
-    let state = JsonServiceStateStore::new(JsonServiceStateStore::default_path()?).load()?;
+    let state = crate::native::service_state_source::load_existing(
+        &JsonServiceStateStore::default_path()?,
+    )?;
     let evidence = presentation_evidence_from_durable_handoff(&registry, &state, handoff_id)?;
     commit_dashboard_candidate(expected_revision, evidence)
 }
@@ -822,11 +824,9 @@ fn commit_authenticated_dashboard_candidate_from_handoff_at_paths(
     dashboard_generation: &str,
     handoff_id: &str,
 ) -> Result<bool, String> {
-    use crate::native::service_store::{JsonServiceStateStore, ServiceStateStore};
-
     let repository = DashboardIngressRepository::new(ingress_path);
     let registry = repository.load()?;
-    let state = JsonServiceStateStore::new(service_state_path).load()?;
+    let state = crate::native::service_state_source::load_existing(service_state_path)?;
     if let Some(evidence) = authenticated_candidate_handoff_evidence(
         &registry,
         &state,

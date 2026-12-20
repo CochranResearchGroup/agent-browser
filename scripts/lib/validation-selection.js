@@ -159,7 +159,6 @@ function isServiceClient(file) {
     'scripts/test-viewer-fixture-signals.py',
     'scripts/test-viewer-fixture-worker.py',
     'scripts/run-p46-stress-scenario.js',
-    'scripts/smoke-service-contracts-no-launch.js',
     'scripts/smoke-service-request.js',
     'scripts/test-rdp-guac-readiness-failures-live.js',
     'scripts/smoke-remote-headed-utils.js',
@@ -167,7 +166,7 @@ function isServiceClient(file) {
     'scripts/test-cross-seam-interlocks.js',
   ].includes(file)) return true;
   if (file === 'scripts/smoke-task-operation-continuation.mjs') return true;
-  if (file === 'scripts/smoke-service-incident-summary-http.js') return true;
+  if (serviceSmokeFixtures.has(file)) return true;
   if (file === 'scripts/test-native-checkbox-assistance.js') return true;
   if (file === 'scripts/test-native-saved-login.js' || file === 'scripts/generate-client-recovery.js') return true;
   return file.startsWith('packages/client/') || file.startsWith('examples/service-client/') || file.startsWith('scripts/generate-service-') || file.startsWith('scripts/test-service-') || file.startsWith('docs/dev/contracts/') || file === 'cli/src/native/service_contracts.rs' || file === 'cli/src/native/service_request.rs' || file === 'cli/src/native/service_model.rs' || file.startsWith('cli/src/native/mcp');
@@ -184,9 +183,19 @@ function isWorkstationOrRelease(file) {
   return file.startsWith('cli/assets/workstation/') || file.startsWith('scripts/release/') || file.startsWith('scripts/vm/') || file.startsWith('scripts/test-workstation-') || file.startsWith('scripts/smoke-install-workstation-') || file === 'cli/src/install.rs' || file === 'cli/src/workstation_install.rs' || file.startsWith('cli/src/workstation_install/') || file === 'scripts/test-fresh-workstation-vm-harness.js' || file === 'scripts/test-guacamole-postgres-durability.js' || file === 'scripts/test-rdp-guac-postgres-hardening.js' || file === 'scripts/test-rdp-guac-route-specific-user-sync.js' || file === 'CHANGELOG.md' || file === '.github/workflows/release.yml';
 }
 export const nativeTabExpiryFixtures = new Set(['scripts/test-native-tab-expiry.sh', 'scripts/fixtures/native-tab-expiry-owner.py']);
-function isRustSource(file) { return nativeTabExpiryFixtures.has(file) || file.startsWith('cli/src/') || file.startsWith('cli/tests/') || file.startsWith('crates/'); }
+const serviceSmokeFixtures = new Set([
+  'scripts/smoke-utils.js',
+  'scripts/smoke-service-contracts-no-launch.js',
+  'scripts/smoke-mcp-read-no-launch.js',
+  'scripts/smoke-service-profile-sources.js',
+  'scripts/smoke-service-site-policy-sources.js',
+  'scripts/smoke-service-incident-summary-http.js',
+  'scripts/smoke-service-incident-summary-mcp.js',
+]);
+
+function isRustSource(file) { return serviceSmokeFixtures.has(file) || nativeTabExpiryFixtures.has(file) || file.startsWith('cli/src/') || file.startsWith('cli/tests/') || file.startsWith('crates/'); }
 function isServiceSmokeSurface(file) {
-  return file.startsWith('cli/src/native/service_') || file.startsWith('cli/src/native/mcp') || file === 'cli/src/native/stream/http.rs' || file === 'cli/src/mcp.rs';
+  return serviceSmokeFixtures.has(file) || file.startsWith('cli/src/native/service_') || file.startsWith('cli/src/native/mcp') || file === 'cli/src/native/stream/http.rs' || file === 'cli/src/mcp.rs';
 }
 function isClassifierOrWorkflow(file) { return file === 'package.json' || file === 'scripts/lib/validation-selection.js' || file === 'scripts/test-validation-selection.js' || file === 'scripts/test-validation-selector-cli.js' || file === 'scripts/dev/select-validation.js' || file.startsWith('.github/workflows/'); }
 function isMaterialDependencyOrToolchain(file) {
@@ -205,7 +214,7 @@ function rustCompartmentsFor(files) {
     if (file.startsWith('cli/src/candidate')) compartments.add('candidate');
     if (file.includes('challenge_control')) compartments.add('challenge-control');
     if (file === 'cli/src/workstation_install.rs' || file.startsWith('cli/src/workstation_install/')) compartments.add('cli-workstation');
-    else if (file.startsWith('cli/src/native/')) compartments.add('cli-native');
+    else if (serviceSmokeFixtures.has(file) || file.startsWith('cli/src/native/')) compartments.add('cli-native');
     else if (file.startsWith('cli/tests/')) compartments.add('cli-integration');
     else if (file.startsWith('cli/src/')) compartments.add('cli-core');
   }
