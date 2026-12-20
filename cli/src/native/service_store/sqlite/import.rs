@@ -184,12 +184,32 @@ impl RegistrationStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| error.to_string())?;
         if read_import(&tx)?.is_none() {
-            write_import(&tx, source)?;
+            write_import(&tx, &source.digest, &expected)?;
         }
         verify_import(&tx, &source.digest, &expected)?;
         source.verify_current()?;
         tx.commit().map_err(|error| error.to_string())?;
         super::backup::create_generation(&self.0, source)
+    }
+
+    /// Stage a configuration projection already joined to a surviving active
+    /// commit. This candidate retains no Service operation or runtime authority.
+    #[cfg(target_os = "linux")]
+    pub(super) fn stage_verified_projection(
+        &mut self,
+        source_digest: &[u8; 32],
+        projection: &ServiceState,
+    ) -> Result<(), String> {
+        validate_registration_mappings(projection)?;
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| error.to_string())?;
+        if read_import(&tx)?.is_none() {
+            write_import(&tx, source_digest, projection)?;
+        }
+        verify_import(&tx, source_digest, projection)?;
+        tx.commit().map_err(|error| error.to_string())
     }
 
     /// Recheck the staged registration slice and legacy byte identity.
@@ -215,8 +235,11 @@ impl RegistrationStore {
     }
 }
 
-fn write_import(connection: &Connection, source: &MigrationSource) -> Result<(), String> {
-    let state = source.state();
+fn write_import(
+    connection: &Connection,
+    source_digest: &[u8; 32],
+    state: &ServiceState,
+) -> Result<(), String> {
     let mut write = connection
         .prepare(
             "INSERT INTO registrations(id,body) VALUES (?1,?2)
@@ -238,7 +261,7 @@ fn write_import(connection: &Connection, source: &MigrationSource) -> Result<(),
     connection
         .execute(
             "INSERT INTO registration_import(singleton,source_digest,body) VALUES (1,?1,?2)",
-            params![source.digest.as_slice(), metadata],
+            params![source_digest.as_slice(), metadata],
         )
         .map_err(|error| error.to_string())?;
     Ok(())

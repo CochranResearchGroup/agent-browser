@@ -52,14 +52,14 @@ pub(in crate::native::service_store) struct RecoveryReport {
     pub profiles: Vec<RecoveredProfile>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Generation {
-    checksum: String,
+pub(super) struct Generation {
+    pub(super) checksum: String,
     configuration: SavedConfiguration,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SavedConfiguration {
     schema: String,
@@ -103,6 +103,52 @@ impl SavedConfiguration {
     }
 }
 
+#[cfg(target_os = "linux")]
+impl Generation {
+    pub(super) fn prepare(
+        primary: &Path,
+        state: &ServiceState,
+        source_digest: [u8; 32],
+    ) -> Result<Self, String> {
+        let projection = registration_projection(state);
+        let configuration = SavedConfiguration::from_verified(primary, source_digest, &projection)?;
+        if configuration.decode_registration()? != projection {
+            return Err("sqlite_backup_projection_mismatch".into());
+        }
+        let checksum = configuration.checksum()?;
+        Ok(Self {
+            checksum,
+            configuration,
+        })
+    }
+
+    pub(super) fn revision(&self) -> u64 {
+        self.configuration.source_revision
+    }
+
+    pub(super) fn source_digest(&self) -> [u8; 32] {
+        self.configuration.source_digest
+    }
+
+    pub(super) fn registration(&self) -> Result<ServiceState, String> {
+        self.configuration.decode_registration()
+    }
+
+    pub(super) fn content_checksum(&self) -> Result<String, String> {
+        let mut registration = self.configuration.registration.clone();
+        registration
+            .as_object_mut()
+            .ok_or("sqlite_backup_configuration_invalid")?
+            .remove("stateRevision");
+        let bytes = serde_json::to_vec(&registration).map_err(|error| error.to_string())?;
+        Ok(format!("{:x}", Sha256::digest(bytes)))
+    }
+
+    pub(super) fn encode(&self) -> Result<Vec<u8>, String> {
+        serde_json::to_vec(self).map_err(|error| error.to_string())
+    }
+}
+
 fn store_binding(path: &Path) -> Result<String, String> {
     let parent = path
         .parent()
@@ -133,7 +179,7 @@ fn generation_path(path: &Path) -> PathBuf {
     name.into()
 }
 
-fn read_generation(primary: &Path) -> Result<Generation, BackupHealth> {
+pub(super) fn read_generation(primary: &Path) -> Result<Generation, BackupHealth> {
     let path = generation_path(primary);
     let metadata = fs::symlink_metadata(&path).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => BackupHealth::Absent,
@@ -179,14 +225,14 @@ pub(super) fn create_generation(
     match read_generation(primary) {
         Ok(existing) if existing.checksum == checksum => {}
         Ok(_) => return Err("sqlite_backup_generation_conflict".into()),
-        Err(BackupHealth::Absent) => publish_generation(
-            primary,
-            Generation {
+        Err(BackupHealth::Absent) => {
+            let generation = Generation {
                 checksum: checksum.clone(),
                 configuration,
-            },
-            false,
-        )?,
+            };
+            let bytes = serde_json::to_vec(&generation).map_err(|error| error.to_string())?;
+            publish_generation(primary, &bytes, false)?;
+        }
         Err(_) => return Err("sqlite_backup_generation_unusable".into()),
     };
     let reopened =
@@ -200,10 +246,11 @@ pub(super) fn create_generation(
 
 /// Called under the active writer fence, only after a successful configuration
 /// commit. The import digest establishes lineage, never current authorization.
+#[cfg(target_os = "linux")]
 pub(super) fn refresh_active_generation(
     primary: &Path,
-    state: &ServiceState,
-    source_digest: [u8; 32],
+    generation: &Generation,
+    bytes: &[u8],
 ) -> Result<(), String> {
     // Direct SQLite writers can return from commit in the opposite order.
     // Serialize the revision check with the replacement, independently of DB locks.
@@ -213,44 +260,32 @@ pub(super) fn refresh_active_generation(
         std::time::Instant::now() + std::time::Duration::from_millis(500),
         "sqlite_backup_refresh",
     )?;
-    let projection = registration_projection(state);
-    let configuration = SavedConfiguration::from_verified(primary, source_digest, &projection)?;
-    if configuration.decode_registration()? != projection {
-        return Err("sqlite_backup_projection_mismatch".into());
-    }
-    let checksum = configuration.checksum()?;
     let replace = match read_generation(primary) {
-        Ok(existing) if existing.checksum == checksum => return sync_service_directory(primary),
+        Ok(existing) if existing.checksum == generation.checksum => {
+            return sync_service_directory(primary)
+        }
         Ok(existing)
-            if existing.configuration.source_digest == source_digest
-                && existing.configuration.source_revision < state.state_revision =>
+            if existing.source_digest() == generation.source_digest()
+                && existing.revision() < generation.revision() =>
         {
             true
         }
         Err(BackupHealth::Absent) => false,
         _ => return Err("sqlite_backup_generation_conflict".into()),
     };
-    publish_generation(
-        primary,
-        Generation {
-            checksum: checksum.clone(),
-            configuration,
-        },
-        replace,
-    )?;
+    publish_generation(primary, bytes, replace)?;
     sync_service_directory(primary)?;
     let reopened =
         read_generation(primary).map_err(|_| "sqlite_backup_generation_readback_failed")?;
-    if reopened.checksum != checksum {
+    if reopened.checksum != generation.checksum {
         return Err("sqlite_backup_generation_readback_mismatch".into());
     }
     Ok(())
 }
 
-fn publish_generation(primary: &Path, generation: Generation, replace: bool) -> Result<(), String> {
+fn publish_generation(primary: &Path, bytes: &[u8], replace: bool) -> Result<(), String> {
     let destination = generation_path(primary);
     let temporary = destination.with_extension(format!("{}.tmp", Uuid::new_v4()));
-    let bytes = serde_json::to_vec(&generation).map_err(|error| error.to_string())?;
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -261,7 +296,7 @@ fn publish_generation(primary: &Path, generation: Generation, replace: bool) -> 
     let mut file = options
         .open(&temporary)
         .map_err(|error| error.to_string())?;
-    let result = file.write_all(&bytes).and_then(|()| file.sync_all());
+    let result = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
     let result = result.and_then(|()| {
         if replace {
@@ -340,6 +375,59 @@ pub(in crate::native::service_store) fn recover_configuration(
     }
 }
 
+/// A surviving active commit binds configuration independently of its backup file.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ConfigurationCommit {
+    pub(super) revision: u64,
+    pub(super) checksum: String,
+    pub(super) content_checksum: String,
+}
+
+#[cfg(target_os = "linux")]
+impl ConfigurationCommit {
+    pub(super) fn matches(&self, generation: &Generation) -> bool {
+        self.revision == generation.revision() && self.checksum == generation.checksum
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn qualify_report(
+    report: &mut RecoveryReport,
+    revision: u64,
+    commit: Option<&ConfigurationCommit>,
+) {
+    report.summary.through_revision = Some(revision).filter(|revision| {
+        report
+            .summary
+            .after_revision
+            .is_none_or(|after| *revision >= after)
+    });
+    if let (Some(commit), Some(generation)) = (commit, &report.summary.generation) {
+        if commit.checksum != *generation || Some(commit.revision) != report.summary.after_revision
+        {
+            report.summary.health = BackupHealth::Stale;
+            report.profiles.clear();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn restore_committed_configuration(
+    primary: &Path,
+    source_digest: &[u8; 32],
+    commit: &ConfigurationCommit,
+) -> Result<PathBuf, String> {
+    let saved = read_generation(primary).map_err(|health| format!("sqlite_backup_{health:?}"))?;
+    if *source_digest != saved.source_digest() || !commit.matches(&saved) {
+        return Err("sqlite_backup_generation_stale".into());
+    }
+    stage_candidate(primary, &saved.checksum, |candidate| {
+        let projection = saved.registration()?;
+        RegistrationStore::open(candidate)?.stage_verified_projection(source_digest, &projection)
+    })
+}
+
 /// Restore the independently corroborated configuration into a fresh SQLite
 /// candidate. The primary and its sidecars stay in place as evidence. Returning
 /// a candidate says nothing about protection, ownership or later effects.
@@ -354,8 +442,21 @@ pub(in crate::native::service_store) fn restore_staged_configuration(
     {
         return Err("sqlite_backup_generation_stale".into());
     }
+    stage_candidate(primary, &saved.checksum, |candidate| {
+        let mut store = RegistrationStore::open(candidate)?;
+        // Stage takes a fresh source lock and rechecks the source identity.
+        store.stage_registrations(source)?;
+        store.verify_registrations(source)
+    })
+}
+
+fn stage_candidate(
+    primary: &Path,
+    checksum: &str,
+    stage: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<PathBuf, String> {
     let mut directory = generation_path(primary).into_os_string();
-    directory.push(format!(".restore-{}", saved.checksum));
+    directory.push(format!(".restore-{checksum}"));
     let directory = PathBuf::from(directory);
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -384,11 +485,7 @@ pub(in crate::native::service_store) fn restore_staged_configuration(
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.to_string()),
         _ => {}
     }
-    let mut store = RegistrationStore::open(&candidate)?;
-    // Stage takes a fresh source lock and rechecks the entire source identity
-    // before committing. Its normal retry path covers interrupted restoration.
-    store.stage_registrations(source)?;
-    store.verify_registrations(source)?;
+    stage(&candidate)?;
     sync_service_directory(&directory)?;
     Ok(candidate)
 }
@@ -435,9 +532,13 @@ mod tests {
         let db = active.join("service.sqlite3");
         let mut newer = source.state().clone();
         newer.state_revision += 1;
-        refresh_active_generation(&db, &newer, source.digest).unwrap();
-        refresh_active_generation(&db, &newer, source.digest).unwrap();
-        assert!(refresh_active_generation(&db, source.state(), source.digest).is_err());
+        let refresh = |state| {
+            let generation = Generation::prepare(&db, state, source.digest).unwrap();
+            refresh_active_generation(&db, &generation, &generation.encode().unwrap())
+        };
+        refresh(&newer).unwrap();
+        refresh(&newer).unwrap();
+        assert!(refresh(source.state()).is_err());
         assert_eq!(
             recover_configuration(&db, Some(&source))
                 .unwrap()
