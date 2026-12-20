@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -8,6 +8,7 @@ import {
   assert,
   closeSession,
   createSmokeContext,
+  readLaunchRecords,
   createMcpStdioClient,
   parseJsonOutput,
   readResourceContents,
@@ -119,7 +120,7 @@ function seedServiceState() {
 
 function assertNoLaunchSideEffects(statePath) {
   if (!existsSync(statePath)) return;
-  const state = JSON.parse(readFileSync(statePath, 'utf8'));
+  const state = readLaunchRecords(statePath);
   assert(
     Object.keys(state.jobs ?? {}).length === 0,
     `mcp read persisted jobs: ${JSON.stringify(state.jobs)}`,

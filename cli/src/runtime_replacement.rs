@@ -784,7 +784,7 @@ fn managed_browser_process_identities() -> Result<BTreeMap<String, RecordedProce
     use crate::native::service_store::JsonServiceStateStore;
 
     let path = JsonServiceStateStore::default_path()?;
-    let raw = match fs::read_to_string(&path) {
+    let raw = match crate::native::service_state_source::read_document(&path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
         Err(error) => {

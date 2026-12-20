@@ -9,6 +9,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,6 +17,25 @@ import { join } from 'node:path';
 
 export const rootDir = new URL('..', import.meta.url).pathname;
 const cargoSafeCommand = join(rootDir, 'scripts', 'ci', 'cargo-safe.sh');
+
+// Inspect the fixture directly so the assertion itself cannot submit work.
+export function readLaunchRecords(statePath) {
+  if (!statSync(statePath).isDirectory()) {
+    return JSON.parse(readFileSync(statePath, 'utf8'));
+  }
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+  const db = new DatabaseSync(join(statePath, 'service.sqlite3'), { readOnly: true });
+  try {
+    const records = { jobs: Object.create(null), browsers: Object.create(null) };
+    const rows = db.prepare(
+      "SELECT family,id,body FROM service_records WHERE family IN ('jobs','browsers')",
+    ).all();
+    for (const { family, id, body } of rows) records[family][id] = JSON.parse(body);
+    return records;
+  } finally {
+    db.close();
+  }
+}
 
 export function createSmokeContext({ prefix, session, sessionPrefix, socketDir: customSocketDir, socketSubdir = 's' }) {
   const tempHome = mkdtempSync(join(tmpdir(), prefix));

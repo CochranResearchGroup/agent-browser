@@ -68,10 +68,10 @@ async function fail(message) {
 }
 
 async function seedIncidentEvents() {
+  seedIncidentSummarySmokeEvents(context, { serviceName, agentName, taskName });
   const result = await runCli(context, ['--json', '--session', session, 'service', 'status']);
   const status = parseJsonOutput(result.stdout, 'service status');
   assert(status.success === true, `service status failed before seed: ${result.stdout}${result.stderr}`);
-  seedIncidentSummarySmokeEvents(context, { serviceName, agentName, taskName });
 }
 
 try {

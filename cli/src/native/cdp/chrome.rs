@@ -15,7 +15,9 @@ use crate::runtime_profile::{
     write_runtime_state, RuntimeLaunchRecord, RuntimeProfileSummary, RuntimeState,
 };
 
-use crate::native::service_store::{JsonServiceStateStore, ServiceStateStore};
+use crate::native::service_store::JsonServiceStateStore;
+#[cfg(test)]
+use crate::native::service_store::ServiceStateStore;
 
 use super::discovery::discover_cdp_url;
 
@@ -1470,7 +1472,7 @@ fn matching_service_browsers(pid: u32, runtime_profile_names: &HashSet<String>) 
     let Ok(path) = JsonServiceStateStore::default_path() else {
         return Vec::new();
     };
-    let Ok(state) = JsonServiceStateStore::new(path).load() else {
+    let Ok(state) = crate::native::service_state_source::load_existing(&path) else {
         return Vec::new();
     };
     state

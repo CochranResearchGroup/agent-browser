@@ -1,4 +1,4 @@
-//! Staged registration store. Production continues to use the JSON repository.
+//! Transactional Service State, verified legacy import, and recovery.
 pub(super) mod backup;
 pub(super) mod cutover;
 pub(super) mod handoffs;

@@ -58,6 +58,8 @@ installCommandShim('sudo');
 
 try {
   assertWorkstationInterface();
+  assert.ok(!existsSync(join(home, '.agent-browser/service/state.json')),
+    'help must not initialize Service State');
   const beforeLive = liveStateManifest();
   const live = runInstaller(installRoot, ['live', '--json']);
   assert.equal(live.status, 0, live.stderr);

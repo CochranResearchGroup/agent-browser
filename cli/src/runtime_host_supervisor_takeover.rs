@@ -555,9 +555,11 @@ fn remove_absent_runtime_host_authority_artifacts(socket_dir: &Path) -> Result<(
 
 #[cfg(target_os = "linux")]
 fn runtime_host_has_live_browser_child(runtime_pid: u32) -> Result<bool, String> {
-    use crate::native::service_store::{JsonServiceStateStore, ServiceStateStore};
+    use crate::native::service_store::JsonServiceStateStore;
 
-    let state = JsonServiceStateStore::new(JsonServiceStateStore::default_path()?).load()?;
+    let state = crate::native::service_state_source::load_existing(
+        &JsonServiceStateStore::default_path()?,
+    )?;
     for browser_pid in state.browsers.values().filter_map(|browser| browser.pid) {
         let stat = match fs::read_to_string(format!("/proc/{browser_pid}/stat")) {
             Ok(stat) => stat,

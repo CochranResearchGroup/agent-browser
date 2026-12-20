@@ -221,6 +221,7 @@ pub mod service_resources;
 pub mod service_retained_state;
 pub(crate) mod service_runtime_backup;
 pub(crate) mod service_state_migration;
+pub(crate) mod service_state_source;
 pub(crate) mod service_state_validation;
 #[allow(dead_code)]
 pub mod service_status_projection;

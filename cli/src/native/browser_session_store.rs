@@ -693,6 +693,11 @@ impl BrowserSessionSqliteStore {
             json_store.profile_catalog_path.as_path(),
             legacy_service_state_path,
         ] {
+            // After selection the imported catalog above is the migration input.
+            // Never archive a second copy of the live Service database.
+            if source == legacy_service_state_path && source.is_dir() {
+                continue;
+            }
             if let Some(bytes) = read_optional_migration_source(source)? {
                 sources.push((source, bytes));
             }
@@ -1818,16 +1823,17 @@ impl BrowserSessionJsonStore {
             });
         }
 
-        let legacy_raw = match fs::read_to_string(legacy_service_state_path) {
-            Ok(raw) => raw,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => "{}".to_string(),
-            Err(error) => {
-                return Err(format!(
-                    "browser_profile_legacy_state_read_failed:{}:{error}",
-                    legacy_service_state_path.display()
-                ))
-            }
-        };
+        let legacy_raw =
+            match crate::native::service_state_source::read_document(legacy_service_state_path) {
+                Ok(raw) => raw,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => "{}".to_string(),
+                Err(error) => {
+                    return Err(format!(
+                        "browser_profile_legacy_state_read_failed:{}:{error}",
+                        legacy_service_state_path.display()
+                    ))
+                }
+            };
         serde_json::from_str::<serde_json::Value>(&legacy_raw).map_err(|error| {
             format!(
                 "browser_profile_legacy_state_json_invalid:{}:{error}",

@@ -1561,8 +1561,15 @@ pub fn parse_flags(args: &[String]) -> Flags {
         .unwrap_or_default();
     let manual_login_preferred_services = manual_login_preferred_services(&config);
     let configured_service_state = config.service_state_snapshot();
+    // Flag parsing must never migrate state on behalf of help, version or
+    // installer observation. The installer owns its own migration boundary.
+    let command = clean_args(args);
     let (mut service_state, service_state_error) = if is_explicit_service_state_validation(args)
-        || crate::service_recovery::is_offline_command(&clean_args(args))
+        || crate::service_recovery::is_offline_command(&command)
+        || command.first().is_some_and(|name| name == "install")
+        || args
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--version" | "-V"))
     {
         (ServiceState::default(), None)
     } else {

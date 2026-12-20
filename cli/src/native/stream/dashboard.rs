@@ -25,7 +25,7 @@ use crate::native::service_failure_journal::{
     ServiceFailureReferences,
 };
 use crate::native::service_model::ServiceState;
-use crate::native::service_store::{JsonServiceStateStore, ServiceStateStore};
+use crate::native::service_store::JsonServiceStateStore;
 
 #[cfg(test)]
 use super::super::remote_view::{display_content_from_xwininfo, should_probe_route_display};
@@ -1918,7 +1918,7 @@ fn service_request_handoff_proxy_command_body(
 ) -> Option<Result<(String, String), crate::native::service_request::ServiceRequestRejection>> {
     service_request_handoff_id(path, body)?;
     let state_path = JsonServiceStateStore::default_path().ok()?;
-    let state = JsonServiceStateStore::new(state_path).load().ok()?;
+    let state = crate::native::service_state_source::load_existing(&state_path).ok()?;
     service_request_handoff_proxy_command_body_from_state(
         path,
         body,
