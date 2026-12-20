@@ -382,15 +382,19 @@ impl Config {
 }
 
 fn service_state_from_store(configured: ServiceState) -> ServiceState {
-    let mut state = match load_default_service_state_snapshot() {
-        Ok(state) => state,
+    service_state_with_availability(configured).0
+}
+
+fn service_state_with_availability(configured: ServiceState) -> (ServiceState, Option<String>) {
+    let (mut state, error) = match load_default_service_state_snapshot() {
+        Ok(state) => (state, None),
         Err(err) => {
             eprintln!("{} {}", color::warning_indicator(), err);
-            ServiceState::default()
+            (ServiceState::default(), Some(err))
         }
     };
     state.overlay_configured_entities(configured);
-    state
+    (state, error)
 }
 
 pub(crate) fn load_effective_service_state_snapshot() -> Result<ServiceState, String> {
@@ -1300,6 +1304,7 @@ pub struct Flags {
     pub manual_login_preferred_services: Vec<String>,
     pub configured_service_state: ServiceState,
     pub service_state: ServiceState,
+    pub service_state_error: Option<String>,
     pub service_reconcile_interval_ms: Option<u64>,
     pub service_job_timeout_ms: Option<u64>,
     /// Per-command worker deadline carried as top-level `jobTimeoutMs`.
@@ -1556,10 +1561,12 @@ pub fn parse_flags(args: &[String]) -> Flags {
         .unwrap_or_default();
     let manual_login_preferred_services = manual_login_preferred_services(&config);
     let configured_service_state = config.service_state_snapshot();
-    let mut service_state = if is_explicit_service_state_validation(args) {
-        ServiceState::default()
+    let (mut service_state, service_state_error) = if is_explicit_service_state_validation(args)
+        || crate::service_recovery::is_offline_command(&clean_args(args))
+    {
+        (ServiceState::default(), None)
     } else {
-        service_state_from_store(configured_service_state.clone())
+        service_state_with_availability(configured_service_state.clone())
     };
     let service_reconcile_interval_ms = service_reconcile_interval_from_sources(&config);
     let service_job_timeout_ms = service_job_timeout_from_sources(&config);
@@ -1652,6 +1659,7 @@ pub fn parse_flags(args: &[String]) -> Flags {
         manual_login_preferred_services,
         configured_service_state,
         service_state,
+        service_state_error,
         service_reconcile_interval_ms,
         service_job_timeout_ms,
         command_job_timeout_ms: None,

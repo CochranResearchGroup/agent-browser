@@ -644,7 +644,8 @@ fn read_service_mcp_resource(
     uri: &str,
     configured_service_state: &ServiceState,
 ) -> Result<Value, String> {
-    let mut state = load_default_service_state_snapshot()?;
+    let mut state = load_default_service_state_snapshot()
+        .map_err(crate::service_recovery::mark_read_failure)?;
     state.overlay_configured_entities(configured_service_state.clone());
     read_service_mcp_resource_from_state(uri, &state)
 }
@@ -6124,11 +6125,8 @@ fn call_service_access_plan(
     let trace = service_tool_trace(service_name, agent_name, task_name);
     let request = parse_service_access_plan_query(access_plan_params_from_arguments(arguments)?)
         .map_err(|err| JsonRpcError::invalid_params(&err))?;
-    let mut state = load_default_service_state_snapshot().map_err(|err| JsonRpcError {
-        code: -32603,
-        message: "Internal error",
-        data: Some(json!({ "message": err, "tool": SERVICE_ACCESS_PLAN_MCP_TOOL_NAME })),
-    })?;
+    let mut state =
+        load_default_service_state_snapshot().map_err(|error| service_state_read_error(&error))?;
     state.overlay_configured_entities(configured_service_state.clone());
     state.refresh_profile_readiness();
     let authenticated_principal = profile_authority_from_mcp_arguments(arguments, &state)?;
@@ -6159,11 +6157,8 @@ fn call_service_trace(arguments: &Value, session: &str) -> Result<Value, JsonRpc
     let task_name = optional_string_argument(arguments, "taskName")?;
     let since = optional_string_argument(arguments, "since")?;
     let trace = service_tool_trace(service_name, agent_name, task_name);
-    let state = load_default_service_state_snapshot().map_err(|err| JsonRpcError {
-        code: -32603,
-        message: "Internal error",
-        data: Some(json!({ "message": err, "tool": "service_trace" })),
-    })?;
+    let state =
+        load_default_service_state_snapshot().map_err(|error| service_state_read_error(&error))?;
     let data = service_trace_response(
         &state,
         ServiceTraceFilters {
@@ -6200,11 +6195,8 @@ fn call_service_incidents(arguments: &Value, session: &str) -> Result<Value, Jso
     let agent_name = optional_string_argument(arguments, "agentName")?;
     let task_name = optional_string_argument(arguments, "taskName")?;
     let trace = service_tool_trace(service_name, agent_name, task_name);
-    let state = load_default_service_state_snapshot().map_err(|err| JsonRpcError {
-        code: -32603,
-        message: "Internal error",
-        data: Some(json!({ "message": err, "tool": "service_incidents" })),
-    })?;
+    let state =
+        load_default_service_state_snapshot().map_err(|error| service_state_read_error(&error))?;
     let remedies_only = optional_bool_argument(arguments, "remediesOnly")?.unwrap_or(false);
     let summarize = optional_bool_argument(arguments, "summary")?.unwrap_or(false) || remedies_only;
     let incident_state =
@@ -7013,11 +7005,8 @@ fn call_service_request(
     session: &str,
     configured_service_state: &ServiceState,
 ) -> Result<Value, JsonRpcError> {
-    let mut state = load_default_service_state_snapshot().map_err(|err| JsonRpcError {
-        code: -32603,
-        message: "Internal error",
-        data: Some(json!({ "message": err, "tool": "service_request" })),
-    })?;
+    let mut state =
+        load_default_service_state_snapshot().map_err(|error| service_state_read_error(&error))?;
     state.overlay_configured_entities(configured_service_state.clone());
     state.refresh_profile_readiness();
     let authenticated_principal = profile_authority_from_mcp_arguments(arguments, &state)?;
@@ -11617,6 +11606,13 @@ fn send_queued_tool_command(
             "trace": trace.clone(),
         })),
     })?;
+    if let Some(error) = response
+        .error
+        .as_deref()
+        .and_then(crate::service_recovery::marked_read_failure)
+    {
+        return Err(service_state_read_error(error));
+    }
     Ok(tool_response_from_daemon(
         tool_name,
         &relay_session,
@@ -11732,7 +11728,18 @@ fn tool_response_from_payload(
     })
 }
 
+fn service_state_read_error(error: &str) -> JsonRpcError {
+    JsonRpcError {
+        code: -32603,
+        message: crate::service_recovery::MESSAGE,
+        data: Some(crate::service_recovery::unavailable(error)),
+    }
+}
+
 fn resource_read_error(uri: &str, err: String) -> JsonRpcError {
+    if let Some(error) = crate::service_recovery::marked_read_failure(&err) {
+        return service_state_read_error(error);
+    }
     if err.contains("not found") || err.contains("Unknown MCP resource URI") {
         JsonRpcError {
             code: -32002,

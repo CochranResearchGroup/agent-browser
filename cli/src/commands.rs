@@ -6799,6 +6799,7 @@ mod tests {
             manual_login_preferred_services: Vec::new(),
             configured_service_state: crate::native::service_model::ServiceState::default(),
             service_state: crate::native::service_model::ServiceState::default(),
+            service_state_error: None,
             service_reconcile_interval_ms: None,
             service_job_timeout_ms: None,
             command_job_timeout_ms: None,

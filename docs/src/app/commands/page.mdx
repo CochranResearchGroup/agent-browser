@@ -1029,6 +1029,24 @@ agent-browser remote-view open https://www.linkedin.com/ --runtime-profile steal
 agent-browser remote-view open https://messages.google.com/web/conversations --runtime-profile google-messages --browser-build stock_chrome --view-stream-provider rdp_gateway --manual-login-launch
 ```
 
+If a Service request fails before dispatch because Service State is unavailable,
+read the recovery details from the CLI, MCP or HTTP response. On the owning
+workstation run the following command under the same user account.
+
+```bash
+agent-browser service recover --json
+```
+
+Check `obstacle`, `backup`, `priorEffects` and `nextAction`. Historical profiles
+can help identify a registration. They cannot prove current access, occupancy
+or the outcome of an earlier request. If inspection recommends staging,
+run `agent-browser service recover --restore --json`. A verified recovery copy
+and matching retained source are required. Check `candidate` and
+`restoreBlocked` before continuing. Staging preserves the damaged store and
+does not activate the candidate. Resolve ambiguous accounts and prior effects
+with their owners. Resume through the normal authorized profile workflow
+only after checking current authority and occupancy.
+
 Startup and periodic reconciliation expire local process and viewer claims only with verified previous-boot evidence. A surviving browser or a new profile occupant requires current ownership checks. Profiles and durable links survive runtime reset. Unknown host evidence can keep a claim unresolved.
 
 For `service_job_lookup_interrupted`, resubmit the authorized profile lookup. For `service_job_outcome_unknown`, inspect the original job and request IDs with the owning service before retrying. An interrupted worker cannot establish the outcome of an external action.

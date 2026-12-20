@@ -30,6 +30,7 @@ mod runtime_profile;
 mod runtime_replacement;
 mod runtime_reset;
 mod runtime_retention;
+mod service_recovery;
 mod session_supervisor;
 #[cfg(test)]
 mod test_utils;
@@ -159,10 +160,27 @@ fn print_cli_response(
         output::print_response_with_opts(response, action, options);
         return;
     }
+    if let Some(error) = response
+        .error
+        .as_deref()
+        .and_then(service_recovery::marked_read_failure)
+    {
+        print_service_state_unavailable(error, options.json);
+        return;
+    }
     let mut value = serde_json::to_value(response)
         .unwrap_or_else(|_| cli_failure_payload("Failed to serialize command response", None));
     enrich_public_cli_failure(&mut value, action.unwrap_or("cli_failure"));
     print_public_cli_failure(value, options.json);
+}
+
+fn print_service_state_unavailable(error: &str, json_mode: bool) {
+    if json_mode {
+        print_json_value(service_recovery::unavailable(error));
+    } else {
+        print_plain_error(service_recovery::MESSAGE);
+        eprintln!("Recovery inspection: {}", service_recovery::INSPECT);
+    }
 }
 
 fn print_cli_error_code(message: impl AsRef<str>, code: &str, json_mode: bool) {
@@ -2329,6 +2347,10 @@ fn main() {
             .filter(|arg| !matches!(arg.as_str(), "--help" | "-h"))
             .cloned()
             .collect();
+        if service_recovery::is_offline_command(&help_args) {
+            print_command_help("service recover");
+            return;
+        }
         if let Some(cmd) = help_args.first() {
             // Reuse read-only command parsing for unsupported subcommands.
             // Explicit stdin modes must never consume input merely for help.
@@ -2489,6 +2511,21 @@ fn main() {
         return;
     }
 
+    if service_recovery::is_offline_command(&clean) {
+        match service_recovery::run(&clean[2..], &flags) {
+            Ok(data) => print_json_value(json!({"success": true, "data": data})),
+            Err(error) => {
+                if flags.json {
+                    print_json_error(error);
+                } else {
+                    print_plain_error(error);
+                }
+                exit(1);
+            }
+        }
+        return;
+    }
+
     if clean.first().map(|s| s.as_str()) == Some("runtime") {
         run_runtime_command(&clean, &flags);
         return;
@@ -2622,6 +2659,23 @@ fn main() {
             exit(1);
         }
     };
+    if matches!(
+        cmd["action"].as_str(),
+        Some(
+            "service_status"
+                | "service_profiles"
+                | "service_profile_lookup"
+                | "service_access_plan"
+        )
+    ) || cmd["action"]
+        .as_str()
+        .is_some_and(|action| action.starts_with("service_profile_"))
+    {
+        if let Some(error) = flags.service_state_error.as_deref() {
+            print_service_state_unavailable(error, flags.json);
+            exit(1);
+        }
+    }
     apply_runtime_admission_claim_from_sources(
         &mut cmd,
         env::var(crate::runtime_adoption::RUNTIME_ADMISSION_TRANSACTION_ID_ENV).ok(),

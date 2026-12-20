@@ -458,6 +458,10 @@ fn restore_owner_evidence(
     });
 }
 
+fn strip_owner_lifecycle(state: &mut ServiceState) {
+    state.strip_runtime_lifecycle_for_persistence();
+}
+
 fn owner_evidence(state: &ServiceState) -> RuntimeOwnerPersistenceParts {
     state.runtime_owner_persistence_parts()
 }
@@ -725,7 +729,7 @@ fn prepare_service_state_transaction(
                 let runtime_owner_persistence = owner_evidence(&state);
                 let lifecycle_registry_payload =
                     runtime_lifecycle_registry_payload(&runtime_owner_persistence)?;
-                state.strip_runtime_lifecycle_for_persistence();
+                strip_owner_lifecycle(&mut state);
                 let state_payload = String::from_utf8(
                     agent_browser_service_model::encode_prepared_service_state_pretty(&state)
                         .map_err(|err| format!("Failed to serialize service state: {err}"))?,
@@ -1344,6 +1348,12 @@ pub(crate) fn service_state_lock_diagnostics() -> ServiceStateLockDiagnostics {
         recent: telemetry.recent.iter().cloned().collect(),
         counters: telemetry.counters.clone(),
     })
+}
+
+/// Inspect recovery without opening the active store. Restore only stages a candidate.
+pub(crate) fn offline_recovery(restore: bool) -> Result<serde_json::Value, String> {
+    let legacy = default_service_state_path()?;
+    sqlite::remedy::run(&legacy.join("service.sqlite3"), &legacy, restore)
 }
 
 pub fn default_service_state_path() -> Result<PathBuf, String> {

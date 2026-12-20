@@ -7080,6 +7080,20 @@ Examples:
 "##
         }
 
+        "service recover" => {
+            r##"
+agent-browser service recover - Inspect local recovery evidence
+
+Usage: agent-browser service recover [--restore] [--json]
+
+Run as the Service owner. Inspection reports backup health, historical
+registration evidence and the next step without dispatching a browser action.
+Use --restore only when inspection recommends staging. A matching verified
+source is required. This creates a separate candidate and leaves the existing
+store in place. Verify access, occupancy and earlier outcomes independently.
+"##
+        }
+
         "service" => {
             r##"
 agent-browser service - Inspect service-mode state
@@ -7108,6 +7122,7 @@ or rewriting Service State. Unsupported subcommands remain typed errors.
 
 
 Usage:
+  agent-browser service recover [--restore] --json
   agent-browser service state validate --path <absolute-path> --json
   agent-browser service status [--full-tab-history]
   agent-browser service status --watch [--interval <ms>] [--count <n>]
@@ -7199,6 +7214,8 @@ without PID, CDP, or live tabs and preserves lifecycle aliases in candidateReaso
   agent-browser service profiles <profile-id> verify-seeding <target-service-id> [--state <fresh|stale|seeded_unknown_freshness|blocked_by_attached_devtools>] [--evidence <text>] [--account-id <id>] [--account-ids <id,id>]
 
 Commands:
+  recover [--restore]   Inspect Service State recovery evidence locally. With --restore,
+                        stage a separately verified configuration candidate only.
   state validate        Validate exact Service State bytes with this installed parser without writing or starting a service
   status                Show worker state, browser health, profile lease waits, redacted crash recovery progress, configured site policies, and providers
   watch                 Poll service status until interrupted
@@ -7251,6 +7268,8 @@ Notes:
   - Lock-holder elapsed time is freshly observed on Unix; legacy or unsupported clocks report unknown. Retirement fence ownership is separate from shared Service State admission.
   - Verified local reboot expires prior process claims and attachments. Check current occupancy before reacquiring profiles. A service restart alone does not prove browser exit.
   - service_job_lookup_interrupted permits a new authorized profile lookup. For service_job_outcome_unknown verify original job and request IDs with the owning service before retrying.
+  - service recover inspects the local store and reports historical profiles and uncertainty.
+    Use --restore only when advised. It never activates a candidate or repeats a prior operation.
   - Service State save diagnostics describe storage only. outcome=aborted means rollback succeeded, outcome=uncertain means recovery may publish the change, and outcome=committed means publication succeeded but journal cleanup failed. A prior transaction outcome applies to that earlier save. Preserve the journal. Use agent-browser service state validate --path <absolute-path> --json to inspect the primary file without replay. Resolve the storage failure and verify the original request before continuing. Do not repeat an uncertain browser action.
   - service state validate reads only the supplied absolute path and the running executable. It returns the exact state SHA-256, the parser executable SHA-256, and an accepted or error classification. It never consults, locks, recovers, or writes the default Service State store.
   - service prune-retained defaults to dry-run and removes nothing unless --apply is present.
@@ -8080,6 +8099,7 @@ Desktop observation:
                              Run one guarded synthetic recipe; production input is unavailable
 
 Service:
+  service recover [--restore]  Inspect offline recovery or stage verified configuration
   service state validate     Validate an absolute-path Service State file with the installed parser without writes
   service status             Show service worker health, profile lease waits, and configured service state
   service watch              Poll service worker health and reconciliation state

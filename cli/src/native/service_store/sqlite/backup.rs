@@ -72,13 +72,13 @@ struct SavedConfiguration {
 impl SavedConfiguration {
     fn from_verified(
         path: &Path,
-        source: &MigrationSource,
+        source_digest: [u8; 32],
         projection: &ServiceState,
     ) -> Result<Self, String> {
         Ok(Self {
             schema: GENERATION_SCHEMA.to_owned(),
             store_binding: store_binding(path)?,
-            source_digest: source.digest,
+            source_digest,
             source_revision: projection.state_revision,
             registration: serde_json::to_value(projection).map_err(|error| error.to_string())?,
         })
@@ -110,6 +110,17 @@ fn store_binding(path: &Path) -> Result<String, String> {
         .unwrap_or(Path::new("."));
     let parent = fs::canonicalize(parent).map_err(|error| error.to_string())?;
     let basename = path.file_name().ok_or("sqlite_backup_store_path_invalid")?;
+    // A Linux exchange changes exactly this staging suffix. Keep the
+    // binding to the logical destination even across remounts and reboot.
+    let parent = if basename == "service.sqlite3"
+        && parent
+            .extension()
+            .is_some_and(|suffix| suffix == "sqlite-cutover")
+    {
+        parent.with_extension("")
+    } else {
+        parent
+    };
     Ok(format!(
         "{:x}",
         Sha256::digest(parent.join(basename).as_os_str().as_encoded_bytes())
@@ -163,7 +174,7 @@ pub(super) fn create_generation(
         .map_err(|error| error.to_string())?;
     verify_import(&tx, &source.digest, &projection)?;
     source.verify_current()?;
-    let configuration = SavedConfiguration::from_verified(primary, source, &projection)?;
+    let configuration = SavedConfiguration::from_verified(primary, source.digest, &projection)?;
     let checksum = configuration.checksum()?;
     match read_generation(primary) {
         Ok(existing) if existing.checksum == checksum => {}
@@ -174,6 +185,7 @@ pub(super) fn create_generation(
                 checksum: checksum.clone(),
                 configuration,
             },
+            false,
         )?,
         Err(_) => return Err("sqlite_backup_generation_unusable".into()),
     };
@@ -186,7 +198,56 @@ pub(super) fn create_generation(
     tx.commit().map_err(|error| error.to_string())
 }
 
-fn publish_generation(primary: &Path, generation: Generation) -> Result<(), String> {
+/// Called under the active writer fence, only after a successful configuration
+/// commit. The import digest establishes lineage, never current authorization.
+pub(super) fn refresh_active_generation(
+    primary: &Path,
+    state: &ServiceState,
+    source_digest: [u8; 32],
+) -> Result<(), String> {
+    // Direct SQLite writers can return from commit in the opposite order.
+    // Serialize the revision check with the replacement, independently of DB locks.
+    let _guard = super::super::acquire_service_state_file_lock_until(
+        &generation_path(primary),
+        super::super::ServiceStateFileLockMode::Exclusive,
+        std::time::Instant::now() + std::time::Duration::from_millis(500),
+        "sqlite_backup_refresh",
+    )?;
+    let projection = registration_projection(state);
+    let configuration = SavedConfiguration::from_verified(primary, source_digest, &projection)?;
+    if configuration.decode_registration()? != projection {
+        return Err("sqlite_backup_projection_mismatch".into());
+    }
+    let checksum = configuration.checksum()?;
+    let replace = match read_generation(primary) {
+        Ok(existing) if existing.checksum == checksum => return sync_service_directory(primary),
+        Ok(existing)
+            if existing.configuration.source_digest == source_digest
+                && existing.configuration.source_revision < state.state_revision =>
+        {
+            true
+        }
+        Err(BackupHealth::Absent) => false,
+        _ => return Err("sqlite_backup_generation_conflict".into()),
+    };
+    publish_generation(
+        primary,
+        Generation {
+            checksum: checksum.clone(),
+            configuration,
+        },
+        replace,
+    )?;
+    sync_service_directory(primary)?;
+    let reopened =
+        read_generation(primary).map_err(|_| "sqlite_backup_generation_readback_failed")?;
+    if reopened.checksum != checksum {
+        return Err("sqlite_backup_generation_readback_mismatch".into());
+    }
+    Ok(())
+}
+
+fn publish_generation(primary: &Path, generation: Generation, replace: bool) -> Result<(), String> {
     let destination = generation_path(primary);
     let temporary = destination.with_extension(format!("{}.tmp", Uuid::new_v4()));
     let bytes = serde_json::to_vec(&generation).map_err(|error| error.to_string())?;
@@ -202,9 +263,14 @@ fn publish_generation(primary: &Path, generation: Generation) -> Result<(), Stri
         .map_err(|error| error.to_string())?;
     let result = file.write_all(&bytes).and_then(|()| file.sync_all());
     drop(file);
-    let result = result.and_then(|()| match fs::hard_link(&temporary, &destination) {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        result => result,
+    let result = result.and_then(|()| {
+        if replace {
+            return fs::rename(&temporary, &destination);
+        }
+        match fs::hard_link(&temporary, &destination) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            result => result,
+        }
     });
     let _ = fs::remove_file(temporary);
     result.map_err(|error| format!("sqlite_backup_publish_failed:{error}"))
@@ -228,7 +294,10 @@ pub(in crate::native::service_store) fn recover_configuration(
         Ok(saved) => {
             let state = saved.configuration.decode_registration()?;
             let health = match current {
-                Some(source) if source.digest != saved.configuration.source_digest => {
+                Some(source)
+                    if source.digest != saved.configuration.source_digest
+                        || registration_projection(source.state()) != state =>
+                {
                     BackupHealth::Stale
                 }
                 _ => BackupHealth::Verified,
@@ -344,6 +413,54 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sqlite_backup_survives_atomic_directory_selection() {
+        let fixture = Fixture::new();
+        let legacy = fixture.0.join("source.json");
+        fs::write(&legacy, br#"{"stateRevision":21}"#).unwrap();
+        let source = MigrationSource::capture(&legacy).unwrap();
+        let staging = fixture.0.join("state.json.sqlite-cutover");
+        fs::create_dir(&staging).unwrap();
+        let active = fixture.0.join("state.json");
+        RegistrationStore::open(&staging.join("service.sqlite3"))
+            .unwrap()
+            .stage_registrations(&source)
+            .unwrap();
+        fs::rename(&staging, &active).unwrap();
+        let report = recover_configuration(&active.join("service.sqlite3"), None).unwrap();
+        assert_eq!(report.summary.health, BackupHealth::Verified);
+        let db = active.join("service.sqlite3");
+        let mut newer = source.state().clone();
+        newer.state_revision += 1;
+        refresh_active_generation(&db, &newer, source.digest).unwrap();
+        refresh_active_generation(&db, &newer, source.digest).unwrap();
+        assert!(refresh_active_generation(&db, source.state(), source.digest).is_err());
+        assert_eq!(
+            recover_configuration(&db, Some(&source))
+                .unwrap()
+                .summary
+                .health,
+            BackupHealth::Stale
+        );
+        assert_eq!(
+            recover_configuration(&db, None)
+                .unwrap()
+                .summary
+                .after_revision,
+            Some(22)
+        );
+        let unrelated = fixture.0.join("other.json");
+        fs::rename(&active, &unrelated).unwrap();
+        assert_eq!(
+            recover_configuration(&unrelated.join("service.sqlite3"), None)
+                .unwrap()
+                .summary
+                .health,
+            BackupHealth::Corrupt
+        );
     }
 
     #[test]

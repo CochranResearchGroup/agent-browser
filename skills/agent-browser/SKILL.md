@@ -146,6 +146,8 @@ For route-bound reconnect, require fresh `operatorVisible.state=ready` for the o
 Never send providerExternalUrl or raw Guacamole URLs.
 Page actions require `taskId`; retries keep the same task and request identity.
 
+For `service_state_unavailable`, run `agent-browser service recover --json` locally as the Service owner. Use `--restore` only when advised to stage a separate candidate. Historical profiles cannot establish authorization or earlier outcomes. Check `restoreBlocked` and `nextAction` before continuing.
+
 After a reboot, let Service verify host and occupancy before reacquiring a profile. For `service_job_lookup_interrupted`, repeat only the authorized profile query. For `service_job_outcome_unknown`, verify the original job and request IDs with the effect owner before any retry.
 
 ## Operator workspace
