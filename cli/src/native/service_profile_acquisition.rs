@@ -106,6 +106,12 @@ pub(crate) fn decide_profile_acquisition(
             Some("lifecycle_profile_identity_inconsistent") => {
                 Some("lifecycle_profile_identity_inconsistent")
             }
+            _ if reuse_action == Some("launch_new_browser")
+                && lifecycle_replacement["reason"].as_str()
+                    == Some("profile_occupancy_unverified_after_reboot") =>
+            {
+                Some("profile_occupancy_unverified_after_reboot")
+            }
             _ if terminal_replacement_requires_capability => Some("profile_capability_required"),
             _ => None,
         }
@@ -1235,7 +1241,6 @@ fn browser_has_live_health(browser: &BrowserProcess) -> bool {
 
 fn session_blocks_profile_reuse(session: &BrowserSession, profile_id: &str) -> bool {
     session.profile_id.as_deref() == Some(profile_id)
-        && boot_epoch_is_not_prior(session.boot_epoch.as_deref())
         && matches!(
             session.lease,
             LeaseState::Exclusive | LeaseState::HumanTakeover
@@ -1300,6 +1305,8 @@ pub(crate) fn lifecycle_replacement_decision(
             && record.cleanup_obligation_state
                 == crate::runtime_owner_transfer::CleanupObligationState::Satisfied
     });
+    use super::service_health::boot_reconciliation;
+    let verified_reboot = lifecycle.is_some_and(boot_reconciliation::is_reboot_terminal_lifecycle);
     let terminal_process_exit_recorded = lifecycle.is_some_and(|record| {
         record.terminal_evidence.iter().any(|evidence| {
             evidence == "exact_process_exited"
@@ -1319,9 +1326,24 @@ pub(crate) fn lifecycle_replacement_decision(
             .get(&owner.browser_id)
             .is_some_and(|browser| browser.pid.is_some())
     });
+    let boot_retired_attachment = lifecycle.is_none()
+        && service_state.browsers.values().any(|browser| {
+            browser.profile_id.as_deref() == Some(profile.id.as_str())
+                && boot_reconciliation::is_retired_browser(browser)
+        });
+    let current_occupancy_clear = !(verified_reboot || boot_retired_attachment)
+        || boot_reconciliation::profile_root(profile).is_some_and(|root| {
+            boot_reconciliation::reboot_relaunch_has_vacancy(
+                service_state,
+                &profile.id,
+                &root,
+                lifecycle.and_then(|record| record.process_group_id),
+            )
+        });
     let terminal_process_absence_proven = terminal_process_exit_recorded
         && terminal_profile_lock_release_recorded
-        && !current_process_proven;
+        && !current_process_proven
+        && current_occupancy_clear;
     let active_profile_lease_session_ids = service_state
         .sessions
         .values()
@@ -1343,11 +1365,12 @@ pub(crate) fn lifecycle_replacement_decision(
             .then(|| (owner.browser_id.clone(), owner.daemon_session_route.clone()))
     });
     let replacement_eligible = match (owner, lifecycle) {
-        (None, None) => true,
+        (None, None) => current_occupancy_clear,
         (Some(_), Some(_)) => replacement_route.is_some(),
         _ => false,
     };
     let reason = match lifecycle {
+        _ if !current_occupancy_clear => "profile_occupancy_unverified_after_reboot",
         None if owner.is_none() => "no_lifecycle_owner",
         None => "lifecycle_owner_record_missing",
         Some(_) if replacement_route.is_some() => "terminal_cleanup_satisfied",
@@ -1366,6 +1389,7 @@ pub(crate) fn lifecycle_replacement_decision(
         "no_lifecycle_owner" => "launch_new_browser",
         "terminal_cleanup_satisfied" => "supersede_terminal_owner",
         "closing_lifecycle_requires_reconciliation" => "reconcile_lifecycle_owner",
+        "profile_occupancy_unverified_after_reboot" => "inspect_profile_occupancy",
         _ => "inspect_lifecycle_owner",
     };
 

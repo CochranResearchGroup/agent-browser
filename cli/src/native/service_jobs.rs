@@ -2,6 +2,9 @@
 
 use serde_json::json;
 
+mod recovery;
+pub use recovery::{current_service_job_worker, reconcile_stale_running_service_jobs};
+
 use super::service_failure::attach_service_failure_recourse_for_action;
 use super::service_model::{JobState, ServiceEvent, ServiceEventKind, ServiceJob, ServiceState};
 use super::service_store::{LockedServiceStateRepository, ServiceStateRepository};
@@ -29,15 +32,6 @@ pub fn mutate_service_jobs_in_repository(
         prune_service_jobs(state);
         Ok(())
     })
-}
-
-/// Legacy persisted starts are guest UTC observations, without a StableTime
-/// epoch/measurement binding. They cannot prove elapsed time, including after
-/// a WSL clock jump. Keep original jobs and effects unchanged; active-worker
-/// cancellation and positively observed process exit remain separate proofs.
-/// Qualified persisted-deadline reconciliation is not implemented by this API.
-pub fn reconcile_stale_running_service_jobs(_state: &mut ServiceState, _now: &str) -> Vec<String> {
-    Vec::new()
 }
 
 pub fn cancel_persisted_service_job(
@@ -210,6 +204,7 @@ fn prune_service_jobs(state: &mut ServiceState) {
     let excess = state.jobs.len() - MAX_SERVICE_JOBS;
     for (_, id) in jobs.into_iter().take(excess) {
         state.jobs.remove(&id);
+        state.job_execution_workers.remove(&id);
     }
 }
 
@@ -236,6 +231,50 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    #[test]
+    fn interrupted_job_recovery_reuses_the_original_terminal_receipt() {
+        let mut job = ServiceJob {
+            id: "job-completed".into(),
+            action: "tab_new".into(),
+            state: JobState::Running,
+            result: Some(json!({"retainedReceipt": "original"})),
+            ..ServiceJob::default()
+        };
+        job.provenance.job_id = job.id.clone();
+        job.provenance.request_id = "request-completed".into();
+        job.provenance.action = job.action.clone();
+        let outcome = ServiceTerminalOutcome::from_response(
+            &job.provenance,
+            &json!({"success": true}),
+            ServiceTerminalState::Succeeded,
+            ServiceTerminalPhase::Commit,
+            "2026-08-30T12:01:00Z".into(),
+        );
+        let event = terminal_event_for_job(&job, outcome.clone(), "Original terminal receipt");
+        let mut state = ServiceState {
+            events: vec![event.clone()],
+            jobs: BTreeMap::from([(job.id.clone(), job.clone())]),
+            ..ServiceState::default()
+        };
+
+        let now = "2026-08-30T12:02:00Z";
+        assert_eq!(
+            reconcile_stale_running_service_jobs(&mut state, now),
+            [job.id.clone()]
+        );
+        assert!(reconcile_stale_running_service_jobs(&mut state, now).is_empty());
+        let recovered = &state.jobs[&job.id];
+        assert_eq!(recovered.state, JobState::Succeeded);
+        assert_eq!(recovered.result, job.result);
+        assert_eq!(recovered.provenance, job.provenance);
+        assert_eq!(
+            recovered.completed_at.as_deref(),
+            Some("2026-08-30T12:01:00Z")
+        );
+        assert_eq!(recovered.terminal_outcome, Some(outcome));
+        assert_eq!(state.events, [event]);
+    }
 
     #[test]
     fn legacy_guest_clock_jumps_do_not_terminalize_running_or_completed_jobs() {

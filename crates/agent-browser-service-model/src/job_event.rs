@@ -98,6 +98,19 @@ pub enum ServiceEventKind {
     JobTerminal,
 }
 
+/// Internal execution evidence, stored outside public job readback.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceJobWorker {
+    pub provenance: ServiceRequestProvenance,
+    pub started_at: String,
+    pub host_id: Option<String>,
+    pub boot_epoch: String,
+    pub pid_namespace: String,
+    pub pid: u32,
+    pub start_token: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ServiceJob {
