@@ -18139,6 +18139,7 @@ mod tests {
         .unwrap();
 
         let manifest = serde_json::json!({
+            "dashboard": {"assetCount": 82, "totalBytes": 3252390},
             "schemaVersion": "agent-browser.runtime-manifest.v1",
         });
         let manifest_body = manifest.to_string();
