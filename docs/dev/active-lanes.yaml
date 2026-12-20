@@ -6,7 +6,7 @@ lanes:
     product_lane: PL-PLATFORM
     objective: Recover Service State and migrate transactional records
     plan: docs/dev/plans/0315-2026-12-20-service-state.md
-    branch: platform/sqlite-939
+    branch: platform/sqlite-928-remediation
     target: main
     accountable_owner: ecochran76
     work_items: [CochranResearchGroup/agent-browser#928]
@@ -15,7 +15,7 @@ lanes:
     dependencies: []
     overlaps: [PRIVATE-NATIVE-PASTE-786]
     reconciled_overlaps: ["P315 owns Service persistence and reconciliation. Preserve private paste evidence and do not change its integration checkout."]
-    validation_status: "PRs 940 through 942 landed. Linux clean and damaged-record launch passed for PR 943. Post-closure review pending."
+    validation_status: "All eleven child issues closed through PR 943. Named Service acquisition verified after damage. One review complete and remediation in progress."
     updated_at: 2026-12-20
   - id: SKILLS-923
     product_lane: PL-PLATFORM
