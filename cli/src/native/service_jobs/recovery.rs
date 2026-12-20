@@ -73,11 +73,11 @@ impl WorkerObserver {
 
     fn proves_exit(&self, worker: &ServiceJobWorker) -> bool {
         if worker.boot_epoch.is_empty()
-            || !worker
+            || worker
                 .start_token
                 .strip_prefix(&worker.boot_epoch)
                 .and_then(|suffix| suffix.strip_prefix(':'))
-                .is_some_and(|ticks| ticks.parse::<u64>().is_ok())
+                .is_none_or(|ticks| ticks.parse::<u64>().is_err())
             || worker.pid == 0
         {
             return false;
