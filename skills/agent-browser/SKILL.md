@@ -148,7 +148,7 @@ Page actions require `taskId`; retries keep the same task and request identity.
 
 Linux upgrades Service State automatically. Keep the selected `state.json` directory, retained source and journal together. Never restore JSON over SQLite. Resume an interrupted upgrade with a compatible binary after fixing storage.
 
-For `service_state_unavailable`, run `agent-browser service recover --json` locally as the Service owner. Use `--restore` only when advised to stage a separate candidate. Historical profiles cannot establish authorization or earlier outcomes. Check `restoreBlocked` and `nextAction` before continuing.
+For `service_state_unavailable`, run `agent-browser service recover --json` locally as the Service owner. Use `--restore` only when advised to stage a separate candidate. Historical profiles cannot establish authorization or earlier outcomes. Check `configurationContinuation`, `restoreBlocked` and `nextAction`. Exact reconstruction still requires current access and occupancy checks.
 
 After a reboot, let Service verify host and occupancy before reacquiring a profile. For `service_job_lookup_interrupted`, repeat only the authorized profile query. For `service_job_outcome_unknown`, verify the original job and request IDs with the effect owner before any retry.
 

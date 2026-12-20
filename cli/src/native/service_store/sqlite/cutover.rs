@@ -38,7 +38,9 @@ mod unsupported {
 pub(in crate::native::service_store) use unsupported::selected;
 
 #[cfg(target_os = "linux")]
-pub(in crate::native::service_store) use linux::{selected, upgrade};
+pub(super) use linux::{inspect_primary, stage_active_recovery};
+#[cfg(target_os = "linux")]
+pub(in crate::native::service_store) use linux::{selected, upgrade, PreparedSqliteSave};
 
 /// Select the installation store, resuming a cutover if necessary.
 #[cfg(target_os = "linux")]
@@ -57,6 +59,7 @@ pub(in crate::native::service_store) fn open_installation(
 mod linux {
     use super::{Path, PathBuf, ServiceState, ServiceStateStore, SqliteServiceStateStore};
     use crate::native::service_store::sqlite::{
+        backup::{self, ConfigurationCommit, Generation},
         handoffs::verify_handoffs_in_transaction,
         import::{registration_projection, MigrationSource},
         operations::verify_operations,
@@ -292,10 +295,21 @@ mod linux {
             Some(_) => return Err("sqlite_cutover_staged_source_changed".into()),
             None => {
                 write_rows(&tx, &BTreeMap::new(), &rows)?;
-                write_revision(&tx, active.state_revision, &archived.digest, &rows)?;
+                write_revision(
+                    &tx,
+                    active.state_revision,
+                    &archived.digest,
+                    &expected_digest,
+                )?;
             }
         }
         sync_disposable_records(&tx)?;
+        let generation = Generation::prepare(
+            Path::new(tx.path().ok_or("sqlite_backup_store_path_invalid")?),
+            archived.state(),
+            archived.digest,
+        )?;
+        write_configuration_commit(&tx, &generation, &generation.content_checksum()?)?;
         let rebuilt = decode_records(read_verified_rows(&tx, &expected_digest)?)?;
         validate_service_state_invariants(&rebuilt)?;
         if collect_records(&rebuilt)? != rows {
@@ -546,6 +560,17 @@ mod linux {
     type Records = BTreeMap<RecordKey, String>;
     type Revision = (u64, [u8; 32], [u8; 32]);
 
+    #[derive(Debug)]
+    pub(in crate::native::service_store) struct PreparedSqliteSave {
+        revision: u64,
+        source: [u8; 32],
+        rows: Records,
+        rows_digest: [u8; 32],
+        generation: Generation,
+        generation_bytes: Vec<u8>,
+        configuration_checksum: String,
+    }
+
     fn run_codec<T: Send>(codec: impl FnOnce() -> Result<T, String> + Send) -> Result<T, String> {
         std::thread::scope(|scope| {
             std::thread::Builder::new()
@@ -683,6 +708,72 @@ mod linux {
             .map_err(sqlite_error)
     }
 
+    fn write_configuration_commit(
+        connection: &Connection,
+        generation: &Generation,
+        content_checksum: &str,
+    ) -> Result<(), String> {
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS service_configuration_commit(
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                    revision TEXT NOT NULL,
+                    checksum TEXT NOT NULL CHECK(length(checksum)=64),
+                    content_checksum TEXT NOT NULL CHECK(length(content_checksum)=64)
+                );",
+            )
+            .map_err(sqlite_error)?;
+        connection
+            .execute(
+                "INSERT INTO service_configuration_commit(singleton,revision,checksum,content_checksum)
+                 VALUES (1,?1,?2,?3) ON CONFLICT(singleton) DO UPDATE SET
+                 revision=excluded.revision,checksum=excluded.checksum,
+                 content_checksum=excluded.content_checksum",
+                params![generation.revision().to_string(), generation.checksum, content_checksum],
+            )
+            .map_err(sqlite_error)?;
+        Ok(())
+    }
+
+    fn read_configuration_commit(
+        connection: &Connection,
+        service_revision: u64,
+    ) -> Result<Option<ConfigurationCommit>, String> {
+        let exists: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+                 WHERE type='table' AND name='service_configuration_commit')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(sqlite_error)?;
+        if !exists {
+            return Ok(None);
+        }
+        let (revision, checksum, content_checksum): (String, String, String) = connection
+            .query_row(
+                "SELECT revision,checksum,content_checksum FROM service_configuration_commit WHERE singleton=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .map_err(sqlite_error)?;
+        let revision = revision
+            .parse()
+            .map_err(|_| "sqlite_configuration_commit_revision_invalid")?;
+        if revision > service_revision
+            || [&checksum, &content_checksum].into_iter().any(|checksum| {
+                checksum.len() != 64 || !checksum.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+        {
+            return Err("sqlite_configuration_commit_invalid".into());
+        }
+        Ok(Some(ConfigurationCommit {
+            revision,
+            checksum,
+            content_checksum,
+        }))
+    }
+
     fn read_revision(connection: &Connection) -> Result<Option<Revision>, String> {
         let metadata = connection.query_row(
             "SELECT revision,source_digest,records_digest FROM service_revision WHERE singleton=1",
@@ -728,29 +819,112 @@ mod linux {
             .map_err(sqlite_error)
     }
 
+    enum RowRepair {
+        None,
+        Disposable,
+        Configuration {
+            observed: Records,
+            commit: ConfigurationCommit,
+        },
+    }
+
+    fn is_reconstructible_configuration((kind, family, _): &RecordKey) -> bool {
+        match kind.as_str() {
+            "map" => matches!(
+                family.as_str(),
+                "profiles" | "sitePolicies" | "providers" | "monitors"
+            ),
+            "field" => matches!(
+                family.as_str(),
+                "schemaVersion"
+                    | "profileLeaseSchemaVersion"
+                    | "profilePolicyMigration"
+                    | "browserCapabilityRegistry"
+                    | "defaultBrowserBuild"
+            ),
+            _ => false,
+        }
+    }
+
+    fn reconstruct_configuration(
+        connection: &Connection,
+        primary: &Path,
+        source: &[u8; 32],
+        revision: u64,
+        digest: &[u8; 32],
+    ) -> Result<(Records, RowRepair), String> {
+        let saved = backup::read_generation(primary)
+            .map_err(|_| "sqlite_configuration_copy_unavailable")?;
+        if &saved.source_digest() != source || saved.revision() > revision {
+            return Err("sqlite_configuration_copy_lineage_mismatch".into());
+        }
+        if read_configuration_commit(connection, revision)?
+            .is_some_and(|commit| !commit.matches(&saved))
+        {
+            return Err("sqlite_backup_generation_stale".into());
+        }
+        let original = read_rows(
+            connection,
+            "SELECT kind,family,id,body FROM service_records",
+        )?;
+        let mut configuration = saved.registration()?;
+        configuration.remove_builtin_entity_defaults_for_persistence();
+        let replacement = collect_records(&configuration)?;
+        let mut reconstructed = original.clone();
+        reconstructed.retain(|key, _| !is_reconstructible_configuration(key));
+        reconstructed.extend(
+            replacement
+                .into_iter()
+                .filter(|(key, _)| is_reconstructible_configuration(key)),
+        );
+        if &rows_digest(&reconstructed) != digest {
+            return Err("sqlite_service_records_digest_mismatch".into());
+        }
+        Ok((
+            reconstructed,
+            RowRepair::Configuration {
+                observed: original,
+                commit: ConfigurationCommit {
+                    revision: saved.revision(),
+                    content_checksum: saved.content_checksum()?,
+                    checksum: saved.checksum,
+                },
+            },
+        ))
+    }
+
     fn read_active_rows(
         connection: &Connection,
+        primary: &Path,
+        source: &[u8; 32],
+        revision: u64,
         digest: &[u8; 32],
-    ) -> Result<(Records, bool), String> {
+    ) -> Result<(Records, RowRepair), String> {
         match read_verified_rows(connection, digest) {
-            Ok(rows) => Ok((rows, false)),
+            Ok(rows) => Ok((rows, RowRepair::None)),
             Err(original) => {
-                let mut reconstructed = read_rows(
+                let disposable = || {
+                    let mut reconstructed = read_rows(
                     connection,
                     "SELECT kind,family,id,body FROM service_records
                      WHERE NOT ((kind='map' AND family='tabs') OR (kind='array' AND family='events'))",
                 )
                 .map_err(|_| original.clone())?;
-                let copies = read_rows(
-                    connection,
-                    "SELECT kind,family,id,body FROM service_disposable_records",
-                )
-                .map_err(|_| original.clone())?;
-                reconstructed.extend(copies);
-                if &rows_digest(&reconstructed) != digest {
-                    return Err(original);
-                }
-                Ok((reconstructed, true))
+                    let copies = read_rows(
+                        connection,
+                        "SELECT kind,family,id,body FROM service_disposable_records",
+                    )
+                    .map_err(|_| original.clone())?;
+                    reconstructed.extend(copies);
+                    if &rows_digest(&reconstructed) != digest {
+                        return Err(original.clone());
+                    }
+                    Ok((reconstructed, RowRepair::Disposable))
+                };
+                disposable().or_else(|_| {
+                    reconstruct_configuration(connection, primary, source, revision, digest)
+                        .map_err(|_| original)
+                })
             }
         }
     }
@@ -825,6 +999,52 @@ mod linux {
             .map_err(sqlite_error)
     }
 
+    fn preserve_and_repair_configuration_records(
+        connection: &Connection,
+        revision: u64,
+        observed: &Records,
+        expected: &Records,
+    ) -> Result<(), String> {
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS service_configuration_damage(
+                    revision TEXT NOT NULL, kind TEXT NOT NULL, family TEXT NOT NULL, id TEXT NOT NULL,
+                    observed_body BLOB, expected_body BLOB
+                );",
+            )
+            .map_err(sqlite_error)?;
+        let mut archive = connection
+            .prepare(
+                "INSERT INTO service_configuration_damage
+                 (revision,kind,family,id,observed_body,expected_body) VALUES (?1,?2,?3,?4,?5,?6)",
+            )
+            .map_err(sqlite_error)?;
+        let revision = revision.to_string();
+        for (key @ (kind, family, id), body) in observed {
+            let correct = expected.get(key);
+            if correct != Some(body) {
+                archive
+                    .execute(params![revision, kind, family, id, body, correct])
+                    .map_err(sqlite_error)?;
+            }
+        }
+        for (key @ (kind, family, id), body) in expected {
+            if !observed.contains_key(key) {
+                archive
+                    .execute(params![
+                        revision,
+                        kind,
+                        family,
+                        id,
+                        Option::<String>::None,
+                        body
+                    ])
+                    .map_err(sqlite_error)?;
+            }
+        }
+        write_rows(connection, observed, expected)
+    }
+
     fn rows_digest(records: &Records) -> [u8; 32] {
         let mut digest = Sha256::new();
         digest.update(b"agent-browser.service-sqlite-records.v1");
@@ -870,9 +1090,8 @@ mod linux {
         connection: &Connection,
         revision: u64,
         source: &[u8; 32],
-        records: &Records,
-    ) -> Result<[u8; 32], String> {
-        let digest = rows_digest(records);
+        digest: &[u8; 32],
+    ) -> Result<(), String> {
         connection
             .execute(
                 "INSERT INTO service_revision(singleton,revision,source_digest,records_digest)
@@ -881,7 +1100,7 @@ mod linux {
                 params![revision.to_string(), source.as_slice(), digest.as_slice()],
             )
             .map_err(sqlite_error)?;
-        Ok(digest)
+        Ok(())
     }
 
     fn bound_revision(connection: &Connection, expected: &[u8; 32]) -> Result<Revision, String> {
@@ -892,13 +1111,73 @@ mod linux {
         Ok(revision)
     }
 
+    pub(in crate::native::service_store::sqlite) struct ActiveRecoveryEvidence {
+        pub(in crate::native::service_store::sqlite) readable: bool,
+        pub(in crate::native::service_store::sqlite) configuration_reconstructible: bool,
+        pub(in crate::native::service_store::sqlite) revision: u64,
+        pub(in crate::native::service_store::sqlite) configuration: Option<ConfigurationCommit>,
+    }
+
+    pub(in crate::native::service_store::sqlite) fn inspect_primary(
+        path: &Path,
+    ) -> Result<ActiveRecoveryEvidence, String> {
+        let source = active_digest(path)?;
+        let db = open_existing(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(Duration::ZERO).map_err(sqlite_error)?;
+        let tx = db.unchecked_transaction().map_err(sqlite_error)?;
+        let (revision, _, digest) = bound_revision(&tx, &source)?;
+        let configuration = read_configuration_commit(&tx, revision).ok().flatten();
+        let (readable, reconstructed_commit) =
+            read_active_rows(&tx, &path.join(DATABASE), &source, revision, &digest)
+                .and_then(|(rows, repair)| {
+                    let state = decode_records(rows)?;
+                    if state.state_revision != revision {
+                        return Err("sqlite_cutover_revision_mismatch".into());
+                    }
+                    match repair {
+                        RowRepair::None => Ok((true, None)),
+                        RowRepair::Disposable => Ok((false, None)),
+                        RowRepair::Configuration { commit, .. } => Ok((false, Some(commit))),
+                    }
+                })
+                .unwrap_or_default();
+        tx.commit().map_err(sqlite_error)?;
+        Ok(ActiveRecoveryEvidence {
+            readable,
+            configuration_reconstructible: reconstructed_commit.is_some(),
+            revision,
+            configuration: configuration.or(reconstructed_commit),
+        })
+    }
+
+    pub(in crate::native::service_store::sqlite) fn stage_active_recovery(
+        path: &Path,
+    ) -> Result<PathBuf, String> {
+        let source = active_digest(path)?;
+        let db = open_existing(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let tx = db.unchecked_transaction().map_err(sqlite_error)?;
+        let (revision, _, digest) = bound_revision(&tx, &source)?;
+        let primary = path.join(DATABASE);
+        let commit = match read_configuration_commit(&tx, revision)? {
+            Some(commit) => commit,
+            None => match reconstruct_configuration(&tx, &primary, &source, revision, &digest)? {
+                (_, RowRepair::Configuration { commit, .. }) => commit,
+                _ => return Err("sqlite_configuration_commit_unavailable".into()),
+            },
+        };
+        let staged = backup::restore_committed_configuration(&primary, &source, &commit)?;
+        tx.commit().map_err(sqlite_error)?;
+        Ok(staged)
+    }
+
     impl SqliteServiceStateStore {
         fn read_snapshot(&self, flags: OpenFlags) -> Result<ServiceState, String> {
             let source = active_digest(&self.0)?;
             let db = open_existing(&self.0, flags)?;
             let tx = db.unchecked_transaction().map_err(sqlite_error)?;
             let (revision, _, digest) = bound_revision(&tx, &source)?;
-            let (rows, _) = read_active_rows(&tx, &digest)?;
+            let (rows, _) =
+                read_active_rows(&tx, &self.0.join(DATABASE), &source, revision, &digest)?;
             let mut state = decode_records(rows)?;
             if state.state_revision != revision {
                 return Err("sqlite_cutover_revision_mismatch".into());
@@ -945,7 +1224,10 @@ mod linux {
         }
 
         fn save(&self, state: &ServiceState) -> Result<(), String> {
-            self.save_prepared(&prepare_service_state_transaction(state)?)
+            let prepared = self
+                .prepare_save(state)?
+                .ok_or("sqlite_service_prepared_save_missing")?;
+            self.save_prepared(&prepared)
         }
 
         fn state_path(&self) -> Option<&Path> {
@@ -956,14 +1238,7 @@ mod linux {
             &self,
             state: &ServiceState,
         ) -> Result<Option<ServiceStateTransaction>, String> {
-            prepare_service_state_transaction(state).map(Some)
-        }
-
-        fn supports_prepared_save(&self) -> bool {
-            true
-        }
-
-        fn save_prepared(&self, transaction: &ServiceStateTransaction) -> Result<(), String> {
+            let mut transaction = prepare_service_state_transaction(state)?;
             let source = active_digest(&self.0)?;
             let mut proposed =
                 parse_service_state_json(transaction.state_payload.clone(), &self.0)?;
@@ -986,6 +1261,34 @@ mod linux {
             );
             proposed.mark_persisted_entity_sources();
             let rows = collect_records(&proposed)?;
+            let generation = Generation::prepare(&self.0.join(DATABASE), &proposed, source)?;
+            let configuration_checksum = generation.content_checksum()?;
+            let generation_bytes = generation.encode()?;
+            transaction.sqlite = Some(std::sync::Arc::new(PreparedSqliteSave {
+                revision: proposed.state_revision,
+                source,
+                rows_digest: rows_digest(&rows),
+                rows,
+                generation,
+                generation_bytes,
+                configuration_checksum,
+            }));
+            Ok(Some(transaction))
+        }
+
+        fn supports_prepared_save(&self) -> bool {
+            true
+        }
+
+        fn save_prepared(&self, transaction: &ServiceStateTransaction) -> Result<(), String> {
+            let prepared = transaction
+                .sqlite
+                .as_ref()
+                .ok_or("sqlite_service_prepared_save_missing")?;
+            let source = active_digest(&self.0)?;
+            if source != prepared.source {
+                return Err("sqlite_service_prepared_source_changed".into());
+            }
             let mut db = open_existing(&self.0, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             db.execute_batch("PRAGMA synchronous=FULL")
                 .map_err(sqlite_error)?;
@@ -993,33 +1296,56 @@ mod linux {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(sqlite_error)?;
             let (current_revision, _, current_digest) = bound_revision(&tx, &source)?;
-            let (current, found_damage) = read_active_rows(&tx, &current_digest)?;
-            if found_damage {
-                preserve_and_repair_disposable_records(&tx, current_revision)?;
+            let primary = self.0.join(DATABASE);
+            let (current, repair) =
+                read_active_rows(&tx, &primary, &source, current_revision, &current_digest)?;
+            match repair {
+                RowRepair::None => {}
+                RowRepair::Disposable => {
+                    preserve_and_repair_disposable_records(&tx, current_revision)?
+                }
+                RowRepair::Configuration { observed, .. } => {
+                    preserve_and_repair_configuration_records(
+                        &tx,
+                        current_revision,
+                        &observed,
+                        &current,
+                    )?
+                }
             }
-            if proposed.state_revision == current_revision && current == rows {
+            if prepared.revision == current_revision && current == prepared.rows {
                 return tx.commit().map_err(sqlite_error);
             }
-            if current_revision.checked_add(1) != Some(proposed.state_revision) {
+            if current_revision.checked_add(1) != Some(prepared.revision) {
                 return Err(format!(
                     "sqlite_service_stale_revision: current={current_revision}; proposed={}",
-                    proposed.state_revision
+                    prepared.revision
                 ));
             }
-            let mut previous_projection =
-                registration_projection(&decode_records(current.clone())?);
-            previous_projection.state_revision = proposed.state_revision;
-            let configuration_changed = previous_projection != registration_projection(&proposed);
-            write_rows(&tx, &current, &rows)?;
+            let configuration_changed = match read_configuration_commit(&tx, current_revision)? {
+                Some(commit) => commit.content_checksum != prepared.configuration_checksum,
+                None => {
+                    let mut previous = registration_projection(&decode_records(current.clone())?);
+                    previous.state_revision = prepared.revision;
+                    previous != prepared.generation.registration()?
+                }
+            };
+            write_rows(&tx, &current, &prepared.rows)?;
             sync_disposable_records(&tx)?;
-            write_revision(&tx, proposed.state_revision, &source, &rows)?;
+            write_revision(&tx, prepared.revision, &source, &prepared.rows_digest)?;
+            if configuration_changed {
+                write_configuration_commit(
+                    &tx,
+                    &prepared.generation,
+                    &prepared.configuration_checksum,
+                )?;
+            }
             tx.commit().map_err(sqlite_error)?;
             if configuration_changed {
-                crate::native::service_store::sqlite::backup::refresh_active_generation(
-                    &self.0.join(DATABASE), &proposed, source,
-                ).map_err(|error| format!(
-                    "sqlite_service_state outcome=committed; configuration recovery refresh failed: {error}"
-                ))?;
+                backup::refresh_active_generation(&primary, &prepared.generation, &prepared.generation_bytes)
+                    .map_err(|error| format!(
+                        "sqlite_service_state outcome=committed; configuration recovery refresh failed: {error}"
+                    ))?;
             }
             Ok(())
         }

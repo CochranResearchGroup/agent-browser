@@ -184,6 +184,9 @@ pub struct ServiceStateTransaction {
     // Avoid escaping the entire state a second time under the exclusive lock.
     #[serde(skip)]
     prepared_journal: Option<Arc<String>>,
+    #[cfg(target_os = "linux")]
+    #[serde(skip)]
+    sqlite: Option<Arc<sqlite::cutover::PreparedSqliteSave>>,
     state_payload: String,
     handoff_payload: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -615,11 +618,11 @@ impl ServiceStateStore for JsonServiceStateStore {
         &self,
         state: &ServiceState,
     ) -> Result<Option<ServiceStateTransaction>, String> {
+        #[cfg(test)]
+        wait_for_production_scale_prepare_barrier()?;
         if let Some(store) = &self.sqlite {
             return store.prepare_save(state);
         }
-        #[cfg(test)]
-        wait_for_production_scale_prepare_barrier()?;
         let mut transaction = prepare_service_state_transaction(state)?;
         transaction.prepared_journal = Some(serialize_journal(&transaction)?);
         Ok(Some(transaction))
@@ -778,6 +781,8 @@ fn prepare_service_state_transaction(
                 .map_err(|err| format!("Failed to encode service state as UTF-8: {err}"))?;
                 Ok(ServiceStateTransaction {
                     prepared_journal: None,
+                    #[cfg(target_os = "linux")]
+                    sqlite: None,
                     state_payload,
                     handoff_payload: remote_view_handoff_registry_payload(
                         &state.remote_view_handoffs,
@@ -3607,6 +3612,8 @@ mod tests {
             ) -> Result<Option<ServiceStateTransaction>, String> {
                 Ok(Some(ServiceStateTransaction {
                     prepared_journal: None,
+                    #[cfg(target_os = "linux")]
+                    sqlite: None,
                     state_payload: serde_json::to_string(state).unwrap(),
                     handoff_payload: String::new(),
                     owner_registry_payload: None,
@@ -3715,6 +3722,8 @@ mod tests {
                 }
                 Ok(Some(ServiceStateTransaction {
                     prepared_journal: None,
+                    #[cfg(target_os = "linux")]
+                    sqlite: None,
                     state_payload: serde_json::to_string(state).unwrap(),
                     handoff_payload: String::new(),
                     owner_registry_payload: None,
@@ -3952,6 +3961,17 @@ mod tests {
         state
     }
 
+    fn production_scale_repository(
+        path: PathBuf,
+    ) -> LockedServiceStateRepository<JsonServiceStateStore> {
+        #[cfg(target_os = "linux")]
+        if path.is_dir() {
+            return LockedServiceStateRepository::for_installation(path)
+                .expect("selected production-scale store should reopen");
+        }
+        LockedServiceStateRepository::new(JsonServiceStateStore::new(path))
+    }
+
     #[test]
     fn production_scale_mutation_helper() {
         let Some(state_path) = std::env::var_os("AGENT_BROWSER_TEST_PRODUCTION_SCALE_STATE_PATH")
@@ -3962,9 +3982,7 @@ mod tests {
             std::env::var_os("AGENT_BROWSER_TEST_PRODUCTION_SCALE_OUTCOME_PATH")
                 .expect("production-scale helper outcome path should be supplied"),
         );
-        let repository = LockedServiceStateRepository::new(JsonServiceStateStore::new(
-            PathBuf::from(state_path),
-        ));
+        let repository = production_scale_repository(PathBuf::from(state_path));
         let effect_id = std::env::var("AGENT_BROWSER_TEST_PRODUCTION_SCALE_EFFECT_ID")
             .unwrap_or_else(|_| "slow-preparation-effect".to_string());
         let mut mutator_invocations = 0_u64;
@@ -4230,9 +4248,7 @@ mod tests {
             std::env::var_os("AGENT_BROWSER_TEST_PRODUCTION_SCALE_READER_OUTCOME_PATH")
                 .expect("production-scale reader outcome path should be supplied"),
         );
-        let repository = LockedServiceStateRepository::new(JsonServiceStateStore::new(
-            PathBuf::from(state_path),
-        ));
+        let repository = production_scale_repository(PathBuf::from(state_path));
         let outcome = repository.load_snapshot().and_then(|state| {
             if state.jobs.len() < 200 || state.sessions.len() < 261 || state.profiles.len() < 91 {
                 return Err("production_scale_reader_observed_incomplete_state".to_string());
@@ -4248,17 +4264,41 @@ mod tests {
 
     #[test]
     fn production_scale_independent_mutations_do_not_timeout_behind_slow_preparation() {
+        exercise_production_scale_prepared_mutations(false);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sqlite_production_scale_independent_mutations_do_not_timeout_behind_slow_preparation() {
+        exercise_production_scale_prepared_mutations(true);
+    }
+
+    fn exercise_production_scale_prepared_mutations(selected: bool) {
         const MINIMUM_FIXTURE_BYTES: u64 = 8 * 1024 * 1024;
 
         let path = unique_state_path("production-scale-cross-process-mutation");
         let ready_path = path.with_extension("helper-ready");
         let release_path = path.with_extension("helper-release");
         let outcome_path = path.with_extension("helper-outcome");
-        let store = JsonServiceStateStore::new(&path);
+        let mut state = production_scale_state();
+        state.state_revision = u64::from(selected);
+        let (store, fixture_path) = if selected {
+            #[cfg(target_os = "linux")]
+            {
+                let store = LockedServiceStateRepository::for_installation(path.clone())
+                    .expect("production-scale fixture should select SQLite")
+                    .store;
+                (store, path.join("service.sqlite3"))
+            }
+            #[cfg(not(target_os = "linux"))]
+            unreachable!("production-scale SQLite fixture requires Linux");
+        } else {
+            (JsonServiceStateStore::new(&path), path.clone())
+        };
         store
-            .save(&production_scale_state())
+            .save(&state)
             .expect("production-scale fixture should save");
-        let fixture_bytes = fs::metadata(&path)
+        let fixture_bytes = fs::metadata(&fixture_path)
             .expect("production-scale fixture should exist")
             .len();
         assert!(
@@ -4323,7 +4363,7 @@ mod tests {
             readers.push((child, reader_outcome_path));
         }
 
-        let repository = LockedServiceStateRepository::new(JsonServiceStateStore::new(&path));
+        let repository = LockedServiceStateRepository::new(store.clone());
         let started = Instant::now();
         let contender = repository.mutate(|state| {
             state.jobs.insert(
@@ -4382,7 +4422,7 @@ mod tests {
             helper_outcome, "ok:2",
             "the stale prepared candidate should replay exactly once"
         );
-        assert_eq!(final_state.state_revision, 2);
+        assert_eq!(final_state.state_revision, state.state_revision + 2);
         assert!(final_state.jobs.contains_key("contender-effect"));
         assert!(final_state.jobs.contains_key("slow-preparation-effect"));
         assert_eq!(
