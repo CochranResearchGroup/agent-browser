@@ -1039,6 +1039,20 @@ is the SHA-256 of the running <code>agent-browser</code> executable. The command
 does not start a service or browser and does not consult, lock, recover, or
 write the default Service State store.
 
+Service State save errors can report a transaction outcome. `outcome=aborted`
+means rollback succeeded. With `outcome=uncertain`, recovery may still publish
+the change. With `outcome=committed`, publication succeeded but journal cleanup
+failed. If recovery prevented a new save from starting, the outcome belongs
+to the prior transaction. These labels describe the state files only.
+A browser action may already have run even if rollback succeeded.
+
+Preserve the journal. Run the diagnostic command printed with the error,
+`agent-browser service state validate --path <absolute-path> --json`.
+It checks only the primary file and can report a missing or damaged file
+without replaying the journal. Resolve the storage failure before loading
+Service State again. Verify the original request and its effects before
+continuing. A successful validation alone cannot confirm the operation.
+
 For operator access, copy only the returned
 <code>/remote-view/&lt;handoff-id&gt;</code> value from <code>handoffUrl</code>.
 Do not hand off a raw Guacamole URL or <code>providerExternalUrl</code>. See

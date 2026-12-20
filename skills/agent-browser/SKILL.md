@@ -26,6 +26,16 @@ For MCP `browser_open`, supply an optional `requestId` when you need durable lau
 
 For Native application-pool `remote_view_open`, use the top-level `openRequestId` for an initial Open. An identical retry returns launch readback. Existing-target selection uses its existing continuation.
 
+On a Service State save error, preserve the original request ID. The state
+transaction may have rolled back (`outcome=aborted`), may still replay
+(`outcome=uncertain`), or may have published before journal cleanup failed
+(`outcome=committed`). If recovery prevented a new save from starting,
+the outcome belongs to the prior transaction. Preserve the journal. Run
+the supplied `agent-browser service state validate --path <absolute-path> --json`
+command to inspect the primary file without replay. Resolve the storage error
+and verify the original request. Validation cannot establish whether a
+browser action ran.
+
 For public refusal occurrence IDs and no-launch task error-log readback, see [the CLI and service reference](references/cli-and-service.md#recover-a-public-refusal).
 
 Authelia supplies access; dashboard login, enrollment and roles are disabled.
