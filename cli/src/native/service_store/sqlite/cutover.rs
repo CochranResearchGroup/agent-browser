@@ -563,7 +563,9 @@ mod linux {
     }
 
     fn collect_records_inner(state: &ServiceState) -> Result<Records, String> {
-        let owner = owner_evidence(state);
+        let agent_browser_service_model::RuntimeOwnerPersistenceParts {
+            lifecycle_records, ..
+        } = owner_evidence(state);
         let mut clone = state.clone();
         strip_owner_lifecycle(&mut clone);
         let fields = serde_json::to_value(clone).map_err(|error| error.to_string())?;
@@ -593,7 +595,7 @@ mod linux {
                 result.insert(("field".into(), family, String::new()), body.to_string());
             }
         }
-        for (id, record) in owner.lifecycle_records {
+        for (id, record) in lifecycle_records {
             let body = serde_json::to_string(&record).map_err(|error| error.to_string())?;
             result.insert(("lifecycle".into(), String::new(), id), body);
         }

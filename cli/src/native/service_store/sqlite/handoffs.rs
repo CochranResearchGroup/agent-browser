@@ -162,16 +162,20 @@ struct HandoffEvidence {
 impl HandoffEvidence {
     fn from_source(source: &MigrationSource) -> Result<Self, String> {
         let state = source.state();
-        let owner = super::super::owner_evidence(state);
+        let agent_browser_service_model::RuntimeOwnerPersistenceParts {
+            owner_registry,
+            lifecycle_registry_revision,
+            lifecycle_records,
+        } = super::super::owner_evidence(state);
         let lifecycle = load_runtime_lifecycle_registry(&source.path)?;
         let lifecycle_registry_revision = if lifecycle.schema_version.is_empty() {
-            owner.lifecycle_registry_revision
+            lifecycle_registry_revision
         } else {
             lifecycle.registry_revision
         };
         Ok(Self {
             metadata: HandoffMetadata {
-                owner_registry: owner.owner_registry,
+                owner_registry,
                 lifecycle_registry_revision,
                 boot_hosts: state.boot_hosts.clone(),
                 presentation_capacity: state.presentation_capacity.clone(),
@@ -182,7 +186,7 @@ impl HandoffEvidence {
             route_pool: state.route_pool.clone(),
             acquisitions: state.remote_view_acquisition_leases.clone(),
             viewers: state.viewer_leases.clone(),
-            lifecycle: owner.lifecycle_records,
+            lifecycle: lifecycle_records,
         })
     }
 
