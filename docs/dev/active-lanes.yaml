@@ -10,12 +10,12 @@ lanes:
     target: main
     accountable_owner: ecochran76
     work_items: [CochranResearchGroup/agent-browser#928]
-    plan_state: OPEN
-    custody_state: ACTIVE_WORKTREE
+    plan_state: CLOSED
+    custody_state: INTEGRATED
     dependencies: []
     overlaps: [PRIVATE-NATIVE-PASTE-786]
     reconciled_overlaps: ["P315 owns Service persistence and reconciliation. Preserve private paste evidence and do not change its integration checkout."]
-    validation_status: "All eleven child issues closed through PR 943. Named Service acquisition verified after damage. One review complete and remediation in progress."
+    validation_status: "All eleven child issues closed through PR 943. Named Service acquisition verified after damage. Review and remediation recorded in PR 944 and P315."
     updated_at: 2026-12-20
   - id: SKILLS-923
     product_lane: PL-PLATFORM
