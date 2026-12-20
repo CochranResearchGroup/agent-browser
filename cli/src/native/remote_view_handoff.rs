@@ -20,6 +20,7 @@ use super::service_retained_state::reconcile_matching_inactive_terminal_route_qu
 use super::service_store::{
     JsonServiceStateStore, LockedServiceStateRepository, ServiceStateRepository,
 };
+use crate::process_identity::RecordedProcessIdentity;
 use crate::runtime_owner_transfer::{ProfileOwner, ProfileOwnerState};
 
 pub struct RouteBoundHandoffPlannedResponseInput<'a> {
@@ -62,6 +63,8 @@ pub struct RouteBoundHandoffOpenedResponseInput<'a> {
 
 pub struct CompleteRouteBoundHandoffOpenInput<'a> {
     pub handoff_id: Option<&'a str>,
+    pub retained_handoff: Option<&'a RemoteViewHandoff>,
+    pub retained_owner: Option<&'a ProfileOwner>,
     pub intent: &'a RemoteViewOpenIntent,
     pub planned_route_binding: &'a RemoteViewRouteBinding,
     pub acquisition_plan: &'a RemoteViewAcquisitionPlan,
@@ -696,6 +699,83 @@ pub(crate) fn remote_view_handoff_ready_owner_session(
             })
         },
     )
+}
+
+/// Join a browser record and process birth to a unique ready owner.
+pub(crate) fn current_handoff_process_owner<'a>(
+    state: &'a ServiceState,
+    browser_id: &str,
+    session_name: &str,
+) -> Option<(&'a ProfileOwner, &'a RecordedProcessIdentity)> {
+    let browser = state.browsers.get(browser_id)?;
+    let process = &state
+        .browser_process_identities
+        .get(browser_id)?
+        .process_identity;
+    if browser.id != browser_id
+        || browser.health != BrowserHealth::Ready
+        || browser.pid != Some(process.pid)
+    {
+        return None;
+    }
+    let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(process).ok()?));
+    let mut owners = state
+        .runtime_owner_registry
+        .owners()
+        .values()
+        .filter(|owner| {
+            owner.state == ProfileOwnerState::Ready
+                && owner.pending_transfer.is_none()
+                && runtime_owner_matches_browser_or_legacy_route_alias(state, owner, browser_id)
+                && owner.process_instance_digest == digest
+                && browser
+                    .active_session_ids
+                    .contains(&owner.daemon_session_route)
+        });
+    let owner = owners.next()?;
+    (owners.next().is_none() && owner.daemon_session_route == session_name)
+        .then_some((owner, process))
+}
+
+pub(crate) fn require_current_handoff(
+    state: &ServiceState,
+    expected: &RemoteViewHandoff,
+) -> Result<(), String> {
+    match state.remote_view_handoffs.get(&expected.id) {
+        None => Err("durable_handoff_deleted: retained handoff is no longer registered".into()),
+        Some(current) if current != expected => {
+            Err("durable_handoff_changed: retained handoff changed during resolution".into())
+        }
+        Some(_) => Ok(()),
+    }
+}
+
+/// Check the committed route and display bound by a presentation receipt.
+pub(crate) fn current_handoff_presentation_route_matches(
+    state: &ServiceState,
+    receipt: &DurableHandoffPresentationReceipt,
+    session_name: Option<&str>,
+) -> bool {
+    let browser_id = Some(receipt.logical_browser_id.as_str());
+    state
+        .remote_view_routes
+        .get(&receipt.route_id)
+        .is_some_and(|route| {
+            route.state == "ready"
+                && route.browser_id.as_deref() == browser_id
+                && route.session_id.as_deref() == session_name
+                && route.provider == receipt.observed_stream_provider
+                && route.display_allocation_id.as_deref()
+                    == Some(receipt.display_allocation_id.as_str())
+        })
+        && state
+            .display_allocations
+            .get(&receipt.display_allocation_id)
+            .is_some_and(|display| {
+                display.state == "ready"
+                    && display.owner_browser_id.as_deref() == browser_id
+                    && display.owner_session_id.as_deref() == session_name
+            })
 }
 
 /// Return whether an exact runtime owner controls the physical browser row.
@@ -2082,7 +2162,7 @@ pub fn complete_route_bound_handoff_open(
     let handoff_url = input
         .handoff_id
         .and_then(|handoff_id| durable_remote_view_handoff_url(&final_route_binding, handoff_id));
-    let acquisition_lease = finalize_route_bound_handoff_atomic(
+    let (acquisition_lease, handoff_url) = finalize_route_bound_handoff_atomic(
         input.repository,
         input.lease,
         input.checkout,
@@ -2099,6 +2179,8 @@ pub fn complete_route_bound_handoff_open(
                 tab: input.tab,
                 observed_at: input.observed_at,
                 dashboard_deployment_generation: input.dashboard_deployment_generation,
+                retained_handoff: input.retained_handoff,
+                retained_owner: input.retained_owner,
             }),
     )?;
     let acquisition_lease = serde_json::to_value(acquisition_lease)
@@ -2141,6 +2223,8 @@ struct PersistRemoteViewHandoffInput<'a> {
     tab: &'a Value,
     observed_at: &'a str,
     dashboard_deployment_generation: Option<&'a str>,
+    retained_handoff: Option<&'a RemoteViewHandoff>,
+    retained_owner: Option<&'a ProfileOwner>,
 }
 
 fn finalize_route_bound_handoff_atomic(
@@ -2149,23 +2233,60 @@ fn finalize_route_bound_handoff_atomic(
     checkout: &Value,
     observed_at: &str,
     handoff: Option<PersistRemoteViewHandoffInput<'_>>,
-) -> Result<RemoteViewAcquisitionLease, String> {
-    let handoff = handoff
+) -> Result<(RemoteViewAcquisitionLease, Option<String>), String> {
+    let retained_owner = handoff.as_ref().and_then(|input| input.retained_owner);
+    let pending_handoff = handoff
+        .as_ref()
         .map(remote_view_handoff_for_persistence)
         .transpose()?;
     repository.mutate(|state| {
+        if let Some(input) = handoff.as_ref() {
+            if let Some(expected) = input.retained_handoff {
+                require_current_handoff(state, expected)?;
+            }
+            if let Some(expected_owner) = input.retained_owner {
+                let owner = current_handoff_process_owner(state, input.browser_id, input.session_name)
+                    .map(|(owner, _)| owner);
+                if owner != Some(expected_owner)
+                    || input.retained_handoff.is_some_and(|retained| {
+                        remote_view_handoff_was_explicitly_closed(state, retained)
+                    })
+                {
+                    return Err("durable_handoff_owner_changed: retained owner or target changed during resolution".into());
+                }
+                if pending_handoff.as_ref().is_none_or(|(_, pending)| {
+                    pending.presentation_receipt.is_none()
+                        || pending.target_id.as_deref()
+                            != input.retained_handoff.and_then(|retained| retained.target_id.as_deref())
+                }) {
+                    return Err("durable_handoff_proof_incomplete: retained presentation is unverified".into());
+                }
+            }
+        }
         state
             .remote_view_acquisition_leases
             .entry(lease.id.clone())
             .or_insert_with(|| lease.clone());
         let acquisition_lease =
             finalize_route_bound_acquisition(state, &lease.id, checkout, observed_at)?;
-        if let Some((handoff_id, mut handoff)) = handoff.clone() {
+        if retained_owner.is_some()
+            && pending_handoff.as_ref().is_none_or(|(_, pending)| {
+                pending.presentation_receipt.as_ref().is_none_or(|receipt| {
+                    receipt.required_stream_provider != receipt.observed_stream_provider
+                        || !current_handoff_presentation_route_matches(state, receipt, pending.session_name.as_deref())
+                })
+            })
+        {
+            return Err("durable_handoff_proof_incomplete: current route does not match the presentation".into());
+        }
+        let mut handoff_url = None;
+        if let Some((handoff_id, mut handoff)) = pending_handoff.clone() {
             let existing = state.remote_view_handoffs.get(&handoff_id);
             handoff.created_at = existing
                 .and_then(|existing| existing.created_at.clone())
                 .or(handoff.created_at);
             if let Some(existing) = existing {
+                handoff.handoff_url = existing.handoff_url.clone().or(handoff.handoff_url);
                 handoff.intent = existing.intent.clone();
                 handoff.desired_url = existing
                     .desired_url
@@ -2184,16 +2305,14 @@ fn finalize_route_bound_handoff_atomic(
                     .and_then(|existing| existing.presentation_receipt.as_ref())
                     .map(|receipt| receipt.generation.saturating_add(1))
                     .unwrap_or(1);
-                if let Some(owner) = state
-                    .runtime_owner_registry
-                    .owners()
-                    .values()
-                    .find(|owner| {
+                let owner = retained_owner.or_else(|| {
+                    state.runtime_owner_registry.owners().values().find(|owner| {
                         runtime_owner_controls_browser(state, owner, &receipt.logical_browser_id)
                             && owner.daemon_session_route
                                 == handoff.session_name.as_deref().unwrap_or("")
                     })
-                {
+                });
+                if let Some(owner) = owner {
                     receipt.daemon_owner_generation = Some(owner.owner_generation);
                     receipt.process_instance_digest = Some(owner.process_instance_digest.clone());
                 }
@@ -2208,14 +2327,15 @@ fn finalize_route_bound_handoff_atomic(
                     "presentationReceipt": receipt,
                 }));
             }
+            handoff_url = handoff.handoff_url.clone();
             state.remote_view_handoffs.insert(handoff_id, handoff);
         }
-        Ok(acquisition_lease)
+        Ok((acquisition_lease, handoff_url))
     })
 }
 
 fn remote_view_handoff_for_persistence(
-    input: PersistRemoteViewHandoffInput<'_>,
+    input: &PersistRemoteViewHandoffInput<'_>,
 ) -> Result<(String, RemoteViewHandoff), String> {
     let intent = serde_json::to_value(input.intent)
         .map_err(|error| format!("remote_view_handoff_intent_serialize_failed: {error}"))?;
@@ -4484,8 +4604,10 @@ mod tests {
             }
         });
 
-        let response = complete_route_bound_handoff_open(CompleteRouteBoundHandoffOpenInput {
+        let open = CompleteRouteBoundHandoffOpenInput {
             handoff_id: Some("job-handoff-a"),
+            retained_handoff: None,
+            retained_owner: None,
             intent: &intent,
             planned_route_binding: &planned_route_binding,
             acquisition_plan: &acquisition_plan,
@@ -4507,8 +4629,22 @@ mod tests {
             reused_current_browser: true,
             visible_window_proof: &json!({ "state": "ready" }),
             dashboard_deployment_generation: Some("dashboard-a"),
-        })
-        .unwrap();
+        };
+        let deleted = RemoteViewHandoff {
+            id: "job-handoff-a".to_string(),
+            ..RemoteViewHandoff::default()
+        };
+        let refused = complete_route_bound_handoff_open(CompleteRouteBoundHandoffOpenInput {
+            retained_handoff: Some(&deleted),
+            ..open
+        });
+        assert!(refused.unwrap_err().starts_with("durable_handoff_deleted:"));
+        assert!(!store
+            .load()
+            .unwrap()
+            .remote_view_handoffs
+            .contains_key(&deleted.id));
+        let response = complete_route_bound_handoff_open(open).unwrap();
 
         assert_eq!(response["status"], "opened");
         assert_eq!(response["routeBoundHandoff"]["state"], "opened");

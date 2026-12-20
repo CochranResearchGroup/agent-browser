@@ -1277,7 +1277,7 @@ fn test_remote_view_open_reusable_live_target_prefers_handoff_target() {
 }
 
 #[test]
-fn test_remote_view_open_reacquires_active_intent_target_when_retained_id_expired() {
+fn test_remote_view_open_reacquires_only_the_exact_target() {
     let pages = vec![
         PageInfo {
             target_id: "compatible-first".to_string(),
@@ -1302,34 +1302,10 @@ fn test_remote_view_open_reacquires_active_intent_target_when_retained_id_expire
         },
     ];
 
-    let target = remote_view_open_reacquired_live_target(
-        &pages,
-        Some("expired-target"),
-        Some("compatible-active"),
-        Some("https://accounts.example.com/"),
-    )
-    .unwrap();
-
+    assert!(remote_view_open_reacquired_live_target(&pages, Some("expired-target")).is_none());
+    let target =
+        remote_view_open_reacquired_live_target(&pages, Some("compatible-active")).unwrap();
     assert_eq!(target.target_id, "compatible-active");
-}
-
-#[test]
-fn test_remote_view_open_reacquisition_rejects_same_origin_wrong_path() {
-    let pages = vec![PageInfo {
-        target_id: "wrong-article".to_string(),
-        session_id: "session-wrong".to_string(),
-        url: "https://example.com/other".to_string(),
-        title: "Other".to_string(),
-        target_type: "page".to_string(),
-    }];
-
-    assert!(remote_view_open_reacquired_live_target(
-        &pages,
-        Some("expired-target"),
-        Some("wrong-article"),
-        Some("https://example.com/article"),
-    )
-    .is_none());
 }
 #[test]
 fn test_remote_view_open_creates_blank_target_before_destination_navigation() {
