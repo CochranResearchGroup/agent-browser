@@ -41,9 +41,9 @@ use super::dashboard_auth;
 use super::discovery::{discover_sessions, owned_session_port};
 use super::foreign_cdp_control;
 use super::http::{
-    dashboard_asset_response, ensure_service_daemon_session, load_service_state,
-    relay_command_to_daemon, runtime_manifest_json,
-    service_request_command_with_dashboard_generation, service_request_relay_session, CORS_HEADERS,
+    dashboard_asset_response, ensure_service_daemon_session, relay_command_to_daemon,
+    runtime_manifest_json, service_request_command_with_dashboard_generation,
+    service_request_relay_session, CORS_HEADERS,
 };
 
 const DASHBOARD_SERVICE_BACKEND_SESSION: &str = "dashboard-service-backend";

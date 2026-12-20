@@ -46,6 +46,15 @@ pub(in crate::native::service_store) use unsupported::{selected, upgrade};
 #[cfg(target_os = "linux")]
 pub(in crate::native::service_store) use linux::{selected, upgrade};
 
+/// Upgrade a dedicated installation, resuming an interrupted selection before use.
+pub(in crate::native::service_store) fn open_installation(
+    path: &Path,
+) -> Result<super::super::LockedServiceStateRepository<SqliteServiceStateStore>, String> {
+    upgrade(path)?;
+    let store = selected(path)?.ok_or_else(|| "sqlite_cutover_selection_missing".to_owned())?;
+    Ok(super::super::LockedServiceStateRepository::new(store))
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use super::{Path, PathBuf, ServiceState, ServiceStateStore, SqliteServiceStateStore};
@@ -930,7 +939,9 @@ mod tests {
         assert!(JsonServiceStateStore::new(&path).load().is_err());
 
         for _ in 0..2 {
-            assert_eq!(upgrade(&path).unwrap().load().unwrap().state_revision, 12);
+            use crate::native::service_store::ServiceStateRepository;
+            let repository = super::open_installation(&path).unwrap();
+            assert_eq!(repository.load_snapshot().unwrap().state_revision, 12);
             assert_eq!(
                 selected(&path)
                     .unwrap()
