@@ -1029,6 +1029,10 @@ agent-browser remote-view open https://www.linkedin.com/ --runtime-profile steal
 agent-browser remote-view open https://messages.google.com/web/conversations --runtime-profile google-messages --browser-build stock_chrome --view-stream-provider rdp_gateway --manual-login-launch
 ```
 
+Startup and periodic reconciliation expire local process and viewer claims only with verified previous-boot evidence. A surviving browser or a new profile occupant requires current ownership checks. Profiles and durable links survive runtime reset. Unknown host evidence can keep a claim unresolved.
+
+For `service_job_lookup_interrupted`, resubmit the authorized profile lookup. For `service_job_outcome_unknown`, inspect the original job and request IDs with the owning service before retrying. An interrupted worker cannot establish the outcome of an external action.
+
 <code>service state validate --path &lt;absolute-path&gt; --json</code> is a
 read-only installed-candidate gate for exact Service State bytes. It uses the
 same bounded-stack parser and cross-record invariant checker as the durable

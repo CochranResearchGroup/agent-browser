@@ -6779,6 +6779,8 @@ Responses also include browserBuildProof with the requested browser build,
 selected build, executable path when known, and mismatch state.
 When a likely one-time operator handoff passes a new arbitrary runtime profile,
 oneTimeProfileWarning recommends a managed one-time profile id.
+For route-bound reconnect, keep the original link. A retained presentation
+receipt or another tab at the same URL cannot establish current visibility.
 Dry runs return operatorVisible.state=not_checked.
 Simultaneous Guacamole viewers share a backend-owned primary connection bound
 to the exact browser and display. Closing a viewer preserves that primary.
@@ -7247,6 +7249,8 @@ Notes:
   - It does not launch a browser.
   - Retirement permits diagnostic snapshots while fencing controller and handoff writes. A blocked writer returns within its lock budget; inspect with agent-browser service jobs --json and refresh the access plan before retrying. Uncertain effects require reconciliation, not replay.
   - Lock-holder elapsed time is freshly observed on Unix; legacy or unsupported clocks report unknown. Retirement fence ownership is separate from shared Service State admission.
+  - Verified local reboot expires prior process claims and attachments. Check current occupancy before reacquiring profiles. A service restart alone does not prove browser exit.
+  - service_job_lookup_interrupted permits a new authorized profile lookup. For service_job_outcome_unknown verify original job and request IDs with the owning service before retrying.
   - Service State save diagnostics describe storage only. outcome=aborted means rollback succeeded, outcome=uncertain means recovery may publish the change, and outcome=committed means publication succeeded but journal cleanup failed. A prior transaction outcome applies to that earlier save. Preserve the journal. Use agent-browser service state validate --path <absolute-path> --json to inspect the primary file without replay. Resolve the storage failure and verify the original request before continuing. Do not repeat an uncertain browser action.
   - service state validate reads only the supplied absolute path and the running executable. It returns the exact state SHA-256, the parser executable SHA-256, and an accepted or error classification. It never consults, locks, recovers, or writes the default Service State store.
   - service prune-retained defaults to dry-run and removes nothing unless --apply is present.

@@ -496,9 +496,10 @@ The derived intent excludes raw provider URLs and local profile paths.
 
 Open the same `handoffUrl` again. The authenticated dashboard resolves the
 handoff ID, requests adoption of the exact retained browser if its original
-daemon is gone, and reacquires compatible route, display, and viewer state. If
-the recorded CDP target ID expired, it may bind the current tab whose URL still
-matches the recorded intent. Normal resolution does not navigate, open a
+daemon is gone, and reacquires compatible route, display, and viewer state. For a
+route-bound handoff, require fresh `operatorVisible.state=ready` for the
+recorded target. A retained `presentationReceipt` records history. Another tab
+with the same URL cannot replace the original on passive reconnect. Normal resolution does not navigate, open a
 replacement target, relaunch the browser, change providers, or redirect to a
 raw provider URL.
 

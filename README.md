@@ -259,6 +259,12 @@ Human assistance defaults to `interaction: "interactive"`. The eye controls huma
 Call `browser_handoff` with `taskId` to focus the current page and obtain its durable authenticated HTTPS Remote View link. The MCP server completes the link using its configured `AGENT_BROWSER_PUBLIC_ORIGIN`, the public origin of this Agent Browser service. This differs from `AGENT_BROWSER_REMOTE_VIEW_PUBLIC_ORIGIN`, which locates the native desktop viewer. Set it in the process environment or the standard `~/.agent-browser/.env` (or `AGENT_BROWSER_ENV_FILE`). Explicit process settings take precedence. Restart existing MCP connections after changing startup configuration. A missing service origin reports `remote_view_public_origin_missing` with configuration guidance. Handoff preserves the task and current page.
 
 
+After a verified local reboot, Service reconciliation expires proven previous-boot process claims and live attachments. It preserves registered profiles and checks current occupancy before reuse. A daemon restart alone leaves surviving browsers eligible for continuation. Legacy records without host proof may require verification.
+
+For `service_job_lookup_interrupted`, submit the original profile query with current authorization. For `service_job_outcome_unknown`, check the original job and request IDs with the owning service before retrying. Reconciliation never repeats the external action.
+
+For a route-bound handoff, reconnect with the original link. A saved presentation receipt describes an earlier view. Wait for fresh `operatorVisible.state=ready` before claiming visibility. Passive reconnect cannot substitute another tab solely because its URL matches.
+
 A compatible Remote View gateway can open an administrator handoff directly on its verified desktop generation. Browser focus and usage registration are unnecessary for this redirect. Opening the desktop alone does not record first human use.
 
 The handoff URL resolves the current owned desktop and redirects to native Remote View authentication without a Dashboard login. The public locator remains read-only. A valid link whose target expired continues through native authentication to browser-owner recovery when the private gateway callback is configured. Keep the same opaque URL; missing callback configuration reports unavailability. A pending browser mode change does not block the same durable handoff while the exact original browser remains live. Reconnecting preserves the mode operation and does not close or replace that browser.
