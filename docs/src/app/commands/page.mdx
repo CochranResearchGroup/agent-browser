@@ -1052,12 +1052,22 @@ agent-browser service recover --json
 Check `obstacle`, `backup`, `priorEffects` and `nextAction`. Historical profiles
 can help identify a registration. They cannot prove current access, occupancy
 or the outcome of an earlier request. If inspection recommends staging,
-run `agent-browser service recover --restore --json`. A verified recovery copy
-and matching retained source are required. Check `candidate` and
+run `agent-browser service recover --restore --json`. The copy must match independent
+commit evidence or a verified retained source. Check `candidate` and
 `restoreBlocked` before continuing. Staging preserves the damaged store and
 does not activate the candidate. Resolve ambiguous accounts and prior effects
 with their owners. Resume through the normal authorized profile workflow
 only after checking current authority and occupancy.
+
+A readable SQLite file can still contain damaged Service records. Check
+`backupCurrentness` separately from copy integrity. A verified copy with
+unknown currentness can omit later changes. When
+`configurationContinuation` reports `exact_committed_rows_reconstructible`,
+Service can reconstruct the missing configuration against the committed
+record digest. Check the profile and current lease before starting a new
+authorized request. If verification fails, keep the original evidence and
+follow `nextAction`. An unknown `backup.throughRevision` leaves the upper end of
+the uncertainty interval open.
 
 Startup and periodic reconciliation expire local process and viewer claims only with verified previous-boot evidence. A surviving browser or a new profile occupant requires current ownership checks. Profiles and durable links survive runtime reset. Unknown host evidence can keep a claim unresolved.
 

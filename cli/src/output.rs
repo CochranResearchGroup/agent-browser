@@ -7088,9 +7088,11 @@ Usage: agent-browser service recover [--restore] [--json]
 
 Run as the Service owner. Inspection reports backup health, historical
 registration evidence and the next step without dispatching a browser action.
-Use --restore only when inspection recommends staging. A matching verified
-source is required. This creates a separate candidate and leaves the existing
-store in place. Verify access, occupancy and earlier outcomes independently.
+Use --restore only when inspection recommends staging. A verified source or
+matching configuration commit is required. The candidate stays separate.
+Check configurationContinuation for exact reconstruction, backupCurrentness
+for freshness and backup.throughRevision for the last known revision. Verify access, occupancy and earlier outcomes
+independently before starting new work.
 "##
         }
 
@@ -7270,7 +7272,7 @@ Notes:
   - service_job_lookup_interrupted permits a new authorized profile lookup. For service_job_outcome_unknown verify original job and request IDs with the owning service before retrying.
   - service recover inspects the local store and reports historical profiles and uncertainty.
     Use --restore only when advised. It never activates a candidate or repeats a prior operation.
-  - Service State save diagnostics describe storage only. outcome=aborted means rollback succeeded, outcome=uncertain means recovery may publish the change, and outcome=committed means publication succeeded but journal cleanup failed. A prior transaction outcome applies to that earlier save. Preserve the journal. Use agent-browser service state validate --path <absolute-path> --json to inspect the primary file without replay. Resolve the storage failure and verify the original request before continuing. Do not repeat an uncertain browser action.
+  - Service State save diagnostics describe storage only. outcome=aborted means rollback succeeded, outcome=uncertain means recovery may publish the change, and outcome=committed means publication succeeded but journal cleanup failed. A prior transaction outcome applies to that earlier save. Preserve the journal. Use agent-browser service recover --json for SQLite. Use agent-browser service state validate --path <absolute-path> --json for legacy JSON without replay. Resolve the storage failure and verify the original request before continuing. Do not repeat an uncertain browser action.
   - service state validate reads only the supplied absolute path and the running executable. It returns the exact state SHA-256, the parser executable SHA-256, and an accepted or error classification. It never consults, locks, recovers, or writes the default Service State store.
   - service prune-retained defaults to dry-run and removes nothing unless --apply is present.
   - service prune-retained removes closed tabs and inert not_started browser records by default; process_exited and unreachable browser records require --process-exited-browsers because they may carry failure evidence. With --abandoned-sessions, that explicit flag can also remove old failed retained session lanes that have no retained tabs.
