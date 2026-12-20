@@ -1,5 +1,8 @@
 //! Staged registration store. Production continues to use the JSON repository.
+pub(super) mod backup;
+pub(super) mod handoffs;
 pub(super) mod import;
+pub(super) mod operations;
 
 use super::ServiceState;
 use crate::native::service_model::BrowserProfile;
@@ -23,6 +26,8 @@ impl RegistrationStore {
         )
         .map_err(|e| e.to_string())?;
         import::initialize(&db).map_err(|e| e.to_string())?;
+        handoffs::initialize(&db).map_err(|e| e.to_string())?;
+        operations::initialize(&db).map_err(|e| e.to_string())?;
         Ok(Self(db))
     }
 
@@ -55,6 +60,8 @@ impl RegistrationStore {
         let tx = self.0.unchecked_transaction().map_err(|e| e.to_string())?;
         let mut state = Self::read_profiles(&tx)?;
         import::read_configuration(&tx, &mut state)?;
+        operations::read_operations(&tx, &mut state)?;
+        handoffs::read_handoffs(&tx, &mut state)?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(state)
     }

@@ -24,8 +24,8 @@ use std::time::{Duration, Instant};
 /// A parsed source and an exact byte identity spanning the primary document
 /// and every legacy Service State publication sidecar.
 pub(in crate::native::service_store) struct MigrationSource {
-    path: PathBuf,
-    digest: [u8; 32],
+    pub(super) path: PathBuf,
+    pub(super) digest: [u8; 32],
     state: ServiceState,
 }
 
@@ -38,6 +38,7 @@ impl MigrationSource {
         serde_json::from_str::<UniqueJson>(&raw)
             .map_err(|error| format!("sqlite_migration_source_json_invalid:{error}"))?;
         let mut state = parse_service_state_json(raw, &path)?;
+        super::handoffs::reconcile_source_handoffs(&path, &mut state)?;
         validate_registration_mappings(&state)?;
         state.mark_persisted_entity_sources();
         Ok(Self {
@@ -51,7 +52,7 @@ impl MigrationSource {
         &self.state
     }
 
-    fn lock(path: &Path) -> Result<ServiceStateFileGuard, String> {
+    pub(super) fn lock(path: &Path) -> Result<ServiceStateFileGuard, String> {
         acquire_service_state_file_lock_until(
             path,
             ServiceStateFileLockMode::Shared,
@@ -60,7 +61,7 @@ impl MigrationSource {
         )
     }
 
-    fn verify_current(&self) -> Result<(), String> {
+    pub(super) fn verify_current(&self) -> Result<(), String> {
         if read_source(&self.path)?.0 != self.digest {
             return Err("sqlite_migration_source_changed".into());
         }
@@ -85,7 +86,11 @@ fn read_source(path: &Path) -> Result<([u8; 32], Vec<u8>), String> {
         runtime_lifecycle_registry_path(path),
     ] {
         match fs::read(&member) {
-            Ok(bytes) => hash_member(&mut digest, &bytes),
+            Ok(bytes) => {
+                serde_json::from_slice::<UniqueJson>(&bytes)
+                    .map_err(|error| format!("sqlite_migration_sidecar_json_invalid:{error}"))?;
+                hash_member(&mut digest, &bytes);
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => digest.update([0]),
             Err(error) => return Err(format!("reading {}: {error}", member.display())),
         }
@@ -99,7 +104,7 @@ fn hash_member(digest: &mut Sha256, bytes: &[u8]) {
     digest.update(bytes);
 }
 
-fn registration_projection(state: &ServiceState) -> ServiceState {
+pub(super) fn registration_projection(state: &ServiceState) -> ServiceState {
     let mut projected = ServiceState {
         profiles: state.profiles.clone(),
         site_policies: state.site_policies.clone(),
@@ -183,7 +188,8 @@ impl RegistrationStore {
         }
         verify_import(&tx, &source.digest, &expected)?;
         source.verify_current()?;
-        tx.commit().map_err(|error| error.to_string())
+        tx.commit().map_err(|error| error.to_string())?;
+        super::backup::create_generation(&self.0, source)
     }
 
     /// Recheck the staged registration slice and legacy byte identity.
@@ -273,7 +279,7 @@ fn read_import(connection: &Connection) -> Result<Option<(Vec<u8>, RegistrationM
         .transpose()
 }
 
-fn verify_import(
+pub(super) fn verify_import(
     connection: &Connection,
     digest: &[u8; 32],
     expected: &ServiceState,
@@ -631,6 +637,9 @@ mod tests {
             store.stage_registrations(&recaptured).unwrap_err(),
             "sqlite_migration_staged_source_changed"
         );
+        fs::write(&sidecar, br#"{"handoffs":{},"handoffs":{}}"#).unwrap();
+        assert!(matches!(MigrationSource::capture(&fixture.source),
+            Err(error) if error.starts_with("sqlite_migration_sidecar_json_invalid:")));
         fs::remove_file(&sidecar).unwrap();
 
         let mut changed = bytes;

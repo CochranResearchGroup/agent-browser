@@ -446,6 +446,22 @@ impl Drop for ServiceStateLockTimeoutOverride {
     }
 }
 
+// Both legacy load and staged import must use the model's same owner precedence.
+fn restore_owner_evidence(
+    state: &mut ServiceState,
+    owners: DurableRuntimeOwnerRegistry,
+    lifecycle: DurableRuntimeLifecycleRegistry,
+) {
+    state.restore_runtime_owner_persistence(RuntimeOwnerPersistenceRestore {
+        owner_registry: (!owners.schema_version.is_empty()).then_some(owners.registry),
+        lifecycle_records: (!lifecycle.schema_version.is_empty()).then_some(lifecycle.records),
+    });
+}
+
+fn owner_evidence(state: &ServiceState) -> RuntimeOwnerPersistenceParts {
+    state.runtime_owner_persistence_parts()
+}
+
 impl ServiceStateStore for JsonServiceStateStore {
     fn load(&self) -> Result<ServiceState, String> {
         recover_service_state_transaction(&self.path)
@@ -493,12 +509,7 @@ impl ServiceStateStore for JsonServiceStateStore {
             },
         )
         .handoffs;
-        state.restore_runtime_owner_persistence(RuntimeOwnerPersistenceRestore {
-            owner_registry: (!owner_registry.schema_version.is_empty())
-                .then_some(owner_registry.registry),
-            lifecycle_records: (!lifecycle_registry.schema_version.is_empty())
-                .then_some(lifecycle_registry.records),
-        });
+        restore_owner_evidence(&mut state, owner_registry, lifecycle_registry);
         state.mark_persisted_entity_sources();
         if let Err(error) =
             super::presentation_inventory::overlay_provider_inventory_from_environment(&mut state)
@@ -711,7 +722,7 @@ fn prepare_service_state_transaction(
                 super::service_state_migration::prepare_service_state_for_persistence(&mut state)?;
                 state.refresh_derived_views();
                 state.remove_builtin_entity_defaults_for_persistence();
-                let runtime_owner_persistence = state.runtime_owner_persistence_parts();
+                let runtime_owner_persistence = owner_evidence(&state);
                 let lifecycle_registry_payload =
                     runtime_lifecycle_registry_payload(&runtime_owner_persistence)?;
                 state.strip_runtime_lifecycle_for_persistence();
