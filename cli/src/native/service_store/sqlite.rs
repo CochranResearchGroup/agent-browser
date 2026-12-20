@@ -1,4 +1,9 @@
 //! Staged registration store. Production continues to use the JSON repository.
+pub(super) mod backup;
+pub(super) mod handoffs;
+pub(super) mod import;
+pub(super) mod operations;
+
 use super::ServiceState;
 use crate::native::service_model::BrowserProfile;
 use rusqlite::{params, Connection, TransactionBehavior};
@@ -20,6 +25,9 @@ impl RegistrationStore {
              ) WITHOUT ROWID;",
         )
         .map_err(|e| e.to_string())?;
+        import::initialize(&db).map_err(|e| e.to_string())?;
+        handoffs::initialize(&db).map_err(|e| e.to_string())?;
+        operations::initialize(&db).map_err(|e| e.to_string())?;
         Ok(Self(db))
     }
 
@@ -49,8 +57,17 @@ impl RegistrationStore {
 
     /// Load a staging projection for Service discovery, never for authorization.
     pub(super) fn snapshot(&self) -> Result<ServiceState, String> {
-        let mut stmt = self
-            .0
+        let tx = self.0.unchecked_transaction().map_err(|e| e.to_string())?;
+        let mut state = Self::read_profiles(&tx)?;
+        import::read_configuration(&tx, &mut state)?;
+        operations::read_operations(&tx, &mut state)?;
+        handoffs::read_handoffs(&tx, &mut state)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(state)
+    }
+
+    fn read_profiles(connection: &Connection) -> Result<ServiceState, String> {
+        let mut stmt = connection
             .prepare("SELECT id,body FROM registrations")
             .map_err(|e| e.to_string())?;
         let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
