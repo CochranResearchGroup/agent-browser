@@ -1237,7 +1237,10 @@ pub(crate) mod action_commands {
             serde_json::from_value::<ServiceState>(projected.clone())
                 .map_err(|err| format!("Invalid serviceState: {}", err))?
         } else {
-            dependencies.repository.load_snapshot()?
+            dependencies
+                .repository
+                .load_snapshot()
+                .map_err(crate::service_recovery::mark_read_failure)?
         };
         let waiting_profile_lease_job_count = service_state
             .jobs

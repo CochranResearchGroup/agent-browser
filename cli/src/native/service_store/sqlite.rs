@@ -1,8 +1,10 @@
 //! Staged registration store. Production continues to use the JSON repository.
 pub(super) mod backup;
+pub(super) mod cutover;
 pub(super) mod handoffs;
 pub(super) mod import;
 pub(super) mod operations;
+pub(super) mod remedy;
 
 use super::ServiceState;
 use crate::native::service_model::BrowserProfile;

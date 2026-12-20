@@ -4732,6 +4732,24 @@ snapshot. That is an internal state-transaction retry only: browser, tab,
 route, provider, and tenant effects remain outside the replayable closure and
 are never retried by this mechanism. Unknown top-level fields are preserved.
 
+If a Service request fails before dispatch because Service State is unavailable,
+read the recovery details from the CLI, MCP or HTTP response. On the owning
+workstation run the following command under the same user account.
+
+```bash
+agent-browser service recover --json
+```
+
+Check `obstacle`, `backup`, `priorEffects` and `nextAction`. Historical profiles
+can help identify a registration. They cannot prove current access, occupancy
+or the outcome of an earlier request. If inspection recommends staging,
+run `agent-browser service recover --restore --json`. A verified recovery copy
+and matching retained source are required. Check `candidate` and
+`restoreBlocked` before continuing. Staging preserves the damaged store and
+does not activate the candidate. Resolve ambiguous accounts and prior effects
+with their owners. Resume through the normal authorized profile workflow
+only after checking current authority and occupancy.
+
 Validate an explicitly selected Service State file with the installed
 candidate before using those bytes as runtime state:
 

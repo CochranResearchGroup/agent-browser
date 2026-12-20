@@ -41,9 +41,9 @@ use super::dashboard_auth;
 use super::discovery::{discover_sessions, owned_session_port};
 use super::foreign_cdp_control;
 use super::http::{
-    dashboard_asset_response, ensure_service_daemon_session, load_service_state,
-    relay_command_to_daemon, runtime_manifest_json,
-    service_request_command_with_dashboard_generation, service_request_relay_session, CORS_HEADERS,
+    dashboard_asset_response, ensure_service_daemon_session, relay_command_to_daemon,
+    runtime_manifest_json, service_request_command_with_dashboard_generation,
+    service_request_relay_session, CORS_HEADERS,
 };
 
 const DASHBOARD_SERVICE_BACKEND_SESSION: &str = "dashboard-service-backend";
@@ -1410,7 +1410,20 @@ async fn handle_service_api_request(
             } else {
                 "serviceState"
             };
-            let state = profile_context.unwrap_or_else(load_service_state);
+            let state = match profile_context.map_or_else(super::http::checked_service_state, Ok) {
+                Ok(state) => state,
+                Err(error) => {
+                    let error =
+                        crate::service_recovery::marked_read_failure(&error).unwrap_or(&error);
+                    write_json_value(
+                        stream,
+                        "503 Service Unavailable",
+                        crate::service_recovery::unavailable(error),
+                    )
+                    .await;
+                    return;
+                }
+            };
             let state_loaded = started.elapsed();
             let mut command = match service_request_command_with_dashboard_generation(
                 body,
@@ -4112,8 +4125,16 @@ async fn service_api_cli_fallback(method: &str, path: &str) -> Option<String> {
 }
 
 fn dashboard_cli_fallback_http_response(body: String) -> String {
+    let status = if body.contains("service_state_unavailable")
+        && serde_json::from_str::<Value>(&body).is_ok_and(|value| {
+            value["success"] == false && value["recovery"]["code"] == "service_state_unavailable"
+        }) {
+        "503 Service Unavailable"
+    } else {
+        "200 OK"
+    };
     format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n{CORS_HEADERS}\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n{CORS_HEADERS}\r\n",
         body.len()
     ) + &body
 }

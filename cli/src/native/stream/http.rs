@@ -752,7 +752,13 @@ pub(super) async fn handle_http_request(
         }
 
         if path == SERVICE_REQUEST_HTTP_ROUTE {
-            let service_state = load_service_state();
+            let service_state = match checked_service_state() {
+                Ok(state) => state,
+                Err(error) => {
+                    write_json_result(&mut stream, Err(error), "503 Service Unavailable").await;
+                    return;
+                }
+            };
             let authenticated_principal =
                 match optional_profile_capability_authority(&headers, &service_state) {
                     Ok(authority) => authority,
@@ -1204,7 +1210,13 @@ pub(super) async fn handle_http_request(
     }
 
     if method == "GET" && path == "/api/service/access-plan" {
-        let service_state = load_service_state();
+        let service_state = match checked_service_state() {
+            Ok(state) => state,
+            Err(error) => {
+                write_json_result(&mut stream, Err(error), "503 Service Unavailable").await;
+                return;
+            }
+        };
         let authenticated_principal =
             match optional_profile_capability_authority(&headers, &service_state) {
                 Ok(authority) => authority,
@@ -1866,6 +1878,12 @@ fn json_result_parts(result: Result<String, String>, error_status: &str) -> (&st
     match result {
         Ok(resp) => ("200 OK", resp),
         Err(error) => {
+            if let Some(error) = crate::service_recovery::marked_read_failure(&error) {
+                return (
+                    "503 Service Unavailable",
+                    crate::service_recovery::unavailable(error).to_string(),
+                );
+            }
             // This adapter has no authenticated task or physical-effect proof.
             // Typed admission rejections retain their own response path; raw
             // owner errors acquire recourse without claiming safe replay.
@@ -2002,14 +2020,14 @@ async fn stream_api_send_input(port: u16, body: &str) -> Value {
     json!({"success": true})
 }
 
-async fn service_status_command(query: Option<&str>) -> Value {
+async fn service_status_command(query: Option<&str>) -> Result<Value, String> {
     let query = query.map(str::to_string);
     tokio::task::spawn_blocking(move || service_status_command_blocking(query.as_deref()))
         .await
-        .unwrap_or_else(|_| json!({ "action": "service_status" }))
+        .unwrap_or_else(|_| Ok(json!({ "action": "service_status" })))
 }
 
-fn service_status_command_blocking(query: Option<&str>) -> Value {
+fn service_status_command_blocking(query: Option<&str>) -> Result<Value, String> {
     let query = query_params(query);
     let full_tab_history = query.iter().any(|(key, value)| {
         matches!(key.as_str(), "full-tab-history" | "fullTabHistory")
@@ -2019,15 +2037,16 @@ fn service_status_command_blocking(query: Option<&str>) -> Value {
         .iter()
         .find(|(key, _)| key == "projection")
         .and_then(|(_, value)| (value == "dashboard-summary").then_some("dashboard_summary"));
-    json!({
+    let flags = parse_flags(&["service".to_string(), "status".to_string()]);
+    if let Some(error) = flags.service_state_error {
+        return Err(crate::service_recovery::mark_read_failure(error));
+    }
+    Ok(json!({
         "action": "service_status",
-        "launchConfig": launch_config_status(&parse_flags(&[
-            "service".to_string(),
-            "status".to_string(),
-        ])),
+        "launchConfig": launch_config_status(&flags),
         "fullTabHistory": full_tab_history,
         "statusProjection": status_projection,
-    })
+    }))
 }
 
 pub(crate) async fn service_status_http_with_relay<F, Fut>(
@@ -2046,7 +2065,7 @@ where
     }
     relay(
         session_name.to_string(),
-        service_status_command(query).await,
+        service_status_command(query).await?,
     )
     .await
 }
@@ -3212,7 +3231,7 @@ fn service_collection_contents(path: &str, query: Option<&str>) -> Option<Value>
 }
 
 fn service_profile_lookup_response(query: Option<&str>) -> Result<Value, String> {
-    let service_state = load_service_state();
+    let service_state = checked_service_state()?;
     service_profile_lookup_response_for_state(query, &service_state)
 }
 
@@ -4887,6 +4906,17 @@ fn load_service_state_snapshot() -> Value {
     serde_json::to_value(parse_flags(&args).service_state).unwrap_or_else(|_| json!({}))
 }
 
+pub(super) fn checked_service_state() -> Result<ServiceState, String> {
+    let args = vec!["service".to_string(), "status".to_string()];
+    let flags = parse_flags(&args);
+    if let Some(error) = flags.service_state_error {
+        return Err(crate::service_recovery::mark_read_failure(error));
+    }
+    let mut state = flags.service_state;
+    state.refresh_profile_readiness();
+    Ok(state)
+}
+
 pub(super) fn load_service_state() -> ServiceState {
     let args = vec!["service".to_string(), "status".to_string()];
     let mut service_state = parse_flags(&args).service_state;
@@ -4996,7 +5026,19 @@ pub(super) async fn relay_command_to_daemon(
 
 async fn relay_service_command(session_name: &str, cmd: Value) -> Result<String, String> {
     let body = serde_json::to_string(&cmd).map_err(|e| e.to_string())?;
-    relay_command_to_daemon(session_name, &body).await
+    let response = relay_command_to_daemon(session_name, &body).await?;
+    if response.contains(crate::service_recovery::READ_FAILURE_PREFIX) {
+        if let Ok(value) = serde_json::from_str::<Value>(&response) {
+            if value["success"] == false {
+                if let Some(error) = value["error"].as_str() {
+                    if crate::service_recovery::marked_read_failure(error).is_some() {
+                        return Err(error.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    Ok(response)
 }
 
 #[cfg(test)]
@@ -5125,9 +5167,13 @@ mod tests {
 
     #[tokio::test]
     async fn service_status_command_maps_full_tab_history_query() {
-        let ordinary = service_status_command(None).await;
-        let full = service_status_command(Some("full-tab-history=true")).await;
-        let dashboard = service_status_command(Some("projection=dashboard-summary")).await;
+        let ordinary = service_status_command(None).await.unwrap();
+        let full = service_status_command(Some("full-tab-history=true"))
+            .await
+            .unwrap();
+        let dashboard = service_status_command(Some("projection=dashboard-summary"))
+            .await
+            .unwrap();
 
         assert_eq!(ordinary["fullTabHistory"], false);
         assert_eq!(full["fullTabHistory"], true);

@@ -3581,7 +3581,10 @@ mod tests {
     }
 
     fn state() -> ServiceState {
-        let profile_path = "/tmp/agent-browser-p137/recovery-contract";
+        state_for_profile_path("/tmp/agent-browser-p137/recovery-contract")
+    }
+
+    fn state_for_profile_path(profile_path: &str) -> ServiceState {
         let profile_identity_digest =
             agent_browser_lease_authority::canonical_profile_identity_digest(std::path::Path::new(
                 profile_path,
@@ -5199,6 +5202,154 @@ mod tests {
         )
         .unwrap();
         assert_eq!(lease_outcome.state, ProfileAcquisitionState::Blocked);
+    }
+
+    #[tokio::test]
+    async fn sqlite_remedy_targeted_reset_checks_occupancy_before_fresh_authorized_claim() {
+        use crate::native::service_principal::{
+            register_profile_capability, ServicePrincipalRegistrationRequest,
+        };
+
+        // Use a unique absent path. No profile files or Chrome processes are
+        // created by this provider-free occupancy and authorization fixture.
+        let profile_path =
+            std::env::temp_dir().join(format!("sqlite-remedy-profile-{}", uuid::Uuid::new_v4()));
+        let mut current = state_for_profile_path(profile_path.to_str().unwrap());
+        let intent = intent();
+        let capability = std::str::from_utf8(seal_key()).unwrap();
+        let reset_time = "2026-08-28T12:00:00Z";
+        let expires = "2026-08-28T12:05:00Z";
+        let apply_time = "2026-08-28T12:01:00Z";
+        register_profile_capability(
+            &mut current.service_principals,
+            ServicePrincipalRegistrationRequest {
+                principal_id: intent.principal_id.clone(),
+                display_name: None,
+                profile_id: intent.profile_id.clone(),
+                registered_at: Some(reset_time.into()),
+                registered_by: Some("test".into()),
+            },
+            capability,
+        )
+        .unwrap();
+        let authority = current
+            .authenticate_profile_capability(capability, Some(&intent.profile_id))
+            .unwrap();
+        let occupied = BrowserProcess {
+            id: "session:durable-browser".into(),
+            profile_id: Some(intent.profile_id.clone()),
+            pid: Some(9137),
+            ..Default::default()
+        };
+        current
+            .browsers
+            .insert(occupied.id.clone(), occupied.clone());
+        let plan = |state: &ServiceState| {
+            plan_profile_reset(
+                state,
+                &authority,
+                ProfileResetScope::Runtime,
+                None,
+                reset_time,
+                expires,
+                "fresh-after-verified-reconstruction",
+                seal_key(),
+            )
+        };
+        assert_eq!(
+            plan(&current).unwrap_err(),
+            "profile_reset_runtime_custody_ambiguous"
+        );
+
+        current.browsers.remove(&occupied.id);
+        let reset = plan(&current).unwrap();
+        let repository = MemoryRepository::new(current);
+        repository
+            .mutate(|state| {
+                state.browsers.insert(occupied.id.clone(), occupied.clone());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            apply_profile_reset(&repository, &reset, apply_time, seal_key()).unwrap_err(),
+            "profile_reset_plan_stale"
+        );
+        assert!(repository
+            .load_snapshot()
+            .unwrap()
+            .browsers
+            .contains_key(&occupied.id));
+        repository
+            .mutate(|state| {
+                state.browsers.remove(&occupied.id);
+                Ok(())
+            })
+            .unwrap();
+        let (receipt, replayed) =
+            apply_profile_reset(&repository, &reset, apply_time, seal_key()).unwrap();
+        assert_eq!(receipt.profile_id, intent.profile_id);
+        assert!(!replayed);
+        let effect_calls = std::cell::Cell::new(0);
+        let outcome = coordinate_profile_acquisition(
+            &repository,
+            intent.clone(),
+            apply_time,
+            expires,
+            "fresh-authorized-acquisition",
+            seal_key(),
+            AcquisitionRecoveryPolicy::AutoApplyConclusive,
+            |authorized_intent| {
+                let repository = &repository;
+                let authority = &authority;
+                let effect_calls = &effect_calls;
+                async move {
+                    effect_calls.set(effect_calls.get() + 1);
+                    assert_eq!(authorized_intent.profile_id, authority.profile_id);
+                    assert_eq!(authorized_intent.principal_id, authority.principal_id);
+                    let binding = RuntimeLifecycleAuthority::new(repository)
+                        .register_managed_lane(ManagedLaneRegistration {
+                            logical_browser_id: "session:sqlite-remedy-fresh".into(),
+                            profile_root: profile_path,
+                            daemon_session_route: "sqlite-remedy-fresh".into(),
+                            process_group_id: Some(8137),
+                            process_identity: crate::process_identity::RecordedProcessIdentity {
+                                pid: 8137,
+                                start_token: "linux:boot:8137".into(),
+                                executable_path: Some("/opt/agent-browser/chrome".into()),
+                                browser_family: Some("chrome".into()),
+                            },
+                            browser_family: "chrome".into(),
+                            cdp_endpoint: "ws://127.0.0.1:9831/devtools/browser/replacement".into(),
+                            target_ids: vec!["facebook".into()],
+                        })?;
+                    repository.mutate(|state| {
+                        state.sessions.insert(
+                            binding.claim.daemon_session_route.clone(),
+                            BrowserSession {
+                                id: binding.claim.daemon_session_route.clone(),
+                                browser_ids: vec![binding.claim.logical_browser_id.clone()],
+                                profile_id: Some(authority.profile_id.clone()),
+                                ..Default::default()
+                            },
+                        );
+                        Ok(())
+                    })?;
+                    bind_acquired_profile_principal(
+                        repository,
+                        authority,
+                        &binding.claim.daemon_session_route,
+                    )?;
+                    Ok(ProfileAcquisitionRetryResult {
+                        browser_id: binding.claim.logical_browser_id,
+                        daemon_session_route: binding.claim.daemon_session_route,
+                    })
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.state, ProfileAcquisitionState::Acquired);
+        assert_eq!(effect_calls.get(), 1);
     }
 
     #[test]
