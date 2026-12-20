@@ -513,6 +513,25 @@ reads remain available; controller and handoff commits remain fenced. The
 retirement fence's owner attribution is distinct from the shared state lock.
 _Avoid_: Dashboard state, runtime cache
 
+**Verified recovery generation**:
+A saved set of mutually consistent records that has passed integrity checks for recovery.
+It establishes what was known when saved. Later commitments and current ownership may still require verification.
+
+**Startup reconciliation**:
+The check after restart that compares retained records with current evidence to determine which work can safely continue and which outcomes remain uncertain.
+
+**Runtime reset**:
+Expiration of a host's previous-boot process ownership and live attachments after a verified reboot. Profile registrations, access rules, durable references and consequential operation outcomes survive.
+
+**Recovery path**:
+A supported next action that advances the original request, corrects its inputs or establishes what happened. It remains available when the service cannot read its own records.
+
+**Authoritative record**:
+The record whose owner decides which changes to a fact are valid. Other views of that fact can be rebuilt from this record.
+
+**Restricted recovery**:
+An operating state in which work can continue wherever the service can verify its prerequisites. Work that depends on missing or uncertain evidence remains blocked.
+
 **Remote-view intent**:
 The normalized desired browser, target, route, viewing, and control posture for an operator-visible browser acquisition.
 _Avoid_: Remote-view request, open parameters

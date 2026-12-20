@@ -4740,6 +4740,20 @@ cross-record invariant checker as the durable store and returns
 `agent-browser` executable. Validation never starts a service and never
 consults, locks, recovers, or writes the default Service State store.
 
+Service State save errors can report a transaction outcome. `outcome=aborted`
+means rollback succeeded. With `outcome=uncertain`, recovery may still publish
+the change. With `outcome=committed`, publication succeeded but journal cleanup
+failed. If recovery prevented a new save from starting, the outcome belongs
+to the prior transaction. These labels describe the state files only.
+A browser action may already have run even if rollback succeeded.
+
+Preserve the journal. Run the diagnostic command printed with the error,
+`agent-browser service state validate --path <absolute-path> --json`.
+It checks only the primary file and can report a missing or damaged file
+without replaying the journal. Resolve the storage failure before loading
+Service State again. Verify the original request and its effects before
+continuing. A successful validation alone cannot confirm the operation.
+
 Current `service status` responses include
 `serviceStateLockDiagnostics`, a bounded process-local view of active lock
 holders, recent waits and holds, timeout counters, and recovered process-lock
