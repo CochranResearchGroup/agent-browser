@@ -3,6 +3,7 @@ import { describeCapability, discover } from "../../../../skills/agent-browser/s
 import { selectIdentity, validDiscovery, validatePreferences } from "../../../../skills/agent-browser/scripts/route-identity-core.mjs";
 import { choose, validAssessment } from "../../../../skills/agent-browser/scripts/choose-method-core.mjs";
 import { evaluateReadiness } from "../../../../skills/agent-browser/scripts/family-readiness-core.mjs";
+import { evaluateMaintenance, validateMaintenanceSchedule } from "../../../../skills/agent-browser/scripts/family-maintenance-core.mjs";
 
 type Scope = "local" | "synthetic";
 type CatalogLink = { id: string; name: string; ref: string };
@@ -151,4 +152,56 @@ export function projectCoverage(input: unknown, scope: Scope) {
     throw new Error("scope mismatch");
   }
   return evaluateReadiness(input) as Coverage;
+}
+
+type CheckScope = Pick<CoverageRow, "applicationId" | "capabilityId" | "identityId" | "methodId" |
+  "profileRef" | "workspaceRef">;
+type Check = { id: string; kind: string; scope: CheckScope };
+type MaintenanceReport = {
+  evidenceScope: Scope;
+  checks: { id: string; status: string; state?: string; reason?: string; limitationCount?: number }[];
+  backlog: { owner: string; failureKind: string; checkIds: string[]; failures: number; nextAction: string }[];
+};
+
+function checkScopeKey(scope: CheckScope) {
+  return JSON.stringify([scope.applicationId, scope.capabilityId, scope.identityId, scope.methodId,
+    scope.profileRef, scope.workspaceRef]);
+}
+
+/** Join findings only to the exact coverage projection admitted by the shared maintenance core. */
+export function projectMaintenance(input: unknown, scope: Scope) {
+  const packet = input as { readiness?: { evidenceScope?: unknown }; checks: Check[] } | null;
+  if (packet?.readiness?.evidenceScope !== scope) throw new Error("scope mismatch");
+  const evidence = new Map<string, CoverageRow>();
+  const report = evaluateMaintenance(input, (readiness: unknown) => {
+    const coverage = evaluateReadiness(readiness);
+    for (const row of coverage.coverage as CoverageRow[]) evidence.set(checkScopeKey(row), row);
+    return coverage;
+  }) as MaintenanceReport;
+  return {
+    report,
+    passiveCheckIds: packet.checks.filter(check => check.kind === "passive").map(check => check.id),
+    evidence: new Map(packet.checks.map(check => [check.id, evidence.get(checkScopeKey(check.scope))])),
+  };
+}
+
+export type Maintenance = ReturnType<typeof projectMaintenance>;
+export type MaintenanceSchedule = { enabled: boolean; intervalMinutes: number; checkIds: string[] };
+export type ScheduleReadback = {
+  revision: number;
+  schedule: MaintenanceSchedule;
+};
+
+export function parseScheduleReadback(input: unknown): ScheduleReadback {
+  const record = input as { schemaVersion?: number; revision?: number; schedule?: unknown; status?: string } | null;
+  if (record?.schemaVersion !== 1 || record.status !== "configured_only" ||
+    typeof record.revision !== "number" || !Number.isSafeInteger(record.revision) || record.revision < 0) {
+    throw new Error("invalid schedule readback");
+  }
+  return { revision: record.revision, schedule: validateMaintenanceSchedule(record.schedule) };
+}
+
+export function createScheduleUpdate(current: ScheduleReadback, draft: MaintenanceSchedule) {
+  if (current.revision === Number.MAX_SAFE_INTEGER) throw new Error("schedule revision exhausted");
+  return { expectedRevision: current.revision, schedule: validateMaintenanceSchedule(draft) };
 }

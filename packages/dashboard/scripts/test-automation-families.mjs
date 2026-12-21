@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -9,6 +9,8 @@ import { chromium } from 'playwright';
 const build = resolve(process.argv[2] ?? 'packages/dashboard/out');
 const skill = resolve('skills/agent-browser');
 const workspace = await mkdtemp(join(tmpdir(), 'automation-families-test-'));
+const scheduleDirectory = join(workspace, 'maintenance');
+await mkdir(scheduleDirectory, { mode: 0o700 });
 const settingsPath = join(workspace, 'preferences.json');
 const catalogPath = join(workspace, 'catalog.json');
 const applicationId = 'poster-studio';
@@ -37,6 +39,30 @@ const packet = { schemaVersion: 1, evidenceScope: 'synthetic',
     baselineRef: 'fixture:evidence/blocked', significant: true, authorRef: 'fixture:author',
     assertionIds: ['workspace_verified'], maxAgeMs: 1000 }],
   observations: [] };
+const maintenance = {
+  readiness: { ...packet, targets: [], observations: [] },
+  checks: [],
+};
+for (const [index, methodId] of ['poster-browser', 'alternate-browser'].entries()) {
+  const target = { ...packet.targets[0], methodId, baseline: 'documented', baselineRef: 'fixture:evidence/documented' };
+  const binding = Object.fromEntries([
+    'applicationId', 'capabilityId', 'methodId', 'identityId', 'profileRef', 'workspaceRef', 'revision', 'dependencies',
+  ].map(field => [field, target[field]]));
+  maintenance.readiness.targets.push(target);
+  maintenance.readiness.observations.push({
+    ...binding, ref: 'fixture:failure/' + methodId, evidenceKind: 'fixture',
+    observedAt: packet.asOf, observerRef: 'fixture:private-observer', kind: 'ordinary',
+    durationMs: 42, outcome: 'failure', passedAssertions: [], limitationCodes: ['private-limitation'],
+  });
+  maintenance.checks.push({ id: 'check-' + (index + 1), owner: 'procedure-owner', kind: 'passive',
+    scope: binding, demand: 1, interventions: 0, cost: 0, benefit: 1 });
+}
+function agentMaintenance(operation, input) {
+  const args = operation === 'report' ? [] : [scheduleDirectory];
+  return JSON.parse(execFileSync(process.execPath, [join(skill, 'scripts/family-maintenance.mjs'), operation, ...args], {
+    encoding: 'utf8', input: input === undefined ? undefined : JSON.stringify(input),
+  }));
+}
 const server = createServer(async (request, response) => {
   const path = new URL(request.url, 'http://localhost').pathname;
   function json(value) {
@@ -75,7 +101,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 430, height: 820 } });
   const outbound = [];
   page.on('request', request => {
-    if (request.postData()) outbound.push(request.postData());
+    outbound.push(request.url(), request.postData() ?? '');
   });
   await page.route('**/*', route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
   await page.exposeFunction('readFamilyTestFile', () => readFile(settingsPath, 'utf8'));
@@ -173,8 +199,62 @@ try {
   const downloaded = await downloadPromise;
   assert.deepEqual(JSON.parse(await readFile(await downloaded.path(), 'utf8')),
     JSON.parse(await readFile(settingsPath, 'utf8')));
-  assert.doesNotMatch(outbound.join('\n'), /fixture:evidence\/blocked|Team alias|previous-project/);
-  console.log('Mounted Automation Families preference, routing, scope, coverage and agent parity checks passed.');
+  await page.getByText('Maintenance', { exact: true }).click();
+  await upload('Maintenance packet', maintenance);
+  await page.getByText('Maintenance packet opened.', { exact: true }).waitFor();
+  const agentReport = agentMaintenance('report', maintenance);
+  const incidentHeading = page.getByText('procedure-owner · observed_failure', { exact: true });
+  await incidentHeading.click();
+  const incident = incidentHeading.locator('..');
+  await incident.getByText('2 recorded failures', { exact: true }).waitFor();
+  assert.equal(agentReport.backlog[0].failures, 2);
+  assert.deepEqual(agentReport.backlog[0].checkIds, ['check-1', 'check-2']);
+  await incident.getByText('check-1 · degraded', { exact: true }).click();
+  await incident.getByText('fixture:failure/poster-browser', { exact: true }).waitFor();
+  await incident.getByText('poster-studio · find-design · team · poster-browser', { exact: true }).waitFor();
+  assert.doesNotMatch(await incident.innerText(), /private-observer|private-limitation|failure\/alternate-browser/);
+  await upload('Maintenance packet', { ...maintenance, readiness: { ...maintenance.readiness, evidenceScope: 'local' } });
+  await page.getByRole('alert').filter({ hasText: 'Maintenance packet could not be imported' }).waitFor();
+  assert.equal(await incident.count(), 1);
+
+  async function readDownload(button) {
+    const pending = page.waitForEvent('download');
+    await page.getByRole('button', { name: button, exact: true }).click();
+    const download = await pending;
+    return JSON.parse(await readFile(await download.path(), 'utf8'));
+  }
+  const initial = agentMaintenance('schedule-read');
+  await upload('Current schedule readback', initial);
+  await page.getByText('Revision 0 · Disabled · 1440 minutes', { exact: true }).waitFor();
+  await page.getByLabel('Enable schedule configuration').check();
+  await page.getByLabel('Interval in minutes').fill('60');
+  await page.getByLabel('check-1', { exact: true }).check();
+  const edited = await readDownload('Download schedule update');
+  assert.deepEqual(edited, { expectedRevision: 0, schedule: { enabled: true, intervalMinutes: 60, checkIds: ['check-1'] } });
+  assert.deepEqual(agentMaintenance('schedule-read'), initial);
+  await page.getByText('Revision 0 · Disabled · 1440 minutes', { exact: true }).waitFor();
+  const updated = agentMaintenance('schedule-write', edited);
+  assert.deepEqual(agentMaintenance('schedule-read'), updated);
+  assert.equal(updated.status, 'configured_only');
+  assert.throws(() => agentMaintenance('schedule-write', edited), error =>
+    error.status === 2 && JSON.parse(error.stdout).code === 'schedule_revision_conflict');
+  assert.deepEqual(agentMaintenance('schedule-read'), updated);
+  await upload('Current schedule readback', updated);
+  await page.getByText('Revision 1 · Enabled · 60 minutes', { exact: true }).waitFor();
+  await upload('Earlier schedule readback', updated);
+  await page.getByRole('alert').filter({ hasText: 'Earlier schedule readback could not be imported' }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Download schedule restore' }).count(), 0);
+  await upload('Earlier schedule readback', initial);
+  const restore = await readDownload('Download schedule restore');
+  assert.deepEqual(restore, { expectedRevision: 1, schedule: initial.schedule });
+  const restored = agentMaintenance('schedule-write', restore);
+  assert.deepEqual(agentMaintenance('schedule-read'), restored);
+  await upload('Current schedule readback', restored);
+  await page.getByText('Revision 2 · Disabled · 1440 minutes', { exact: true }).waitFor();
+  assert.deepEqual(restored, { ...initial, revision: 2 });
+
+  assert.doesNotMatch(outbound.join('\n'), /fixture:evidence\/blocked|Team alias|previous-project|private-observer|private-limitation|fixture:failure|procedure-owner|check-1/);
+  console.log('Mounted Automation Families preference, routing, scope, coverage, incident and agent schedule parity checks passed.');
 } finally {
   await browser?.close();
   await new Promise(done => server.close(done));
