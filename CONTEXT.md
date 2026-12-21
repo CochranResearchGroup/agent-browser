@@ -837,6 +837,18 @@ replacement uncertainty, profile custody and immutable request history remain
 separate guards.
 
 
+**Authentication journey**: The work from a request for application access
+through sign-in, recovery and verification of the intended account and workspace.
+Compatible requests can share a journey while each retains its own access check.
+
+**Authentication coordinator**: The single owner of an **Authentication journey**
+that coordinates providers, application requirements and any human participation.
+Credential custody remains with the authorized service.
+
+**Identity provider**: The organization or service that establishes identity
+for an application. Its sign-in result alone cannot establish access to the
+requested application workspace.
+
 **Login progress**: A bounded read-only public projection of Auth-owned request evidence. Selection, submission, confirmed actionable delivery, control metadata and unknown input are distinct. The projection provides a supported next observation, never credential authority or proof of application access.
 
 **Login episode continuation**: An observed supported input sequence under one scoped episode. Acknowledged prefixes never replay; runtime step budgets can extend, settled episodes can renew, and unresolved input anywhere in the task requires original reconciliation before another episode.
