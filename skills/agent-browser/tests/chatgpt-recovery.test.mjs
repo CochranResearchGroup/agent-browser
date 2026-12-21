@@ -116,3 +116,54 @@ test('ordinary discovery routes a natural-language recovery request to the guide
   assert.equal(discovery.guides[0].ref, 'references/chatgpt-recovery.md');
   assert.equal(discovery.readiness.every(({ state }) => state === 'documented'), true);
 });
+
+test('exact history attributes a complete multi-section standard report and rejects a clipped readback', () => {
+  const input = fixture();
+  input.operation.prompt = 'Summarize the fictional Orchid Library pilot in three sections.';
+  const report = [
+    '## Scope',
+    'The Orchid Library ran a two-week pilot with one after-school reading group.',
+    '',
+    '## Findings',
+    'The group completed eight sessions. The checkout log shows all twelve sample books returned.',
+    '',
+    '## Next steps',
+    'Keep the same collection for the next group and compare attendance across both sessions.',
+  ].join('\n');
+  const recoveryBinding = { ...input.binding, taskRef: 'fixture:history-task', tabRef: 'fixture:history-tab' };
+  input.lookup = {
+    ...recoveryBinding,
+    operationRef: input.operation.operationRef,
+    verifiedIdentity: true,
+    matches: [{ conversationRef: input.operation.conversationRef }],
+  };
+  input.observation = {
+    ...input.observation,
+    ...recoveryBinding,
+    prompt: input.operation.prompt,
+    response: report,
+  };
+  input.readback = {
+    ...input.readback,
+    ...recoveryBinding,
+    prompt: input.operation.prompt,
+    response: report,
+  };
+
+  const result = assess(input);
+  assert.equal(result.status, 'recovered');
+  assert.deepEqual(result.attribution, {
+    operationRef: input.operation.operationRef,
+    identityId: input.binding.identityId,
+    workspace: input.binding.workspace,
+    conversationRef: input.operation.conversationRef,
+    userTurnRef: input.observation.userTurnRef,
+    assistantTurnRef: input.observation.assistantTurnRef,
+    selectedModel: input.operation.selectedModel,
+    actualReplyModel: null,
+    outputKind: 'standard_response',
+  });
+
+  input.readback.response = report.split('\n\n## Next steps')[0];
+  assert.equal(assess(input).status, 'readback_unverified');
+});
