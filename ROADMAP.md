@@ -1,3 +1,5 @@
+[P316 reusable automation families](docs/dev/plans/0316-2026-12-20-automation-families.md) tracks application discovery, shared profiles and installed workflow acceptance under spec #945. PL-RECIPES.
+
 [P314 responsive workspace and teaching](docs/dev/plans/0314-2026-12-11-workspace-teaching.md) tracks tab expiry, desktop health, browser launch and agent SiteGuide workflows.
 
 [Terminal request619](docs/dev/maintenance/terminal-request619.md) qualifies completed DOM-click reconciliation from producer provenance; candidate-backed original-consumer acceptance remains separate.

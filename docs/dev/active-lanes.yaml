@@ -2,6 +2,21 @@
 schema_version: 1
 work_item_tracking: required
 lanes:
+  - id: P316
+    product_lane: PL-RECIPES
+    objective: Discover and qualify reusable application workflows
+    plan: docs/dev/plans/0316-2026-12-20-automation-families.md
+    branch: recipes/spec945
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#945]
+    plan_state: IN_PROGRESS
+    custody_state: ACTIVE_WORKTREE
+    dependencies: []
+    overlaps: [P315]
+    reconciled_overlaps: ["Consume the published Service profile contract. Preserve existing profile ownership and runtime stores."]
+    validation_status: "Inventory accepted through PR 968. Installed family qualification remains open."
+    updated_at: 2026-12-20
   - id: P315
     product_lane: PL-PLATFORM
     objective: Recover Service State and migrate transactional records

@@ -1407,6 +1407,14 @@ See the [RDP remote-view handoff guide](docs/src/app/remote-view/page.mdx) for
 the complete agent, operator, reconnect, and troubleshooting workflows.
 
 
+## Application capability discovery
+
+Use the installed skill's [family discovery helper](skills/agent-browser/references/family-discovery.md)
+to match an application and requested goal against a local catalog. The result
+links identity options, methods, guides, constraints and scoped readiness
+evidence. It surfaces ambiguity before browser launch. Use SiteGuide discovery
+for a known site and task when the catalog has no matching capability.
+
 ## SiteGuides and website routines
 
 Follow explicit user/service authentication instructions and use available authorized stored credentials through their supported private channels. Keep each username/password pair together. Auth Receipts supplies the generic discovery, approval and private-login workflow when a more specific authorized path is unavailable; it is not a prerequisite for every login. See [authentication paths](skills/agent-browser/references/authentication.md#choose-an-authentication-path).

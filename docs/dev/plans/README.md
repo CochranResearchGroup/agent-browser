@@ -1,3 +1,5 @@
+[P316 reusable automation families](0316-2026-12-20-automation-families.md) tracks application discovery, shared profiles and installed workflow acceptance under spec #945. PL-RECIPES.
+
 # Active plan index
 
 [P315 Service State recovery and transactional records](0315-2026-12-20-service-state.md) records spec #928, completed tickets #929–939 and follow-up PR #944. PL-PLATFORM.
