@@ -59,3 +59,8 @@ Chromium test, inspector checks, policy wiring, links and 52 source and
 52 development installation tests passed. The preference test used a
 simulated picker with a real temporary file, then verified reload and CLI
 agreement. Production dashboard installation remains separate.
+
+PR 974 closed 956. At 712d8e927 all 59 tests passed in source and an isolated
+installation with matching digests. Policy wiring, links, handoff docs and
+the docs build passed. The observed Settings view covers only General.
+The live conversation check for 952 remains outstanding.

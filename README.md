@@ -1434,6 +1434,9 @@ In the dashboard, open **Profiles and SiteGuides** and select
 **Automation Families**. Load a catalog and the corresponding preference
 file to inspect a route. Save preferences to a private file and reopen it
 to check the change. The same file works with the skill’s identity router.
+Open **Maintenance** to trace grouped failures to scoped evidence and
+[prepare a reversible schedule change](skills/agent-browser/references/family-maintenance.md#configure-or-restore-a-schedule).
+Apply the downloaded file with the skill CLI and reload the new readback.
 
 The [ChatGPT conversation guide](skills/agent-browser/references/chatgpt.md)
 covers single submission, completion and interruption. Check the
