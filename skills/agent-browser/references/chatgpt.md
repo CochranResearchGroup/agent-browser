@@ -2,6 +2,10 @@
 
 For custom GPTs and Projects, start with [workspace resource discovery](chatgpt-resources.md).
 The general conversation check below requires a standard chat.
+For [interrupted work](chatgpt-recovery.md), resolve the original operation
+before considering another submission. For [document critique and generated
+files](chatgpt-artifacts.md), confirm the exact authorized attachment and
+destination before upload.
 
 Use this SiteGuide for one authorized prompt in the ChatGPT web experience.
 The inputs are the intended workspace, requested model or agreed default, prompt,
@@ -25,6 +29,13 @@ Treat Send as an external effect that a closed tab cannot undo.
    workspace switcher and [workspace verification](family-identity.md).
    An email can span several workspaces. Stop on a mismatch, an unverified
    workspace or a shared change that could disrupt a peer.
+
+   In the profile menu, expand the current account to read its email and
+   workspace without selecting another account. If needed, inspect **Settings**
+   and **Account**. A saved login, a profile nickname or a matching Project
+   title alone cannot establish which account is active. Keep the operator's
+   alias separate from the workspace label shown in ChatGPT.
+
 3. In that tab confirm the ChatGPT origin, the general new-chat view, a blank
    composer, and no previous turns or active generation. Check the private
    task record for a pending or uncertain Send and continue that operation

@@ -21,7 +21,7 @@ lanes:
     product_lane: PL-RECIPES
     objective: Discover and qualify reusable application workflows
     plan: docs/dev/plans/0316-2026-12-20-automation-families.md
-    branch: recipes/spec945
+    branch: recipes/spec9451
     target: main
     accountable_owner: ecochran76
     work_items: [CochranResearchGroup/agent-browser#945]
@@ -30,7 +30,7 @@ lanes:
     dependencies: []
     overlaps: [P315]
     reconciled_overlaps: ["Consume the published Service profile contract. Preserve existing profile ownership and runtime stores."]
-    validation_status: "Twelve issues closed through PR 975. Live profile, application and installed checks remain open."
+    validation_status: "Installed standard conversation accepted at 8cb24d828. Other live checks remain open."
     updated_at: 2026-12-20
   - id: P315
     product_lane: PL-PLATFORM

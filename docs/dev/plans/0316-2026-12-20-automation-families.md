@@ -7,8 +7,8 @@ Product lane: PL-RECIPES
 Owner: ecochran76
 
 [Spec 945](https://github.com/CochranResearchGroup/agent-browser/issues/945)
-and ADRs 0008 through 0013 govern the application workflow. The integration
-branch is recipes/spec945 from 829ed9ee7. Use the native issue dependencies
+and ADRs 0008 through 0013 govern the application workflow. The original integration
+branch was recipes/spec945 from 829ed9ee7. Use the native issue dependencies
 for scheduling. Leave the parked provider offline. Keep identities, private
 preferences and runtime receipts outside the repository.
 
@@ -70,13 +70,24 @@ failures and checked revision changes and restore against the skill CLI.
 Dashboard and docs builds, inspector checks, policy wiring, changed links,
 handoff docs and both 59-test skill runs passed.
 
+PR 976 delivered the resource discovery fixture. At f52133bed the docs build,
+policy wiring, links, handoff checks and both 63-test runs passed. Shared skill
+publication at 8cb24d828 passed all 63 tests again in the installed directory.
+
+Issue 952 closed after a fresh agent used the published skill and local
+catalog to find the standard conversation guide. The agent verified the
+active account, workspace and default model, reconciled a navigation timeout
+without replay and submitted once. A separate read of the same conversation
+matched the original turn and complete reply. The UI showed the selected
+model but no separate execution label. Keep account and turn details private.
+
 ## Remaining acceptance
 
-Twelve of 22 child issues have closed. Reconcile the original pending open
-before further profile work. Verify all four mappings and browser pins for
-946. Confirm the intended account and workspace before the single standard
-turn for 952. Resource discovery for 955 still needs a separately authorized
-live GPT invocation. For 961, restore application access and verify the
-design in its workspace. Follow native dependencies for 947, 953, 954, 957,
-962 and 967. Keep the user installation and live evidence separate from
-development fixtures.
+The integration continuation uses recipes/spec9451 from 8cb24d828.
+All four browser owners report the intended executable pin and matching
+running build. One signed-out profile still blocks 946 and shared-profile
+acceptance. Keep the alternate import unchanged. The workspace resource
+check for 955 still needs live listing and invocation. Resolve the original
+tab request before any new attempt. Canva sign-in blocks 961. Preserve
+the existing handoffs and consult native dependencies for the remaining
+scenarios. A synthetic transfer cannot close 954.

@@ -200,7 +200,16 @@ For grouped failures or schedule changes, follow [family maintenance](references
 
 ## ChatGPT
 
+Use the operator's designated catalog and preferences. In a single-user setup,
+check `$HOME/.local/state/agent-browser/automation-families/chatgpt/` for
+`catalog.json` and `preferences.json` as described in [family discovery](references/family-discovery.md).
+Verify the active account and workspace. A profile alias may name an account
+whose workspace is Personal. A Project title alone cannot identify either.
+
+
 For a new conversation, read the [ChatGPT SiteGuide](references/chatgpt.md).
+For an existing turn or report, [resume the original conversation](references/chatgpt-recovery.md).
+For a document critique, follow [attachment and artifact checks](references/chatgpt-artifacts.md).
 For a named GPT or Project, [resolve the workspace resource](references/chatgpt-resources.md)
 before opening it. Listing resources does not authorize a prompt.
 Use [advanced ChatGPT coverage](references/chatgpt-advanced.md) for settings,

@@ -1,0 +1,66 @@
+{
+  "evidenceScope": "synthetic",
+  "binding": {
+    "identityId": "chatgpt.sample-personal",
+    "profileRef": "fixture:profile",
+    "workspace": "Personal",
+    "taskRef": "fixture:original-task",
+    "tabRef": "fixture:original-tab"
+  },
+  "operation": {
+    "operationRef": "fixture:original-send",
+    "prompt": "Name two primary colors used in paint.",
+    "conversationRef": "fixture:color-chat",
+    "selectedModel": "Sample Model"
+  },
+  "journal": {
+    "identityId": "chatgpt.sample-personal",
+    "profileRef": "fixture:profile",
+    "workspace": "Personal",
+    "taskRef": "fixture:original-task",
+    "tabRef": "fixture:original-tab",
+    "operationRef": "fixture:original-send",
+    "state": "unknown",
+    "acknowledgment": "lost"
+  },
+  "observation": {
+    "identityId": "chatgpt.sample-personal",
+    "profileRef": "fixture:profile",
+    "workspace": "Personal",
+    "taskRef": "fixture:original-task",
+    "tabRef": "fixture:original-tab",
+    "conversationRef": "fixture:color-chat",
+    "evidenceRef": "fixture:first-read",
+    "userMatchCount": 1,
+    "prompt": "Name two primary colors used in paint.",
+    "userTurnRef": "fixture:question",
+    "assistantReplyTo": "fixture:question",
+    "assistantTurnRef": "fixture:answer",
+    "response": "Red and blue.",
+    "generation": "complete",
+    "terminalControls": true,
+    "interrupted": false,
+    "outputKind": "standard_response",
+    "actualReplyModel": null
+  },
+  "readback": {
+    "identityId": "chatgpt.sample-personal",
+    "profileRef": "fixture:profile",
+    "workspace": "Personal",
+    "taskRef": "fixture:original-task",
+    "tabRef": "fixture:original-tab",
+    "conversationRef": "fixture:color-chat",
+    "evidenceRef": "fixture:independent-read",
+    "userMatchCount": 1,
+    "prompt": "Name two primary colors used in paint.",
+    "userTurnRef": "fixture:question",
+    "assistantReplyTo": "fixture:question",
+    "assistantTurnRef": "fixture:answer",
+    "response": "Red and blue.",
+    "generation": "complete",
+    "terminalControls": true,
+    "interrupted": false,
+    "outputKind": "standard_response",
+    "actualReplyModel": null
+  }
+}
