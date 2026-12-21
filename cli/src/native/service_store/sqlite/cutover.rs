@@ -1366,6 +1366,33 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn sqlite_cutover_reconciles_prior_boot_orphan_before_validation() {
+        let fixture = Fixture::new();
+        let path = fixture.primary();
+        let raw = serde_json::json!({
+            "browserProcessIdentities": {
+                "session:prior": {
+                    "processIdentity": {
+                        "pid": std::process::id(),
+                        "startToken": "linux:11111111-1111-4111-8111-111111111111:1"
+                    },
+                    "runtimeProfile": "prior"
+                }
+            }
+        })
+        .to_string();
+        fs::write(&path, &raw).unwrap();
+        for _ in 0..2 {
+            let store = super::open_installation(&path).unwrap();
+            assert!(store.load().unwrap().browser_process_identities.is_empty());
+        }
+        assert_eq!(
+            fs::read_to_string(path.join("legacy/service-state.json")).unwrap(),
+            raw
+        );
+    }
+
+    #[test]
     fn sqlite_cutover_reopens_one_authority_and_fences_legacy_writers() {
         let root = std::env::temp_dir().join(format!("sqlite-cutover-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root).unwrap();

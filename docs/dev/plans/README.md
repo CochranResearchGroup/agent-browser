@@ -2,6 +2,8 @@
 
 # Active plan index
 
+[P317 installed Service State migration](0317-2026-12-21-installed-sqlite.md) tracks #977 and its six acceptance tickets.
+
 [P315 Service State recovery and transactional records](0315-2026-12-20-service-state.md) records spec #928, completed tickets #929–939 and follow-up PR #944. PL-PLATFORM.
 
 [P314 responsive workspace and teaching](0314-2026-12-11-workspace-teaching.md), spec #895 and delivery tickets #896–907 closed. PL-BUGFIX.

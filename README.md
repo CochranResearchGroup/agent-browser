@@ -217,6 +217,20 @@ Close only the task's session. Closing one session must preserve its peers; the 
 
 ## Service integration reference
 
+On Linux, ordinary reads such as `service resources` and `runtime list` can
+trigger first-access migration. For offline inspection of a legacy file,
+use `agent-browser service state validate --path /absolute/state.json --json`.
+Even a rejected validation leaves the default store alone.
+
+During automatic SQLite migration, a request refused before dispatch can
+return `service_state_maintenance`. When the failure reports `no_effect` and
+`retry_same_request`, wait for maintenance to finish and retry that request.
+Use `agent-browser service status` to check progress. A lost connection alone
+cannot establish whether an earlier operation ran.
+
+For an unavailable store during `mcp read`, inspect `recovery.obstacle` and
+follow `recovery.nextAction`. The diagnostic omits private storage paths.
+
 MCP page actions retain the exact `taskId` returned by `browser_open`, including
 when another browser profile has a task with the same session name. Missing or
 conflicting task identity fails instead of selecting a peer or launching a

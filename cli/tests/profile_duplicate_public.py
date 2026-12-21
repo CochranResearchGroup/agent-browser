@@ -442,7 +442,17 @@ def main(scenario_factory=None, worker_script=__file__):
             identity = process_identity(owner_pid)
             assert identity['executable'] == str(Path(args.binary).resolve()), 'exact fixture owner executable required'
             assert process_identity(owner_pid) == identity
-            os.kill(owner_pid, signal.SIGTERM)
+            restart_signal = getattr(scenario, 'owner_restart_signal', signal.SIGTERM)
+            if restart_signal == signal.SIGTERM:
+                os.kill(owner_pid, signal.SIGTERM)
+            else:
+                assert restart_signal == signal.SIGKILL, 'unsupported fixture restart signal'
+                pidfd = os.pidfd_open(owner_pid)
+                try:
+                    assert process_identity(owner_pid) == identity
+                    signal.pidfd_send_signal(pidfd, restart_signal)
+                finally:
+                    os.close(pidfd)
             deadline = time.monotonic() + 10
             while True:
                 try:
@@ -826,6 +836,8 @@ def main(scenario_factory=None, worker_script=__file__):
                     break
                 assert time.monotonic() < deadline, 'fixture process residue: ' + str(residue)
                 time.sleep(.02)
+            if hasattr(scenario, 'prepare_fixture_disposal'):
+                scenario.prepare_fixture_disposal(root)
             if scenario and scenario.receipt:
                 print(json.dumps(dict(scenario.receipt, cleanupVerified=True)), flush=True)
         print(json.dumps(dict(passed=True,dashboardCommands=dashboard_commands,dashboardModeCloseCount=dashboard_mode_close_count,dashboardUiVerified=bool(args.dashboard_ui_probe),scope='public MCP profile_duplicate, real Chrome/X11, synthetic Native owner',

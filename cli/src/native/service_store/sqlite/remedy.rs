@@ -366,6 +366,25 @@ mod tests {
             .profiles
             .contains_key("current"));
         fs::write(&backup, old_generation).unwrap();
+
+        // Reopen independently while the authoritative rows are still intact.
+        // A degraded generation must neither shadow the committed revision nor
+        // be promoted by an explicit request to stage a recovery candidate.
+        let committed_database = fs::read(&primary).unwrap();
+        for _ in 0..2 {
+            let report = run(&primary, &legacy, true).unwrap();
+            assert_eq!(report["obstacle"], "sqlite_primary_readable");
+            assert_eq!(report["backup"]["health"], "stale");
+            assert_eq!(report["backupCurrentness"], "stale");
+            assert_eq!(report["candidate"], Value::Null);
+            assert_eq!(report["knownEffects"], "none");
+            let reopened = LockedServiceStateRepository::for_installation(legacy.clone()).unwrap();
+            let state = reopened.load_snapshot().unwrap();
+            assert_eq!(state.state_revision, 1);
+            assert_eq!(state.profiles["current"].name, "Committed fixture");
+            assert_eq!(fs::read(&primary).unwrap(), committed_database);
+        }
+
         let db = Connection::open(&primary).unwrap();
         db.execute(
             "DELETE FROM service_records WHERE family='profiles' AND id='current'",
@@ -382,6 +401,94 @@ mod tests {
         assert_eq!(report["candidate"], Value::Null);
         assert_eq!(report["configurationContinuation"], "unverified");
         assert!(repository.load_snapshot().is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn sqlite_remedy_reconciles_stale_local_ownership_without_losing_registration() {
+        use crate::native::{
+            service_health::reconcile_service_state_in_repository,
+            service_model::{
+                BrowserHealth, BrowserProcess, BrowserProfile, BrowserSession, LeaseState,
+            },
+            service_store::{LockedServiceStateRepository, ServiceStateRepository},
+        };
+
+        let fixture = Fixture::new();
+        let legacy = fixture.0.join("state.json");
+        let profile_root = fixture.0.join("profile");
+        fs::create_dir(&profile_root).unwrap();
+        let repository = LockedServiceStateRepository::for_installation(legacy.clone()).unwrap();
+        let retained = legacy.join("legacy/state.json");
+        let legacy_bytes = fs::read(&retained).unwrap();
+        let previous_boot = "linux:sqlite-recovery-fixture-previous-boot";
+        let local_host = crate::process_identity::current_boot_host_id().unwrap();
+        repository
+            .mutate(|state| {
+                state
+                    .boot_hosts
+                    .insert(previous_boot.into(), local_host.clone());
+                state.profiles.insert(
+                    "profile".into(),
+                    BrowserProfile {
+                        id: "profile".into(),
+                        name: "Retained recovery profile".into(),
+                        user_data_dir: Some(profile_root.to_string_lossy().into_owned()),
+                        persistent: true,
+                        ..Default::default()
+                    },
+                );
+                state.browsers.insert(
+                    "browser".into(),
+                    BrowserProcess {
+                        id: "browser".into(),
+                        boot_epoch: Some(previous_boot.into()),
+                        profile_id: Some("profile".into()),
+                        health: BrowserHealth::Launching,
+                        pid: Some(std::process::id()),
+                        active_session_ids: vec!["session".into()],
+                        ..Default::default()
+                    },
+                );
+                state.sessions.insert(
+                    "session".into(),
+                    BrowserSession {
+                        id: "session".into(),
+                        boot_epoch: Some(previous_boot.into()),
+                        profile_id: Some("profile".into()),
+                        lease: LeaseState::Exclusive,
+                        browser_ids: vec!["browser".into()],
+                        ..Default::default()
+                    },
+                );
+                Ok(())
+            })
+            .unwrap();
+
+        let before = repository.load_snapshot().unwrap();
+        assert_eq!(before.sessions["session"].lease, LeaseState::Exclusive);
+        assert_eq!(before.browsers["browser"].pid, Some(std::process::id()));
+        let primary = legacy.join("service.sqlite3");
+        let generation = run(&primary, &legacy, false).unwrap()["backup"]["generation"].clone();
+
+        for expected_expirations in [vec!["session".to_string()], Vec::new()] {
+            let reopened = LockedServiceStateRepository::for_installation(legacy.clone()).unwrap();
+            let summary = reconcile_service_state_in_repository(&reopened)
+                .await
+                .unwrap();
+            assert_eq!(summary.expired_session_leases, expected_expirations);
+            let after = reopened.load_snapshot().unwrap();
+            assert!(after.browsers["browser"].pid.is_none());
+            assert_eq!(after.sessions["session"].lease, LeaseState::Expired);
+            assert_eq!(after.profiles, before.profiles);
+
+            let report = run(&primary, &legacy, false).unwrap();
+            assert_eq!(report["obstacle"], "sqlite_primary_readable");
+            assert_eq!(report["backupCurrentness"], "corroborated");
+            assert_eq!(report["backup"]["generation"], generation);
+            assert_eq!(report["backup"]["throughRevision"], after.state_revision);
+            assert_eq!(fs::read(&retained).unwrap(), legacy_bytes);
+        }
     }
 
     #[test]

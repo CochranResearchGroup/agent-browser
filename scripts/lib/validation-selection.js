@@ -184,6 +184,12 @@ function isWorkstationOrRelease(file) {
 }
 export const nativeTabExpiryFixtures = new Set(['scripts/test-native-tab-expiry.sh', 'scripts/fixtures/native-tab-expiry-owner.py']);
 const serviceSmokeFixtures = new Set([
+  'scripts/ci/sqlite-maintenance.py',
+  'scripts/ci/sqlite-migration.py',
+  'scripts/ci/sqlite-qualification.sh',
+  'scripts/ci/sqlite-recovery.py',
+  'scripts/ci/sqlite-recovery.sh',
+  'scripts/smoke-service-collections-no-launch.js',
   'scripts/smoke-utils.js',
   'scripts/smoke-service-contracts-no-launch.js',
   'scripts/smoke-mcp-read-no-launch.js',
