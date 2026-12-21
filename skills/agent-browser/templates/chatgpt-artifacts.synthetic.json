@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "scope": "synthetic",
+  "capabilities": [
+    {
+      "id": "chatgpt.document-critique",
+      "applicationId": "chatgpt",
+      "name": "Critique a document",
+      "aliases": [
+        "critique a document in ChatGPT",
+        "review an attachment",
+        "retrieve a critique artifact"
+      ],
+      "identityIds": [
+        "chatgpt.sample-personal",
+        "chatgpt.sample-team"
+      ],
+      "methodIds": [
+        "chatgpt.browser"
+      ],
+      "guideIds": [
+        "chatgpt.artifacts"
+      ],
+      "constraints": [
+        "Verify the intended workspace and approved attachment before Send.",
+        "Allow one upload, one Send, and one download in the qualification run. Reconcile originals after interruption.",
+        "Read the delivered artifact privately and verify its contents against the approved sample criteria."
+      ],
+      "ref": "fixture:capabilities/chatgpt-document-critique"
+    }
+  ],
+  "guides": [
+    {
+      "id": "chatgpt.artifacts",
+      "applicationId": "chatgpt",
+      "name": "Critique a document and retrieve its ChatGPT artifact",
+      "ref": "references/chatgpt-artifacts.md"
+    }
+  ],
+  "readiness": [
+    {
+      "capabilityId": "chatgpt.document-critique",
+      "identityId": "chatgpt.sample-personal",
+      "methodId": "chatgpt.browser",
+      "state": "documented",
+      "ref": "fixture:evidence/chatgpt-document-critique"
+    },
+    {
+      "capabilityId": "chatgpt.document-critique",
+      "identityId": "chatgpt.sample-team",
+      "methodId": "chatgpt.browser",
+      "state": "documented",
+      "ref": "fixture:evidence/chatgpt-document-critique"
+    }
+  ]
+}

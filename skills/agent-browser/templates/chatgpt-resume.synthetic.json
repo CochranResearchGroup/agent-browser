@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "scope": "synthetic",
+  "capabilities": [
+    {
+      "id": "chatgpt.resume",
+      "applicationId": "chatgpt",
+      "name": "Recover a completed ChatGPT response",
+      "aliases": [
+        "resume a ChatGPT conversation",
+        "recover a ChatGPT report",
+        "find the original conversation in ChatGPT history",
+        "reconcile an uncertain ChatGPT Send"
+      ],
+      "identityIds": ["chatgpt.sample-personal", "chatgpt.sample-team"],
+      "methodIds": ["chatgpt.browser"],
+      "guideIds": ["chatgpt.recovery"],
+      "constraints": [
+        "Reconcile the original Send request and verify the exact conversation and workspace before collecting the response."
+      ],
+      "ref": "fixture:capabilities/chatgpt-resume"
+    }
+  ],
+  "guides": [
+    {
+      "id": "chatgpt.recovery",
+      "applicationId": "chatgpt",
+      "name": "Recover an existing ChatGPT response",
+      "ref": "references/chatgpt-recovery.md"
+    }
+  ]
+}
