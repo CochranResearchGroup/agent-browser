@@ -1393,6 +1393,43 @@ mod tests {
     }
 
     #[test]
+    fn sqlite_cutover_preserves_orphaned_display_after_prior_boot() {
+        let fixture = Fixture::new();
+        let path = fixture.primary();
+        let raw = serde_json::json!({
+            "browserProcessIdentities": {
+                "session:prior": {
+                    "processIdentity": {
+                        "pid": std::process::id(),
+                        "startToken": "linux:11111111-1111-4111-8111-111111111111:1"
+                    },
+                    "runtimeProfile": "prior"
+                }
+            },
+            "displayAllocations": {
+                "display:prior": {
+                    "id": "display:prior",
+                    "ownerBrowserId": "session:prior",
+                    "state": "orphaned",
+                    "readiness": {"state": "orphaned", "reason": "owner_browser_not_ready"}
+                }
+            }
+        })
+        .to_string();
+        fs::write(&path, &raw).unwrap();
+        for _ in 0..2 {
+            let state = super::open_installation(&path).unwrap().load().unwrap();
+            assert!(state.browser_process_identities.is_empty());
+            assert!(state.browsers.contains_key("session:prior"));
+            assert_eq!(state.display_allocations["display:prior"].state, "orphaned");
+        }
+        assert_eq!(
+            fs::read_to_string(path.join("legacy/service-state.json")).unwrap(),
+            raw
+        );
+    }
+
+    #[test]
     fn sqlite_cutover_reopens_one_authority_and_fences_legacy_writers() {
         let root = std::env::temp_dir().join(format!("sqlite-cutover-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
