@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -65,10 +65,7 @@ test('an isolated recipient discovers reusable definitions and must bind and qua
   const received = join(recipient, basename(bundle));
   copyFileSync(bundle, received);
   rmSync(source);
-  for (const script of ['portable-family', 'family-catalog', 'discover-family', 'route-identity', 'choose-method']) {
-    const name = `${script}.mjs`;
-    copyFileSync(new URL(`scripts/${name}`, skill), join(recipient, name));
-  }
+  cpSync(new URL('scripts/', skill), recipient, { recursive: true });
   const installed = join(recipient, 'installed.json');
   assert.deepEqual(run(join(recipient, 'portable-family.mjs'), [
     'install', '--bundle', received, '--output', installed,

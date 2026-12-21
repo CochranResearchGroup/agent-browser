@@ -1430,6 +1430,11 @@ to verify a repair before reusing it. When moving to another installation,
 [transfer the reusable procedures](skills/agent-browser/references/portable-family.md)
 and qualify the receiving workspace separately.
 
+In the dashboard, open **Profiles and SiteGuides** and select
+**Automation Families**. Load a catalog and the corresponding preference
+file to inspect a route. Save preferences to a private file and reopen it
+to check the change. The same file works with the skill’s identity router.
+
 ## SiteGuides and website routines
 
 Follow explicit user/service authentication instructions and use available authorized stored credentials through their supported private channels. Keep each username/password pair together. Auth Receipts supplies the generic discovery, approval and private-login workflow when a more specific authorized path is unavailable; it is not a prerequisite for every login. See [authentication paths](skills/agent-browser/references/authentication.md#choose-an-authentication-path).

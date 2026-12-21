@@ -48,3 +48,8 @@ tests passed with matching skill digests. Policy wiring, changed links and
 handoff documentation passed. The portable fixture required local binding
 and independent qualification. Canva duplicate-title and readback tests
 are synthetic. Issue 961 still requires a verified design in its workspace.
+
+PR 972 closed 960 and 964. At f3966c51e all 52 source and development
+installation tests passed, including conflict handling, rollback, passive
+maintenance and schedule revision checks. The docs build, policy wiring,
+changed links and handoff docs passed. No recurring schedule was activated.
