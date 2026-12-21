@@ -185,8 +185,11 @@ If browser_open is absent, report missing MCP integration and use installed CLI 
 
 For a requested application and outcome, use the local catalog through
 [family discovery](references/family-discovery.md). Resolve identity ambiguity
-and inspect the linked owners before using a method. To inventory reusable
-sources for onboarding, follow [family inventory](references/family-inventory.md).
+with [identity routing](references/family-identity.md), then follow
+[method selection](references/family-method.md). Confirm the actual account
+and workspace before acting. If coverage is missing, use the
+[family development workflow](references/developing-automation-families.md)
+and [inventory](references/family-inventory.md) to propose a candidate.
 
 ## SiteGuide routines
 
