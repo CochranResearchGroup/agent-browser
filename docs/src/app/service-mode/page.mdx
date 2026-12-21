@@ -2,6 +2,11 @@
 
 ### Retry after SQLite maintenance
 
+On Linux, ordinary reads such as `service resources` and `runtime list` can
+trigger first-access migration. For offline inspection of a legacy file,
+use `agent-browser service state validate --path /absolute/state.json --json`.
+Even a rejected validation leaves the default store alone.
+
 While a verified writer holds the SQLite cutover lock, the service can refuse
 a new request before dispatch. The HTTP service request endpoint returns 503.
 Look for `failure.code=service_state_maintenance`, `effectState=no_effect`,

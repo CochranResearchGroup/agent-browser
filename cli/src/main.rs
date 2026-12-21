@@ -2861,7 +2861,9 @@ fn main() {
                 warning: None,
             },
         };
-        print_cli_response(&resp, action, &OutputOptions::from_flags(&flags));
+        // The offline receipt is complete even on rejection. Sending it through
+        // the general failure journal would write into the caller's default home.
+        output::print_response_with_opts(&resp, action, &OutputOptions::from_flags(&flags));
         if !resp.success {
             exit(1);
         }
