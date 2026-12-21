@@ -64,3 +64,19 @@ PR 974 closed 956. At 712d8e927 all 59 tests passed in source and an isolated
 installation with matching digests. Policy wiring, links, handoff docs and
 the docs build passed. The observed Settings view covers only General.
 The live conversation check for 952 remains outstanding.
+
+PR 975 closed 965. At 271895ee3 the mounted dashboard test traced grouped
+failures and checked revision changes and restore against the skill CLI.
+Dashboard and docs builds, inspector checks, policy wiring, changed links,
+handoff docs and both 59-test skill runs passed.
+
+## Remaining acceptance
+
+Twelve of 22 child issues have closed. Reconcile the original pending open
+before further profile work. Verify all four mappings and browser pins for
+946. Confirm the intended account and workspace before the single standard
+turn for 952. Resource discovery for 955 still needs a separately authorized
+live GPT invocation. For 961, restore application access and verify the
+design in its workspace. Follow native dependencies for 947, 953, 954, 957,
+962 and 967. Keep the user installation and live evidence separate from
+development fixtures.
