@@ -1,0 +1,213 @@
+{
+  "schemaVersion": 1,
+  "scope": "synthetic",
+  "capabilities": [
+    {
+      "id": "chatgpt.settings-view",
+      "applicationId": "chatgpt",
+      "name": "View settings",
+      "aliases": [
+        "inspect settings",
+        "open settings"
+      ],
+      "identityIds": [
+        "chatgpt.sample-personal",
+        "chatgpt.sample-team"
+      ],
+      "methodIds": [
+        "chatgpt.browser"
+      ],
+      "guideIds": [
+        "chatgpt.advanced"
+      ],
+      "constraints": [
+        "Read only. Verify the workspace before reading settings. Leave all controls unchanged."
+      ],
+      "ref": "fixture:capabilities/chatgpt-settings-view"
+    },
+    {
+      "id": "chatgpt.deep-research",
+      "applicationId": "chatgpt",
+      "name": "Run Deep Research",
+      "aliases": [
+        "deep research report"
+      ],
+      "identityIds": [
+        "chatgpt.sample-personal",
+        "chatgpt.sample-team"
+      ],
+      "methodIds": [
+        "chatgpt.browser"
+      ],
+      "guideIds": [
+        "chatgpt.advanced"
+      ],
+      "constraints": [
+        "Confirm the workspace offers Deep Research and approve its sources and submission before starting. Reconcile the original job before any retry."
+      ],
+      "ref": "fixture:capabilities/chatgpt-deep-research"
+    },
+    {
+      "id": "chatgpt.sites",
+      "applicationId": "chatgpt",
+      "name": "Create a site",
+      "aliases": [
+        "chatgpt sites",
+        "draft a site"
+      ],
+      "identityIds": [
+        "chatgpt.sample-personal",
+        "chatgpt.sample-team"
+      ],
+      "methodIds": [
+        "chatgpt.browser"
+      ],
+      "guideIds": [
+        "chatgpt.advanced"
+      ],
+      "constraints": [
+        "Identify the intended Sites surface and workspace. Draft creation and publication need distinct authority."
+      ],
+      "ref": "fixture:capabilities/chatgpt-sites"
+    },
+    {
+      "id": "chatgpt.dot",
+      "applicationId": "chatgpt",
+      "name": "Find Dot",
+      "aliases": [
+        "inspect dot",
+        "dot availability"
+      ],
+      "identityIds": [
+        "chatgpt.sample-personal",
+        "chatgpt.sample-team"
+      ],
+      "methodIds": [
+        "chatgpt.browser"
+      ],
+      "guideIds": [
+        "chatgpt.advanced"
+      ],
+      "constraints": [
+        "Resolve what Dot names in this workspace before choosing a method. The catalog has no verified Dot procedure."
+      ],
+      "ref": "fixture:capabilities/chatgpt-dot"
+    },
+    {
+      "id": "chatgpt.connectors",
+      "applicationId": "chatgpt",
+      "name": "Inspect connectors",
+      "aliases": [
+        "inspect plugins",
+        "find connectors",
+        "find plugins"
+      ],
+      "identityIds": [
+        "chatgpt.sample-personal",
+        "chatgpt.sample-team"
+      ],
+      "methodIds": [
+        "chatgpt.browser"
+      ],
+      "guideIds": [
+        "chatgpt.advanced"
+      ],
+      "constraints": [
+        "Read inventory only after workspace verification. Connecting, granting scopes, invoking or disconnecting needs separate authority."
+      ],
+      "ref": "fixture:capabilities/chatgpt-connectors"
+    },
+    {
+      "id": "chatgpt.images",
+      "applicationId": "chatgpt",
+      "name": "Generate an image",
+      "aliases": [
+        "create an image",
+        "image generation"
+      ],
+      "identityIds": [
+        "chatgpt.sample-personal",
+        "chatgpt.sample-team"
+      ],
+      "methodIds": [
+        "chatgpt.browser"
+      ],
+      "guideIds": [
+        "chatgpt.advanced"
+      ],
+      "constraints": [
+        "Confirm image generation is available in the intended workspace and approve the prompt and any input assets before submission."
+      ],
+      "ref": "fixture:capabilities/chatgpt-images"
+    },
+    {
+      "id": "chatgpt.data-controls-view",
+      "applicationId": "chatgpt",
+      "name": "Inspect data controls",
+      "aliases": [
+        "view data controls"
+      ],
+      "identityIds": [
+        "chatgpt.sample-personal",
+        "chatgpt.sample-team"
+      ],
+      "methodIds": [
+        "chatgpt.browser"
+      ],
+      "guideIds": [
+        "chatgpt.advanced"
+      ],
+      "constraints": [
+        "Verify the workspace and inspect only the authorized control labels. Export, deletion and data preference changes require separate authority."
+      ],
+      "ref": "fixture:capabilities/chatgpt-data-controls-view"
+    },
+    {
+      "id": "chatgpt.workspace-admin",
+      "applicationId": "chatgpt",
+      "name": "View workspace administration",
+      "aliases": [
+        "inspect admin settings",
+        "inspect workspace administration"
+      ],
+      "identityIds": [
+        "chatgpt.sample-personal",
+        "chatgpt.sample-team"
+      ],
+      "methodIds": [
+        "chatgpt.browser"
+      ],
+      "guideIds": [
+        "chatgpt.advanced"
+      ],
+      "constraints": [
+        "Verify an eligible workspace and a current workspace admin role before inspecting administration. Membership, billing and policy changes need separate authority."
+      ],
+      "ref": "fixture:capabilities/chatgpt-workspace-admin"
+    }
+  ],
+  "guides": [
+    {
+      "id": "chatgpt.advanced",
+      "applicationId": "chatgpt",
+      "name": "ChatGPT advanced capability coverage",
+      "ref": "references/chatgpt-advanced.md"
+    }
+  ],
+  "readiness": [
+    {
+      "capabilityId": "chatgpt.settings-view",
+      "identityId": "chatgpt.sample-personal",
+      "methodId": "chatgpt.browser",
+      "state": "tested",
+      "ref": "fixture:evidence/chatgpt-settings-view"
+    },
+    {
+      "capabilityId": "chatgpt.workspace-admin",
+      "identityId": "chatgpt.sample-personal",
+      "methodId": "chatgpt.browser",
+      "state": "blocked",
+      "ref": "fixture:evidence/chatgpt-workspace-admin-role-unavailable"
+    }
+  ]
+}
