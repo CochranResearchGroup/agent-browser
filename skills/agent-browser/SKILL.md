@@ -190,6 +190,7 @@ with [identity routing](references/family-identity.md), then follow
 and workspace before acting. If coverage is missing, use the
 [family development workflow](references/developing-automation-families.md)
 and [inventory](references/family-inventory.md) to propose a candidate.
+For grouped failures or schedule changes, follow [family maintenance](references/family-maintenance.md).
 
 ## ChatGPT
 

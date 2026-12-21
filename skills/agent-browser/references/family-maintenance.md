@@ -59,6 +59,21 @@ its own authorization and has no execution path here.
 
 ## Configure or restore a schedule
 
+Open **Maintenance** in Automation Families. Import the **Maintenance packet**
+used as input to the report command. Match its scope to the loaded catalog.
+Inspect the owner, failure group and evidence for each affected check.
+
+Save the JSON from `schedule-read` privately and import it as **Current schedule readback**.
+Edit the schedule and download `family-schedule-update.json`. To restore a
+previous schedule, also import **Earlier schedule readback** from the same
+private directory and download `family-schedule-restore.json`. Check the
+directory yourself because readbacks contain no directory identifier.
+
+Pass the chosen file to `schedule-write` on standard input in that directory.
+Read again and reload the current file to confirm the new revision. The
+dashboard shows the imported revision until you reload it. Downloading a
+file leaves the schedule unchanged. No check runs during this workflow.
+
 Use an existing owner-controlled directory with mode `0700` outside the
 repository. Keep one directory per user or tenant. The commands create owner-only
 configuration revisions and return matching readback. There is no running
