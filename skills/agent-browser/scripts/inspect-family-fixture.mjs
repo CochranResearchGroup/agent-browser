@@ -1,4 +1,4 @@
-// Exercise the Poster Studio playbook against bundled observations only.
+// Exercise family playbooks against bundled observations only.
 import { readFileSync } from 'node:fs';
 
 function readFixtureMatch() {
@@ -9,31 +9,48 @@ function readFixtureMatch() {
   }
 }
 
-function inspect(match, title) {
-  const workspaceRef = 'fixture:identities/team';
-  const methodRef = 'fixture:methods/poster-browser';
+const fixtureRoutes = new Map([
+  ['fixture:capabilities/read-design-status', {
+    workspaceRef: 'fixture:identities/team',
+    methodRef: 'fixture:methods/poster-browser',
+    source: 'templates/poster-studio-observations.synthetic.json',
+    requiresStatus: true,
+  }],
+  ['fixture:capabilities/canva-find-named-design', {
+    workspaceRef: 'fixture:identities/canva-studio',
+    methodRef: 'fixture:methods/canva-connect',
+    source: 'templates/canva-observations.synthetic.json',
+    requiresStatus: false,
+  }],
+]);
+
+function inspect(match, title, confirmedRef) {
+  const capabilityRef = match?.capability?.ref;
+  const route = fixtureRoutes.get(capabilityRef);
   if (
     !title ||
     match?.status !== 'matched' ||
     match.evidenceScope !== 'synthetic' ||
     match.nextAction !== 'inspect_fixture' ||
-    match.capability?.ref !== 'fixture:capabilities/read-design-status' ||
+    !route ||
+    (route.requiresStatus && confirmedRef !== undefined) ||
     match.identities?.length !== 1 ||
-    match.identities[0]?.ref !== workspaceRef ||
+    match.identities[0]?.ref !== route.workspaceRef ||
     match.methods?.length !== 1 ||
-    match.methods[0]?.ref !== methodRef
+    match.methods[0]?.ref !== route.methodRef
   ) {
     return { outcome: 'fixture_route_required' };
   }
 
-  const evidence = new URL('../templates/poster-studio-observations.synthetic.json', import.meta.url);
+  const { workspaceRef, methodRef, source, requiresStatus } = route;
+  const evidence = new URL(`../${source}`, import.meta.url);
   const fixture = JSON.parse(readFileSync(evidence, 'utf8'));
   const coverage = {
     evidenceScope: 'synthetic',
-    capabilityRef: 'fixture:capabilities/read-design-status',
+    capabilityRef,
     workspaceRef,
     methodRef,
-    source: 'templates/poster-studio-observations.synthetic.json',
+    source,
     limitations: [
       'installed_workflow_unverified',
       'peer_concurrency_unverified',
@@ -44,7 +61,10 @@ function inspect(match, title) {
   if (fixture.workspaceRef !== workspaceRef) return { ...coverage, outcome: 'workspace_mismatch' };
 
   // Search is the shared routine. Read details only after resolving one exact result.
-  const results = fixture.searchResults.filter((result) => result.title === title);
+  const results = fixture.searchResults.filter((result) =>
+    result.title === title &&
+    (result.workspaceRef ?? fixture.workspaceRef) === workspaceRef &&
+    (confirmedRef === undefined || result.resourceRef === confirmedRef));
   if (results.length === 0) return { ...coverage, outcome: 'design_missing' };
   if (results.length !== 1) return { ...coverage, outcome: 'ambiguous_design' };
 
@@ -54,7 +74,7 @@ function inspect(match, title) {
     details?.resourceRef !== resourceRef ||
     details.workspaceRef !== workspaceRef ||
     details.title !== title ||
-    !details.status
+    (requiresStatus && !details.status)
   ) {
     return { ...coverage, outcome: 'details_unverified' };
   }
@@ -62,12 +82,12 @@ function inspect(match, title) {
   return {
     ...coverage,
     outcome: 'verified',
-    observation: { resourceRef, title, status: details.status },
+    observation: { resourceRef, title, ...(requiresStatus && { status: details.status }) },
   };
 }
 
-const [, , title, ...extra] = process.argv;
-const report = inspect(readFixtureMatch(), extra.length === 0 ? title : undefined);
+const [, , title, confirmedRef, ...extra] = process.argv;
+const report = inspect(readFixtureMatch(), extra.length === 0 ? title : undefined, confirmedRef);
 console.log(JSON.stringify(report));
 if (report.outcome === 'fixture_route_required') process.exitCode = 2;
 else if (report.outcome !== 'verified') process.exitCode = 1;

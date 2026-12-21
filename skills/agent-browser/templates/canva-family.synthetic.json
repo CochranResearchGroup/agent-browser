@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "scope": "synthetic",
+  "applications": [
+    {
+      "id": "canva",
+      "name": "Canva",
+      "aliases": [],
+      "familyIds": ["design"],
+      "ref": "fixture:applications/canva"
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "canva-find-named-design",
+      "applicationId": "canva",
+      "name": "Find a named design",
+      "aliases": ["find a design", "look up a named design", "search for a design"],
+      "identityIds": ["canva-studio"],
+      "methodIds": ["canva-connect"],
+      "guideIds": ["canva-family"],
+      "constraints": ["Verify the account and workspace, use an exact title or confirmed design ID, and read metadata back by ID."],
+      "ref": "fixture:capabilities/canva-find-named-design"
+    }
+  ],
+  "identities": [
+    {
+      "id": "canva-studio",
+      "applicationId": "canva",
+      "label": "Sample studio workspace",
+      "ref": "fixture:identities/canva-studio"
+    }
+  ],
+  "methods": [
+    {
+      "id": "canva-connect",
+      "applicationId": "canva",
+      "kind": "api",
+      "constraints": ["Use the existing Canva Connect integration for metadata with independent workspace evidence."],
+      "ref": "fixture:methods/canva-connect"
+    }
+  ],
+  "guides": [
+    {
+      "id": "canva-family",
+      "applicationId": "canva",
+      "name": "Find and verify a Canva design",
+      "ref": "references/canva-family.md"
+    }
+  ],
+  "readiness": [
+    {
+      "capabilityId": "canva-find-named-design",
+      "identityId": "canva-studio",
+      "methodId": "canva-connect",
+      "state": "documented",
+      "ref": "fixture:evidence/canva-named-design"
+    }
+  ]
+}
