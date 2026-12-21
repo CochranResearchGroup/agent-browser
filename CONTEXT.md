@@ -857,6 +857,15 @@ Its **Capability qualification** is scoped to the applicable account or tenant.
 **Authentication capabilities**, their requirements, evidence of readiness,
 known limitations and most recent successful verification.
 
+**Access check**: An observation of whether the intended account can use
+the requested **Application capability** in the intended workspace.
+
+**Journey participant**: A request that shares an **Authentication journey**
+and retains its own required outcome and **Access check**.
+
+**Uncertain outcome**: An action whose effect has yet to be established.
+The original action requires reconciliation before any repeat.
+
 **Login progress**: A bounded read-only public projection of Auth-owned request evidence. Selection, submission, confirmed actionable delivery, control metadata and unknown input are distinct. The projection provides a supported next observation, never credential authority or proof of application access.
 
 **Login episode continuation**: An observed supported input sequence under one scoped episode. Acknowledged prefixes never replay; runtime step budgets can extend, settled episodes can renew, and unresolved input anywhere in the task requires original reconciliation before another episode.
