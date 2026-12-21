@@ -1,14 +1,15 @@
 # Coordinate application authentication in Agent Browser
 
 Agents currently have to assemble application, provider and credential workflows.
-Agent Browser will own the authentication journey, including progress, recovery
-and application verification. Credential services retain custody and their own
+Agent Browser owns the journeys it runs across applications, including
+progress, recovery and application verification. An embedded ASBA service
+owns its application’s journeys independently. Credential services retain custody and their own
 approval decisions under existing contracts, including ADR 0004.
 
 ## Reuse across applications
 
-Extract reusable authentication abstractions from ASBA SDK into a shared
-library consumed by both systems. Keep application requirements and access
+Share reusable authentication abstractions from ASBA SDK where both
+systems benefit. Each service can run without the other. Keep application requirements and access
 checks in SiteGuides, institutional policy with its application, and reusable
 identity-provider behavior with each provider. For example, Google can
 establish identity while Canva determines which workspace is open.

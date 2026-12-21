@@ -1,10 +1,13 @@
 # Share authentication contracts across runtimes
 
-Agent Browser and ASBA use different languages. Implement the shared library
-from ADR 0015 as a language-neutral contract with native implementations and
-common conformance tests. Extract reusable Python components where appropriate.
-This avoids a mandatory Python runtime for every client while requiring tests
-to detect differences between implementations.
+Agent Browser serves multiple applications. ASBA SDK enables independent
+browser services embedded in individual applications. Neither service needs
+the other running to coordinate its own workflows.
+
+Where behavior genuinely overlaps, use language-neutral contracts, native
+implementations and shared conformance tests. Reuse Python components where
+appropriate. Sharing a contract does not transfer ownership of a journey
+or require a common runtime or release schedule.
 
 ## Operations and continuity
 

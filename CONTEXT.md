@@ -837,6 +837,10 @@ replacement uncertainty, profile custody and immutable request history remain
 separate guards.
 
 
+**Application-specific browser automation (ASBA)**: An independent browser
+service built around one application. ASBA SDK enables an application to
+embed that service and manage its own browser workflows.
+
 **Authentication journey**: The work from a request for application access
 through sign-in, recovery and verification of the intended account and workspace.
 Compatible requests can share a journey while each retains its own access check.
