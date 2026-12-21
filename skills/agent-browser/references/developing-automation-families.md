@@ -59,6 +59,15 @@ discovery](family-discovery.md) for ordinary operation.
    interventions or time justify the work. Name the reusable routine or
    composition, expected benefit, evidence needed and responsible owner.
 
+## Compare installations
+
+Use [family readiness](family-readiness.md) to compare evidence for the exact
+revision, identity, workspace, method and profile. Preserve unresolved gaps
+when dependencies change. Follow [portable families](portable-family.md)
+to transfer reusable definitions. Bind local resources and verify outcomes
+again at the destination. For a second application, see the
+[Canva design lookup](canva-family.md) and its duplicate-title checks.
+
 ## Worked fixture without Teach
 
 The [base catalog](../templates/automation-family.synthetic.json) already

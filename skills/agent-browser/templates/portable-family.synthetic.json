@@ -1,0 +1,32 @@
+[
+  {
+    "kind": "guide",
+    "id": "poster-search-guide",
+    "targetId": "poster-search",
+    "steps": ["Find the application search field in the intended workspace."]
+  },
+  {
+    "kind": "routine",
+    "id": "search-designs",
+    "targetId": "find-design",
+    "steps": ["Search using the locally supplied design name.", "Confirm a unique match."]
+  },
+  {
+    "kind": "playbook",
+    "id": "find-and-verify-design",
+    "targetId": "find-design",
+    "steps": ["Use the Search designs guide.", "Follow the Search designs routine and confirm the design details."]
+  },
+  {
+    "kind": "qualification",
+    "id": "verify-find-design",
+    "targetId": "find-design",
+    "steps": ["Use a separately authorized test design in the recipient workspace.", "Observe the expected details on the design page."]
+  },
+  {
+    "kind": "integration",
+    "id": "browser-requirements",
+    "targetId": "poster-browser",
+    "steps": ["Confirm a compatible browser and bind the intended recipient profile locally."]
+  }
+]
