@@ -136,6 +136,11 @@ A mode change keeps the desktop and generation of an existing Native handoff. If
 
 ## Standalone authentication
 
+On `auth_unavailable`, an empty exact-host search or a different saved login
+host, [recover the login](references/authentication.md#recover-a-login) before
+requesting human input. Search by service and intended account. Keep the
+actual receiving origin and the original browser task.
+
 For Iowa State Outlook, follow the [Iowa State sign-in steps](references/authentication.md#iowa-state-outlook-sign-in)
 through native security-key dismissal, password entry and the SMS option under additional verification methods.
 

@@ -8,6 +8,7 @@ Login flows, session persistence, OAuth, 2FA, and authenticated browsing.
 
 - [Choose an authentication path](#choose-an-authentication-path)
 - [Standalone Auth Receipts](#standalone-auth-receipts)
+- [Recover a login](#recover-a-login)
 
 - [Managed Runtime Profiles](#managed-runtime-profiles)
 - [Import Auth from Your Browser](#import-auth-from-your-browser)
@@ -63,6 +64,34 @@ Do not read an Auth-managed vault directly to bypass its policy. Private
 discovery and bearer material stay in the SDK. Owner decisions, required
 delivery and exact browser binding still gate Auth input. Never repeat an
 unknown credential attempt.
+
+### Recover a login
+
+1. On `auth_unavailable`, preserve the task and any request or attempt ID.
+   Check the enrolled caller with `auth-receipts status` and
+   `auth-receipts call auth_capabilities </dev/null`. Diagnose the failed
+   transport or source using the installed Auth Receipts guide. Retry safe
+   reads when service returns. Report a persistent outage with the failing
+   operation and the recovery attempted. It proves neither password rejection
+   nor absence of a stored login.
+2. When an exact host misses, run `discover_credentials` with the service
+   name or domain as `query` and the intended account as `accountHint`.
+   Check source coverage. A login saved for a service's main site can be
+   relevant on its identity provider. Verify the provider through the
+   application's sign-in flow. Never choose by rank alone.
+3. For a new login with multiple candidates or different hosts, use
+   `prepare_credential_login` through the enrolled Auth caller. Supply the
+   observed HTTPS origin, original task as `targetId`, service and account
+   hints, stable idempotency key, expiry in epoch milliseconds and purpose
+   in `requestContext`. Preserve the saved origin. Require Auth approval
+   for the exact credential and destination before private use. Honor denial.
+4. For a prior attempt, inspect and reconcile its original request. Never
+   repeat uncertain input. Verify the signed-in application account and
+   workspace independently. If the completion report fails, inspect
+   `inspect_authentication_completion` and retry only the unacknowledged
+   `complete_authentication` report with identical arguments and key.
+   Ask the operator only for the remaining decision or human challenge.
+
 
 For an explicitly enrolled unattended application, use the separate
 `connectEnrolledAuthHelper({discoveryFile, operationContext})` export from
