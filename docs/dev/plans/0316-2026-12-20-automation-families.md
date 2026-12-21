@@ -35,3 +35,10 @@ preferences and runtime receipts outside the repository.
 PR 968 closed 948. Four inventory tests, eleven policy checks and changed-link
 checks passed on 43a9b2895. The documentation build passed on the same site
 inputs. The historical inventory grants no provider execution authority.
+
+PR 969 closed 949 after nine tests passed from source and an isolated skill
+installation. PR 970 closed 950, 951 and 958 on the same integration history.
+At dd71e6238 all 26 source and development installation tests passed, along
+with policy wiring, changed links, handoff documentation and the docs build.
+The worked example matched the archived design in a synthetic workspace
+without Teach. Real application observations remain separate acceptance gates.
