@@ -28,3 +28,27 @@ authorization and Canva for website sign-in through Google. Preserve working
 integrations until replacements demonstrate equivalent outcomes. Onboard each
 provider and application through discovery, implementation, testing,
 qualification, documentation and maintenance. Teach recordings remain optional.
+
+## Provider extensions
+
+Model identity providers independently of authentication methods. Browser
+sign-in and API authorization share lifecycle, progress, diagnostics, recovery
+and qualification concepts. Each requires its own authority and evidence.
+A working browser session cannot establish an API grant.
+
+Give providers a stable extension contract so ordinary additions require no
+core change. Each implementation declares supported contexts, recognizable
+states, transitions, dependencies, completion evidence, recovery, cancellation
+and qualification coverage. Version and qualify providers independently.
+Maintain compatibility information, tests and documentation per provider.
+
+Keep tenant-specific requirements in application extensions to the reusable
+provider. Integrate methods through existing owning services. Agent Browser
+does not maintain a second credential store.
+
+## Synthetic integration tests
+
+Build a reusable local test application with fictional identities and
+simulated providers. Exercise redirects, popups, account selection, delays,
+interruption and workspace verification without production profiles or
+real accounts. Preserve the distinction between conformance and live evidence.

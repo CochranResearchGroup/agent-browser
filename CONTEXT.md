@@ -849,6 +849,10 @@ Credential custody remains with the authorized service.
 for an application. Its sign-in result alone cannot establish access to the
 requested application workspace.
 
+**Authentication method**: A way to establish or confirm identity during an
+**Authentication journey**. An **Identity provider** can offer several methods,
+and the same method can be available through several providers.
+
 **Authentication capability**: A supported way to establish access for a
 particular application, identity provider, method and browser environment.
 Its **Capability qualification** is scoped to the applicable account or tenant.
