@@ -26,11 +26,11 @@ lanes:
     accountable_owner: ecochran76
     work_items: [CochranResearchGroup/agent-browser#945]
     plan_state: IN_PROGRESS
-    custody_state: ACTIVE_WORKTREE
+    custody_state: PAUSED_REF
     dependencies: []
     overlaps: [P315]
     reconciled_overlaps: ["Consume the published Service profile contract. Preserve existing profile ownership and runtime stores."]
-    validation_status: "Inventory accepted through PR 968. Installed family qualification remains open."
+    validation_status: "Twelve issues closed through PR 975. Live profile, application and installed checks remain open."
     updated_at: 2026-12-20
   - id: P315
     product_lane: PL-PLATFORM
