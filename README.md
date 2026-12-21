@@ -1442,6 +1442,8 @@ The [ChatGPT conversation guide](skills/agent-browser/references/chatgpt.md)
 covers single submission, completion and interruption. Check the
 [advanced capability inventory](skills/agent-browser/references/chatgpt-advanced.md)
 for unverified features before choosing a route.
+For [custom GPTs and Projects](skills/agent-browser/references/chatgpt-resources.md),
+verify access in the selected workspace and use a stable reference to distinguish duplicate names.
 
 ## SiteGuides and website routines
 

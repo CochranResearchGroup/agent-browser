@@ -195,6 +195,8 @@ For grouped failures or schedule changes, follow [family maintenance](references
 ## ChatGPT
 
 For a new conversation, read the [ChatGPT SiteGuide](references/chatgpt.md).
+For a named GPT or Project, [resolve the workspace resource](references/chatgpt-resources.md)
+before opening it. Listing resources does not authorize a prompt.
 Use [advanced ChatGPT coverage](references/chatgpt-advanced.md) for settings,
 Sites, Dot, images, research and connectors. Resolve the requested workspace
 before acting. A shared email can belong to multiple workspaces. Use a separate

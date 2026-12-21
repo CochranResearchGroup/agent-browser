@@ -1,5 +1,8 @@
 # Verify one new ChatGPT conversation
 
+For custom GPTs and Projects, start with [workspace resource discovery](chatgpt-resources.md).
+The general conversation check below requires a standard chat.
+
 Use this SiteGuide for one authorized prompt in the ChatGPT web experience.
 The inputs are the intended workspace, requested model or agreed default, prompt,
 and expected result. The output is the complete response attributed to its exact
