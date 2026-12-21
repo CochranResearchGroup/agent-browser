@@ -217,6 +217,12 @@ Close only the task's session. Closing one session must preserve its peers; the 
 
 ## Service integration reference
 
+During automatic SQLite migration, a request refused before dispatch can
+return `service_state_maintenance`. When the failure reports `no_effect` and
+`retry_same_request`, wait for maintenance to finish and retry that request.
+Use `agent-browser service status` to check progress. A lost connection alone
+cannot establish whether an earlier operation ran.
+
 MCP page actions retain the exact `taskId` returned by `browser_open`, including
 when another browser profile has a task with the same session name. Missing or
 conflicting task identity fails instead of selecting a peer or launching a

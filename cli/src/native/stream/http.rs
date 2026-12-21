@@ -752,6 +752,14 @@ pub(super) async fn handle_http_request(
         }
 
         if path == SERVICE_REQUEST_HTTP_ROUTE {
+            if let Some(response) = super::super::service_store::sqlite_maintenance_refusal(
+                "service_request",
+                None,
+                false,
+            ) {
+                write_json_value(&mut stream, "503 Service Unavailable", json!(response)).await;
+                return;
+            }
             let service_state = match checked_service_state() {
                 Ok(state) => state,
                 Err(error) => {

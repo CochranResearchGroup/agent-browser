@@ -1252,6 +1252,20 @@ async fn handle_connection<S>(
                     obj.remove(DAEMON_AUTH_FIELD);
                 }
 
+                if let Some(response) = super::service_store::sqlite_maintenance_refusal(
+                    cmd["action"].as_str().unwrap_or_default(),
+                    cmd["id"].as_str(),
+                    false,
+                ) {
+                    let mut serialized =
+                        serialize_daemon_response(serde_json::json!(response)).await;
+                    serialized.push('\n');
+                    if writer.write_all(serialized.as_bytes()).await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+
                 let lane_session = match crate::runtime_host::take_lane(&mut cmd, fallback_session)
                 {
                     Ok(session) => session,

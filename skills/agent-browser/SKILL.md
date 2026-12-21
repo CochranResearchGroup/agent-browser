@@ -36,6 +36,10 @@ command to inspect the primary file without replay. Resolve the storage error
 and verify the original request. Validation cannot establish whether a
 browser action ran.
 
+For `service_state_maintenance`, check `agent-browser service status` and wait
+for cutover to finish. Retry only the request marked `no_effect` and
+`retry_same_request`. Reconcile uncertain earlier work before continuing.
+
 For public refusal occurrence IDs and no-launch task error-log readback, see [the CLI and service reference](references/cli-and-service.md#recover-a-public-refusal).
 
 Authelia supplies access; dashboard login, enrollment and roles are disabled.

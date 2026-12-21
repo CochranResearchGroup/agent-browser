@@ -2333,12 +2333,17 @@ fn main() {
 
     let args: Vec<String> = env::args().skip(1).collect();
     let clean = clean_args(&args);
+    let has_help = args.iter().any(|a| a == "--help" || a == "-h");
+    let has_version = args.iter().any(|a| a == "--version" || a == "-V");
+    let cutover_observed_at_ingress = !has_help
+        && !has_version
+        && !matches!(clean.first().map(String::as_str), Some("install"))
+        && !crate::service_recovery::is_offline_command(&clean)
+        && !flags::is_explicit_service_state_validation(&args)
+        && native::service_store::sqlite_maintenance_active();
     // Parsing and read-only commands must not persist lifecycle observations.
     // Explicit Service reconciliation owns detached seeding-handoff refresh.
     let mut flags = parse_flags(&args);
-
-    let has_help = args.iter().any(|a| a == "--help" || a == "-h");
-    let has_version = args.iter().any(|a| a == "--version" || a == "-V");
 
     if has_help {
         // Help switches select this read-only path, never a command subcommand.
@@ -2659,6 +2664,16 @@ fn main() {
             exit(1);
         }
     };
+    let action = cmd["action"].as_str().unwrap_or_default();
+    if let Some(response) = native::service_store::sqlite_maintenance_refusal(
+        action,
+        cmd["id"].as_str(),
+        cutover_observed_at_ingress,
+    ) {
+        print_cli_response(&response, Some(action), &OutputOptions::from_flags(&flags));
+        exit(1);
+    }
+
     if matches!(
         cmd["action"].as_str(),
         Some(

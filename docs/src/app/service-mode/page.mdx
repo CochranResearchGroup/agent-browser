@@ -1,5 +1,15 @@
 # Service Mode
 
+### Retry after SQLite maintenance
+
+While a verified writer holds the SQLite cutover lock, the service can refuse
+a new request before dispatch. The HTTP service request endpoint returns 503.
+Look for `failure.code=service_state_maintenance`, `effectState=no_effect`,
+`retryDisposition=retry_same_request` and `recommendedAction=retry_after_maintenance`.
+Use `agent-browser service status` to check the service and retry that request
+after maintenance. A disconnect during a restart has no such guarantee.
+Check the outcome of earlier work before repeating an action.
+
 ### Recover a public refusal
 
 Workflow refusals preserve structured `failure` recourse alongside the original

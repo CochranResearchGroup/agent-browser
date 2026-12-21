@@ -5638,6 +5638,32 @@ fn call_service_mcp_tool_inner(
             }
         }
     }
+    let action = match (name, arguments["action"].as_str()) {
+        ("browser_command", Some(action @ ("failure_log" | "task_briefing" | "launch_status"))) => {
+            action
+        }
+        ("browser_command", Some("task_operation"))
+            if matches!(
+                arguments["params"]["operation"].as_str(),
+                None | Some("lookup")
+            ) =>
+        {
+            "task_operation_lookup"
+        }
+        _ => name,
+    };
+    if let Some(response) = crate::native::service_store::sqlite_maintenance_refusal(
+        action,
+        arguments["requestId"].as_str(),
+        false,
+    ) {
+        return Ok(tool_response_from_daemon(
+            name,
+            session,
+            json!({}),
+            response,
+        ));
+    }
     if name.starts_with("browser_")
         && !matches!(name, "browser_open" | "browser_discover")
         && !(name == "browser_command"

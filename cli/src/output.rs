@@ -7215,6 +7215,10 @@ without PID, CDP, or live tabs and preserves lifecycle aliases in candidateReaso
   agent-browser service profiles <profile-id> seeding-handoff [target-service-id]
   agent-browser service profiles <profile-id> verify-seeding <target-service-id> [--state <fresh|stale|seeded_unknown_freshness|blocked_by_attached_devtools>] [--evidence <text>] [--account-id <id>] [--account-ids <id,id>]
 
+During SQLite cutover, service_state_maintenance with no_effect means the
+request was refused before dispatch. Retry that request after maintenance.
+Check service status before continuing work with an uncertain outcome.
+
 Commands:
   recover [--restore]   Inspect Service State recovery evidence locally. With --restore,
                         stage a separately verified configuration candidate only.

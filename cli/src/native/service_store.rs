@@ -2264,6 +2264,94 @@ impl Drop for ServiceStateFileGuard {
     }
 }
 
+/// Refuse ingress when the existing exclusive writer lock proves an active
+/// SQLite cutover. This admission observation does not wait for in-flight work.
+pub(crate) fn sqlite_maintenance_refusal(
+    action: &str,
+    id: Option<&str>,
+    observed_at_ingress: bool,
+) -> Option<crate::connection::Response> {
+    if matches!(
+        action,
+        "worker_status"
+            | "service_status"
+            | "service_contracts"
+            | "service_state_validate"
+            | "browser_discover"
+            | "task_briefing"
+            | "task_operation_lookup"
+            | "failure_log"
+            | "launch_status"
+    ) {
+        return None;
+    }
+    if !observed_at_ingress && !sqlite_maintenance_active() {
+        return None;
+    }
+
+    use super::service_failure::{
+        ServiceEffectState, ServiceFailureAxis, ServiceFailurePhase, ServiceFailureRecourse,
+        ServiceRetryDisposition,
+    };
+    let failure = ServiceFailureRecourse {
+        schema_version: agent_browser_service_model::SERVICE_FAILURE_RECOURSE_SCHEMA_VERSION
+            .to_owned(),
+        code: "service_state_maintenance".to_owned(),
+        axis: ServiceFailureAxis::ServiceState,
+        phase: ServiceFailurePhase::IngressValidation,
+        effect_state: ServiceEffectState::NoEffect,
+        retry_disposition: ServiceRetryDisposition::RetrySameRequest,
+        recommended_action: "retry_after_maintenance".to_owned(),
+        reuse_allowed: true,
+        safe_next_actions: vec!["inspect_service_status".to_owned()],
+        ..Default::default()
+    };
+    Some(crate::connection::Response {
+        id: id.map(str::to_owned),
+        error: Some(
+            "Service State maintenance refused this delivery before dispatch. Retry after maintenance. Inspect any earlier uncertain delivery first."
+                .to_owned(),
+        ),
+        failure: Some(serde_json::json!(failure)),
+        ..Default::default()
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn sqlite_maintenance_active() -> bool {
+    default_service_state_path().is_ok_and(|state| sqlite_cutover_lock_is_active(&state))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn sqlite_maintenance_active() -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn sqlite_cutover_lock_is_active(state: &Path) -> bool {
+    let Ok(holder) = bound_service_state_lock_holder(state) else {
+        return false;
+    };
+    if holder.operation != "sqlite_cutover" || holder.mode != "exclusive" {
+        return false;
+    }
+    let Ok(guard) = File::open(service_state_lock_path(state)) else {
+        return false;
+    };
+    if !matches!(
+        guard.try_lock_shared(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ) {
+        return false;
+    }
+    matches!(
+        observe_process(holder.pid),
+        ProcessObservation::Observed(identity)
+            if holder.start_token.is_some() && holder.start_token == identity.start_token
+    ) && bound_service_state_lock_holder(state)
+        .is_ok_and(|current| current.holder_token == holder.holder_token)
+}
+
 fn service_state_lock_path(path: &Path) -> PathBuf {
     let file_name = path
         .file_name()
@@ -2390,28 +2478,38 @@ fn clear_durable_service_state_lock_holder(path: &Path, holder_token: &str) {
     }
 }
 
-fn durable_service_state_lock_holder_attribution(state_path: &Path) -> String {
+fn bound_service_state_lock_holder(
+    state_path: &Path,
+) -> Result<DurableServiceStateLockHolder, &'static str> {
     let path = service_state_lock_holder_path(state_path);
     let raw = match fs::read_to_string(&path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return "holder_status=unknown_missing".to_string()
+            return Err("holder_status=unknown_missing")
         }
-        Err(_) => return "holder_status=unknown_unreadable".to_string(),
+        Err(_) => return Err("holder_status=unknown_unreadable"),
     };
     let holder = match serde_json::from_str::<DurableServiceStateLockHolder>(&raw) {
         Ok(holder) if holder.schema_version == SERVICE_STATE_LOCK_HOLDER_SCHEMA_VERSION => holder,
-        Ok(_) => return "holder_status=unknown_schema".to_string(),
-        Err(_) => return "holder_status=unknown_corrupt".to_string(),
+        Ok(_) => return Err("holder_status=unknown_schema"),
+        Err(_) => return Err("holder_status=unknown_corrupt"),
     };
     let lock_token = match fs::read_to_string(service_state_lock_path(state_path)) {
         Ok(token) if !token.trim().is_empty() => token,
-        Ok(_) => return "holder_status=unknown_lock_token_missing".to_string(),
-        Err(_) => return "holder_status=unknown_lock_token_unreadable".to_string(),
+        Ok(_) => return Err("holder_status=unknown_lock_token_missing"),
+        Err(_) => return Err("holder_status=unknown_lock_token_unreadable"),
     };
     if lock_token.trim() != holder.holder_token {
-        return "holder_status=unknown_token_mismatch".to_string();
+        return Err("holder_status=unknown_token_mismatch");
     }
+    Ok(holder)
+}
+
+fn durable_service_state_lock_holder_attribution(state_path: &Path) -> String {
+    let holder = match bound_service_state_lock_holder(state_path) {
+        Ok(holder) => holder,
+        Err(reason) => return reason.to_string(),
+    };
     match observe_process(holder.pid) {
         ProcessObservation::Observed(identity)
             if holder.start_token.is_some() && holder.start_token == identity.start_token =>
@@ -5013,6 +5111,45 @@ mod tests {
             "holder_status=unknown_missing"
         );
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn maintenance_admission_requires_a_live_cutover_lock_with_exact_custody() {
+        let path = unique_state_path("maintenance-cutover-admission");
+        assert!(!sqlite_cutover_lock_is_active(&path));
+
+        let ordinary = acquire_service_state_file_lock_until(
+            &path,
+            ServiceStateFileLockMode::Exclusive,
+            Instant::now(),
+            "prepared_commit",
+        )
+        .unwrap();
+        assert!(!sqlite_cutover_lock_is_active(&path));
+        drop(ordinary);
+
+        let cutover = acquire_service_state_file_lock_until(
+            &path,
+            ServiceStateFileLockMode::Exclusive,
+            Instant::now(),
+            "sqlite_cutover",
+        )
+        .unwrap();
+        assert!(sqlite_cutover_lock_is_active(&path));
+        let holder = bound_service_state_lock_holder(&path).unwrap();
+        assert_eq!(holder.pid, std::process::id());
+        let mut stale = holder.clone();
+        stale.start_token = Some("stale-owner".into());
+        persist_durable_service_state_lock_holder(&service_state_lock_holder_path(&path), &stale)
+            .unwrap();
+        assert!(!sqlite_cutover_lock_is_active(&path));
+
+        drop(cutover);
+        persist_durable_service_state_lock_holder(&service_state_lock_holder_path(&path), &holder)
+            .unwrap();
+        assert!(!sqlite_cutover_lock_is_active(&path));
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
