@@ -867,6 +867,10 @@ and retains its own required outcome and **Access check**.
 identity, tenant, workspace and authorization scope that allows requests to
 share an **Authentication journey** without disrupting one another.
 
+**Unnecessary prompt**: An operator question that an agent could resolve
+from the authorized task, current application evidence or supported recovery.
+Mandatory human verification and unresolved identity choices are excluded.
+
 **Uncertain outcome**: An action whose effect has yet to be established.
 The original action requires reconciliation before any repeat.
 
