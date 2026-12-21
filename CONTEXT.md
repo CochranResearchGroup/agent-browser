@@ -849,6 +849,14 @@ Credential custody remains with the authorized service.
 for an application. Its sign-in result alone cannot establish access to the
 requested application workspace.
 
+**Authentication capability**: A supported way to establish access for a
+particular application, identity provider, method and browser environment.
+Its **Capability qualification** is scoped to the applicable account or tenant.
+
+**Authentication capability registry**: A persistent record of declared
+**Authentication capabilities**, their requirements, evidence of readiness,
+known limitations and most recent successful verification.
+
 **Login progress**: A bounded read-only public projection of Auth-owned request evidence. Selection, submission, confirmed actionable delivery, control metadata and unknown input are distinct. The projection provides a supported next observation, never credential authority or proof of application access.
 
 **Login episode continuation**: An observed supported input sequence under one scoped episode. Acknowledged prefixes never replay; runtime step budgets can extend, settled episodes can renew, and unresolved input anywhere in the task requires original reconciliation before another episode.
