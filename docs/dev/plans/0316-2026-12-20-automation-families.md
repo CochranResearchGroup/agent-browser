@@ -1,0 +1,37 @@
+# P316 Reusable automation families
+
+Status: IN_PROGRESS
+
+Product lane: PL-RECIPES
+
+Owner: ecochran76
+
+[Spec 945](https://github.com/CochranResearchGroup/agent-browser/issues/945)
+and ADRs 0008 through 0013 govern the application workflow. The integration
+branch is recipes/spec945 from 829ed9ee7. Use the native issue dependencies
+for scheduling. Leave the parked provider offline. Keep identities, private
+preferences and runtime receipts outside the repository.
+
+## Delivery and acceptance
+
+- 946 and 947 qualify the intended browser profiles and prove shared task
+  isolation. Confirm live workspace and browser identity separately from
+  registry metadata. Preserve ambiguous imports.
+- 948 inventories procedures and gaps. 949 through 951 discover a capability,
+  resolve identity and choose a method. The integration owner coordinates
+  shared documentation, skill routing and catalog changes before consumers.
+- 952 through 957 cover independently observed ChatGPT workflows, interrupted
+  operations and concurrency. Preserve peer tabs and unresolved operations.
+- 958 through 960 cover onboarding, readiness and corrections. Teach is optional.
+- 961 and 962 repeat onboarding and verify the intended Canva artifact.
+- 963 through 965 expose coverage and maintenance. 966 tests a portable
+  installation without carrying credentials or readiness across machines.
+- 967 requires fresh agents and installed evidence, including the actual
+  outcomes and resource baseline. Report missing prerequisites separately.
+  Source fixtures cannot establish live acceptance.
+
+## Receipts
+
+PR 968 closed 948. Four inventory tests, eleven policy checks and changed-link
+checks passed on 43a9b2895. The documentation build passed on the same site
+inputs. The historical inventory grants no provider execution authority.
