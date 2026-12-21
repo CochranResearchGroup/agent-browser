@@ -240,6 +240,10 @@ pub fn run_mcp_command(
             }
         }
         Err(err) => {
+            if let Some(error) = crate::service_recovery::marked_read_failure(&err) {
+                crate::print_service_state_unavailable(error, json_output);
+                return 1;
+            }
             let mut response = json!({"success":false,"error":err});
             crate::native::service_failure::attach_public_failure(
                 &mut response,

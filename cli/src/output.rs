@@ -8156,6 +8156,7 @@ MCP:
   Retired authority MCP operations and the legacy catalog are unavailable.
   mcp resources              List read-only service resource contracts
   mcp read <uri>             Read a service resource as JSON
+                             On storage failure, inspect recovery.obstacle and recovery.nextAction
 
 Batch:
   batch [--bail] [--dependent] ["cmd" ...]

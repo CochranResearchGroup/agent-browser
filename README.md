@@ -223,6 +223,9 @@ return `service_state_maintenance`. When the failure reports `no_effect` and
 Use `agent-browser service status` to check progress. A lost connection alone
 cannot establish whether an earlier operation ran.
 
+For an unavailable store during `mcp read`, inspect `recovery.obstacle` and
+follow `recovery.nextAction`. The diagnostic omits private storage paths.
+
 MCP page actions retain the exact `taskId` returned by `browser_open`, including
 when another browser profile has a task with the same session name. Missing or
 conflicting task identity fails instead of selecting a peer or launching a

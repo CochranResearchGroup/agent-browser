@@ -39,6 +39,8 @@ browser action ran.
 For `service_state_maintenance`, check `agent-browser service status` and wait
 for cutover to finish. Retry only the request marked `no_effect` and
 `retry_same_request`. Reconcile uncertain earlier work before continuing.
+For `mcp read` storage failures, inspect `recovery.obstacle` and follow
+`recovery.nextAction` without replaying earlier work.
 
 For public refusal occurrence IDs and no-launch task error-log readback, see [the CLI and service reference](references/cli-and-service.md#recover-a-public-refusal).
 

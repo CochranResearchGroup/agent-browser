@@ -1565,6 +1565,9 @@ pub fn parse_flags(args: &[String]) -> Flags {
     // installer observation. The installer owns its own migration boundary.
     let command = clean_args(args);
     let (mut service_state, service_state_error) = if is_explicit_service_state_validation(args)
+        // MCP resource reads load their own snapshot and report typed recovery.
+        // Avoid a second read here that could leak raw storage errors to stderr.
+        || matches!(command.as_slice(), [mode, action, ..] if mode == "mcp" && action == "read")
         || crate::service_recovery::is_offline_command(&command)
         || command.first().is_some_and(|name| name == "install")
         || args

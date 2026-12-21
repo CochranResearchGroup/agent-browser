@@ -74,9 +74,14 @@ def rehearse(binary, root, uncertain):
             env=env, cwd=root, capture_output=True, timeout=30, text=True,
         )
         if uncertain:
-            require(result.returncode != 0 and
-                    "service_state_process_browser_missing" in result.stdout + result.stderr,
-                    "uncertain claim did not block activation")
+            require(result.returncode != 0, "uncertain claim did not block activation")
+            recovery = json.loads(result.stdout).get("recovery", {})
+            require(recovery.get("obstacle") == "service_state_read_failed"
+                    and recovery.get("knownEffects") == "none"
+                    and recovery.get("priorEffects") == "unknown",
+                    "blocked lookup missing recovery information")
+            require(str(root) not in result.stdout + result.stderr,
+                    "blocked lookup exposed a private path")
             require(state.read_bytes() == original, "blocked source changed")
             return {"blocked_uncertain_claim": True}
         require(result.returncode == 0, "synthetic lookup failed")

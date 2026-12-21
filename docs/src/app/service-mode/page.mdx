@@ -10,6 +10,11 @@ Use `agent-browser service status` to check the service and retry that request
 after maintenance. A disconnect during a restart has no such guarantee.
 Check the outcome of earlier work before repeating an action.
 
+If `agent-browser mcp read` cannot load Service State, JSON output includes
+`recovery.obstacle` and `recovery.nextAction`. A busy store and a failed read
+have separate obstacle codes. Run `agent-browser service recover --json` for
+local inspection. The response leaves the outcome of prior actions unknown.
+
 ### Recover a public refusal
 
 Workflow refusals preserve structured `failure` recourse alongside the original
