@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+
 // Only reviewed vocabulary crosses the export boundary. Observations can
 // contain private annotations and are never spread into the result.
 const procedures = {
@@ -26,4 +29,14 @@ export function inventory(records) {
     else if (statuses.has('available')) gap = 'needs-verification';
     return [topic, { procedure, sources, duplicates: matches.length - observations.size, gap }];
   }));
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    const report = inventory(JSON.parse(readFileSync(0, 'utf8')));
+    console.log(JSON.stringify(report, null, 2));
+  } catch {
+    console.error('Expected an array of inventory observations on stdin.');
+    process.exitCode = 1;
+  }
 }

@@ -58,5 +58,9 @@ Use available, unavailable or conflict for status. Mark conflicting claims from
 the same source kind explicitly. Unknown fields and unrecognized observations
 are excluded. Available evidence still needs verification.
 
+From the skill directory, pipe a worksheet into `node scripts/inventory.mjs`.
+For example, `[{"topic":"completion","source":"guide","status":"unavailable"}]`
+reports a missing completion guide. This filter uses the six ChatGPT checks above.
+
 Run the inventory tests from the repository root with
-`node --test scripts/automation-families/inventory.test.mjs`.
+`node --test skills/agent-browser/tests/inventory.test.mjs`.
