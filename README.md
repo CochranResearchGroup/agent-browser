@@ -1422,6 +1422,14 @@ Check the requested product experience and permissions with
 To add coverage, follow the
 [family development workflow](skills/agent-browser/references/developing-automation-families.md).
 
+Use [readiness reports](skills/agent-browser/references/family-readiness.md)
+to check the evidence for each workspace and method. Follow
+[maintenance](skills/agent-browser/references/family-maintenance.md)
+to compare results and [corrections](skills/agent-browser/references/family-correction.md)
+to verify a repair before reusing it. When moving to another installation,
+[transfer the reusable procedures](skills/agent-browser/references/portable-family.md)
+and qualify the receiving workspace separately.
+
 ## SiteGuides and website routines
 
 Follow explicit user/service authentication instructions and use available authorized stored credentials through their supported private channels. Keep each username/password pair together. Auth Receipts supplies the generic discovery, approval and private-login workflow when a more specific authorized path is unavailable; it is not a prerequisite for every login. See [authentication paths](skills/agent-browser/references/authentication.md#choose-an-authentication-path).
