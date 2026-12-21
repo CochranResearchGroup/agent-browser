@@ -1,0 +1,16 @@
+{
+  "workspaceRef": "fixture:identities/team",
+  "searchResults": [
+    { "resourceRef": "fixture:designs/team-spring", "title": "Spring Poster" },
+    { "resourceRef": "fixture:designs/team-duplicate-a", "title": "Duplicate" },
+    { "resourceRef": "fixture:designs/team-duplicate-b", "title": "Duplicate" }
+  ],
+  "details": {
+    "fixture:designs/team-spring": {
+      "workspaceRef": "fixture:identities/team",
+      "resourceRef": "fixture:designs/team-spring",
+      "title": "Spring Poster",
+      "status": "archived"
+    }
+  }
+}
