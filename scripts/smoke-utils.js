@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { request } from 'node:http';
 import { createConnection } from 'node:net';
 import {
@@ -40,6 +41,27 @@ export function readLaunchRecords(statePath) {
   } finally {
     db.close();
   }
+}
+
+// A session close can leave the fixture runtime host alive. Bind cleanup to
+// this home, a per-run nonce and the pinned executable before starting it.
+export function createNoLaunchSmokeContext(options) {
+  const context = createSmokeContext(options);
+  const binary = context.env.AGENT_BROWSER_SMOKE_AGENT_BROWSER_CMD;
+  if (process.platform !== 'linux' || !binary) return context;
+
+  const nonce = randomUUID();
+  const digest = execFileSync('sha256sum', ['--', binary], { encoding: 'utf8' }).slice(0, 64);
+  context.env.AGENT_BROWSER_FIXTURE_RUN_ID = nonce;
+  const removeHome = context.cleanupTempHome;
+  context.cleanupTempHome = () => {
+    execFileSync('/usr/bin/python3', [
+      '-I', join(rootDir, 'scripts', 'lib', 'fixture-runtime-cleanup.py'),
+      context.tempHome, nonce, digest,
+    ], { timeout: 30000 });
+    removeHome();
+  };
+  return context;
 }
 
 export function createSmokeContext({ prefix, session, sessionPrefix, socketDir: customSocketDir, socketSubdir = 's' }) {

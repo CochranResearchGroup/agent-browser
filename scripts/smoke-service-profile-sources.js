@@ -12,7 +12,7 @@ import {
 import {
   assert,
   closeSession,
-  createSmokeContext,
+  createNoLaunchSmokeContext,
   readLaunchRecords,
   httpJson,
   parseJsonOutput,
@@ -20,7 +20,7 @@ import {
   runCli,
 } from './smoke-utils.js';
 
-const context = createSmokeContext({
+const context = createNoLaunchSmokeContext({
   prefix: 'ab-profile-sources-',
   sessionPrefix: 'profile-sources',
 });

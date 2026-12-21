@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   assert,
   closeSession,
-  createSmokeContext,
+  createNoLaunchSmokeContext,
   readLaunchRecords,
   createMcpStdioClient,
   parseJsonOutput,
@@ -16,7 +16,7 @@ import {
 } from './smoke-utils.js';
 import { parseMcpJsonResource } from './smoke-schema-utils.js';
 
-const context = createSmokeContext({
+const context = createNoLaunchSmokeContext({
   prefix: 'ab-mcp-read-no-launch-',
   sessionPrefix: 'mcp-read-no-launch',
 });

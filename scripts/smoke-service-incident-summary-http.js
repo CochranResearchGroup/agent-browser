@@ -5,7 +5,7 @@ import {
   assertIncidentSummaryFilteredResponse,
   assertIncidentSummarySmokeShape,
   closeSession,
-  createSmokeContext,
+  createNoLaunchSmokeContext,
   httpJson,
   httpJsonResult,
   incidentSummarySmokeFilterCases,
@@ -18,7 +18,7 @@ import {
   loadServiceRecordSchema,
 } from './smoke-schema-utils.js';
 
-const context = createSmokeContext({
+const context = createNoLaunchSmokeContext({
   prefix: 'ab-incident-summary-http-',
   sessionPrefix: 'incident-summary-http',
 });

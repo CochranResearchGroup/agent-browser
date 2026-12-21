@@ -17,7 +17,7 @@ import {
 import {
   assert,
   closeSession,
-  createSmokeContext,
+  createNoLaunchSmokeContext,
   httpJson,
   parseJsonOutput,
   readResourceContents,
@@ -25,7 +25,7 @@ import {
   runCli,
 } from './smoke-utils.js';
 
-const context = createSmokeContext({
+const context = createNoLaunchSmokeContext({
   prefix: 'ab-service-collections-no-launch-',
   sessionPrefix: 'service-collections-no-launch',
 });

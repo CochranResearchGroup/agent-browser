@@ -8,7 +8,7 @@ import { getServiceSitePolicies } from '../packages/client/src/service-observabi
 import {
   assert,
   closeSession,
-  createSmokeContext,
+  createNoLaunchSmokeContext,
   readLaunchRecords,
   httpJson,
   parseJsonOutput,
@@ -16,7 +16,7 @@ import {
   runCli,
 } from './smoke-utils.js';
 
-const context = createSmokeContext({
+const context = createNoLaunchSmokeContext({
   prefix: 'ab-site-policy-sources-',
   sessionPrefix: 'site-policy-sources',
 });

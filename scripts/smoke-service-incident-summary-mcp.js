@@ -6,7 +6,7 @@ import {
   assertIncidentSummarySmokeShape,
   closeSession,
   createMcpStdioClient,
-  createSmokeContext,
+  createNoLaunchSmokeContext,
   incidentSummarySmokeFilterCases,
   httpJson,
   parseJsonOutput,
@@ -19,7 +19,7 @@ import {
   loadServiceRecordSchema,
 } from './smoke-schema-utils.js';
 
-const context = createSmokeContext({
+const context = createNoLaunchSmokeContext({
   prefix: 'ab-incident-summary-mcp-',
   sessionPrefix: 'incident-summary-mcp',
 });

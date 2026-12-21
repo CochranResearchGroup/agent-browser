@@ -8,7 +8,7 @@ import { getServiceContracts } from '../packages/client/src/service-observabilit
 import {
   assert,
   closeSession,
-  createSmokeContext,
+  createNoLaunchSmokeContext,
   readLaunchRecords,
   httpJson,
   httpJsonResult,
@@ -16,7 +16,7 @@ import {
   runCli,
 } from './smoke-utils.js';
 
-const context = createSmokeContext({
+const context = createNoLaunchSmokeContext({
   prefix: 'ab-contracts-no-launch-',
   sessionPrefix: 'contracts-no-launch',
 });
