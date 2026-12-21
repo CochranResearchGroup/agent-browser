@@ -26,9 +26,14 @@ export function readLaunchRecords(statePath) {
   const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
   const db = new DatabaseSync(join(statePath, 'service.sqlite3'), { readOnly: true });
   try {
-    const records = { jobs: Object.create(null), browsers: Object.create(null) };
+    const records = {
+      jobs: Object.create(null),
+      browsers: Object.create(null),
+      sessions: Object.create(null),
+      tabs: Object.create(null),
+    };
     const rows = db.prepare(
-      "SELECT family,id,body FROM service_records WHERE family IN ('jobs','browsers')",
+      "SELECT family,id,body FROM service_records WHERE family IN ('jobs','browsers','sessions','tabs')",
     ).all();
     for (const { family, id, body } of rows) records[family][id] = JSON.parse(body);
     return records;

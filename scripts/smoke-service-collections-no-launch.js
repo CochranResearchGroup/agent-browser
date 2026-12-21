@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
@@ -21,6 +21,7 @@ import {
   httpJson,
   parseJsonOutput,
   readResourceContents,
+  readLaunchRecords,
   runCli,
 } from './smoke-utils.js';
 
@@ -142,7 +143,7 @@ try {
   }
 
   assert(!existsSync(launchMarker), 'a label-optional collection read invoked the browser executable');
-  const finalState = JSON.parse(readFileSync(statePath, 'utf8'));
+  const finalState = readLaunchRecords(statePath);
   const allowedLifecycleActions = new Set([
     'stream_status',
     ...collections.map(([command, , , , action]) => action ?? `service_${command.replaceAll('-', '_')}`),

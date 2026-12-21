@@ -33,6 +33,12 @@ for (const [file, job] of [
 }
 
 for (const file of [
+  'scripts/ci/sqlite-maintenance.py',
+  'scripts/ci/sqlite-migration.py',
+  'scripts/ci/sqlite-qualification.sh',
+  'scripts/ci/sqlite-recovery.py',
+  'scripts/ci/sqlite-recovery.sh',
+  'scripts/smoke-service-collections-no-launch.js',
   'scripts/smoke-utils.js',
   'scripts/smoke-service-contracts-no-launch.js',
   'scripts/smoke-mcp-read-no-launch.js',
