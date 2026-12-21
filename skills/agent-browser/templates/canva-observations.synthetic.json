@@ -1,0 +1,52 @@
+{
+  "workspaceRef": "fixture:identities/canva-studio",
+  "searchResults": [
+    {
+      "workspaceRef": "fixture:identities/canva-studio",
+      "resourceRef": "fixture:designs/canva-studio-cover",
+      "title": "Sample Cover"
+    },
+    {
+      "workspaceRef": "fixture:identities/canva-personal",
+      "resourceRef": "fixture:designs/canva-personal-cover",
+      "title": "Sample Cover"
+    },
+    {
+      "workspaceRef": "fixture:identities/canva-studio",
+      "resourceRef": "fixture:designs/canva-twin-a",
+      "title": "Twin Cover"
+    },
+    {
+      "workspaceRef": "fixture:identities/canva-studio",
+      "resourceRef": "fixture:designs/canva-twin-b",
+      "title": "Twin Cover"
+    },
+    {
+      "workspaceRef": "fixture:identities/canva-studio",
+      "resourceRef": "fixture:designs/canva-stale",
+      "title": "Stale Cover"
+    }
+  ],
+  "details": {
+    "fixture:designs/canva-studio-cover": {
+      "workspaceRef": "fixture:identities/canva-studio",
+      "resourceRef": "fixture:designs/canva-studio-cover",
+      "title": "Sample Cover"
+    },
+    "fixture:designs/canva-twin-a": {
+      "workspaceRef": "fixture:identities/canva-studio",
+      "resourceRef": "fixture:designs/canva-twin-a",
+      "title": "Twin Cover"
+    },
+    "fixture:designs/canva-twin-b": {
+      "workspaceRef": "fixture:identities/canva-studio",
+      "resourceRef": "fixture:designs/canva-twin-b",
+      "title": "Twin Cover"
+    },
+    "fixture:designs/canva-stale": {
+      "workspaceRef": "fixture:identities/canva-studio",
+      "resourceRef": "fixture:designs/canva-stale",
+      "title": "Renamed Cover"
+    }
+  }
+}
