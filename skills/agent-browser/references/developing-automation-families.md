@@ -107,3 +107,12 @@ reading details. The original find-design request keeps its route.
 A follow-up could automate detail verification if status checks recur. The
 fixture leaves installed workflow, peer concurrency, mutation and recovery
 unverified. Its catalog readiness stays documented.
+
+## Maintain a working procedure
+
+Compare scoped observations with the previous report using
+[family maintenance](family-maintenance.md). Keep private incident references
+local. Group recurring failures before changing a procedure. Use the
+[correction workflow](family-correction.md) for a narrow, independently
+verified improvement. Preserve the prior revision. Reconcile an uncertain
+outcome before considering any further attempt.

@@ -42,3 +42,9 @@ At dd71e6238 all 26 source and development installation tests passed, along
 with policy wiring, changed links, handoff documentation and the docs build.
 The worked example matched the archived design in a synthetic workspace
 without Teach. Real application observations remain separate acceptance gates.
+
+PR 971 closed 959 and 966. At 5d11d66ec all 40 source and isolated installation
+tests passed with matching skill digests. Policy wiring, changed links and
+handoff documentation passed. The portable fixture required local binding
+and independent qualification. Canva duplicate-title and readback tests
+are synthetic. Issue 961 still requires a verified design in its workspace.
