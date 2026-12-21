@@ -147,6 +147,10 @@ It does not establish fresh-repeat execution qualification.
 **Evidence availability**: Per-reference owner-bound access, distinct from overall
 recording access and retention of the accepted procedure.
 
+**Teach**: An optional dashboard workflow for a person to record and annotate
+actions on a website to communicate intent to an agent. A demonstration can
+inform a **SiteGuide** without establishing that its procedure works.
+
 **Teaching draft**: Inert source-linked teaching knowledge in an existing
 SiteGuide candidate. The agent interprets video/narration into parameters,
 routines and a composed playbook before focused questions. Inspection validates
@@ -242,6 +246,49 @@ the connected viewer document while the owner authorizes and performs focus.
 An authoritative failure or a different desktop clears that binding.
 
 **Subsystem health evidence**: Separately scoped inventory availability, runtime diagnostic readiness, Native slot readiness and observed selected-view connection state. Unchecked, stale, timed-out or malformed evidence is unverified. Service reachability and handoff preparation do not prove display delivery.
+
+**Automation family**: The capabilities, eligible identities and procedures for
+one logical application across its domains and interfaces.
+
+**Automation family registry**: A directory that connects each **Automation family**
+to its capabilities, eligible identities, resources, procedures and execution
+methods while preserving the authoritative source for each record.
+
+**Execution method**: A way to achieve an **Application capability** with specific
+prerequisites, effects and verification requirements. Methods for similar outcomes
+may differ in the product experience they provide.
+
+**Profile family**: A group of browser profiles available for use across
+applications. Each **Automation family** can draw on several profile families,
+and each **Profile family** can serve several applications.
+
+**Routing identity**: A reusable name for the person or organization on whose
+behalf work is requested. Each **Automation family** can associate that name
+with a different account, application workspace and browser profile.
+
+**Application workspace**: A context within an application that determines
+which resources a signed-in account can access. One account can belong to
+several workspaces.
+
+**Application resource**: A named item, such as a project or custom assistant,
+identified within an account and **Application workspace**. Different workspaces
+can contain items with the same name.
+
+**Application capability**: An outcome a user can request within an
+**Automation family**, such as exporting a report.
+
+**Capability catalog**: The set of outcomes an **Automation family** supports
+or has identified for development, with the methods and conditions for each.
+
+**Family coverage report**: A retained assessment of **Capability readiness**
+across profiles and workflows, including gaps and changes since the previous assessment.
+
+**Capability readiness**: Evidence of whether an **Application capability**
+can be used for a particular profile, account, workspace and execution method.
+
+**Capability qualification**: A judgment that a particular **Application capability**
+meets its acceptance criteria for the specified identity, workspace and method.
+A change in relevant conditions can invalidate that judgment.
 
 **SiteGuide**: Versioned knowledge for recognizing a website's states, locating
 controls, interpreting results and verifying an intended outcome. Site knowledge
@@ -735,7 +782,8 @@ revalidation; that proof grants no child-process lifecycle ownership.
 an exact executed candidate/task, requested dates, report and actual artifact.
 Its verification assertions are independently read, not supplied as request labels.
 
-**Teaching promotion**: An immutable same-store lineage step selected only after
+**Teaching promotion**: Within the reviewed teaching workflow, an immutable
+same-store lineage step selected only after
 revalidated operator review and fresh-repeat proof. Previous accepted bytes remain;
 stock MCP treats saved promotion metadata as inert.
 
