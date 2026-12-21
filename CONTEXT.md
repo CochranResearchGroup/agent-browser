@@ -863,6 +863,10 @@ the requested **Application capability** in the intended workspace.
 **Journey participant**: A request that shares an **Authentication journey**
 and retains its own required outcome and **Access check**.
 
+**Journey compatibility**: Agreement on profile, application, intended
+identity, tenant, workspace and authorization scope that allows requests to
+share an **Authentication journey** without disrupting one another.
+
 **Uncertain outcome**: An action whose effect has yet to be established.
 The original action requires reconciliation before any repeat.
 
