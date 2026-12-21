@@ -32,3 +32,17 @@ and resume verified work without manual JSON repairs or duplicate effects.
 Keep destructive fault injection isolated. Preserve the original through
 acceptance and recovery verification. Any removal needs a separate decision.
 No live work follows from publication of this plan.
+
+## Repeatable checks
+
+Run `scripts/ci/sqlite-recovery.sh` for the source regressions. For installation
+qualification, supply the same reviewed Linux candidate and Chrome executable
+throughout the disposable workflows.
+
+```bash
+scripts/ci/sqlite-qualification.sh --bin /absolute/candidate --chrome /absolute/chrome
+```
+
+Require all checks and final executable digests to pass. A missing isolation
+facility or browser leaves that workflow unverified. These checks count seeded
+records only. They cannot establish production completeness.
