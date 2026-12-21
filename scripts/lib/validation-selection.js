@@ -240,5 +240,6 @@ export function isAuthenticationSkillSurface(file) {
   return file.startsWith('skills/agent-browser-auth/') ||
     file.startsWith('skills/agent-browser-auth-') ||
     ['scripts/test-authentication-skills.mjs', 'scripts/test-google-cli-read.mjs',
+      'scripts/test-isu-illiad.mjs', 'scripts/verify-isu-illiad.mjs',
       'packages/client/src/provider-access.js', 'packages/client/src/provider-access.d.ts'].includes(file);
 }
