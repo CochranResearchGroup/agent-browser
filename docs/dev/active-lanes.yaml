@@ -2,6 +2,21 @@
 schema_version: 1
 work_item_tracking: required
 lanes:
+  - id: P317
+    product_lane: PL-PLATFORM
+    objective: Qualify installed Service State migration
+    plan: docs/dev/plans/0317-2026-12-21-installed-sqlite.md
+    branch: platform/sqlite-978
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#977]
+    plan_state: IN_PROGRESS
+    custody_state: ACTIVE_WORKTREE
+    dependencies: [P315]
+    overlaps: [P316]
+    reconciled_overlaps: ["P317 owns migration and cutover diagnostics. Preserve P316 discovery and profile contracts."]
+    validation_status: "Disposable qualification pending. No production authority."
+    updated_at: 2026-12-21
   - id: P316
     product_lane: PL-RECIPES
     objective: Discover and qualify reusable application workflows

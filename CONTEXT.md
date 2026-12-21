@@ -564,6 +564,12 @@ _Avoid_: Dashboard state, runtime cache
 A saved set of mutually consistent records that has passed integrity checks for recovery.
 It establishes what was known when saved. Later commitments and current ownership may still require verification.
 
+**Service State cutover**:
+The point when the replacement store becomes authoritative for **Service State**. The previous store can no longer accept changes.
+
+**Service State migration acceptance**:
+Confirmation that the installed production service uses the replacement store and that operators can resume verified browser work after cutover.
+
 **Startup reconciliation**:
 The check after restart that compares retained records with current evidence to determine which work can safely continue and which outcomes remain uncertain.
 
