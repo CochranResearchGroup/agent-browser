@@ -58,6 +58,20 @@ proposed locator and verify it against the original assertions. Treat a change
 in permissions or effects as a separate review. If submission was interrupted,
 reconcile the original before another attempt.
 
+## Discover a ChatGPT conversation procedure
+
+From the Agent Browser skill directory, try the synthetic catalog.
+
+```sh
+node scripts/discover-family.mjs --catalog templates/chatgpt.synthetic.json -- 'Start a new conversation in ChatGPT'
+```
+
+This checks routing without opening a browser. For a live task, resolve the
+intended profile and workspace from private settings. Use an independent tab
+for each conversation and check the requested model before sending. Recover
+an interrupted turn by inspecting its original conversation and operation.
+An approval message or tool result alone cannot establish a complete answer.
+
 ## Verify an existing login
 
 Discover the focused metadata with `browser_discover` category `playbooks`.

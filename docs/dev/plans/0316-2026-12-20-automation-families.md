@@ -53,3 +53,9 @@ PR 972 closed 960 and 964. At f3966c51e all 52 source and development
 installation tests passed, including conflict handling, rollback, passive
 maintenance and schedule revision checks. The docs build, policy wiring,
 changed links and handoff docs passed. No recurring schedule was activated.
+
+PR 973 closed 963. At ddcf10ebc the dashboard and docs builds, mounted
+Chromium test, inspector checks, policy wiring, links and 52 source and
+52 development installation tests passed. The preference test used a
+simulated picker with a real temporary file, then verified reload and CLI
+agreement. Production dashboard installation remains separate.

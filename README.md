@@ -1435,6 +1435,11 @@ In the dashboard, open **Profiles and SiteGuides** and select
 file to inspect a route. Save preferences to a private file and reopen it
 to check the change. The same file works with the skill’s identity router.
 
+The [ChatGPT conversation guide](skills/agent-browser/references/chatgpt.md)
+covers single submission, completion and interruption. Check the
+[advanced capability inventory](skills/agent-browser/references/chatgpt-advanced.md)
+for unverified features before choosing a route.
+
 ## SiteGuides and website routines
 
 Follow explicit user/service authentication instructions and use available authorized stored credentials through their supported private channels. Keep each username/password pair together. Auth Receipts supplies the generic discovery, approval and private-login workflow when a more specific authorized path is unavailable; it is not a prerequisite for every login. See [authentication paths](skills/agent-browser/references/authentication.md#choose-an-authentication-path).
