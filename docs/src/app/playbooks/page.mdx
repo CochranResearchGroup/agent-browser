@@ -4,6 +4,23 @@ Agents and software can run a shared routine against an existing browser task.
 A SiteGuide describes website states and receiving identity checks. A playbook
 composes routines while preserving that task.
 
+## Discover an application capability
+
+The installed Agent Browser skill includes a local catalog helper for requests
+that name an application and an outcome. From the skill directory, this example
+uses the bundled synthetic records.
+
+```sh
+node scripts/discover-family.mjs --catalog templates/automation-family.synthetic.json -- 'Find a design in Poster Studio'
+```
+
+Review the matched capability, identity options, methods, guides and
+readiness references before choosing a route. For local routing use a reviewed
+private catalog. Resolve ambiguity and verify the receiving identity and current
+method readiness through the linked owners. The synthetic example demonstrates
+the discovery response. Use `browser_discover` with category `playbooks`
+when you already know the site and want an existing website routine.
+
 ## Verify an existing login
 
 Discover the focused metadata with `browser_discover` category `playbooks`.

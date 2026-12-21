@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "scope": "synthetic",
+  "families": [
+    { "id": "design", "name": "Design tools", "ref": "fixture:families/design" },
+    { "id": "teamwork", "name": "Team tools", "ref": "fixture:families/teamwork" }
+  ],
+  "applications": [
+    {
+      "id": "poster-studio",
+      "name": "Poster Studio",
+      "aliases": ["Poster Studio"],
+      "familyIds": ["design"],
+      "ref": "fixture:applications/poster-studio"
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "find-design",
+      "applicationId": "poster-studio",
+      "name": "Find a design",
+      "aliases": ["find a design", "look up a design"],
+      "identityIds": ["team"],
+      "methodIds": ["poster-browser"],
+      "guideIds": ["poster-search"],
+      "constraints": ["Verify the receiving workspace before looking up a design."],
+      "ref": "fixture:capabilities/find-design"
+    }
+  ],
+  "identities": [
+    {
+      "id": "team",
+      "applicationId": "poster-studio",
+      "label": "Team workspace",
+      "profileRef": "fixture:profiles/team",
+      "ref": "fixture:identities/team"
+    }
+  ],
+  "methods": [
+    {
+      "id": "poster-browser",
+      "applicationId": "poster-studio",
+      "kind": "browser",
+      "constraints": ["Use a separate task tab."],
+      "ref": "fixture:methods/poster-browser"
+    }
+  ],
+  "guides": [
+    {
+      "id": "poster-search",
+      "applicationId": "poster-studio",
+      "name": "Search designs",
+      "ref": "fixture:guides/poster-search"
+    }
+  ],
+  "readiness": [
+    {
+      "capabilityId": "find-design",
+      "identityId": "team",
+      "methodId": "poster-browser",
+      "state": "documented",
+      "ref": "fixture:evidence/poster-search"
+    }
+  ]
+}

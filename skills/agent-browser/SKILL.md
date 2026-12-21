@@ -181,6 +181,13 @@ before coordinating peers, foreground input or lifecycle effects.
 
 If browser_open is absent, report missing MCP integration and use installed CLI help while configuring the client. Preserve task IDs, profiles, peers and uncertain originals. Read [CLI fallback](references/cli-and-service.md#cli-fallback) before maintenance, closed-task recovery or fallback commands.
 
+## Application capability discovery
+
+For a requested application and outcome, use the local catalog through
+[family discovery](references/family-discovery.md). Resolve identity ambiguity
+and inspect the linked owners before using a method. To inventory reusable
+sources for onboarding, follow [family inventory](references/family-inventory.md).
+
 ## SiteGuide routines
 
 Given a site and task, first call `browser_discover` with `category:"playbooks"`, the site URL in `site`, and the requested work in `task`. Compare the returned goals, then follow the matching working revision’s steps and check its expected results against the browser. Discovery works before opening a browser and needs no guide ID. A human can correct or reteach the procedure in SiteGuides while the current revision remains available.
