@@ -191,6 +191,14 @@ and workspace before acting. If coverage is missing, use the
 [family development workflow](references/developing-automation-families.md)
 and [inventory](references/family-inventory.md) to propose a candidate.
 
+## ChatGPT
+
+For a new conversation, read the [ChatGPT SiteGuide](references/chatgpt.md).
+Use [advanced ChatGPT coverage](references/chatgpt-advanced.md) for settings,
+Sites, Dot, images, research and connectors. Resolve the requested workspace
+before acting. A shared email can belong to multiple workspaces. Use a separate
+task and tab for each conversation. Confirm the original turn before recovery.
+
 ## SiteGuide routines
 
 Given a site and task, first call `browser_discover` with `category:"playbooks"`, the site URL in `site`, and the requested work in `task`. Compare the returned goals, then follow the matching working revision’s steps and check its expected results against the browser. Discovery works before opening a browser and needs no guide ID. A human can correct or reteach the procedure in SiteGuides while the current revision remains available.
