@@ -104,7 +104,7 @@ function surfacesFor(file) {
   const surfaces = [];
   if (isDocsOrGovernance(file)) surfaces.push('docs');
   if (railRegressionChecks.has(file) || file.startsWith('packages/dashboard/') || ['scripts/test-compact-native-workspace.cjs', 'scripts/test-dashboard-failure-observation.js', 'scripts/test-dashboard-read-coordinator.ts', 'scripts/test-dashboard-view-streams.js', 'scripts/test-dashboard-guacamole-connection-sharing.ts', 'scripts/test-dashboard-launcher-eligibility.js', 'scripts/test-dashboard-service-trace.js', 'scripts/test-dashboard-superuser-operator-agent.js', 'scripts/test-dashboard-workspace-nodes.js', 'scripts/test-dashboard-workspace-navigator.js', 'scripts/test-dashboard-profile-allocation.js', 'scripts/test-native-window-inventory.ts'].includes(file)) surfaces.push('dashboard');
-  if (isServiceClient(file) || isAuthCompositionSurface(file) || /^scripts\/test-login-(?:progress|discovery|recovery|verification|continuation|workflow)\.mjs$/.test(file)) surfaces.push('service-client');
+  if (isAuthenticationSkillSurface(file) || isServiceClient(file) || isAuthCompositionSurface(file) || /^scripts\/test-login-(?:progress|discovery|recovery|verification|continuation|workflow)\.mjs$/.test(file)) surfaces.push('service-client');
   if (isRepositoryTooling(file)) surfaces.push('repository-tooling');
   if (isWorkstationOrRelease(file)) surfaces.push('workstation');
   if (isRustSource(file)) surfaces.push('rust');
@@ -233,4 +233,12 @@ function allRustCompartments() { return ['candidate', 'challenge-control', 'cli-
 export function isAuthCompositionSurface(file) {
   if (file === 'scripts/test-enrolled-auth-helper.js' || file === 'scripts/enrolled-auth-helper-types.ts') return true;
   return /^(?:packages\/client\/src\/(?:owner-|hosted-auth-helper|login-playbook|playbooks)|scripts\/(?:test-owner-|test-installed-owner-auth|test-standalone-auth-bootstrap|test-hosted-auth-helper|test-hosted-credential-follow|test-auth-composition-preflight)|scripts\/fixtures\/owner-|scripts\/lib\/auth-composition-preflight|scripts\/dev\/run-owner-auth-source)/.test(file);
+}
+
+
+export function isAuthenticationSkillSurface(file) {
+  return file.startsWith('skills/agent-browser-auth/') ||
+    file.startsWith('skills/agent-browser-auth-') ||
+    ['scripts/test-authentication-skills.mjs', 'scripts/test-google-cli-read.mjs',
+      'packages/client/src/provider-access.js', 'packages/client/src/provider-access.d.ts'].includes(file);
 }
