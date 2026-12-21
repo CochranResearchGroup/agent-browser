@@ -12,6 +12,12 @@ goal. Review the installed `canva-auth-and-readiness` and
 hosted Canva MCP, and the browser have separate readiness checks. A registered
 browser profile or a successful OAuth check proves only its own surface.
 
+For an authorized Google sign-in, follow [login recovery](authentication.md#recover-a-login).
+If the provider has returned to Canva but the original login screen is stale,
+check Canva Home in a separate tab on the same task. Never replay the callback.
+Use **More account and team options** to verify the account and active team,
+then compare the selected design's **Details** with its workspace search result.
+
 Use [identity routing](family-identity.md) to resolve the intended account
 and workspace from operator instructions or existing private bindings.
 Confirm both through Canva on the selected route. In an existing authenticated
