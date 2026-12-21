@@ -136,6 +136,17 @@ A mode change keeps the desktop and generation of an existing Native handoff. If
 
 ## Standalone authentication
 
+For same-tab Google or Microsoft sign-in, a client host can pass
+`createProviderAccessReader` from `@agent-browser/client/provider-access`
+as the `verifyAccess` callback to `verifyLoginAccess`. Configure the provider
+(`google` or `microsoft`), application origin, pinned SiteGuide ID and digest,
+MCP transport (`callTool`), independent current target reader (`readTarget`)
+and private evidence recorder (`recordEvidence`). The recorder must return
+the same evidence reference used for owner completion. Supply both account
+and organization in the verification request. This read-only check requires
+the original target to return to the application. Separate popup targets
+and federated issuer origins need their own verifier.
+
 For sign-in, SSO, a password chooser, passkeys or MFA, start with
 `~/.local/share/agent-skills/store/agent-browser-auth/current/SKILL.md`.
 In a source checkout use `skills/agent-browser-auth/SKILL.md`. If the family
