@@ -1,0 +1,82 @@
+{
+  "schemaVersion": 1,
+  "scope": "synthetic",
+  "families": [
+    { "id": "conversation", "name": "Conversational applications", "ref": "fixture:families/conversation" }
+  ],
+  "applications": [
+    {
+      "id": "chatgpt",
+      "name": "ChatGPT",
+      "aliases": ["Chat GPT"],
+      "familyIds": ["conversation"],
+      "ref": "fixture:applications/chatgpt"
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "chatgpt.turn",
+      "applicationId": "chatgpt",
+      "name": "Start a new conversation",
+      "aliases": ["new chat", "new conversation", "ask a question", "send one prompt"],
+      "identityIds": ["chatgpt.sample-personal", "chatgpt.sample-team"],
+      "methodIds": ["chatgpt.browser"],
+      "guideIds": ["chatgpt.turn-guide"],
+      "constraints": [
+        "Use the verified workspace and a dedicated task tab.",
+        "Confirm the requested model before sending an authorized prompt once.",
+        "Require the original submitted turn, generation completion and a separate matching response readback."
+      ],
+      "ref": "fixture:capabilities/chatgpt.turn"
+    }
+  ],
+  "identities": [
+    {
+      "id": "chatgpt.sample-personal",
+      "applicationId": "chatgpt",
+      "label": "Sample personal workspace",
+      "profileRef": "fixture:profiles/chatgpt-sample-personal",
+      "ref": "fixture:identities/chatgpt.sample-personal"
+    },
+    {
+      "id": "chatgpt.sample-team",
+      "applicationId": "chatgpt",
+      "label": "Sample team workspace",
+      "profileRef": "fixture:profiles/chatgpt-sample-team",
+      "ref": "fixture:identities/chatgpt.sample-team"
+    }
+  ],
+  "methods": [
+    {
+      "id": "chatgpt.browser",
+      "applicationId": "chatgpt",
+      "kind": "browser",
+      "constraints": ["Use the ChatGPT web experience in the selected workspace."],
+      "ref": "fixture:methods/chatgpt.browser"
+    }
+  ],
+  "guides": [
+    {
+      "id": "chatgpt.turn-guide",
+      "applicationId": "chatgpt",
+      "name": "Verify one new ChatGPT conversation",
+      "ref": "references/chatgpt.md"
+    }
+  ],
+  "readiness": [
+    {
+      "capabilityId": "chatgpt.turn",
+      "identityId": "chatgpt.sample-personal",
+      "methodId": "chatgpt.browser",
+      "state": "documented",
+      "ref": "fixture:evidence/chatgpt.turn"
+    },
+    {
+      "capabilityId": "chatgpt.turn",
+      "identityId": "chatgpt.sample-team",
+      "methodId": "chatgpt.browser",
+      "state": "documented",
+      "ref": "fixture:evidence/chatgpt.turn"
+    }
+  ]
+}
