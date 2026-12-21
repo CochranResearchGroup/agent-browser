@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "scope": "synthetic",
+  "capabilities": [
+    {
+      "id": "read-design-status",
+      "applicationId": "poster-studio",
+      "name": "Read design status",
+      "aliases": ["read design status", "check design status"],
+      "identityIds": ["team"],
+      "methodIds": ["poster-browser"],
+      "guideIds": ["poster-search", "poster-status"],
+      "constraints": ["Confirm the workspace and exact design before reading the status."],
+      "ref": "fixture:capabilities/read-design-status"
+    }
+  ],
+  "guides": [
+    {
+      "id": "poster-status",
+      "applicationId": "poster-studio",
+      "name": "Read status from design details",
+      "ref": "fixture:guides/poster-status"
+    }
+  ],
+  "readiness": [
+    {
+      "capabilityId": "read-design-status",
+      "identityId": "team",
+      "methodId": "poster-browser",
+      "state": "documented",
+      "ref": "fixture:evidence/poster-status"
+    }
+  ]
+}
