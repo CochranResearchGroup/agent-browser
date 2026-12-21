@@ -43,3 +43,24 @@ Compare interventions, delay and completion against available baseline
 evidence. Record missing measurements and seat-specific gaps explicitly.
 Turn reproducible failures into synthetic regression tests and guidance,
 retaining privacy-safe evidence of the failure and resolution.
+
+## Delivery sequence
+
+Track this as a dedicated PL-AUTH roadmap initiative with independently
+closeable tickets. Each milestone needs a demonstrable workflow improvement
+and explicit acceptance evidence.
+
+1. Establish contracts and a coordinator that can resume an existing request.
+2. Register an independently versioned provider and diagnose an incompatible
+   installation through the CLI and MCP.
+3. Exercise the shared conformance suite against a local synthetic application.
+4. Qualify Google sign-in against the read-only Canva benchmark.
+5. Qualify Microsoft institutional sign-in against the ISU reference.
+6. Verify Google CLI authorization independently and qualify remaining service
+   integrations individually.
+7. Demonstrate peer survival, restart recovery and independent three-seat use.
+8. Publish compatible skills and verify discovery from fresh installed clients.
+
+Reconcile existing issues #357, #546, #596, #667 and #669 before creating
+overlapping work. Coordinate Canva evidence with P316 issue #961. Browser
+authentication covers only part of that application's onboarding.

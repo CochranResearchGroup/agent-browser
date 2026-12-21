@@ -55,3 +55,23 @@ Build a reusable local test application with fictional identities and
 simulated providers. Exercise redirects, popups, account selection, delays,
 interruption and workspace verification without production profiles or
 real accounts. Preserve the distinction between conformance and live evidence.
+
+## Ownership and deployment
+
+Agent Browser hosts its coordinator in its existing service. ASBA SDK
+supports independent embedded coordinators. Improvements can flow in either
+direction. Share conformance scenarios across implementations and extract
+libraries only when demonstrated reuse justifies the dependency.
+
+Offer equivalent CLI and MCP operations for discovery, readiness, progress,
+verification, recovery and diagnostics. Keep identity mappings, local
+integration settings and availability in user-scoped state. Ship portable
+definitions and synthetic examples. Discover supported installations and
+interfaces at setup and during readiness checks. Missing optional dependencies
+disable only the capabilities that need them.
+
+The authentication doctor reports provider versions, integration availability,
+desktop and browser readiness, extension availability, configuration gaps,
+compatibility, qualification and recommended repairs without initiating
+authentication or exposing secrets. Coordinate provider and skill releases.
+Check installed compatibility before presenting a capability as usable.
