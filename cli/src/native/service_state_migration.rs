@@ -529,7 +529,7 @@ fn merge_unknown_object_fields(source: &Value, migrated: &mut Value) {
 /// exact recorded process as absent, including a validated prior Linux boot.
 /// A current-boot live or indeterminate observation stays
 /// in place and fails invariant validation.
-fn discard_confirmed_dead_unreferenced_process_identities(state: &mut ServiceState) {
+pub(super) fn discard_confirmed_dead_unreferenced_process_identities(state: &mut ServiceState) {
     let discard = state
         .browser_process_identities
         .iter()

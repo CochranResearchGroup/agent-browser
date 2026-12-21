@@ -1,6 +1,7 @@
 //! Verified import of the registration and configuration families from legacy Service State.
 
 use super::RegistrationStore;
+use crate::native::service_state_migration::discard_confirmed_dead_unreferenced_process_identities;
 use crate::native::service_store::{
     acquire_service_state_file_lock_until, parse_service_state_json,
     remote_view_handoff_registry_path, remote_view_presentation_registry_path,
@@ -39,6 +40,9 @@ impl MigrationSource {
             .map_err(|error| format!("sqlite_migration_source_json_invalid:{error}"))?;
         let mut state = parse_service_state_json(raw, &path)?;
         super::handoffs::reconcile_source_handoffs(&path, &mut state)?;
+        // Sidecars may still reference a process absent from the primary browser map.
+        // Reconcile the parsed copy only, keeping source bytes and digest unchanged.
+        discard_confirmed_dead_unreferenced_process_identities(&mut state);
         validate_registration_mappings(&state)?;
         state.mark_persisted_entity_sources();
         Ok(Self {
