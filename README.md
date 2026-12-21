@@ -1444,6 +1444,13 @@ covers single submission, completion and interruption. Check the
 for unverified features before choosing a route.
 For [custom GPTs and Projects](skills/agent-browser/references/chatgpt-resources.md),
 verify access in the selected workspace and use a stable reference to distinguish duplicate names.
+For a single user, keep both private files in
+`$HOME/.local/state/agent-browser/automation-families/chatgpt/` and use
+[the local lookup example](skills/agent-browser/references/family-discovery.md#locate-a-local-catalog).
+Confirm account and workspace separately from any Project name.
+Use [conversation recovery](skills/agent-browser/references/chatgpt-recovery.md)
+for an interrupted turn and [artifact verification](skills/agent-browser/references/chatgpt-artifacts.md)
+for an approved document critique.
 
 ## SiteGuides and website routines
 

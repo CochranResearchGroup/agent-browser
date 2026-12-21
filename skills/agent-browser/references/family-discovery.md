@@ -15,6 +15,31 @@ reads only the specified catalog files and returns routing metadata. Keep
 catalogs and discovery output containing local identities or private locators
 in the user's private scope.
 
+## Locate a local catalog
+
+Use the caller's designated files. For a single user, a conventional location
+is `$HOME/.local/state/agent-browser/automation-families/<application-id>/`.
+Keep `catalog.json` and `preferences.json` together with owner-only access.
+The helpers require explicit paths. For a service or multiple tenants, use
+only the assigned directory for the caller. Never fall back to another user's
+files or a synthetic identity. If the files are missing, follow the
+[onboarding procedure](developing-automation-families.md).
+
+For example, in the installed skill directory, discover the standard ChatGPT
+guide and pass the match to [identity routing](family-identity.md).
+This example uses `jq` and assumes no explicit identity or project. Include
+those inputs in the request when supplied. Inspect the guide and route before
+any browser action.
+
+```sh
+dir="$HOME/.local/state/agent-browser/automation-families/chatgpt"
+match=$(node scripts/discover-family.mjs --catalog "$dir/catalog.json" -- 'Start a new conversation in ChatGPT')
+printf '%s\n' "$match" | jq '{status, guides, nextAction}'
+printf '%s\n' "$match" | jq -e 'select(.status == "matched") | {discovery: .}' |
+  node scripts/route-identity.mjs --settings "$dir/preferences.json"
+```
+
+
 The helper matches whole names or registered alias phrases after normalizing
 case and punctuation. Include an application name and a capability phrase.
 Clarify multiple application or capability matches. For a known site and task
