@@ -1,18 +1,22 @@
 "use client";
 
 import { useState, type ChangeEvent, type FormEvent } from "react";
+import { AutomationFamiliesMaintenance } from "@/components/automation-families-maintenance";
 import {
   assessMethods, currentPreference, describeSelection, emptyPreferences, parseCatalog, parsePreferences,
-  projectCoverage, resolveIdentity, searchCatalog, setPreferredIdentity,
-  type Catalog, type Coverage, type CoverageRow, type Match, type Preferences,
+  parseScheduleReadback, projectCoverage, projectMaintenance, resolveIdentity, searchCatalog, setPreferredIdentity,
+  type Catalog, type Coverage, type CoverageRow, type Maintenance, type Match, type Preferences, type ScheduleReadback,
 } from "@/lib/automation-families";
 
-type DocumentKind = "catalog" | "preferences" | "readiness" | "assessment";
+type DocumentKind = "catalog" | "preferences" | "readiness" | "assessment" | "maintenance" | "currentSchedule" | "earlierSchedule";
 type Documents = {
   catalog: Catalog;
   preferences: Preferences;
   coverage?: Coverage;
   assessment?: unknown;
+  maintenance?: Maintenance;
+  currentSchedule?: ScheduleReadback;
+  earlierSchedule?: ScheduleReadback;
 };
 type LocalPreferenceFile = {
   createWritable(): Promise<{
@@ -40,6 +44,9 @@ const noticeLabels = {
   preferences: "Preferences",
   readiness: "Readiness packet",
   assessment: "Method assessment",
+  maintenance: "Maintenance packet",
+  currentSchedule: "Current schedule readback",
+  earlierSchedule: "Earlier schedule readback",
 };
 const preferenceFilename = "family-preferences.json";
 const preferenceText = (settings: Preferences) => JSON.stringify(settings, null, 2) + "\n";
@@ -74,6 +81,17 @@ export function useAutomationFamilyDocuments() {
           setDocuments({ ...documents, preferences: parsePreferences(input, scope) });
         } else if (kind === "readiness") {
           setDocuments({ ...documents, coverage: projectCoverage(input, scope) });
+        } else if (kind === "maintenance") {
+          setDocuments({ ...documents, maintenance: projectMaintenance(input, scope) });
+        } else if (kind === "currentSchedule") {
+          const currentSchedule = parseScheduleReadback(input);
+          setDocuments({ ...documents, currentSchedule, earlierSchedule: undefined });
+        } else if (kind === "earlierSchedule") {
+          const earlierSchedule = parseScheduleReadback(input);
+          if (!documents.currentSchedule || earlierSchedule.revision >= documents.currentSchedule.revision) {
+            throw new Error("earlier schedule revision required");
+          }
+          setDocuments({ ...documents, earlierSchedule });
         } else {
           if (!input || typeof input !== "object" || !("evidenceScope" in input) || input.evidenceScope !== scope) {
             throw new Error("scope mismatch");
@@ -241,6 +259,8 @@ function CatalogInspection({ source, documents }: {
       )}
       {description && <RouteInspection key={description.capability.id} match={description}
         preferences={preferences} assessment={assessment} coverage={coverage} source={source} />}
+      <AutomationFamiliesMaintenance maintenance={documents.maintenance} current={documents.currentSchedule}
+        earlier={documents.earlierSchedule} busy={source.busy} importDocuments={source.importDocuments} />
       <details>
         <summary>Private evidence and preferences</summary>
         {(["preferences", "readiness", "assessment"] as const).map(kind => (
