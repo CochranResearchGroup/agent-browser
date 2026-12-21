@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 1,
+  "scope": "synthetic",
+  "capabilities": [
+    {
+      "id": "chatgpt.find-custom-gpt",
+      "applicationId": "chatgpt",
+      "name": "Find a custom GPT",
+      "aliases": ["find a named custom GPT", "list custom GPTs"],
+      "identityIds": ["chatgpt.sample-personal", "chatgpt.sample-team"],
+      "methodIds": ["chatgpt.browser"],
+      "guideIds": ["chatgpt.resources"],
+      "constraints": ["Verify the exact workspace and resolve the visible resource to a stable reference before opening a GPT."],
+      "ref": "fixture:capabilities/chatgpt-find-custom-gpt"
+    },
+    {
+      "id": "chatgpt.find-project",
+      "applicationId": "chatgpt",
+      "name": "Find a ChatGPT Project",
+      "aliases": ["find a project", "find a named project", "list projects"],
+      "identityIds": ["chatgpt.sample-personal", "chatgpt.sample-team"],
+      "methodIds": ["chatgpt.browser"],
+      "guideIds": ["chatgpt.resources"],
+      "constraints": ["List only Projects visible in the verified workspace and resolve any selection to a stable reference."],
+      "ref": "fixture:capabilities/chatgpt-find-project"
+    }
+  ],
+  "guides": [
+    {
+      "id": "chatgpt.resources",
+      "applicationId": "chatgpt",
+      "name": "Discover named ChatGPT resources",
+      "ref": "references/chatgpt-resources.md"
+    }
+  ],
+  "observations": [
+    {
+      "workspaceRef": "fixture:identities/chatgpt.sample-personal",
+      "kind": "custom_gpt",
+      "title": "Sample Reviewer",
+      "resourceRef": "fixture:chatgpt-gpts/personal-sample-reviewer",
+      "accessible": true
+    },
+    {
+      "workspaceRef": "fixture:identities/chatgpt.sample-team",
+      "kind": "custom_gpt",
+      "title": "Sample Reviewer",
+      "resourceRef": "fixture:chatgpt-gpts/team-sample-reviewer",
+      "accessible": true
+    },
+    {
+      "workspaceRef": "fixture:identities/chatgpt.sample-team",
+      "kind": "custom_gpt",
+      "title": "Twin Reviewer",
+      "resourceRef": "fixture:chatgpt-gpts/team-twin-reviewer-a",
+      "accessible": true
+    },
+    {
+      "workspaceRef": "fixture:identities/chatgpt.sample-team",
+      "kind": "custom_gpt",
+      "title": "Twin Reviewer",
+      "resourceRef": "fixture:chatgpt-gpts/team-twin-reviewer-b",
+      "accessible": true
+    },
+    {
+      "workspaceRef": "fixture:identities/chatgpt.sample-personal",
+      "kind": "project",
+      "title": "Sample Roadmap",
+      "resourceRef": "fixture:chatgpt-projects/personal-sample-roadmap",
+      "accessible": true
+    },
+    {
+      "workspaceRef": "fixture:identities/chatgpt.sample-team",
+      "kind": "project",
+      "title": "Sample Roadmap",
+      "resourceRef": "fixture:chatgpt-projects/team-sample-roadmap",
+      "accessible": true
+    },
+    {
+      "workspaceRef": "fixture:identities/chatgpt.sample-team",
+      "kind": "project",
+      "title": "Restricted Project",
+      "resourceRef": "fixture:chatgpt-projects/team-restricted-project",
+      "accessible": false
+    }
+  ]
+}
