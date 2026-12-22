@@ -837,6 +837,51 @@ replacement uncertainty, profile custody and immutable request history remain
 separate guards.
 
 
+**Application-specific browser automation (ASBA)**: An independent browser
+service built around one application. ASBA SDK enables an application to
+embed that service and manage its own browser workflows.
+
+**Authentication journey**: The work from a request for application access
+through sign-in, recovery and verification of the intended account and workspace.
+Compatible requests can share a journey while each retains its own access check.
+
+**Authentication coordinator**: The single owner of an **Authentication journey**
+that coordinates providers, application requirements and any human participation.
+Credential custody remains with the authorized service.
+
+**Identity provider**: The organization or service that establishes identity
+for an application. Its sign-in result alone cannot establish access to the
+requested application workspace.
+
+**Authentication method**: A way to establish or confirm identity during an
+**Authentication journey**. An **Identity provider** can offer several methods,
+and the same method can be available through several providers.
+
+**Authentication capability**: A supported way to establish access for a
+particular application, identity provider, method and browser environment.
+Its **Capability qualification** is scoped to the applicable account or tenant.
+
+**Authentication capability registry**: A persistent record of declared
+**Authentication capabilities**, their requirements, evidence of readiness,
+known limitations and most recent successful verification.
+
+**Access check**: An observation of whether the intended account can use
+the requested **Application capability** in the intended workspace.
+
+**Journey participant**: A request that shares an **Authentication journey**
+and retains its own required outcome and **Access check**.
+
+**Journey compatibility**: Agreement on profile, application, intended
+identity, tenant, workspace and authorization scope that allows requests to
+share an **Authentication journey** without disrupting one another.
+
+**Unnecessary prompt**: An operator question that an agent could resolve
+from the authorized task, current application evidence or supported recovery.
+Mandatory human verification and unresolved identity choices are excluded.
+
+**Uncertain outcome**: An action whose effect has yet to be established.
+The original action requires reconciliation before any repeat.
+
 **Login progress**: A bounded read-only public projection of Auth-owned request evidence. Selection, submission, confirmed actionable delivery, control metadata and unknown input are distinct. The projection provides a supported next observation, never credential authority or proof of application access.
 
 **Login episode continuation**: An observed supported input sequence under one scoped episode. Acknowledged prefixes never replay; runtime step budgets can extend, settled episodes can renew, and unresolved input anywhere in the task requires original reconciliation before another episode.

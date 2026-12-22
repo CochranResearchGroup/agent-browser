@@ -1468,6 +1468,23 @@ for an approved document critique.
 
 ## SiteGuides and website routines
 
+For same-tab Google or Microsoft sign-in, a client host can pass
+`createProviderAccessReader` from `@agent-browser/client/provider-access`
+as the `verifyAccess` callback to `verifyLoginAccess`. Configure the provider
+(`google` or `microsoft`), application origin, pinned SiteGuide ID and digest,
+MCP transport (`callTool`), independent current target reader (`readTarget`)
+and private evidence recorder (`recordEvidence`). The recorder must return
+the same evidence reference used for owner completion. Supply both account
+and organization in the verification request. This read-only check requires
+the original target to return to the application. Separate popup targets
+and federated issuer origins need their own verifier.
+
+For sign-in, start with the [authentication skill family](skills/agent-browser-auth/SKILL.md).
+It routes Google and Microsoft sign-in, browser passwords, LastPass, local
+ASBA methods, Auth Receipts and second factors. Resume the existing task and
+verify the account and workspace in the destination application. Each method
+requires support in the selected deployment.
+
 Follow explicit user/service authentication instructions and use available authorized stored credentials through their supported private channels. Keep each username/password pair together. Auth Receipts supplies the generic discovery, approval and private-login workflow when a more specific authorized path is unavailable; it is not a prerequisite for every login. See [authentication paths](skills/agent-browser/references/authentication.md#choose-an-authentication-path).
 
 Read-only `task_retirement` inspection can freeze the current receiving identity after explicit control reconciliation. This does not acknowledge the original input or relax actual retirement, credential approval or private-use checks.

@@ -13,6 +13,10 @@ function selection(files, options) {
 for (const [file, job] of [
   ['scripts/test-native-checkbox-assistance.js', 'serviceClient'],
   ['scripts/test-native-saved-login.js', 'serviceClient'],
+  ['scripts/test-authentication-skills.mjs', 'serviceClient'],
+  ['scripts/test-google-cli-read.mjs', 'serviceClient'],
+  ['scripts/test-isu-illiad.mjs', 'serviceClient'],
+  ['scripts/verify-isu-illiad.mjs', 'serviceClient'],
   ['scripts/smoke-service-incident-summary-http.js', 'serviceClient'],
   ['scripts/measure-command-latency.mjs', 'repositoryTooling'],
   ['scripts/lib/viewer-input-presentation.js', 'serviceClient'],
