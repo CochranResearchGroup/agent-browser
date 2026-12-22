@@ -67,11 +67,15 @@ function verify({ expected, original, resumed }) {
 
   if (read.status !== "completed") return incomplete("read_unsettled");
   if (read.exit_code !== 0) {
-    return incomplete(
-      typeof read.stderr === "string" && /\bPERMISSION_DENIED\b/.test(read.stderr)
-        ? "access_denied"
-        : "read_failed",
-    );
+    const error = typeof read.stderr === "string" ? read.stderr : "";
+    if (/\bPERMISSION_DENIED\b/.test(error)) return incomplete("access_denied");
+    if (
+      error.startsWith("ERROR: (gcloud.projects.describe)") &&
+      error.includes("(or it may not exist): The caller does not have permission.")
+    ) {
+      return incomplete("access_denied_or_project_missing");
+    }
+    return incomplete("read_failed");
   }
   if (read.output_truncated !== false || typeof read.stdout !== "string") {
     return incomplete("read_result_unverified");

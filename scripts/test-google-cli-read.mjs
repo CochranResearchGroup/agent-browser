@@ -108,3 +108,19 @@ test("the original read and its owner-linked continuation prove the exact projec
     });
   }
 });
+
+test("a gcloud read that reports denied access or a missing project remains ambiguous", () => {
+  const original = { ...job, status: "authenticated", resumed_job: resumedId };
+  const resumed = {
+    ...job,
+    id: resumedId,
+    exit_code: 1,
+    stderr: "ERROR: (gcloud.projects.describe) [agent@example.com] does not have permission to access projects instance [example-project] (or it may not exist): The caller does not have permission. This command is authenticated as agent@example.com which is the active account specified by the [core/account] property",
+    stdout: "",
+  };
+  assert.deepEqual(check(original, resumed), {
+    exit: 1,
+    status: "incomplete",
+    reason: "access_denied_or_project_missing",
+  });
+});
