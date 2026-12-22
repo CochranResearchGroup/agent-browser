@@ -38,13 +38,16 @@ continuation. Distinguish gog, community gws and official gwscli enrollment.
 After the return, verify a permitted read through the same CLI and account.
 If only the browser succeeded, diagnose the original credential update or
 grant before considering another login. Never transfer credentials between
-CLI profiles. See gcloud-mcp revision 115af07, `workflows/reconnect.md`.
+CLI profiles.
 
 ### Verify a Cloud project read
 
 For an authorized request to inspect one Cloud project through gcloud, use the
 existing gcloud-mcp `start_job` operation with this request shape. Substitute the
 intended context before submission and retain the original job ID immediately.
+The owner can automatically reconnect an eligible account after an
+authentication failure. Before starting the job, confirm that the request
+covers that reconnect or that the selected account is ineligible for it.
 
 ```json
 {
@@ -59,8 +62,9 @@ intended context before submission and retain the original job ID immediately.
 
 An existing original job is the continuation anchor. After interruption call
 `inspect_job` for that ID before any continuation. Follow a recorded
-`resumed_job` with `inspect_job`. If no child is recorded, use the owner's
-reconnect workflow for the original job when authorized. Retain the existing
+`resumed_job` with `inspect_job`. If the owner has a reconnect in progress,
+follow it. If no continuation is recorded, use the owner's reconnect workflow
+on the original job when authorized. Retain the existing
 grant and use the owner's `resume_job` when its reconnect guide directs it.
 Reinspect the original after a lost or uncertain reply. Keep the request
 incomplete while its outcome is unknown. A browser success page or

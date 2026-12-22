@@ -25,8 +25,9 @@ task controls and the service's own sign-in instructions for account policy.
    the first authorized, configured method that is both offered and ready.
    If the binding changes, observe again before input. An unexpected redirect
    requires verification through the application's trusted sign-in flow.
-4. Before a provider action, tell the operator the application, purpose,
-   initiating task and limits. Preserve the original attempt and request ID
+4. Keep routine checks quiet. When approval is required, explain the
+   application, purpose, initiating task and limits before acting. Preserve
+   the original attempt and request ID
    privately. Never expose secrets, seeds, codes, callback URLs or cookies in
    prompts, logs, screenshots or command arguments.
 

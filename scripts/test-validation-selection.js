@@ -15,6 +15,8 @@ for (const [file, job] of [
   ['scripts/test-native-saved-login.js', 'serviceClient'],
   ['scripts/test-authentication-skills.mjs', 'serviceClient'],
   ['scripts/test-google-cli-read.mjs', 'serviceClient'],
+  ['scripts/test-canva-access.mjs', 'serviceClient'],
+  ['skills/agent-browser/scripts/canva-access.mjs', 'serviceClient'],
   ['scripts/test-isu-illiad.mjs', 'serviceClient'],
   ['scripts/verify-isu-illiad.mjs', 'serviceClient'],
   ['scripts/smoke-service-incident-summary-http.js', 'serviceClient'],
