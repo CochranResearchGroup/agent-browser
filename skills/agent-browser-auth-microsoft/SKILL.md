@@ -24,6 +24,23 @@ Read the credentials and MFA guides from `agent-browser-auth` as needed.
    principal there. For Outlook, check the intended mailbox, including any
    distinction between the signed-in user and a delegated mailbox.
 
+## Microsoft Authenticator after a sign-in timeout
+
+If Microsoft shows **Request wasn't sent** after a long pause, suspect
+that the sign-in timed out even if the account and method picker still
+look valid. This happened on the Iowa State flow. The message alone
+does not establish that Authenticator is unavailable.
+
+1. Recheck the original task for a return to the requesting application.
+   If access is already restored, verify the account and resource there.
+2. **Next** sends another request. Do not click it or switch factors while
+   delivery is uncertain. Check for a matching pending approval in
+   Authenticator. If one is active, continue that challenge only.
+3. Once the old attempt has expired or ended and no approval is pending,
+   restart sign-in from the requesting application in the same task.
+   Do not reload the stale Microsoft challenge. Recheck the tenant, account
+   and origin before using the enrolled method on the fresh sign-in.
+
 ## Iowa State example
 
 Use Agent Browser's `references/authentication.md`, section **Iowa State
