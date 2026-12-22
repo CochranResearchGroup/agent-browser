@@ -58,6 +58,8 @@ For enrolled Im Receipts profiles, use Open browser for viewing. Take control is
 
 [Control and credentials](references/cli-and-service.md).
 
+Treat build task counts as retained records. Linux startup preserves uncertain tasks and handoffs. For `profile_duplicate_build_unavailable`, check `failure.buildCheck` and inspect the original operation ID before retrying.
+
 Builds: [defaults/readiness](references/cli-and-service.md#build-readiness).
 
 `candidate status` exposes `coordinationLedger`; `candidate inspect` uses `--input-closure`; `candidate install` needs `--sealed-artifact`. [Guide](references/cli-and-service.md#sealed-candidate-maintenance).

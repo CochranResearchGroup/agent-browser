@@ -2054,6 +2054,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             Ok(data) => serde_json::json!({ "id": id, "success": true, "data": data }),
             Err(error) => serde_json::json!({ "id": id, "success": false, "error": error }),
         };
+        profile_duplicate_host::project_build_error(command, &mut response);
         super::service_failure::attach_public_failure(&mut response, command, "managed_owner");
         response
     }

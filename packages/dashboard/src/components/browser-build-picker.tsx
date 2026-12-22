@@ -69,7 +69,7 @@ export function BrowserBuildPicker({ profileId, onChoose, onInspect }: {
       })}
     </div>
     {target&&target.id!==current?.id&&<p role="status">{relation==='older_major'?'This older browser may be unable to read this profile.':relation==='newer_major'?'This newer browser may migrate the profile.':'Using the original profile may change its data or require signing in again.'} Testing a copy preserves the original data. Switching back does not restore profile bytes.</p>}
-    <p>{inspection.activeTasks.length===0?'No open tabs will be interrupted.':`Relaunch affects ${inspection.activeTasks.every(task=>typeof task.tabCount==='number')?inspection.activeTasks.reduce((n,t)=>n+(t.tabCount??0),0)+' open tabs':'open tabs'} in ${inspection.activeTasks.length} session(s).`}</p>
+    <p>{inspection.activeTasks.length===0?'No retained tasks were found.':`Relaunch may affect ${inspection.activeTasks.length} retained task(s).${inspection.activeTasks.every(task=>typeof task.tabCount==='number')?' Recorded tabs: '+inspection.activeTasks.reduce((n,t)=>n+(t.tabCount??0),0)+'.':''} Live tabs have not been verified.`}</p>
     {inspection.activeTasks.some(t=>t.tabLabels?.length)&&<ul aria-label="Affected tabs">{inspection.activeTasks.flatMap(t=>(t.tabLabels??[]).map((label,index)=><li key={t.id+index}>{label}</li>))}</ul>}
     </>}
   </section>;

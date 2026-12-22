@@ -207,7 +207,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     activeBuildTasks=[{id:'task-one',name:'synthetic-owner',browserId:'browser',tabCount:2}];
     await openBuild();
     await page.getByRole('radio',{name:'No CDP',exact:true}).check();
-    await page.getByText(/Relaunch affects 2 open tabs/).waitFor();
+    await page.getByText(/Recorded tabs: 2[.] Live tabs have not been verified/).waitFor();
     await page.getByRole('button',{name:'Use original profile',exact:true}).click();
     await page.getByRole('button',{name:'Review relaunch',exact:true}).click();
     await page.getByRole('button',{name:'Cancel operation',exact:true}).waitFor();
