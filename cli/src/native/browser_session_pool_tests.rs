@@ -12959,3 +12959,33 @@ fn workspace_normal_expiry_preview_is_passive_and_rechecks_overdue_before_apply(
         state.tab_lifetimes.get(&other.id)
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ownerless_stale_lock_open_reuses_one_browser_across_tasks() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("profile-a");
+    std::fs::create_dir_all(&path).unwrap();
+    let target = format!("{}-4294967294", sysinfo::System::host_name().unwrap());
+    std::os::unix::fs::symlink(&target, path.join("SingletonLock")).unwrap();
+    let provider = Rc::new(RefCell::new(Provider::default()));
+    let calls = Rc::new(Cell::new(0));
+    let mut consumer = host(&fixture, provider.clone(), calls.clone());
+    let first = consumer
+        .open(OpenBrowserSession::exact_profile("Alice", "profile-a", 100))
+        .unwrap();
+    assert_eq!(first.profile_id, "profile-a");
+    for task in ["Alice", "Bob"] {
+        let next = consumer
+            .open(OpenBrowserSession::exact_profile(task, "profile-a", 101))
+            .unwrap();
+        assert_eq!(next.browser_id, first.browser_id);
+    }
+    assert_eq!(provider.borrow().acquisitions.len(), 1);
+    assert_eq!(calls.get(), 1);
+    // The fixture substitutes for Chromium. No other component unlinks its lock.
+    assert_eq!(
+        std::fs::read_link(path.join("SingletonLock")).unwrap(),
+        Path::new(&target)
+    );
+}

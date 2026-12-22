@@ -208,14 +208,25 @@ pub(crate) fn diagnose_service_profile(
         ));
     }
     if lock_diagnosis.get("verdict").and_then(Value::as_str) == Some("proven_stale") {
+        // Terminal-owner repair needs an exact owner. For a cold open the
+        // launch path rechecks custody and Chromium arbitrates its singleton.
+        let needs_repair = owner.is_some();
         findings.push(finding(
             "chrome_singleton_lock_proven_stale",
             "chrome_locks",
-            "error",
-            true,
-            "The Chrome singleton lock names a process that is proven absent.",
+            if needs_repair { "error" } else { "advisory" },
+            needs_repair,
+            if needs_repair {
+                "The Chrome singleton lock names a process that is proven absent."
+            } else {
+                "Agent Browser clears the stale local lock during authorized startup."
+            },
             Vec::new(),
-            "plan_preserving_stale_lock_repair",
+            if needs_repair {
+                "plan_preserving_stale_lock_repair"
+            } else {
+                "normal_launch"
+            },
         ));
     } else if lock_diagnosis
         .get("verdict")
@@ -418,9 +429,9 @@ fn inspect_chrome_locks(user_data_dir: Option<&str>, current_browser_pid: Option
                     .map(|target| digest_text(&target.to_string_lossy()));
                 let parsed_pid = (name == "SingletonLock")
                     .then(|| {
-                        target
-                            .as_ref()
-                            .and_then(|target| parse_singleton_lock_pid(target))
+                        target.as_ref().and_then(|target| {
+                            crate::runtime_profile::local_singleton_pid(target).ok()
+                        })
                     })
                     .flatten();
                 let process_state = parsed_pid.map(|pid| match observe_process(pid) {
@@ -471,15 +482,6 @@ fn inspect_chrome_locks(user_data_dir: Option<&str>, current_browser_pid: Option
         }
     }
     json!({"verdict": verdict, "locks": locks})
-}
-
-fn parse_singleton_lock_pid(target: &Path) -> Option<u32> {
-    target
-        .file_name()
-        .and_then(|name| name.to_str())
-        .and_then(|name| name.rsplit_once('-').map(|(_, pid)| pid))
-        .and_then(|pid| pid.parse::<u32>().ok())
-        .filter(|pid| *pid > 0)
 }
 
 fn finding(
@@ -659,7 +661,11 @@ mod tests {
         use std::os::unix::fs::symlink;
         let root = std::env::temp_dir().join(format!("profile-advisory-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
-        let target = format!("host-{}", std::process::id());
+        let target = format!(
+            "{}-{}",
+            sysinfo::System::host_name().unwrap(),
+            std::process::id()
+        );
         symlink(&target, root.join("SingletonLock")).unwrap();
         let mut state = ServiceState::default();
         state
@@ -697,7 +703,11 @@ mod tests {
         use std::os::unix::fs::symlink;
         let root = std::env::temp_dir().join(format!("profile-diagnosis-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
-        symlink("host-4294967294", root.join("SingletonLock")).unwrap();
+        symlink(
+            format!("{}-4294967294", sysinfo::System::host_name().unwrap()),
+            root.join("SingletonLock"),
+        )
+        .unwrap();
         let diagnosis = diagnose_service_profile(
             &transferred_state(&root, Some("shared-profile")),
             "shared-profile",
@@ -720,7 +730,11 @@ mod tests {
         use std::os::unix::fs::symlink;
         let root = std::env::temp_dir().join(format!("profile-diagnosis-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
-        symlink("host-4294967294", root.join("SingletonLock")).unwrap();
+        symlink(
+            format!("{}-4294967294", sysinfo::System::host_name().unwrap()),
+            root.join("SingletonLock"),
+        )
+        .unwrap();
         let diagnosis = diagnose_service_profile(
             &transferred_state(&root, Some("another-profile")),
             "shared-profile",
