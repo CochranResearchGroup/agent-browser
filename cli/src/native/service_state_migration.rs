@@ -154,6 +154,17 @@ pub(crate) fn plan_service_state_migration(raw: &str) -> Result<ServiceStateMigr
     })
 }
 
+/// Apply the same conservative reference repairs before either migration
+/// validates the full state. SQLite must merge its handoff sidecars first.
+pub(super) fn reconcile_legacy_references(state: &mut ServiceState) {
+    discard_confirmed_dead_unreferenced_process_identities(state);
+    materialize_inert_owner_only_process_placeholders(state);
+    materialize_inert_legacy_profile_placeholders(state);
+    materialize_inert_legacy_remote_view_placeholders(state);
+    materialize_inert_legacy_browser_placeholders(state);
+    materialize_inert_legacy_session_placeholders(state);
+}
+
 pub(crate) fn stage_service_state_migration(
     raw: &str,
 ) -> Result<StagedServiceStateMigration, String> {
@@ -168,12 +179,7 @@ pub(crate) fn stage_service_state_migration(
     }
     let mut state = read_service_state(raw).map_err(|error| error.to_string())?;
     prepare_service_state_for_persistence(&mut state)?;
-    discard_confirmed_dead_unreferenced_process_identities(&mut state);
-    materialize_inert_owner_only_process_placeholders(&mut state);
-    materialize_inert_legacy_profile_placeholders(&mut state);
-    materialize_inert_legacy_remote_view_placeholders(&mut state);
-    materialize_inert_legacy_browser_placeholders(&mut state);
-    materialize_inert_legacy_session_placeholders(&mut state);
+    reconcile_legacy_references(&mut state);
     // Full cross-projection integrity is an installation migration commit
     // gate. Ordinary runtime writes can update related projections in
     // multiple repository mutations and must remain able to converge them.
@@ -529,7 +535,7 @@ fn merge_unknown_object_fields(source: &Value, migrated: &mut Value) {
 /// exact recorded process as absent, including a validated prior Linux boot.
 /// A current-boot live or indeterminate observation stays
 /// in place and fails invariant validation.
-pub(super) fn discard_confirmed_dead_unreferenced_process_identities(state: &mut ServiceState) {
+fn discard_confirmed_dead_unreferenced_process_identities(state: &mut ServiceState) {
     let discard = state
         .browser_process_identities
         .iter()
