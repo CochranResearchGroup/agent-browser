@@ -69,7 +69,97 @@ fn completed_receipt(
     Ok(Some(receipt.clone()))
 }
 
+#[cfg(target_os = "linux")]
+fn startup_held(
+    state: &agent_browser_service_model::BrowserSessionState,
+    id: &str,
+    now: u64,
+) -> bool {
+    let Some(task) = state.sessions.get(id) else {
+        return true;
+    };
+    state.idle_closed_browsers.contains_key(&task.browser_id)
+        || state.leave_open_session_ids.contains(id)
+        || state
+            .remote_view_presentations
+            .contains_key(&task.browser_id)
+        || state
+            .remote_view_tab_handoffs
+            .values()
+            .any(|h| h.session_id == id)
+        || state
+            .tabs
+            .values()
+            .filter(|tab| tab.session_id == id)
+            .any(|tab| !state.tab_retention_holds(tab, Some(now), true).is_empty())
+}
+
 impl BrowserSessionSqliteStore {
+    /// Run only at runtime-owner startup. Never infer loss from elapsed time,
+    /// a missing service projection, or a failed CDP connection.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn reconcile_startup_tasks(&mut self) -> Result<(), String> {
+        let boot = crate::process_identity::current_boot_epoch().ok_or_else(held)?;
+        let now = crate::connection::stable_time::authority_now()?
+            .service_origin()?
+            .earliest_utc_ms;
+        let unresolved =
+            self.reconcile_startup_with(&boot, now, linux_observer::LinuxOwner::acquire)?;
+        if unresolved != 0 {
+            eprintln!("Browser startup retained {unresolved} prior-boot task(s) with unresolved ownership or retention holds");
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn reconcile_startup_with<O: OwnerObserver>(
+        &mut self,
+        boot: &str,
+        now: u64,
+        acquire: impl Fn(&str) -> Result<O, String>,
+    ) -> Result<usize, String> {
+        let state = self.load_session_state()?;
+        let mut unresolved = 0;
+        for browser in state.browsers.values() {
+            let Some(identity) = self.original_browser_identity(&state, browser) else {
+                continue;
+            };
+            let Some((epoch, _)) = identity.start_token.rsplit_once(':') else {
+                continue;
+            };
+            if epoch == boot || !epoch.starts_with("linux:") {
+                continue;
+            }
+            for task in state
+                .sessions
+                .values()
+                .filter(|t| t.browser_id == browser.id)
+            {
+                if startup_held(&state, &task.id, now) {
+                    continue;
+                }
+                let result = (|| {
+                    let owner = acquire(&browser.id)?;
+                    let binding = agent_browser_service_model::freeze_task_retirement(
+                        &state,
+                        &task.id,
+                        &identity,
+                        owner.control_epoch(&browser.id)?,
+                    )?;
+                    let request = LostTaskRetirementRequest {
+                        task_id: task.id.clone(),
+                        operation_id: format!("startup-{binding}"),
+                        expected_binding_ref: binding,
+                    };
+                    self.retire_checked(&request, now, &owner, true)
+                })();
+                if result.is_err() {
+                    unresolved += 1;
+                }
+            }
+        }
+        Ok(unresolved)
+    }
     /// Freeze only the owning store's current task while control is reserved.
     #[cfg(target_os = "linux")]
     pub(crate) fn inspect_task_retirement(&self, task_id: &str) -> Result<Value, String> {
@@ -149,6 +239,16 @@ impl BrowserSessionSqliteStore {
         now_ms: u64,
         observer: &impl OwnerObserver,
     ) -> Result<BrowserTaskOperation, String> {
+        self.retire_checked(request, now_ms, observer, false)
+    }
+
+    fn retire_checked(
+        &mut self,
+        request: &LostTaskRetirementRequest,
+        now_ms: u64,
+        observer: &impl OwnerObserver,
+        startup: bool,
+    ) -> Result<BrowserTaskOperation, String> {
         use super::super::browser_launch_custody_store as custody;
         use super::{
             load_document, save_document, BROWSER_PROFILE_CATALOG_SCHEMA_V1,
@@ -170,6 +270,14 @@ impl BrowserSessionSqliteStore {
             transaction.commit().map_err(|_| held())?;
             return Ok(receipt);
         }
+        // Recheck holds inside the writer transaction. A handoff or hold
+        // may have been published since startup selected this candidate.
+        #[cfg(target_os = "linux")]
+        if startup && startup_held(&state, &request.task_id, now_ms) {
+            return Err(held());
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = startup;
         let task = state.sessions.get(&request.task_id).ok_or_else(held)?;
         let browser = state
             .browsers
@@ -360,6 +468,72 @@ mod tests {
             .unwrap();
         (Fixture(path), store, SyntheticOwner(original))
     }
+    const NEW_BOOT: &str = "linux:00000000-0000-0000-0000-000000000002";
+
+    #[test]
+    fn startup_reboot_retires_once_and_does_not_resurrect() {
+        let (root, mut store, owner) = fixture();
+        assert_eq!(
+            store
+                .reconcile_startup_with(NEW_BOOT, 10000, |_| Ok(SyntheticOwner(owner.0.clone())))
+                .unwrap(),
+            0
+        );
+        drop(store);
+        let mut reopened = BrowserSessionSqliteStore::open(&root.0).unwrap();
+        let after = reopened.load_session_state().unwrap();
+        assert!(after.sessions.is_empty() && after.tabs.is_empty());
+        assert_eq!(after.session_history.len(), 1);
+        assert_eq!(after.tab_history[0].target_id, "target-a");
+        assert_eq!(
+            reopened
+                .reconcile_startup_with(NEW_BOOT, 10001, |_| Ok(NoProbe))
+                .unwrap(),
+            0
+        );
+        assert_eq!(reopened.load_session_state().unwrap(), after);
+    }
+
+    #[test]
+    fn startup_same_boot_restart_crash_and_handoff_preserve_records() {
+        let (root, store, _) = fixture();
+        let before = store.load_session_state().unwrap();
+        drop(store);
+        let mut store = BrowserSessionSqliteStore::open(&root.0).unwrap();
+        let same = "linux:00000000-0000-0000-0000-000000000001";
+        assert_eq!(
+            store
+                .reconcile_startup_with(same, 10000, |_| Ok(NoProbe))
+                .unwrap(),
+            0
+        );
+        assert_eq!(store.load_session_state().unwrap(), before);
+        // Unverified control after a crash cannot establish process loss.
+        assert_eq!(
+            store
+                .reconcile_startup_with(NEW_BOOT, 10000, |_| Err::<NoProbe, _>(held()))
+                .unwrap(),
+            1
+        );
+        assert_eq!(store.load_session_state().unwrap(), before);
+        let mut retained = before;
+        retained.remote_view_tab_handoffs.insert(
+            "link".into(),
+            serde_json::from_value(serde_json::json!({
+                "id":"link","sessionId":"task-a","tabId":"tab-a"
+            }))
+            .unwrap(),
+        );
+        store.save_session_state(&retained).unwrap();
+        assert_eq!(
+            store
+                .reconcile_startup_with(NEW_BOOT, 10000, |_| Ok(NoProbe))
+                .unwrap(),
+            0
+        );
+        assert_eq!(store.load_session_state().unwrap(), retained);
+    }
+
     #[test]
     fn lost_task_retirement_owner_sqlite_receipt_survives_restart_and_task_removal() {
         let (fixture, mut store, owner) = fixture();

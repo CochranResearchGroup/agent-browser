@@ -642,13 +642,42 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
                     .unwrap_or_else(|| format!("Tab {}", titles.len() + 1)),
             );
         }
+        // The owner stores logical tasks across restarts. A matching
+        // process alone cannot demonstrate that a recorded target still exists.
+        let store = self
+            .persistence
+            .runtime_database_path()
+            .ok()
+            .and_then(|path| BrowserSessionSqliteStore::open_read_only(&path).ok());
+        let evidence: std::collections::BTreeMap<_, _> = state
+            .browsers
+            .values()
+            .filter(|browser| browser.profile_id == profile_id)
+            .map(|browser| {
+                let status = if state.idle_closed_browsers.contains_key(&browser.id) {
+                    "idle_closed"
+                } else {
+                    match store
+                        .as_ref()
+                        .and_then(|db| db.original_browser_identity(&state, browser))
+                        .and_then(|identity| {
+                            crate::process_identity::recorded_process_is_running(&identity).ok()
+                        }) {
+                        Some(true) => "original_process_present",
+                        Some(false) => "original_process_absent",
+                        None => "unverified",
+                    }
+                };
+                (browser.id.as_str(), status)
+            })
+            .collect();
         let active_tasks = state
             .sessions
             .values()
             .filter(|task| task.profile_id == profile_id)
             .map(|task| {
                 let tabs=profile_tabs.get(task.id.as_str()).map(Vec::as_slice).unwrap_or_default();
-                json!({"id":task.id,"name":task.name,"browserId":task.browser_id,"tabCount":tabs.len(),"tabLabels":tabs})
+                json!({"id":task.id,"name":task.name,"browserId":task.browser_id,"tabCount":tabs.len(),"tabLabels":tabs,"processEvidence":evidence.get(task.browser_id.as_str()).copied().unwrap_or("unverified"),"targetEvidence":"unverified"})
             })
             .collect::<Vec<_>>();
         Ok(

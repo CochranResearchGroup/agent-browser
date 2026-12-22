@@ -549,6 +549,25 @@ impl RuntimeHostRouter {
         if !crate::runtime_host::admission_enabled() {
             return Ok(());
         }
+        // Run before admitting requests. A failed observation preserves the
+        // original tasks and must not block unrelated profiles at startup.
+        #[cfg(target_os = "linux")]
+        if !matches!(
+            tokio::task::spawn_blocking(|| {
+                use super::browser_session_store::BrowserSessionSqliteStore;
+                if !BrowserSessionSqliteStore::default_sqlite_path()?
+                    .try_exists()
+                    .map_err(|_| "startup_inventory_unavailable")?
+                {
+                    return Ok::<(), String>(());
+                }
+                BrowserSessionSqliteStore::default_sqlite()?.reconcile_startup_tasks()
+            })
+            .await,
+            Ok(Ok(()))
+        ) {
+            eprintln!("Browser startup could not verify retained task ownership. Inspect retained tasks before relaunch.");
+        }
         for (session, config) in crate::session_supervisor::runtime_host_supervised_lane_configs()?
         {
             if session != initial_session {

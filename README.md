@@ -7876,6 +7876,17 @@ receipt. Inspect an interrupted disposal and continue its original operation;
 reusing its ID cannot create another copy. This choice preserves the source and
 other profiles. Cancellation does not remove a completed copy.
 
+A build inspection checks a file on disk. Duplication also verifies the running
+source image on Linux. If `profile_duplicate_build_unavailable` appears, check
+the image, step and OS reason in the CLI error or MCP `failure.buildCheck`.
+Use `choice: "inspect"` with the original `operationId` and `sourceProfileId`
+before trying another action. The source may already have opened.
+
+Build inspection lists retained task records. Their tab counts do not prove
+live activity. On Linux the supervised owner checks for prior-boot losses at
+startup. It preserves uncertain ownership, shared work and human handoffs.
+A same-boot restart alone never proves a browser has exited.
+
 MCP: discover `profile_duplicate`, then use `browser_command` with
 `action: "profile_duplicate"` and `params` containing `operationId`,
 `sourceProfileId`, `destinationName`, `choice` and `launch`. An optional `taskId`

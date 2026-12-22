@@ -334,8 +334,11 @@ fn observe_source_binding(
         && executable.available
         && executable.sha256.as_deref() == Some(digest);
     #[cfg(target_os = "linux")]
-    let loaded_matches = executable_digest(Path::new(&format!("/proc/{}/exe", original.pid)))
-        .is_ok_and(|value| value == digest);
+    let loaded_matches = image_digest(
+        Path::new(&format!("/proc/{}/exe", original.pid)),
+        "source_loaded",
+    )
+    .is_ok_and(|value| value == digest);
     #[cfg(not(target_os = "linux"))]
     let loaded_matches = true;
     if stable && loaded_matches {
@@ -396,20 +399,89 @@ fn duplicate_session_name(operation_id: &str, source: bool) -> String {
         Sha256::digest(operation_id.as_bytes())
     )
 }
+const BUILD_UNAVAILABLE: &str = "profile_duplicate_build_unavailable";
+
+fn digest_error(image: &str, step: &str, error: std::io::Error) -> String {
+    use std::io::ErrorKind;
+    let reason = match error.kind() {
+        ErrorKind::NotFound => "not_found",
+        ErrorKind::PermissionDenied => "permission_denied",
+        ErrorKind::IsADirectory => "is_directory",
+        ErrorKind::Interrupted => "interrupted",
+        _ => "io_error",
+    };
+    format!(
+        "{BUILD_UNAVAILABLE}:{image}:{step}:{reason}:{}",
+        error.raw_os_error().unwrap_or_default()
+    )
+}
+
 fn executable_digest(path: &Path) -> Result<String, String> {
-    let mut file = std::fs::File::open(path).map_err(|_| "profile_duplicate_build_unavailable")?;
+    image_digest(path, "configured")
+}
+
+fn image_digest(path: &Path, image: &str) -> Result<String, String> {
+    let file = std::fs::File::open(path).map_err(|e| digest_error(image, "open", e))?;
+    digest_reader(file, image)
+}
+
+fn digest_reader(mut file: impl Read, image: &str) -> Result<String, String> {
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 65536];
     loop {
         let read = file
             .read(&mut buffer)
-            .map_err(|_| "profile_duplicate_build_unavailable")?;
+            .map_err(|e| digest_error(image, "read", e))?;
         if read == 0 {
             break;
         }
         hasher.update(&buffer[..read]);
     }
     Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Only expose bounded producer fields. A readable configured file does not
+/// prove the owner could read the running process image. Opening the source
+/// may already have happened, even when no copy has started.
+pub(super) fn project_build_error(command: &Value, response: &mut Value) {
+    if command["action"] != "browser_session_profile_duplicate" {
+        return;
+    }
+    let Some(raw) = response["error"].as_str() else {
+        return;
+    };
+    let fields: Vec<_> = raw.split(':').collect();
+    let [BUILD_UNAVAILABLE, image, step, reason, os_code] = fields.as_slice() else {
+        return;
+    };
+    let Ok(os_code) = os_code.parse::<i32>() else {
+        return;
+    };
+    if !matches!(
+        *image,
+        "configured" | "source_loaded" | "destination_loaded" | "relaunch"
+    ) || !matches!(*step, "open" | "read")
+        || !matches!(
+            *reason,
+            "not_found" | "permission_denied" | "is_directory" | "interrupted" | "io_error"
+        )
+    {
+        return;
+    }
+    let mut params = json!({"choice":"inspect","operationId":command["operationId"]});
+    if let Some(profile) = command["sourceProfileId"].as_str() {
+        params["sourceProfileId"] = json!(profile);
+    }
+    let details = json!({"code":BUILD_UNAVAILABLE,"operationId":command["operationId"],
+      "effectState":"effect_uncertain","retryDisposition":"inspect_before_retry",
+      "buildCheck":{"image":image,"step":step,"reason":reason,"osCode":os_code,
+      "configuredDigest":if *image=="source_loaded" {"verified"} else {"not_verified"},
+      "imageDigest":"unavailable"},
+      "executableNextAction":{"tool":"browser_command","executable":true,
+      "arguments":{"action":"profile_duplicate","params":params},
+      "purpose":"Inspect the original duplication operation before retrying. Build inspection alone cannot verify loaded bytes."}});
+    response["error"] = json!(BUILD_UNAVAILABLE);
+    response["failure"] = details;
 }
 fn source_locks_released(path: &Path) -> bool {
     ["SingletonLock", "SingletonSocket", "SingletonCookie"]
@@ -497,7 +569,11 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
                 .ok_or("profile_duplicate_source_build_missing")?;
             let digest = executable_digest(Path::new(&executable))?;
             #[cfg(target_os = "linux")]
-            if executable_digest(Path::new(&format!("/proc/{}/exe", original.pid)))? != digest {
+            if image_digest(
+                Path::new(&format!("/proc/{}/exe", original.pid)),
+                "source_loaded",
+            )? != digest
+            {
                 return Err("profile_duplicate_loaded_build_changed".into());
             }
             let reviewed_tasks = self
@@ -732,11 +808,10 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
                     return Err("browser_build_loaded_path_mismatch".into());
                 }
                 #[cfg(target_os = "linux")]
-                if Some(executable_digest(Path::new(&format!(
-                    "/proc/{}/exe",
-                    identity.pid
-                )))?)
-                    != build.sha256
+                if Some(image_digest(
+                    Path::new(&format!("/proc/{}/exe", identity.pid)),
+                    "destination_loaded",
+                )?) != build.sha256
                 {
                     return Err("browser_build_loaded_bytes_mismatch".into());
                 }
@@ -1093,7 +1168,8 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
             }
             build.path.clone()
         } else {
-            if executable_digest(Path::new(&self.binding.executable))? != self.binding.digest {
+            if image_digest(Path::new(&self.binding.executable), "relaunch")? != self.binding.digest
+            {
                 return Err("profile_duplicate_build_changed".into());
             }
             self.binding.executable.clone()
@@ -1252,6 +1328,80 @@ mod tests {
     use super::*;
     use crate::native::browser_session_runtime::BrowserRuntimeDriver;
     use agent_browser_service_model::*;
+    #[test]
+    fn profile_duplicate_missing_executable_identifies_the_failed_check() {
+        let path = std::env::temp_dir().join(format!("private-{}", uuid::Uuid::new_v4()));
+        let err = executable_digest(&path).unwrap_err();
+        assert!(err.starts_with("profile_duplicate_build_unavailable:configured:open:not_found"));
+        assert!(!err.contains("private-"));
+    }
+
+    #[test]
+    fn profile_duplicate_denied_read_and_vanished_image_preserve_safe_recourse() {
+        struct Denied;
+        impl Read for Denied {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "/private/secret",
+                ))
+            }
+        }
+        let lost = std::env::temp_dir().join(format!("secret-{}", uuid::Uuid::new_v4()));
+        for (err, step, reason) in [
+            (
+                digest_reader(Denied, "source_loaded").unwrap_err(),
+                "read",
+                "permission_denied",
+            ),
+            (
+                image_digest(&lost, "source_loaded").unwrap_err(),
+                "open",
+                "not_found",
+            ),
+        ] {
+            let command = json!({"action":"browser_session_profile_duplicate","operationId":"copy-1","sourceProfileId":"source"});
+            let mut response = json!({"success":false,"error":err});
+            project_build_error(&command, &mut response);
+            crate::native::service_failure::attach_public_failure(
+                &mut response,
+                &command,
+                "managed_owner",
+            );
+            assert_eq!(response["error"], BUILD_UNAVAILABLE);
+            let f = &response["failure"];
+            assert_eq!(f["code"], BUILD_UNAVAILABLE);
+            assert_eq!(f["buildCheck"]["step"], step);
+            assert_eq!(f["buildCheck"]["reason"], reason);
+            assert_eq!(f["buildCheck"]["configuredDigest"], "verified");
+            assert_eq!(f["buildCheck"]["imageDigest"], "unavailable");
+            assert_eq!(f["effectState"], "effect_uncertain");
+            let params = &f["executableNextAction"]["arguments"]["params"];
+            assert_eq!(params["operationId"], "copy-1");
+            assert_eq!(params["choice"], "inspect");
+            assert!(!response.to_string().contains("secret"));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn profile_duplicate_process_exit_after_configured_digest() {
+        let mut child = std::process::Command::new("/bin/cat")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let image = format!("/proc/{}/exe", child.id());
+        let configured = executable_digest(Path::new("/bin/cat")).unwrap();
+        assert_eq!(
+            image_digest(Path::new(&image), "source_loaded").unwrap(),
+            configured
+        );
+        assert!(child.wait().unwrap().success());
+        let err = image_digest(Path::new(&image), "source_loaded").unwrap_err();
+        assert!(err.starts_with("profile_duplicate_build_unavailable:source_loaded:open:not_found"));
+        assert!(!err.contains("/proc/"));
+    }
+
     struct NoRuntime {
         launches: Option<Rc<std::cell::Cell<u32>>>,
         closes: Option<Rc<std::cell::Cell<u32>>>,

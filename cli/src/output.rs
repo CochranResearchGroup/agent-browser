@@ -7562,6 +7562,9 @@ Commands:
   and require a distinct receiving-verifier fresh repeat before acceptance.
   Intended labels, observed identity and authentication freshness remain distinct.
   profile-duplicate JSON Copy/inspect; retry_launch or finish_without_opening
+  profile_duplicate_build_unavailable reports image, step and OS reason.
+  Inspect the same operationId and sourceProfileId before another action.
+  Build task counts describe retained records. Linux startup preserves uncertain ownership and human handoffs.
   Tab expiry: hover or focus a rail tab to see its timer or hold. Use normal expiry previews selected held tabs. Refresh an incomplete preview before applying.
   Browser mode: the rail code-brackets control shows observed CDP mode and reviews affected tabs before relaunch.
   Custom browser: browse the host or paste an executable path to inspect its browser and version.

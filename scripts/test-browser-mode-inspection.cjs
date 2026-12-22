@@ -204,10 +204,11 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     await page.getByText(/selected_for_next_launch\. Login/).waitFor();
     assert.equal(buildCommands.filter(command=>command.choice==='select_for_next_launch').at(-1).executablePath,'/reviewed/custom/chrome');
     await page.getByRole('button',{name:'Close',exact:true}).click();
-    activeBuildTasks=[{id:'task-one',name:'synthetic-owner',browserId:'browser',tabCount:2}];
+    activeBuildTasks=[{id:'task-one',name:'synthetic-owner',browserId:'browser',tabCount:2,processEvidence:'original_process_absent',targetEvidence:'unverified'}];
     await openBuild();
     await page.getByRole('radio',{name:'No CDP',exact:true}).check();
-    await page.getByText(/Relaunch affects 2 open tabs/).waitFor();
+    await page.getByText(/Recorded tabs: 2[.] Live tabs have not been verified/).waitFor();
+    await page.getByText('Original browser process absent for 1 retained task.',{exact:true}).waitFor({timeout:2000});
     await page.getByRole('button',{name:'Use original profile',exact:true}).click();
     await page.getByRole('button',{name:'Review relaunch',exact:true}).click();
     await page.getByRole('button',{name:'Cancel operation',exact:true}).waitFor();

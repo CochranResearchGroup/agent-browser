@@ -150,7 +150,7 @@ pub(super) fn execute(command: Value, session: &str) -> Result<Value, JsonRpcErr
     if !response.success {
         return Err(super::JsonRpcError {
             code: -32603,
-            message: "Browser operation failed",
+            message: super::profile_duplicate::failure_message(response.failure.as_ref()),
             data: Some(
                 json!({"message":response.error.unwrap_or_else(|| "workflow_operation_failed".into()),
                 "requestId":response.id,"failure":response.failure,
