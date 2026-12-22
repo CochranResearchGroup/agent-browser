@@ -219,7 +219,7 @@ pub(crate) fn diagnose_service_profile(
             if needs_repair {
                 "The Chrome singleton lock names a process that is proven absent."
             } else {
-                "Chromium handles the stale local lock during authorized startup."
+                "Agent Browser clears the stale local lock during authorized startup."
             },
             Vec::new(),
             if needs_repair {
@@ -429,9 +429,9 @@ fn inspect_chrome_locks(user_data_dir: Option<&str>, current_browser_pid: Option
                     .map(|target| digest_text(&target.to_string_lossy()));
                 let parsed_pid = (name == "SingletonLock")
                     .then(|| {
-                        target
-                            .as_ref()
-                            .and_then(|target| parse_singleton_lock_pid(target))
+                        target.as_ref().and_then(|target| {
+                            crate::runtime_profile::local_singleton_pid(target).ok()
+                        })
                     })
                     .flatten();
                 let process_state = parsed_pid.map(|pid| match observe_process(pid) {
@@ -482,18 +482,6 @@ fn inspect_chrome_locks(user_data_dir: Option<&str>, current_browser_pid: Option
         }
     }
     json!({"verdict": verdict, "locks": locks})
-}
-
-fn parse_singleton_lock_pid(target: &Path) -> Option<u32> {
-    // A local PID lookup says nothing about a different host's lock.
-    let (host, pid) = target.to_str()?.rsplit_once('-')?;
-    if host.is_empty()
-        || sysinfo::System::host_name().as_deref() != Some(host)
-        || !pid.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return None;
-    }
-    pid.parse::<u32>().ok().filter(|pid| *pid > 0)
 }
 
 fn finding(

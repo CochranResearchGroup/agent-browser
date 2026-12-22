@@ -354,6 +354,25 @@ pub fn runtime_status_with_user_data_dir(
     })
 }
 
+/// Only an exact local Chrome singleton target permits a local process lookup.
+pub(crate) fn local_singleton_pid(target: &Path) -> Result<u32, &'static str> {
+    const INVALID: &str = "browser_session_profile_lock_invalid";
+    let (host, pid) = target
+        .to_str()
+        .and_then(|value| value.rsplit_once('-'))
+        .ok_or(INVALID)?;
+    if host.is_empty() || !pid.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(INVALID);
+    }
+    if sysinfo::System::host_name().as_deref() != Some(host) {
+        return Err("browser_session_profile_locked_on_another_host");
+    }
+    pid.parse::<u32>()
+        .ok()
+        .filter(|pid| *pid > 0)
+        .ok_or(INVALID)
+}
+
 pub fn profile_lock_process_assessment(user_data_dir: &Path, pid: u32) -> RuntimeProcessAssessment {
     let state = runtime_state_for_user_data_dir(user_data_dir, pid);
     let detected_devtools_port = state
