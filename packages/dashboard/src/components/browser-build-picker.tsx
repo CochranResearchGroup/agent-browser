@@ -17,7 +17,7 @@ export type BrowserBuildInspection = {
   schemaVersion: string; profileId: string; profileName?: string; profileDataVersion?: string;
   nextLaunchMode: "cdp" | "cdp_free"; nextLaunchBuild?: BrowserBuildEvidence;
   runningBuilds?: BrowserBuildEvidence[]; availableBuilds: BrowserBuildEvidence[]; currentSelectionOperationId?: string;
-  activeTasks: { id: string; name: string; browserId?: string; tabLabels?:string[]; tabCount?: number }[]; activeOperationId?: string;
+  activeTasks: { id: string; name: string; browserId?: string; tabLabels?:string[]; tabCount?: number; processEvidence?: string }[]; activeOperationId?: string;
 };
 
 /** Discovery reads evidence only. A choice never asserts storage or credential portability. */
@@ -50,6 +50,7 @@ export function BrowserBuildPicker({ profileId, onChoose, onInspect }: {
     setSelected(build.id);
     callbacks.current.onChoose(build);
   }
+  const absent = inspection?.activeTasks.filter(task => task.processEvidence === 'original_process_absent').length ?? 0;
   const running=inspection?.runningBuilds??[];
   const current=running[0]??inspection?.nextLaunchBuild;
   const rows=(inspection?.availableBuilds ?? []).filter(row=>row.available && row.nativeBinary!==false && row.selection?.expectedSha256);
@@ -70,7 +71,8 @@ export function BrowserBuildPicker({ profileId, onChoose, onInspect }: {
     </div>
     {target&&target.id!==current?.id&&<p role="status">{relation==='older_major'?'This older browser may be unable to read this profile.':relation==='newer_major'?'This newer browser may migrate the profile.':'Using the original profile may change its data or require signing in again.'} Testing a copy preserves the original data. Switching back does not restore profile bytes.</p>}
     <p>{inspection.activeTasks.length===0?'No retained tasks were found.':`Relaunch may affect ${inspection.activeTasks.length} retained task(s).${inspection.activeTasks.every(task=>typeof task.tabCount==='number')?' Recorded tabs: '+inspection.activeTasks.reduce((n,t)=>n+(t.tabCount??0),0)+'.':''} Live tabs have not been verified.`}</p>
-    {inspection.activeTasks.some(t=>t.tabLabels?.length)&&<ul aria-label="Affected tabs">{inspection.activeTasks.flatMap(t=>(t.tabLabels??[]).map((label,index)=><li key={t.id+index}>{label}</li>))}</ul>}
+    {absent > 0 && <p>Original browser process absent for {absent} retained {absent === 1 ? 'task' : 'tasks'}.</p>}
+    {inspection.activeTasks.some(t=>t.tabLabels?.length)&&<ul aria-label="Recorded tabs">{inspection.activeTasks.flatMap(t=>(t.tabLabels??[]).map((label,index)=><li key={t.id+index}>{label}</li>))}</ul>}
     </>}
   </section>;
 }
