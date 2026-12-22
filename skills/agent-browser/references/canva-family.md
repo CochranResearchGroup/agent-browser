@@ -17,6 +17,16 @@ If the provider has returned to Canva but the original login screen is stale,
 check Canva Home in a separate tab on the same task. Never replay the callback.
 Use **More account and team options** to verify the account and active team,
 then compare the selected design's **Details** with its workspace search result.
+A sole team in the account menu and a team offered as a sharing audience
+do not establish membership. Require an active workspace marker and the exact
+design ID in a listing scoped to that workspace, or an explicit workspace on
+the design. If either binding is missing, report which one remains unknown.
+Leave sharing settings unchanged.
+
+For local Playwright checks, [Canva observations](../scripts/canva-access.mjs)
+separate the original tab or its recorded popup from an unrelated return.
+An origin mismatch stops the attempt. A return to Canva only starts the
+application check. Neither `sole_team` nor `design_matched` proves membership.
 
 Use [identity routing](family-identity.md) to resolve the intended account
 and workspace from operator instructions or existing private bindings.

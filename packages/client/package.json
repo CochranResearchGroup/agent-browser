@@ -15,6 +15,10 @@
       "types": "./src/login-playbook.d.ts",
       "import": "./src/login-playbook.js"
     },
+    "./provider-access": {
+      "types": "./src/provider-access.d.ts",
+      "import": "./src/provider-access.js"
+    },
     "./playbooks": {
       "types": "./src/playbooks.d.ts",
       "import": "./src/playbooks.js"

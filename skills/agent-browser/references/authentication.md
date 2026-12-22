@@ -26,6 +26,11 @@ Login flows, session persistence, OAuth, 2FA, and authenticated browsing.
 
 ## Choose an authentication path
 
+Start with `~/.local/share/agent-skills/store/agent-browser-auth/current/SKILL.md`
+for the method selection and recovery workflow. In source, use
+`skills/agent-browser-auth/SKILL.md` from the repository root. Return here
+for the service-specific controls and private receiver requirements.
+
 Follow explicit user instructions and service-specific authentication guidance.
 Use an available authorized stored credential through its supported private
 channel. Auth Receipts is the generic path when an agent needs credential

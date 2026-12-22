@@ -118,3 +118,58 @@ test('verification retains owner failure identity and distinguishes application 
  const app=await createLoginVerifier({client:fixture().client,verifyAccess:async()=>{throw Object.assign(Error('Application helper failed'),{code:'auth_unavailable'})},callerTaskId:'caller-1'}).verify(input);
  assert.equal(app.dependencyFailure.component,'application_verifier');assert.equal(app.clientRecovery.code,'client_application_verification_unavailable');assert.equal(app.failure,undefined);
 });
+
+import {createProviderAccessReader} from '../packages/client/src/provider-access.js';
+
+for (const [provider,origin] of [['google','https://accounts.google.com'],['microsoft','https://login.microsoftonline.com'],['microsoft','https://login.live.com']]) {
+  test(provider+' verifies a pinned application guide after '+origin,async()=>{
+    const f=fixture();
+    const context={...input,binding:{...binding,origin},expectedOrganization:'workspace'};
+    f.request.origin=origin;
+    const guideDigest='a'.repeat(64);
+    const target={...binding,origin:input.applicationOrigin};
+    let calls=0, drift=false;
+    const result={...binding,schemaVersion:'agent-browser.routine-result.v1',routine:'verify_login',
+      status:'completed',reasonCode:'authenticated',effectState:'no_effect',guideId:'app',guideDigest,
+      accountVerified:true,organizationVerified:true,observationElapsedMs:2};
+    const verifyAccess=createProviderAccessReader({
+      provider,guideId:'app',guideDigest,applicationOrigin:input.applicationOrigin,
+      readTarget:async()=>({...target}),
+      callTool:async(name,args)=>{
+        calls++;
+        assert.equal(name,'browser_command');
+        assert.deepEqual(args,{taskId:binding.taskId,action:'playbook',params:{operation:'verify_login',
+          guideId:'app',accountRef:input.expectedAccount,organizationRef:'workspace'}});
+        if(drift)target.targetId='other';
+        return {content:[{type:'text',text:JSON.stringify({success:true,data:result})}]};
+      },
+      recordEvidence:async()=> 'app-proof-1'
+    });
+    const verifier=createLoginVerifier({client:f.client,callerTaskId:'caller-1',verifyAccess});
+    assert.equal((await verifier.verify(context)).outcome,'verified');
+    await assert.rejects(verifyAccess({...context,binding:{...binding,origin:origin+'.example'}}));
+    assert.equal(calls,1);
+    for(const patch of [{organizationVerified:false},{accountVerified:false},{guideDigest:'b'.repeat(64)},
+      {tabId:'other'},{status:'waiting'},{reasonCode:'origin_mismatch'}]){
+      const prior={...result};
+      Object.assign(result,patch);
+      assert.equal((await verifier.verify(context)).qualification.applicationAccess,'unverified');
+      Object.assign(result,prior);
+    }
+    drift=true;
+    assert.equal((await verifier.verify(context)).qualification.applicationAccess,'unverified');
+  });
+}
+
+test('an identity provider sign-in origin cannot serve as application evidence', () => {
+  for (const [provider, applicationOrigin] of [
+    ['google', 'https://accounts.google.com'],
+    ['microsoft', 'https://login.microsoftonline.com'],
+    ['microsoft', 'https://login.live.com'],
+  ]) {
+    assert.throws(() => createProviderAccessReader({
+      provider, applicationOrigin, guideId: 'app', guideDigest: 'a'.repeat(64),
+      callTool: async () => assert.fail('must reject before reading a page'),
+    }), /invalid_provider_configuration/);
+  }
+});
