@@ -1592,6 +1592,12 @@ For a delayed login, resume the original episode. A changed verification
 failure can trigger a new `onUpdate` callback with the failing component
 and code. Repeated observations of the same cause stay quiet. A callback
 acknowledgement alone cannot establish human approval or application access.
+
+When service authentication runs share a sign-in, keep a separate `runId` for
+each task and use `journeyId` only to correlate their progress. Read
+`journeyRole` through `service_authentication_run_status`. Only the owner can
+submit input. Cancel your own run to detach. Each peer still has to verify
+access on its own tab. A conflicting workspace leaves the current journey intact.
 The registry includes BILL and QBO starter guides. QBO uses the same verification
 and login APIs with its own controls and realm identity; browser login does not
 establish QBO OAuth/API readiness. Validate starter selectors before real use.

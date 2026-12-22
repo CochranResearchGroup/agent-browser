@@ -589,6 +589,10 @@ impl ServiceState {
         prepared: PreparedServiceAuthenticationRunStart,
         challenge_admission: Option<ChallengeConsumerAdmissionReceipt>,
     ) -> Result<ServiceAuthenticationRunRecord, ServiceAuthenticationRunError> {
+        let prepared = match prepared.recheck(&self.authentication_runs)? {
+            ServiceAuthenticationRunStartDecision::Replayed(existing) => return Ok(*existing),
+            ServiceAuthenticationRunStartDecision::Create(current) => *current,
+        };
         let record = complete_service_authentication_run_start(prepared, challenge_admission)?;
         self.authentication_runs
             .insert(record.run.run_id.clone(), record.clone());
@@ -605,6 +609,16 @@ impl ServiceState {
         reserved_at: &str,
         observed_at: &str,
     ) -> Result<ServiceAuthenticationRunRecord, ServiceAuthenticationRunStateError> {
+        let original = self
+            .service_authentication_run(run_id)
+            .ok_or(ServiceAuthenticationRunStateError::NotFound)?;
+        match self.authentication_journey_role(original) {
+            AuthenticationJourneyRole::Owner => (),
+            AuthenticationJourneyRole::Reconcile => {
+                return Err(ServiceAuthenticationRunError::EffectOutcomeUnknown.into())
+            }
+            _ => return Err(ServiceAuthenticationRunError::JourneyInputHeld.into()),
+        }
         let record = self.authentication_run_for_transition(run_id)?;
         reserve_authentication_effect(
             record,

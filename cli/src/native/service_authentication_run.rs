@@ -25,9 +25,9 @@ use super::site_login_recipe::{
 use super::{auth, interaction};
 use agent_browser_challenge_control::ChallengeConsumerKind;
 use agent_browser_service_model::{
-    project_service_authentication_run, ServiceAuthenticationRunCompletion,
-    ServiceAuthenticationRunRecord, ServiceAuthenticationRunStartDecision,
-    ServiceAuthenticationRunStartInput,
+    project_service_authentication_run, AuthenticationJourneyRole,
+    ServiceAuthenticationRunCompletion, ServiceAuthenticationRunRecord,
+    ServiceAuthenticationRunStartDecision, ServiceAuthenticationRunStartInput,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -379,6 +379,18 @@ fn caller_owns_run(command: &Value, record: &ServiceAuthenticationRunRecord) -> 
 fn run_projection(record: &ServiceAuthenticationRunRecord, replayed: bool) -> Value {
     serde_json::to_value(project_service_authentication_run(record, replayed))
         .expect("service authentication projection must serialize")
+}
+
+/// The role is only a status hint. Recheck ownership on the durable write
+/// before an action, even for an apparently uncontested participant.
+fn journey_projection(
+    state: &ServiceState,
+    record: &ServiceAuthenticationRunRecord,
+    replayed: bool,
+) -> Value {
+    let mut result = run_projection(record, replayed);
+    result["journeyRole"] = json!(state.authentication_journey_role(record));
+    result
 }
 
 fn qualified_run_time(
@@ -949,6 +961,21 @@ async fn resume_authentication_run(
         return Ok(run_projection(&record, true));
     }
     require_live_run(&record)?;
+    let role = snapshot.authentication_journey_role(&record);
+    match role {
+        AuthenticationJourneyRole::Waiting | AuthenticationJourneyRole::Reconcile => {
+            return Ok(journey_projection(&snapshot, &record, false))
+        }
+        AuthenticationJourneyRole::Verify
+            if !matches!(
+                record.run.state,
+                AuthenticationRunState::Ready | AuthenticationRunState::Verifying
+            ) =>
+        {
+            return Err("authentication_run_verification_pending".into())
+        }
+        _ => {}
+    }
     let current_handle = exact_current_handle(&snapshot, &record)?;
     let recipe = load_site_login_recipe(&record.run.binding.site_recipe_id)?;
     if site_login_recipe_digest(&recipe.recipe_id)? != record.run.binding.policy_digest {
@@ -967,7 +994,9 @@ async fn resume_authentication_run(
                 return Err("authentication_run_sms_provider_unavailable".to_string());
             }
             let mut evidence = observe_page(daemon, &recipe).await?;
-            if let Some(login_url) = login_entry_fallback_url(&recipe, &evidence) {
+            if let Some(login_url) = login_entry_fallback_url(&recipe, &evidence)
+                .filter(|_| role == AuthenticationJourneyRole::Owner)
+            {
                 require_browser_input(command, daemon)?;
                 let manager = daemon
                     .browser
@@ -981,6 +1010,12 @@ async fn resume_authentication_run(
                 &record.run.binding.target_organization_ref,
                 &evidence,
             )?;
+            if role == AuthenticationJourneyRole::Verify
+                && (classified.state != SiteLoginState::Authenticated
+                    || !classified.exact_organization_authenticated)
+            {
+                return Err("authentication_run_verification_pending".into());
+            }
             let receipt = SiteLoginObservationReceipt {
                 observer_id: "agent-browser.bill-login-v1.page-observer".to_string(),
                 target_service_id: record.run.binding.target_service_id.clone(),
@@ -1437,7 +1472,7 @@ pub(crate) async fn handle_service_authentication_run(
             let (existing, replayed) =
                 start_run_in_state(&mut snapshot, intent.clone(), "1970-01-01T00:00:00Z")?;
             if replayed {
-                return Ok(run_projection(&existing, true));
+                return Ok(journey_projection(&snapshot, &existing, true));
             }
             let origin = crate::connection::stable_time::authority_now()?.service_origin()?;
             origin
@@ -1446,7 +1481,7 @@ pub(crate) async fn handle_service_authentication_run(
             let created_at = chrono::DateTime::from_timestamp_millis(origin.earliest_utc_ms as i64)
                 .ok_or("authentication_run_created_at_invalid")?
                 .to_rfc3339();
-            let (record, replayed) = repository.mutate(|state| {
+            repository.mutate(|state| {
                 let (mut record, replayed) =
                     start_run_in_state(state, intent.clone(), &created_at)?;
                 if !replayed {
@@ -1456,9 +1491,8 @@ pub(crate) async fn handle_service_authentication_run(
                         .authentication_runs
                         .insert(record.run.run_id.clone(), record.clone());
                 }
-                Ok((record, replayed))
-            })?;
-            Ok(run_projection(&record, replayed))
+                Ok(journey_projection(state, &record, replayed))
+            })
         }
         "service_authentication_run_status" => {
             let run_id = required_string(command, "authenticationRunId")?;
@@ -1467,7 +1501,7 @@ pub(crate) async fn handle_service_authentication_run(
                 .service_authentication_run(&run_id)
                 .ok_or_else(|| "authentication_run_not_found".to_string())?;
             caller_owns_run(command, record)?;
-            Ok(run_projection(record, false))
+            Ok(journey_projection(&state, record, false))
         }
         "service_authentication_run_cancel" => {
             let run_id = required_string(command, "authenticationRunId")?;
@@ -1766,6 +1800,54 @@ mod tests {
             "cancellation must not erase an unresolved original effect"
         );
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn separate_task_handles_share_progress_without_sharing_caller_authority() {
+        let mut state = service_state();
+        let first = start_command(&state);
+        let (owner, _) = start_run_in_state(
+            &mut state,
+            parse_start_intent(&first).unwrap(),
+            "2026-09-10T12:00:00Z",
+        )
+        .unwrap();
+        let mut session = state.sessions["session-1"].clone();
+        session.id = "session-2".into();
+        session.task_name = Some("peer-task".into());
+        state.sessions.insert(session.id.clone(), session);
+        state
+            .browsers
+            .get_mut("browser-1")
+            .unwrap()
+            .active_session_ids
+            .push("session-2".into());
+        let mut tab = state.tabs["tab-1"].clone();
+        tab.id = "tab-2".into();
+        tab.target_id = Some("target-2".into());
+        tab.session_id = Some("session-2".into());
+        tab.owner_session_id = Some("session-2".into());
+        state.tabs.insert(tab.id.clone(), tab);
+        let mut peer = first.clone();
+        peer["idempotencyKey"] = json!("peer-key");
+        peer["taskName"] = json!("peer-task");
+        peer["sessionName"] = json!("session-2");
+        peer["serviceTabHandle"] = json!(state.service_tab_handle("tab-2").unwrap());
+        let (joined, _) = start_run_in_state(
+            &mut state,
+            parse_start_intent(&peer).unwrap(),
+            "2026-09-10T12:00:01Z",
+        )
+        .unwrap();
+        assert!(caller_owns_run(&peer, &owner).is_err());
+        assert!(caller_owns_run(&peer, &joined).is_ok());
+        let status = journey_projection(&state, &joined, false);
+        assert_eq!(status["journeyRole"], "waiting");
+        assert_eq!(
+            status["journeyId"],
+            run_projection(&owner, false)["journeyId"]
+        );
+        assert!(!status.to_string().contains(&owner.run.run_id));
     }
 
     #[test]

@@ -322,12 +322,12 @@ pub use service_authentication_run::{
     complete_challenge_authentication_action, complete_credential_delivery_action,
     complete_service_authentication_run_start, complete_site_authentication_action,
     prepare_service_authentication_run_start, project_service_authentication_run,
-    require_live_authentication_run, reserve_authentication_effect, PendingAuthenticationEffect,
-    PreparedServiceAuthenticationRunStart, ServiceAuthenticationRunCompletion,
-    ServiceAuthenticationRunError, ServiceAuthenticationRunProjection,
-    ServiceAuthenticationRunRecord, ServiceAuthenticationRunStartDecision,
-    ServiceAuthenticationRunStartInput, ServiceAuthenticationRunStateError,
-    SERVICE_AUTHENTICATION_RUN_SCHEMA_VERSION,
+    require_live_authentication_run, reserve_authentication_effect, AuthenticationJourneyRole,
+    PendingAuthenticationEffect, PreparedServiceAuthenticationRunStart,
+    ServiceAuthenticationRunCompletion, ServiceAuthenticationRunError,
+    ServiceAuthenticationRunProjection, ServiceAuthenticationRunRecord,
+    ServiceAuthenticationRunStartDecision, ServiceAuthenticationRunStartInput,
+    ServiceAuthenticationRunStateError, SERVICE_AUTHENTICATION_RUN_SCHEMA_VERSION,
 };
 pub use service_challenge_task::{
     admit_challenge_consumer_from_receipt, cancel_service_challenge_task,
