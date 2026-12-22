@@ -123,6 +123,10 @@ MFA guide for the challenge shown. For example, a Google sign-in can succeed
 while the requesting app still displays its login page. Check the app in
 another owned tab before starting any new sign-in. Verify the intended
 account and workspace independently of the provider receipt.
+If the opener closes during the return, recheck the original task without
+replaying the callback. Resume the same login episode after intervention.
+A changed failure component or code can trigger a new <code>onUpdate</code>
+notification. Repeated observations of the same cause stay quiet.
 
 Discover the focused metadata with `browser_discover` category `playbooks`.
 Request the `verify_login` operation for its schema, then use `browser_command`:

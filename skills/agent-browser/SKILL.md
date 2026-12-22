@@ -303,6 +303,10 @@ If the task has no tab (`mode_operation_tab_missing`), create one through `brows
 
 ## Evidence-backed login progress
 
+Resume the original episode after a delayed return. Recheck the task if its
+opener closed. A changed verification component or code warrants diagnosis.
+Keep repeated observations quiet and never replay an uncertain submission.
+
 Read [evidence-backed login progress](references/cli-and-service.md#evidence-backed-login-progress) for Auth progress, recovery, independent verification and continuation. Native ownership metadata never proves human activity.
 
 Latency: [phases](references/cli-and-service.md#optional-command-latency-diagnostics).
