@@ -87,7 +87,7 @@ try {
       '--base', before, '--head', 'HEAD', '--ci', '--json',
     ], { cwd: fixtureRepo, encoding: 'utf8' }));
   }
-  for (const file of ['packages/client/src/login-progress.js', 'scripts/test-login-continuation.mjs', 'scripts/test-login-workflow.mjs']) {
+  for (const file of ['scripts/test-canva-access.mjs', 'skills/agent-browser/scripts/canva-access.mjs', 'packages/client/src/login-progress.js', 'scripts/test-login-continuation.mjs', 'scripts/test-login-workflow.mjs']) {
     const login = reportForChangedPaths([file]);
     assert.equal(login.coverage.complete, true);
     assert.ok(login.recommendations.some(check => check.command === 'pnpm test:login-workflow'));
