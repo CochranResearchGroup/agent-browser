@@ -3307,13 +3307,8 @@ fn preserving_profile_lock_evidence(
         Ok(_) => {
             #[cfg(unix)]
             {
-                let pid = std::fs::read_link(&lock_path).ok().and_then(|target| {
-                    target
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .and_then(|name| name.rsplit_once('-').map(|(_, pid)| pid))
-                        .and_then(|pid| pid.parse::<u32>().ok())
-                })?;
+                let target = std::fs::read_link(&lock_path).ok()?;
+                let pid = crate::runtime_profile::local_singleton_pid(&target).ok()?;
                 crate::runtime_profile::profile_lock_process_assessment(profile_root, pid)
                     .authorizes_cleanup()
                     .then(|| format!("profile_repair_stale_lock_process_absent:{pid}"))
@@ -4322,7 +4317,11 @@ mod tests {
         ));
         std::fs::create_dir_all(&profile_root).unwrap();
         let lock_path = profile_root.join("SingletonLock");
-        std::os::unix::fs::symlink("host-4294967295", &lock_path).unwrap();
+        std::os::unix::fs::symlink(
+            format!("{}-4294967295", sysinfo::System::host_name().unwrap()),
+            &lock_path,
+        )
+        .unwrap();
         let mut initial = state();
         let profile = initial.profiles.get_mut("last30days-facebook").unwrap();
         profile.user_data_dir = Some(profile_root.to_string_lossy().to_string());
@@ -4538,7 +4537,11 @@ mod tests {
         ));
         std::fs::create_dir_all(&profile_root).unwrap();
         let lock_path = profile_root.join("SingletonLock");
-        std::os::unix::fs::symlink("host-4294967295", &lock_path).unwrap();
+        std::os::unix::fs::symlink(
+            format!("{}-4294967295", sysinfo::System::host_name().unwrap()),
+            &lock_path,
+        )
+        .unwrap();
         let mut state = state();
         let profile = state.profiles.get_mut("last30days-facebook").unwrap();
         profile.user_data_dir = Some(profile_root.to_string_lossy().to_string());
@@ -4912,7 +4915,7 @@ mod tests {
 
         assert_eq!(
             error,
-            "profile_acquisition_preflight_live_foreign_principal_authority"
+            "profile_acquisition_preflight_live_foreign_principal_authority: blocker=live_foreign_principal_authority"
         );
         assert!(repository
             .load_snapshot()
@@ -4961,7 +4964,7 @@ mod tests {
 
         assert_eq!(
             error,
-            "profile_acquisition_preflight_existing_session_profile_identity_unproven"
+            "profile_acquisition_preflight_existing_session_profile_identity_unproven: blocker=existing_session_profile_identity_unproven"
         );
         assert!(repository
             .load_snapshot()

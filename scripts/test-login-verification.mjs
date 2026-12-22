@@ -160,3 +160,16 @@ for (const [provider,origin] of [['google','https://accounts.google.com'],['micr
     assert.equal((await verifier.verify(context)).qualification.applicationAccess,'unverified');
   });
 }
+
+test('an identity provider sign-in origin cannot serve as application evidence', () => {
+  for (const [provider, applicationOrigin] of [
+    ['google', 'https://accounts.google.com'],
+    ['microsoft', 'https://login.microsoftonline.com'],
+    ['microsoft', 'https://login.live.com'],
+  ]) {
+    assert.throws(() => createProviderAccessReader({
+      provider, applicationOrigin, guideId: 'app', guideDigest: 'a'.repeat(64),
+      callTool: async () => assert.fail('must reject before reading a page'),
+    }), /invalid_provider_configuration/);
+  }
+});

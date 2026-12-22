@@ -16,7 +16,7 @@ export function createProviderAccessReader({
   provider, applicationOrigin, guideId, guideDigest, callTool, readTarget, recordEvidence,
 }) {
   const origins = providers.get(provider);
-  if (!origins || !guideId || !/^[a-f0-9]{64}$/.test(guideDigest) ||
+  if (!origins || origins.includes(applicationOrigin) || !guideId || !/^[a-f0-9]{64}$/.test(guideDigest) ||
       !applicationOrigin.startsWith('https://') || new URL(applicationOrigin).origin !== applicationOrigin) {
     throw new Error('invalid_provider_configuration');
   }

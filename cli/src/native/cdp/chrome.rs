@@ -1385,12 +1385,10 @@ pub fn launch_chrome_detached(options: &LaunchOptions) -> Result<ManualChromeLau
 fn ensure_profile_not_in_use(user_data_dir: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
-        if let Some(pid) = singleton_lock_pid(user_data_dir) {
-            let assessment =
-                crate::runtime_profile::profile_lock_process_assessment(user_data_dir, pid);
-            if assessment.preserves_evidence() {
-                return Err(locked_profile_message(user_data_dir, pid));
-            }
+        if let Some(pid) = singleton_lock_pid(user_data_dir)? {
+            // Cleanup has already run. A remaining or newly acquired lock
+            // cannot be treated as permission to launch another browser.
+            return Err(locked_profile_message(user_data_dir, pid));
         }
     }
 
@@ -1617,16 +1615,19 @@ fn compact_json(value: &Value) -> String {
 fn cleanup_stale_profile_lock(user_data_dir: &Path) {
     #[cfg(unix)]
     {
-        if let Some(pid) = singleton_lock_pid(user_data_dir) {
+        if let Ok(Some(pid)) = singleton_lock_pid(user_data_dir) {
             let assessment =
                 crate::runtime_profile::profile_lock_process_assessment(user_data_dir, pid);
             if assessment.authorizes_cleanup() {
                 for name in [
-                    "SingletonLock",
                     "SingletonSocket",
                     "SingletonCookie",
                     "DevToolsActivePort",
+                    "SingletonLock",
                 ] {
+                    if singleton_lock_pid(user_data_dir) != Ok(Some(pid)) {
+                        return;
+                    }
                     let _ = std::fs::remove_file(user_data_dir.join(name));
                 }
             }
@@ -1635,11 +1636,12 @@ fn cleanup_stale_profile_lock(user_data_dir: &Path) {
 }
 
 #[cfg(unix)]
-fn singleton_lock_pid(user_data_dir: &Path) -> Option<u32> {
-    let lock_path = user_data_dir.join("SingletonLock");
-    let target = std::fs::read_link(lock_path).ok()?;
-    let value = target.to_string_lossy();
-    value.rsplit('-').next()?.parse().ok()
+fn singleton_lock_pid(user_data_dir: &Path) -> Result<Option<u32>, &'static str> {
+    match std::fs::read_link(user_data_dir.join("SingletonLock")) {
+        Ok(target) => crate::runtime_profile::local_singleton_pid(&target).map(Some),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err("browser_session_profile_lock_unavailable"),
+    }
 }
 
 fn try_launch_chrome(
@@ -3861,12 +3863,16 @@ mod tests {
         let dir = TempDir::new("singleton-lock");
         std::fs::create_dir_all(&*dir).unwrap();
         std::os::unix::fs::symlink(
-            format!("host-{}", std::process::id()),
+            format!(
+                "{}-{}",
+                sysinfo::System::host_name().unwrap(),
+                std::process::id()
+            ),
             dir.join("SingletonLock"),
         )
         .unwrap();
 
-        assert_eq!(singleton_lock_pid(&dir), Some(std::process::id()));
+        assert_eq!(singleton_lock_pid(&dir), Ok(Some(std::process::id())));
     }
 
     #[cfg(unix)]
@@ -3876,7 +3882,11 @@ mod tests {
         std::fs::create_dir_all(&*dir).unwrap();
         let child = spawn_noop_child();
         let pid = child.id();
-        std::os::unix::fs::symlink(format!("host-{pid}"), dir.join("SingletonLock")).unwrap();
+        std::os::unix::fs::symlink(
+            format!("{}-{pid}", sysinfo::System::host_name().unwrap()),
+            dir.join("SingletonLock"),
+        )
+        .unwrap();
         let mut process = ChromeProcess {
             child,
             aux_processes: Vec::new(),
@@ -3947,7 +3957,11 @@ mod tests {
         })
         .unwrap();
         std::os::unix::fs::symlink(
-            format!("host-{}", ambiguous_browser.id()),
+            format!(
+                "{}-{}",
+                sysinfo::System::host_name().unwrap(),
+                ambiguous_browser.id()
+            ),
             user_data_dir.join("SingletonLock"),
         )
         .unwrap();
@@ -4030,10 +4044,41 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn startup_preserves_foreign_and_invalid_singleton_locks() {
+        let host = sysinfo::System::host_name().unwrap();
+        for target in [
+            format!("other-{host}-4294967294"),
+            format!("{host}-+4294967294"),
+            format!("{host}-0"),
+            "malformed".to_owned(),
+        ] {
+            let dir = TempDir::new("foreign-lock");
+            std::fs::create_dir_all(&*dir).unwrap();
+            std::os::unix::fs::symlink(&target, dir.join("SingletonLock")).unwrap();
+            std::fs::write(dir.join("SingletonCookie"), "untouched").unwrap();
+            cleanup_stale_profile_lock(&dir);
+            assert!(ensure_profile_not_in_use(&dir).is_err(), "{target}");
+            assert_eq!(
+                std::fs::read_link(dir.join("SingletonLock")).unwrap(),
+                Path::new(&target)
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join("SingletonCookie")).unwrap(),
+                "untouched"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn test_cleanup_stale_profile_lock_removes_stale_files() {
         let dir = TempDir::new("stale-lock");
         std::fs::create_dir_all(&*dir).unwrap();
-        std::os::unix::fs::symlink("host-999999", dir.join("SingletonLock")).unwrap();
+        std::os::unix::fs::symlink(
+            format!("{}-4294967294", sysinfo::System::host_name().unwrap()),
+            dir.join("SingletonLock"),
+        )
+        .unwrap();
         std::os::unix::fs::symlink("cookie", dir.join("SingletonCookie")).unwrap();
         std::os::unix::fs::symlink("socket", dir.join("SingletonSocket")).unwrap();
         std::fs::write(
@@ -4079,8 +4124,11 @@ mod tests {
             launch_record: None,
         })
         .unwrap();
-        std::os::unix::fs::symlink(format!("host-{pid}"), user_data_dir.join("SingletonLock"))
-            .unwrap();
+        std::os::unix::fs::symlink(
+            format!("{}-{pid}", sysinfo::System::host_name().unwrap()),
+            user_data_dir.join("SingletonLock"),
+        )
+        .unwrap();
         std::os::unix::fs::symlink("cookie", user_data_dir.join("SingletonCookie")).unwrap();
         std::os::unix::fs::symlink("socket", user_data_dir.join("SingletonSocket")).unwrap();
         std::fs::write(user_data_dir.join("DevToolsActivePort"), "9\nstale").unwrap();
@@ -4131,7 +4179,7 @@ mod tests {
         })
         .unwrap();
         std::os::unix::fs::symlink(
-            format!("host-{}", child.id()),
+            format!("{}-{}", sysinfo::System::host_name().unwrap(), child.id()),
             user_data_dir.join("SingletonLock"),
         )
         .unwrap();
@@ -4175,8 +4223,11 @@ mod tests {
             launch_record: None,
         })
         .unwrap();
-        std::os::unix::fs::symlink(format!("host-{}", child.id()), dir.join("SingletonLock"))
-            .unwrap();
+        std::os::unix::fs::symlink(
+            format!("{}-{}", sysinfo::System::host_name().unwrap(), child.id()),
+            dir.join("SingletonLock"),
+        )
+        .unwrap();
 
         let err = ensure_profile_not_in_use(&dir).unwrap_err();
         assert!(err.contains("already in use"));
