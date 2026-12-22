@@ -146,3 +146,76 @@ test('verified access reports a remaining wake cancellation obligation independe
   const cancelled=await createLoginContinuation(options).resume({episodeId:'episode-1'});
   assert.equal(cancelled.outcome,'verified');assert.equal(cancelled.wakeCleanupRequired,false);
 });
+
+test('a delivered approval returns to the same request and verifies the intended workspace', async () => {
+  const f = fixture();
+  const {loginContinuation: checkpoint} = f.record;
+  const {attemptId} = checkpoint;
+  delete checkpoint.attemptId;
+  delete f.request.attemptId;
+  checkpoint.requestedOutcome.expectedOrganization = 'Intended workspace';
+  f.request.state = 'pending';
+  f.request.approvalDelivery = {state:'delivered', actionable:true, evidenceRef:'delivery-1'};
+
+  const resume = () => createLoginContinuation(f.options).resume({episodeId:'episode-1'});
+  const pending = await resume();
+  assert.equal(pending.waitingForUser, true);
+  assert.deepEqual(pending.evidenceReferences, ['delivery-1']);
+  assert.equal((await resume()).notification.emitted, false);
+  assert.equal(f.updates.filter(update => update.waitingForUser).length, 1);
+
+  // The owner-side action adds the original attempt to the retained episode.
+  // The resumed caller only reads it, even while its effect stays uncertain.
+  delete f.request.approvalDelivery;
+  f.request.state = 'unknown';
+  f.request.attemptId = attemptId;
+  f.record.loginContinuation.attemptId = attemptId;
+  assert.equal((await resume()).category, 'input_outcome_unknown');
+  f.request.state = 'completed';
+  f.proof = {...f.proof, state:'verified', accountMatched:true, organizationMatched:false};
+  assert.equal((await resume()).outcome, 'incomplete');
+
+  f.proof.organizationMatched = true;
+  const completed = await resume();
+  assert.equal(completed.outcome, 'verified');
+  assert.equal(completed.workflowId, pending.workflowId);
+  assert.equal(completed.requestId, pending.requestId);
+  assert.deepEqual(completed.unresolvedAttempts, [{requestId:'request-1', attemptId}]);
+  assert.equal(f.updates.filter(update => update.waitingForUser).length, 1);
+  assert(f.operations.every(operation => operation.startsWith('inspect_')));
+});
+
+test('a changed verification failure is actionable once without replaying the original request', async () => {
+  const f = fixture();
+  let fault = {component:'auth_owner', code:'auth_unavailable'};
+  const client = {
+    async call(operation, args) {
+      assert.equal(args.requestId, 'request-1');
+      assert.equal(operation, 'inspect_credential_request');
+      if (fault.component === 'auth_owner') throw Object.assign(new Error('private error'), fault);
+      return structuredClone(f.request);
+    }
+  };
+  const verifier = createLoginVerifier({
+    client, callerTaskId:'caller-1',
+    verifyAccess: async () => { throw Object.assign(new Error('private error'), fault); },
+  });
+  const resume = () => createLoginContinuation({...f.options, verify:verifier.verify}).resume({episodeId:'episode-1'});
+
+  for (const expected of [
+    {component:'auth_owner', code:'auth_unavailable'},
+    {component:'application_verifier', code:'invalid_grant'},
+    {component:'application_verifier', code:'unauthorized'},
+  ]) {
+    fault = expected;
+    const result = await resume();
+    assert.equal(result.category, 'verification_unavailable');
+    assert.equal(result.waitingForUser, false);
+    assert.deepEqual(result.dependencyFailure, expected);
+    assert.deepEqual(f.updates.at(-1).dependencyFailure, expected);
+    assert.equal((await resume()).notification.emitted, false);
+  }
+  assert.equal(f.updates.length, 3);
+  assert(f.operations.every(operation => operation.startsWith('inspect_')));
+  assert.equal(JSON.stringify(f.updates).includes('private error'), false);
+});

@@ -23,6 +23,7 @@ export function createLoginContinuation({store,callerTaskId,inspectRequest,verif
       if(request.state==='unknown'&&reference(request.attemptId)&&!unresolvedAttempts.some(attempt=>attempt.requestId===request.requestId&&attempt.attemptId===request.attemptId))unresolvedAttempts.push({requestId:request.requestId,attemptId:request.attemptId});
       /** @type {import('./login-progress.js').LoginProgress & Partial<Pick<import('./login-verification.js').LoginVerificationResult,'qualification'|'receivingSettlement'>>} */
       let progress=summarizeLoginProgress(request);
+      /** @type {Partial<Pick<import('./login-verification.js').LoginVerificationResult,'failure'|'clientRecovery'|'dependencyFailure'>>} */
       let verificationDiagnostic={};
       if(checkpoint.attemptId&&!['denied','revoked','cancelled','expired'].includes(request.state)) {
         const verified=await verify({requestId:checkpoint.requestId,attemptId:checkpoint.attemptId,binding:structuredClone(checkpoint.binding),applicationOrigin:checkpoint.requestedOutcome.applicationOrigin,expectedAccount:checkpoint.requestedOutcome.expectedAccount,...(checkpoint.requestedOutcome.expectedOrganization===undefined?{}:{expectedOrganization:checkpoint.requestedOutcome.expectedOrganization})});
@@ -38,7 +39,14 @@ export function createLoginContinuation({store,callerTaskId,inspectRequest,verif
       }
       const wake=await wakeState(checkpoint.wakeIntentId,readWake);
       const publicAttempts=unresolvedAttempts.map(({requestId,attemptId})=>({requestId,attemptId}));
-      const update={...progress,workflowId:checkpoint.workflowId,unresolvedAttempts:publicAttempts,wake,wakeCleanupRequired:progress.outcome==='verified'&&!['not_used','cancelled'].includes(wake.state)};
+      // Distinguish changed failure causes without sending raw owner errors
+      // or re-emitting the same cause for a new occurrence ID.
+      const dependencyFailure=verificationDiagnostic.dependencyFailure;
+      const component=dependencyFailure?.component, code=dependencyFailure?.code;
+      const notificationFailure=progress.category==='verification_unavailable'&&
+        (component==='auth_owner'||component==='application_verifier')&&
+        typeof code==='string'&&/^[a-z][a-z0-9_]{0,127}$/.test(code)?{component,code}:undefined;
+      const update={...progress,workflowId:checkpoint.workflowId,unresolvedAttempts:publicAttempts,wake,wakeCleanupRequired:progress.outcome==='verified'&&!['not_used','cancelled'].includes(wake.state),...(notificationFailure?{dependencyFailure:notificationFailure}:{})};
       const key=createHash('sha256').update(JSON.stringify({...update,evidenceReferences:[...update.evidenceReferences].sort(),unresolvedAttempts:[...publicAttempts].sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)))})).digest('hex');
       const changed=checkpoint.notification?.key!==key;
       const notification=changed?{key,state:/** @type {const} */('intent')}:{key,state:['callback_acknowledged','unknown'].includes(checkpoint.notification.state)?checkpoint.notification.state:'unknown'};

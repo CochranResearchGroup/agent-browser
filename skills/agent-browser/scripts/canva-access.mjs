@@ -34,7 +34,12 @@ export function inspectCanvaAccess({account, team, title, designId}) {
 export async function inspectCanvaReturn(original, returned) {
   if (original.isClosed()) return 'opener_closed';
   if (returned.isClosed()) return 'return_closed';
-  if (returned !== original && await returned.opener() !== original) return 'unowned_return';
+  if (returned !== original) {
+    const opener = await returned.opener();
+    if (original.isClosed()) return 'opener_closed';
+    if (returned.isClosed()) return 'return_closed';
+    if (opener !== original) return 'unowned_return';
+  }
   const origin = new URL(returned.url()).origin;
   if (origin === 'https://accounts.google.com') return 'provider_pending';
   return origin === 'https://www.canva.com' ? 'check_application' : 'origin_mismatch';

@@ -81,3 +81,22 @@ test('only the original tab or its own popup can establish a Canva return', asyn
   assert.equal(await observe(popup), 'opener_closed');
   assert.equal(visits.filter(url => url === callback).length, 3);
 });
+
+test('an opener lost during an interrupted return cannot qualify the popup', async t => {
+  const {page} = await fixture(t);
+  const {inspectCanvaReturn} = await import('../skills/agent-browser/scripts/canva-access.mjs');
+  const opened = page.waitForEvent('popup');
+  await page.evaluate(url => window.open(url), provider);
+  const popup = await opened;
+  await popup.goto(callback);
+  const returned = {
+    isClosed: () => popup.isClosed(),
+    url: () => popup.url(),
+    async opener() {
+      const original = await popup.opener();
+      await page.close();
+      return original;
+    },
+  };
+  assert.equal(await inspectCanvaReturn(page, returned), 'opener_closed');
+});
