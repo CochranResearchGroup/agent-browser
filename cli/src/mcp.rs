@@ -1252,6 +1252,10 @@ fn service_mcp_tools() -> Vec<Value> {
                         "type": "string",
                         "description": "Optional retained browser route hint copied from access-plan profileReuse reuse recommendations. Top-level hints route ordinary commands to an existing daemon lane."
                     },
+                    "openRequestId": {
+                        "type": "string",
+                        "description": "Stable identity for an initial remote_view_open browser launch. Reuse it only for the same request."
+                    },
                     "handoffId": {
                         "type": "string",
                         "description": "Opaque remote-view handoff id required to close the exact manual-seeding browser."

@@ -7532,6 +7532,7 @@ Commands:
   Native params: ownerTimeoutMs100..300000; optional ownerDeadlineAtMs; no freshness/retry extension
   Native login episode: same task/episode; at most3 ordered inputs; unknown input never replays
   Login continuation: inspect the original request when the verification failure changes
+  Shared service sign-in: check journeyRole on your own run. Only its owner can submit input.
   Saved-login allowance: configurable invocation timeout(default300s); explicit verified ACK-prefix resume
   Native login proof: no password/OCR/image export; independent account verification required
   browser-native TASK ACTION JSON Input/capture <=1Mpx

@@ -1504,6 +1504,10 @@ export interface ServiceBrowserRepairData {
 }
 
 export interface ServiceAuthenticationRunData {
+  /** Shared sign-in identity. The run ID still addresses only this participant. */
+  journeyId?: string;
+  /** Read status again before input. Only the service can authorize a turn. */
+  journeyRole?: "owner" | "waiting" | "verify" | "reconcile" | "finished";
   schemaVersion: "agent-browser.service-authentication-run.v2" | string;
   runId: string;
   state: string;
