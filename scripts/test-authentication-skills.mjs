@@ -7,7 +7,10 @@ const name = 'agent-browser-auth';
 const family = JSON.parse(read('agent-surface.json')).families.find(f => f.trunk.name === name);
 const routes = {
   google: ['Google', 'callback', 'workspace'],
-  microsoft: ['Work or school', 'Iowa State', 'Show more verification methods'],
+  microsoft: [
+    'Work or school', 'Iowa State', 'Show more verification methods',
+    "Request wasn't sent", 'sign-in timeout', 'pending approval', 'requesting application',
+  ],
   credentials: ['native_ready', 'LastPass', 'ASBA', 'prepare_credential_login', 'auth_unavailable'],
   mfa: ['TOTP', 'Mail Receipts', 'gws', 'msgcli', 'IM Receipts', 'urgent_auth_watch'],
 };
