@@ -802,6 +802,7 @@ try {
   const previousMcp = await startFixtureMcp(join(baselineGenerationRoot, 'bin', 'agent-browser'));
   const beforeUpgradeClients = JSON.parse(runInstaller(installRoot, ['--dry-run', '--json']).stdout);
   assert.equal(beforeUpgradeClients.installedMcpClients.clients.some((client) => client.identity.pid === previousMcp.child.pid), true);
+  const transactionsBeforeUpgrade = new Set(readdirSync(transactionStore));
   const upgradedApply = runInstaller(
     installRoot,
     ['--apply', '--dashboard-port', '4999', '--json'],
@@ -814,8 +815,17 @@ try {
   assertJsonSuccess(upgradedApply.stdout, 'changed payload apply');
   await waitFixtureMcpExit(previousMcp);
   const acceptedStatus = JSON.parse(runInstaller(installRoot, ['status', '--json']).stdout);
-  assert.equal(acceptedStatus.latestTransaction.mcpClientRetirement.state, 'ready');
-  assert.equal(acceptedStatus.latestTransaction.mcpClientRetirement.reconnectRequired, true);
+  // The preceding failure injections share the ledger. Bind the retirement
+  // receipt to this apply and the selected generation, independent of clock order.
+  const added = readdirSync(transactionStore).filter((name) => !transactionsBeforeUpgrade.has(name));
+  assert.equal(added.length, 1);
+  const upgradePath = JSON.parse(upgradedApply.stdout).runtimeCensusTransaction;
+  assert.equal(upgradePath, join(transactionStore, added[0]));
+  const upgrade = JSON.parse(readFileSync(upgradePath, 'utf8'));
+  assert.equal(upgrade.state, 'accepted');
+  assert.equal(upgrade.candidateGenerationId, acceptedStatus.selectedGenerationId);
+  assert.equal(upgrade.mcpClientRetirement.state, 'ready');
+  assert.equal(upgrade.mcpClientRetirement.reconnectRequired, true);
   const freshMcp = await startFixtureMcp(stableBinary);
   assert.notEqual(freshMcp.child.pid, previousMcp.child.pid);
   const currentClients = JSON.parse(runInstaller(installRoot, ['--dry-run', '--json']).stdout).installedMcpClients;
