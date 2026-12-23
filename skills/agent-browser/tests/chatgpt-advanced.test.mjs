@@ -81,6 +81,11 @@ test('Discovery distinguishes an unavailable admin route from untested advanced 
 test('Plugin discovery separates inspection, registration and a hosted read', (t) => {
   for (const [phrase, id] of [
     ['inspect plugins', 'connectors'],
+    ['verify plugin connection', 'connectors'],
+    ['reconnect a plugin', 'plugin-install'],
+    ['recover plugin OAuth', 'plugin-install'],
+    ['install a ChatGPT plugin', 'plugin-install'],
+    ['qualify a ChatGPT plugin', 'plugin-qualify'],
     ['install plugin', 'plugin-install'],
     ['install ChatGPT plugin', 'plugin-install'],
     ['qualify ChatGPT connector', 'plugin-qualify'],
@@ -95,7 +100,15 @@ test('Plugin discovery separates inspection, registration and a hosted read', (t
     const hit = discover(t, request);
     assert.equal(hit.status, 'matched', phrase);
     assert.equal(hit.capability.id, 'chatgpt.' + id, phrase);
-    assert.deepEqual(hit.readiness, [], phrase);
+    assert.equal(hit.evidenceScope, 'synthetic');
+    const documented = ['chatgpt.sample-personal', 'chatgpt.sample-team'].map(
+      (identity) => [identity, 'chatgpt.browser', 'documented'],
+    );
+    assert.deepEqual(
+      hit.readiness.map(({ identityId, methodId, state }) => [identityId, methodId, state]),
+      id === 'connectors' ? [] : documented,
+      phrase,
+    );
     const guide = id === 'connectors' ? 'advanced' : 'plugins';
     assert.deepEqual(hit.guides.map((item) => item.id), ['chatgpt.' + guide]);
     assert.equal(hit.guides[0].ref, 'references/chatgpt-' + guide + '.md');

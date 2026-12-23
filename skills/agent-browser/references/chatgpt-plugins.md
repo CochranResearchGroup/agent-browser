@@ -1,8 +1,10 @@
 # Connect or qualify a ChatGPT plugin
 
 Verify the [account and workspace](family-identity.md), then open **Plugins → Manage**.
-Match the requested integration by app ID or endpoint where available. Resolve
-duplicate names before acting. For inventory only, report the visible state and stop.
+For inventory or connection status, report the visible state and stop.
+Before reusing an existing integration, verify its stable app ID, exact endpoint
+and account together. Resolve missing or conflicting evidence in the supported
+inventory before acting. A shared endpoint can serve several registrations.
 
 Use the openai-connector-install skill for current client requirements, OAuth
 setup and acceptance. Keep the workspace, endpoint, grant owner, authorized
@@ -49,17 +51,19 @@ effect's intent and request ID before dispatch. Resume at the first unverified s
 
 ## Qualify one hosted read
 
-1. With authority for one prompt, choose a harmless read with an independently
+1. Check that the connected app exposes the intended tool. If it is missing,
+   follow openai-connector-install for catalog refresh and recheck the same app.
+   With authority for one prompt, choose a harmless read with an independently
    known answer. Withhold the expected values. In a [fresh chat](chatgpt.md),
    preserve existing drafts, select the exact plugin from the @ picker and
    verify its selection survives prompt entry. Request one named tool call
    with exact arguments, limited output and no other actions or retries.
-2. Check the Send target for overlays. If obstructed before dispatch, verify
-   focus in the intended composer and the current keyboard submit behavior.
-   After any uncertain Send, [reconcile the original turn](chatgpt-recovery.md)
-   before further input. A retained draft or a prepare request alone cannot
-   settle delivery. Leave any suggested follow-up untouched.
-3. Require one matching user turn and its reply. Compare the withheld values
+2. Clear overlays before dispatch. Follow [Send once and verify the result](chatgpt.md#send-once-and-verify-the-result)
+   for task binding, request ID and submission. After any uncertain Send,
+   [reconcile the original turn](chatgpt-recovery.md). A retained draft or a
+   prepare request alone cannot settle delivery. Leave suggested follow-ups untouched.
+3. Require one matching user turn, terminal completion and a separate readback
+   of the full reply in the same conversation. Compare the withheld values
    and inspect activity for the selected plugin and operation. Record client
    observations separately from server invocation evidence. If only the answer
    matches, report that limit. Record untested denial, recovery, media transfer

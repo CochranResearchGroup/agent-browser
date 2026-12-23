@@ -100,7 +100,9 @@
       "aliases": [
         "inspect plugins",
         "find connectors",
-        "find plugins"
+        "find plugins",
+        "verify plugin connection",
+        "check connector status"
       ],
       "identityIds": [
         "chatgpt.sample-personal",
@@ -204,7 +206,12 @@
         "connect connector",
         "connect a custom MCP server",
         "plugin installation",
-        "connector installation"
+        "connector installation",
+        "reconnect a plugin",
+        "reconnect a connector",
+        "recover plugin OAuth",
+        "install a ChatGPT plugin",
+        "install a ChatGPT connector"
       ],
       "identityIds": [
         "chatgpt.sample-personal",
@@ -229,7 +236,6 @@
         "qualify a connector",
         "test a plugin",
         "test a connector",
-        "verify plugin connection",
         "qualify an MCP connector",
         "qualify connector",
         "qualify ChatGPT connector",
@@ -238,7 +244,9 @@
         "test connector",
         "test plugin",
         "connector qualification",
-        "plugin qualification"
+        "plugin qualification",
+        "qualify a ChatGPT plugin",
+        "qualify a ChatGPT connector"
       ],
       "identityIds": [
         "chatgpt.sample-personal",
@@ -284,6 +292,34 @@
       "methodId": "chatgpt.browser",
       "state": "blocked",
       "ref": "fixture:evidence/chatgpt-workspace-admin-role-unavailable"
+    },
+    {
+      "capabilityId": "chatgpt.plugin-install",
+      "identityId": "chatgpt.sample-personal",
+      "methodId": "chatgpt.browser",
+      "state": "documented",
+      "ref": "references/chatgpt-plugins.md"
+    },
+    {
+      "capabilityId": "chatgpt.plugin-install",
+      "identityId": "chatgpt.sample-team",
+      "methodId": "chatgpt.browser",
+      "state": "documented",
+      "ref": "references/chatgpt-plugins.md"
+    },
+    {
+      "capabilityId": "chatgpt.plugin-qualify",
+      "identityId": "chatgpt.sample-personal",
+      "methodId": "chatgpt.browser",
+      "state": "documented",
+      "ref": "references/chatgpt-plugins.md"
+    },
+    {
+      "capabilityId": "chatgpt.plugin-qualify",
+      "identityId": "chatgpt.sample-team",
+      "methodId": "chatgpt.browser",
+      "state": "documented",
+      "ref": "references/chatgpt-plugins.md"
     }
   ]
 }
