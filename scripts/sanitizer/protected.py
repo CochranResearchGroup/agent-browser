@@ -7,6 +7,7 @@ from sanitizer.agent_browser import _identity
 from sanitizer.delivery import Identity, ON, Refused
 from sanitizer_client import redeem
 from forms import form
+from markup import markup
 
 
 class BrowserHost:
@@ -113,6 +114,8 @@ class BrowserHost:
             return {"clicked": True}
 
     def dispatch(self, argv):
+        if len(argv) == 3 and argv[:2] == ["get", "html"]:
+            return markup(self, argv[2])
         if argv[0] in {"get", "is", "fill", "type"}:
             return form(self, argv)
         if argv == ["snapshot"]:
