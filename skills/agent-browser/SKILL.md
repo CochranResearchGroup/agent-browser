@@ -104,6 +104,8 @@ and workspace before acting. If coverage is missing, use the
 and [inventory](references/family-inventory.md) to propose a candidate.
 For grouped failures or schedule changes, follow [family maintenance](references/family-maintenance.md).
 
+For Claude web connector inventory, OAuth setup or a hosted read, use
+[Claude connectors](references/claude-connectors.md).
 For ChatGPT plugin installation, OAuth recovery or a hosted test, read
 [ChatGPT plugins](references/chatgpt-plugins.md).
 Read [ChatGPT and SiteGuide workflows](references/cli-and-service.md#chatgpt-and-siteguide-workflows).

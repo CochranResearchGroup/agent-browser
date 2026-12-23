@@ -2,6 +2,12 @@
 
 [P314 responsive workspace and teaching](docs/dev/plans/0314-2026-12-11-workspace-teaching.md) tracks tab expiry, desktop health, browser launch and agent SiteGuide workflows.
 
+## Claude web connector guide candidate
+
+The [Claude guide](skills/agent-browser/references/claude-connectors.md) has
+[redacted field evidence and discovery coverage](docs/dev/notes/0316-claude-connectors.md). Installed discovery and independent execution
+remain open.
+
 ## ChatGPT plugin guide candidate
 
 The [plugin guide](skills/agent-browser/references/chatgpt-plugins.md) separates

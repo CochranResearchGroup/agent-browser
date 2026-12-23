@@ -73,6 +73,19 @@ proposed locator and verify it against the original assertions. Treat a change
 in permissions or effects as a separate review. If submission was interrupted,
 reconcile the original before another attempt.
 
+## Discover a Claude web connector procedure
+
+From the Agent Browser skill directory, try the synthetic catalog.
+
+```sh
+node scripts/discover-family.mjs --catalog templates/claude.synthetic.json -- 'Check Claude connector status'
+```
+
+**Inspect connectors** ends at inventory. Choose **Add a custom connector**
+for a new OAuth registration, **Reconnect an existing connector** for grant
+recovery, or **Qualify a connector** for an authorized test prompt.
+The procedures live in `references/claude-connectors.md`.
+
 ## Discover a ChatGPT conversation procedure
 
 In a single-user setup, keep `catalog.json` and `preferences.json` in
