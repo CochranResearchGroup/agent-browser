@@ -1,5 +1,10 @@
 # Discover advanced ChatGPT capabilities
 
+For **Inspect connectors**, report the visible installation and connection state.
+For **Install a plugin** or **Qualify a plugin**, follow [ChatGPT plugins](chatgpt-plugins.md).
+If discovery misses a named integration, search by capability and keep the
+requested name and endpoint as inputs.
+
 From the Agent Browser skill directory, use the advanced catalog alongside the
 ChatGPT base catalog. It reuses the base application's browser route and
 synthetic Personal and Team identities.

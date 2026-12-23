@@ -1456,6 +1456,9 @@ The [ChatGPT conversation guide](skills/agent-browser/references/chatgpt.md)
 covers single submission, completion and interruption. Check the
 [advanced capability inventory](skills/agent-browser/references/chatgpt-advanced.md)
 for unverified features before choosing a route.
+Use the [plugin guide](skills/agent-browser/references/chatgpt-plugins.md)
+to connect a custom MCP server or qualify a hosted read. A connection status
+check ends at inventory.
 For [custom GPTs and Projects](skills/agent-browser/references/chatgpt-resources.md),
 verify access in the selected workspace and use a stable reference to distinguish duplicate names.
 For a single user, keep both private files in
