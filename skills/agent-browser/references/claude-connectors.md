@@ -1,5 +1,7 @@
 # Claude web connectors
 
+SiteGuide candidate v1
+
 Use the existing Agent Browser task for **claude.ai**. For Claude Code or a
 desktop configuration, select that client's own procedure. For [family
 discovery](family-discovery.md), search by the goals below and keep the
@@ -25,7 +27,16 @@ Claude account menu, even when the user reports success.
 Open **Settings → Plugins → Connectors**. Report the target's visible status
 and stop for an inventory request. For an existing connection, match the
 stable connector ID, endpoint and account before reuse. Resolve conflicts or
-missing evidence before granting access. Use the existing entry to reconnect.
+missing evidence before granting access.
+
+## Reconnect an existing connector
+
+Open the verified entry. If connected, proceed to verification. If disabled
+in chat, report that setting separately from authorization. For an expired
+grant, reconcile any pending operation first. Use the existing entry's
+connection action only when authorized and available. If Claude offers only
+removal or creation, stop and preserve the entry. Follow the consent and
+verification steps below without opening Add.
 
 ## Add a custom connector
 
@@ -37,11 +48,15 @@ missing evidence before granting access. Use the existing entry to reconnect.
    the intended name. For automatic OAuth setup, confirm **OAuth Detected**
    and **Automatic registration (DCR)**. If the method differs, reconcile
    the server configuration before Add.
-3. Record a request ID before **Add** and each sign-in or consent submission.
+3. Record the request ID before choosing **Add** once. Continue with consent.
+
+## Consent and verification
+
+1. Record a request ID before each sign-in or consent submission.
    Verify the receiving realm, downstream identity, client and requested
    permissions. A stored login can belong to a different principal. Approve
    only the authorized grant through the expected flow.
-4. Verify the **Connected** confirmation or connected entry in the same
+2. Verify the **Connected** confirmation or connected entry in the same
    account. Cross-check the active grant when server evidence is available.
    In a new chat, inspect **Add files, connectors, and more → Plugins →
    Connectors** for the checked entry. Report a disabled entry separately.

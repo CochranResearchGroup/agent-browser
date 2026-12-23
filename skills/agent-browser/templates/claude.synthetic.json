@@ -19,6 +19,24 @@
         "conversation"
       ],
       "ref": "fixture:applications/claude"
+    },
+    {
+      "id": "claude-code",
+      "name": "Claude Code",
+      "aliases": [],
+      "familyIds": [
+        "conversation"
+      ],
+      "ref": "fixture:applications/claude-code"
+    },
+    {
+      "id": "claude-desktop",
+      "name": "Claude Desktop",
+      "aliases": [],
+      "familyIds": [
+        "conversation"
+      ],
+      "ref": "fixture:applications/claude-desktop"
     }
   ],
   "capabilities": [
@@ -31,7 +49,9 @@
         "verify connector connection",
         "inspect Claude connectors",
         "list connectors",
-        "check Claude connector status"
+        "check Claude connector status",
+        "list Claude connectors",
+        "verify Claude connector connection"
       ],
       "identityIds": [
         "claude.sample-personal"
@@ -56,9 +76,9 @@
         "install a connector",
         "connect a custom MCP server",
         "install a Claude connector",
-        "reconnect a connector",
-        "recover connector OAuth",
-        "Claude connector installation"
+        "Claude connector installation",
+        "install Claude connector",
+        "connect Claude to a custom MCP server"
       ],
       "identityIds": [
         "claude.sample-personal"
@@ -83,7 +103,8 @@
         "test a Claude connector",
         "qualify a Claude connector",
         "Claude connector qualification",
-        "test a hosted read"
+        "test a hosted read",
+        "qualify Claude connector"
       ],
       "identityIds": [
         "claude.sample-personal"
@@ -98,6 +119,29 @@
         "Verify an enabled connector and authority for one read-only prompt. Reconcile the original turn before any further input."
       ],
       "ref": "fixture:capabilities/claude.connector-qualify"
+    },
+    {
+      "id": "claude.connector-reconnect",
+      "applicationId": "claude",
+      "name": "Reconnect an existing connector",
+      "aliases": [
+        "reconnect a connector",
+        "recover connector OAuth",
+        "reconnect a Claude connector"
+      ],
+      "identityIds": [
+        "claude.sample-personal"
+      ],
+      "methodIds": [
+        "claude.browser"
+      ],
+      "guideIds": [
+        "claude.connectors"
+      ],
+      "constraints": [
+        "Use the verified existing entry only. Resolve pending consent before reauthorizing."
+      ],
+      "ref": "fixture:capabilities/claude.connector-reconnect"
     }
   ],
   "identities": [
@@ -145,6 +189,13 @@
     },
     {
       "capabilityId": "claude.connector-qualify",
+      "identityId": "claude.sample-personal",
+      "methodId": "claude.browser",
+      "state": "documented",
+      "ref": "references/claude-connectors.md"
+    },
+    {
+      "capabilityId": "claude.connector-reconnect",
       "identityId": "claude.sample-personal",
       "methodId": "claude.browser",
       "state": "documented",

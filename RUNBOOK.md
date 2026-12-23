@@ -4,11 +4,8 @@
 
 ## Claude web connector guide candidate
 
-The [Claude guide](skills/agent-browser/references/claude-connectors.md) draws
-on a user-assisted sign-in, a new OAuth connection and a hosted read whose
-count and three ordered identifiers matched the local baseline. Claude reported
-a tool search before the read. This field run preceded the guide. The synthetic
-catalog documents the routes. Installed discovery and independent execution
+The [Claude guide](skills/agent-browser/references/claude-connectors.md) has
+[redacted field evidence and discovery coverage](docs/dev/notes/0316-claude-connectors.md). Installed discovery and independent execution
 remain open.
 
 ## ChatGPT plugin guide candidate
