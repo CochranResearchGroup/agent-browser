@@ -1,12 +1,13 @@
 """Run the selected CLI against a private supervisor on the bound page thread."""
-from concurrent.futures import ThreadPoolExecutor
+
 import json
 import os
-from pathlib import Path
 import subprocess
-from tempfile import TemporaryDirectory
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from gateway import serve
 from test_protected import fixture
@@ -15,14 +16,22 @@ from test_protected import fixture
 def invoke(session, operation):
     with TemporaryDirectory() as root:
         socket = Path(root) / "api"
-        env = {"PATH": os.environ["PATH"], "HOME": root,
-               "AGENT_BROWSER_SANITIZER_SOCKET": str(socket)}
+        env = {
+            "PATH": os.environ["PATH"],
+            "HOME": root,
+            "AGENT_BROWSER_SANITIZER_SOCKET": str(socket),
+        }
         stop = threading.Event()
         ready = threading.Event()
 
         def cli(*args):
-            reply = subprocess.run([os.environ["P318_CLI"], *args], env=env,
-                                   capture_output=True, timeout=35)
+            reply = subprocess.run(
+                [os.environ["P318_CLI"], *args],
+                env=env,
+                check=False,
+                capture_output=True,
+                timeout=35,
+            )
             if reply.returncode:
                 raise ValueError(f"command refused ({reply.returncode})")
             return json.loads(reply.stdout)["result"]
@@ -43,7 +52,7 @@ def invoke(session, operation):
 
 class DeliveryTest(unittest.TestCase):
     def test_oversize_does_not_advance_delivery(self):
-        with fixture() as (session, page, broker):
+        with fixture() as (session, _page, _broker):
             dispatch = session.host.dispatch
 
             def oversize(argv):

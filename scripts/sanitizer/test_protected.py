@@ -14,10 +14,10 @@ from protected import BrowserHost
 
 
 @contextmanager
-def fixture(**options):
+def fixture(*, clock=lambda: (10, 11), **options):
     with TemporaryDirectory() as directory, sync_playwright() as driver:
         root = Path(directory)
-        broker = Broker(root / "broker", lambda: (10, 11), **options)
+        broker = Broker(root / "broker", clock, **options)
         broker.activate("demo", [{"rules": [{"search": "MarkerABC", "replace": "Customer"}]}])
         browser = driver.chromium.launch(executable_path="/opt/google/chrome/chrome")
         try:

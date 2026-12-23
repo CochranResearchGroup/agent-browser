@@ -53,3 +53,16 @@ editor web dependencies, Playwright and Pillow. Install Stock Chrome and
 Tesseract with English data. Set P318_CLI to the absolute branch binary.
 Run python3 -m unittest discover -s scripts/sanitizer from the checkout.
 Use synthetic collections only. No test needs the owner's rules.
+
+For the installed workflow, point P318_CLI at a disposable development
+launcher. Set P318_VIEWER_SHELL to the native web/viewer-shell.html fixture.
+Use Remote View revision 8722d047b43f1f8ac6f0c279846cbfb3968384cd for that
+file and put its tests directory on PYTHONPATH for administrator_time_observation.
+Use the provisioned StableTime client configuration through
+REMOTE_VIEW_STABLE_TIME_CONFIG. Run python3 scripts/sanitizer/qualify.py.
+The harness prints synthetic timings in milliseconds and stops on failure.
+It checks three serial workflows in each mode before running two sessions
+with two workflows each per mode. Measurements include command startup and
+the intervening clock queries. The disabled comparison measures the trusted
+ordinary callback on the same page. Verify service-free operation separately
+with the development launcher and the Sanitizer socket unset.
