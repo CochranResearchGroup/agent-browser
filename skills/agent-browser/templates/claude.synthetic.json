@@ -1,0 +1,154 @@
+{
+  "schemaVersion": 1,
+  "scope": "synthetic",
+  "families": [
+    {
+      "id": "conversation",
+      "name": "Conversational applications",
+      "ref": "fixture:families/conversation"
+    }
+  ],
+  "applications": [
+    {
+      "id": "claude",
+      "name": "Claude",
+      "aliases": [
+        "Claude.ai"
+      ],
+      "familyIds": [
+        "conversation"
+      ],
+      "ref": "fixture:applications/claude"
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "claude.connectors",
+      "applicationId": "claude",
+      "name": "Inspect connectors",
+      "aliases": [
+        "check connector status",
+        "verify connector connection",
+        "inspect Claude connectors",
+        "list connectors",
+        "check Claude connector status"
+      ],
+      "identityIds": [
+        "claude.sample-personal"
+      ],
+      "methodIds": [
+        "claude.browser"
+      ],
+      "guideIds": [
+        "claude.connectors"
+      ],
+      "constraints": [
+        "Report inventory only. Stop before changing a connection or sending a prompt."
+      ],
+      "ref": "fixture:capabilities/claude.connectors"
+    },
+    {
+      "id": "claude.connector-install",
+      "applicationId": "claude",
+      "name": "Add a custom connector",
+      "aliases": [
+        "add custom connector",
+        "install a connector",
+        "connect a custom MCP server",
+        "install a Claude connector",
+        "reconnect a connector",
+        "recover connector OAuth",
+        "Claude connector installation"
+      ],
+      "identityIds": [
+        "claude.sample-personal"
+      ],
+      "methodIds": [
+        "claude.browser"
+      ],
+      "guideIds": [
+        "claude.connectors"
+      ],
+      "constraints": [
+        "Reconcile the existing connector and grant owner before Add or consent. Installation ends before sending a prompt."
+      ],
+      "ref": "fixture:capabilities/claude.connector-install"
+    },
+    {
+      "id": "claude.connector-qualify",
+      "applicationId": "claude",
+      "name": "Qualify a connector",
+      "aliases": [
+        "test a connector",
+        "test a Claude connector",
+        "qualify a Claude connector",
+        "Claude connector qualification",
+        "test a hosted read"
+      ],
+      "identityIds": [
+        "claude.sample-personal"
+      ],
+      "methodIds": [
+        "claude.browser"
+      ],
+      "guideIds": [
+        "claude.connectors"
+      ],
+      "constraints": [
+        "Verify an enabled connector and authority for one read-only prompt. Reconcile the original turn before any further input."
+      ],
+      "ref": "fixture:capabilities/claude.connector-qualify"
+    }
+  ],
+  "identities": [
+    {
+      "id": "claude.sample-personal",
+      "applicationId": "claude",
+      "label": "Sample personal workspace",
+      "profileRef": "fixture:profiles/claude-personal",
+      "ref": "fixture:identities/claude-personal"
+    }
+  ],
+  "methods": [
+    {
+      "id": "claude.browser",
+      "applicationId": "claude",
+      "kind": "browser",
+      "constraints": [
+        "Verify the Claude web account and workspace."
+      ],
+      "ref": "fixture:methods/claude.browser"
+    }
+  ],
+  "guides": [
+    {
+      "id": "claude.connectors",
+      "applicationId": "claude",
+      "name": "Claude web connectors",
+      "ref": "references/claude-connectors.md"
+    }
+  ],
+  "readiness": [
+    {
+      "capabilityId": "claude.connectors",
+      "identityId": "claude.sample-personal",
+      "methodId": "claude.browser",
+      "state": "documented",
+      "ref": "references/claude-connectors.md"
+    },
+    {
+      "capabilityId": "claude.connector-install",
+      "identityId": "claude.sample-personal",
+      "methodId": "claude.browser",
+      "state": "documented",
+      "ref": "references/claude-connectors.md"
+    },
+    {
+      "capabilityId": "claude.connector-qualify",
+      "identityId": "claude.sample-personal",
+      "methodId": "claude.browser",
+      "state": "documented",
+      "ref": "references/claude-connectors.md"
+    }
+  ]
+}

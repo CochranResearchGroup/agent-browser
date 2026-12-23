@@ -2,6 +2,15 @@
 
 [P314 responsive workspace and teaching](docs/dev/plans/0314-2026-12-11-workspace-teaching.md) tracks tab expiry, desktop health, browser launch and agent SiteGuide workflows.
 
+## Claude web connector guide candidate
+
+The [Claude guide](skills/agent-browser/references/claude-connectors.md) draws
+on a user-assisted sign-in, a new OAuth connection and a hosted read whose
+count and three ordered identifiers matched the local baseline. Claude reported
+a tool search before the read. This field run preceded the guide. The synthetic
+catalog documents the routes. Installed discovery and independent execution
+remain open.
+
 ## ChatGPT plugin guide candidate
 
 The [plugin guide](skills/agent-browser/references/chatgpt-plugins.md) separates

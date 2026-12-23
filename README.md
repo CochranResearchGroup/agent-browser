@@ -1464,6 +1464,9 @@ Open **Maintenance** to trace grouped failures to scoped evidence and
 [prepare a reversible schedule change](skills/agent-browser/references/family-maintenance.md#configure-or-restore-a-schedule).
 Apply the downloaded file with the skill CLI and reload the new readback.
 
+Use the [Claude web connector guide](skills/agent-browser/references/claude-connectors.md)
+for inventory, OAuth setup and verification of a hosted read.
+
 The [ChatGPT conversation guide](skills/agent-browser/references/chatgpt.md)
 covers single submission, completion and interruption. Check the
 [advanced capability inventory](skills/agent-browser/references/chatgpt-advanced.md)
