@@ -15,7 +15,6 @@ mod install;
 mod mcp;
 mod native;
 mod output;
-mod sanitizer;
 mod process_identity;
 mod remote_view_doctor;
 mod remote_view_helper_contract;
@@ -31,6 +30,7 @@ mod runtime_profile;
 mod runtime_replacement;
 mod runtime_reset;
 mod runtime_retention;
+mod sanitizer;
 mod service_recovery;
 mod session_supervisor;
 #[cfg(test)]
