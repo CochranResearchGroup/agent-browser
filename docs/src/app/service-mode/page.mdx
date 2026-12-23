@@ -2354,6 +2354,8 @@ Each helper exchange is bounded to five seconds. Missing client configuration, h
 
 Running job readback may include `deadlineEvidence.state: "unqualified_legacy_start"` and `automaticTerminalization: false`. Legacy guest-clock timestamps cannot prove elapsed execution time and no longer cause automatic terminalization. Inspect the exact original job with `agent-browser --json service jobs --id JOB`. Active-owner cancellation and positive process-exit reconciliation keep their existing proof requirements; inspection does not authorize replay. Persisted qualified deadline auto-finalization is not implemented by this change.
 
+On Linux, reconciliation can mark a legacy read-only profile lookup as interrupted when its recorded service host has exited. This requires matching request and job identities, no worker record and no conflicting completion evidence. It never repeats the lookup.
+
 Recovery metadata includes optional `recoveryRegistry` alongside any authoritative owner `recoveryPlan`. Registry classification does not replace more-specific owner actions or invent observed freshness. Retained job failures expose the original job scope; a legacy session name is not inferred to be a task ID.
 
 

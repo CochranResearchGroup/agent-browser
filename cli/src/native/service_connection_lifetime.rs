@@ -68,6 +68,37 @@ pub(crate) fn new_connection_id() -> String {
     }
 }
 
+/// A legacy lookup ran in the service process that minted this connection.
+/// Require the complete Linux identity before using the existing exit check.
+pub(crate) fn lookup_host_ended(connection: &str) -> bool {
+    let Some(identity) = connection
+        .strip_prefix(PREFIX)
+        .and_then(|encoded| URL_SAFE_NO_PAD.decode(encoded).ok())
+        .and_then(|bytes| serde_json::from_slice::<ConnectionLifetime>(&bytes).ok())
+    else {
+        return false;
+    };
+    let host = &identity.host;
+    let valid_uuid =
+        |s: &str| uuid::Uuid::parse_str(s).is_ok_and(|id| !id.is_nil() && id.to_string() == s);
+    if !cfg!(target_os = "linux")
+        || !valid_uuid(&identity.nonce)
+        || !host.boot.strip_prefix("linux:").is_some_and(valid_uuid)
+        || host
+            .start
+            .strip_prefix(&host.boot)
+            .and_then(|suffix| suffix.strip_prefix(':'))
+            .and_then(|ticks| ticks.parse::<u64>().ok())
+            .is_none_or(|ticks| ticks == 0)
+    {
+        return false;
+    }
+    let (Some(boot), Some(namespace)) = (current_boot_epoch(), process_namespace()) else {
+        return false;
+    };
+    host.namespace == namespace && host_ended(host, &boot, &namespace, || observe_process(host.pid))
+}
+
 /// A different boot, a missing PID, or a changed start token proves the old
 /// host ended. Namespace differences and failed observations are inconclusive.
 pub(crate) fn connection_host_ended(connection: &str) -> bool {

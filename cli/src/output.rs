@@ -7286,6 +7286,7 @@ Notes:
   - Lock-holder elapsed time is freshly observed on Unix; legacy or unsupported clocks report unknown. Retirement fence ownership is separate from shared Service State admission.
   - Verified local reboot expires prior process claims and attachments. Check current occupancy before reacquiring profiles. A service restart alone does not prove browser exit.
   - service_job_lookup_interrupted permits a new authorized profile lookup. For service_job_outcome_unknown verify original job and request IDs with the owning service before retrying.
+  - Linux can reconcile a legacy read-only profile lookup after verified service host exit without replay. Active or uncertain work remains protected.
   - service recover inspects the local store and reports historical profiles and uncertainty.
     Use --restore only when advised. It never activates a candidate or repeats a prior operation.
   - Service State save diagnostics describe storage only. outcome=aborted means rollback succeeded, outcome=uncertain means recovery may publish the change, and outcome=committed means publication succeeded but journal cleanup failed. A prior transaction outcome applies to that earlier save. Preserve the journal. Use agent-browser service recover --json for SQLite. Use agent-browser service state validate --path <absolute-path> --json for legacy JSON without replay. Resolve the storage failure and verify the original request before continuing. Do not repeat an uncertain browser action.
