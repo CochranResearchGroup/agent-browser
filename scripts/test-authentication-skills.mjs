@@ -36,7 +36,7 @@ for (const [suffix, terms] of Object.entries(routes)) {
   });
 }
 
-test('every Microsoft number match reaches the operator without exposing one-time codes', () => {
+test('Microsoft number-matching guidance calls for private relay and keeps one-time codes out of chat', () => {
   for (const suffix of ['', '-microsoft', '-mfa']) {
     const path = 'skills/' + name + suffix;
     const guide = read(path + '/SKILL.md').replace(/\s+/g, ' ');

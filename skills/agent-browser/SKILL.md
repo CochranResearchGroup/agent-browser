@@ -122,8 +122,10 @@ opener closed. A changed verification component or code warrants diagnosis.
 Keep repeated observations quiet and never replay an uncertain submission.
 
 For service authentication runs, check `journeyRole` on the original run’s
-status. Wait while a peer owns input. On `verify`, check your own tab. On
-`reconcile`, inspect the original effect. Never use a peer’s run ID or
+status. Wait while a peer owns input. A waiting run can resume after qualified
+expiry of an earlier run whose browser work never started. On `verify`, check
+your own tab without raising it. On `reconcile`, inspect the original effect.
+Never use a peer’s run ID or
 change the shared workspace to resolve a conflict.
 
 Read [evidence-backed login progress](references/cli-and-service.md#evidence-backed-login-progress) for Auth progress, recovery, independent verification and continuation. Native ownership metadata never proves human activity.

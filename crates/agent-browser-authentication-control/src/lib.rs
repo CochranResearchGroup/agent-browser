@@ -84,6 +84,8 @@ pub enum AuthenticationChallengeChannel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthenticationActionKind {
+    /// The site recipe's pinned entry navigation, before private input.
+    NavigateLoginEntry,
     SubmitAccountIdentifier,
     SubmitNativeStoredCredentials,
     SubmitSmsOtp,

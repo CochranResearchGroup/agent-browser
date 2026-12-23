@@ -5,10 +5,11 @@ const providers = new Map([
   ['google', ['https://accounts.google.com']],
   ['microsoft', ['https://login.microsoftonline.com', 'https://login.live.com']],
 ]);
+const providerSignInOrigins = new Set([...providers.values()].flat().concat('https://login.microsoft.com'));
 const fields = /** @type {const} */ (['taskId', 'browserId', 'profileId', 'tabId']);
 
-/** Read the requesting application after same-target SSO. A provider redirect
- * cannot establish application access. No navigation or credential input.
+/** Read the requesting application after same-target Google or Microsoft SSO.
+ * A provider redirect cannot establish application access. No navigation or credential input.
  * @param {import('./provider-access.js').ProviderAccessOptions} options
  * @returns {import('./login-verification.js').LoginVerifierOptions['verifyAccess']}
  */
@@ -16,7 +17,7 @@ export function createProviderAccessReader({
   provider, applicationOrigin, guideId, guideDigest, callTool, readTarget, recordEvidence,
 }) {
   const origins = providers.get(provider);
-  if (!origins || origins.includes(applicationOrigin) || !guideId || !/^[a-f0-9]{64}$/.test(guideDigest) ||
+  if (!origins || providerSignInOrigins.has(applicationOrigin) || !guideId || !/^[a-f0-9]{64}$/.test(guideDigest) ||
       !applicationOrigin.startsWith('https://') || new URL(applicationOrigin).origin !== applicationOrigin) {
     throw new Error('invalid_provider_configuration');
   }

@@ -8,8 +8,8 @@ use crate::ServiceTabHandle;
 use agent_browser_authentication_control::{
     AuthenticationActionContext, AuthenticationActionFailure, AuthenticationActionKind,
     AuthenticationActionReceipt, AuthenticationRun, AuthenticationRunBinding,
-    AuthenticationRunError, ResponseOnlyAuthenticationAction, ResponseOnlySiteLoginAction,
-    SiteLoginActionContext, SiteLoginActionReceipt,
+    AuthenticationRunError, AuthenticationRunState, ResponseOnlyAuthenticationAction,
+    ResponseOnlySiteLoginAction, SiteLoginActionContext, SiteLoginActionReceipt,
 };
 use agent_browser_challenge_control::{ChallengeConsumerAdmissionReceipt, ChallengeConsumerKind};
 use chrono::{DateTime, Duration, Utc};
@@ -40,6 +40,9 @@ pub struct ServiceAuthenticationRunRecord {
     pending_effect: Option<PendingAuthenticationEffect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     journey: Option<JourneyMember>,
+    /// Missing on older records whose browser activity cannot be disproved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner_activity: Option<OwnerActivity>,
     pub run: AuthenticationRun,
 }
 
@@ -50,6 +53,16 @@ pub struct ServiceAuthenticationRunRecord {
 struct JourneyMember {
     root: String,
     position: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+enum OwnerActivity {
+    Unstarted,
+    Admitted,
+    Retired {
+        observation: crate::ServiceTimeOrigin,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -157,7 +170,6 @@ impl crate::ServiceState {
         &self,
         record: &ServiceAuthenticationRunRecord,
     ) -> AuthenticationJourneyRole {
-        use agent_browser_authentication_control::AuthenticationRunState;
         use AuthenticationJourneyRole::*;
         if record.pending_effect.is_some() {
             return Reconcile;
@@ -180,26 +192,145 @@ impl crate::ServiceState {
                 continue;
             }
             if !peer.finished() {
-                return Waiting;
-            }
-            if peer.run.state != AuthenticationRunState::Cancelled
-                || !peer.run.action_receipts.is_empty()
-                || !peer.run.site_action_receipts.is_empty()
+                role = Waiting;
+            } else if role == Owner
+                && (peer.run.state != AuthenticationRunState::Cancelled
+                    || !peer.run.action_receipts.is_empty()
+                    || !peer.run.site_action_receipts.is_empty())
             {
                 role = Verify;
             }
         }
         role
     }
+
+    /// Retire only expired, unstarted predecessors in the caller's exact journey.
+    /// The repository commits this decision and the original terminal record together.
+    pub fn retire_expired_authentication_predecessors(
+        &mut self,
+        run_id: &str,
+        now: &crate::ServiceTimeOrigin,
+    ) -> Result<(), String> {
+        let follower = self
+            .authentication_runs
+            .get(run_id)
+            .ok_or("authentication_run_not_found")?;
+        follower.require_qualified_deadline(now)?;
+        if self.authentication_journey_role(follower) != AuthenticationJourneyRole::Waiting {
+            return Ok(());
+        }
+        let root = follower.journey_root().to_owned();
+        let position = follower.position();
+        for peer in self
+            .authentication_runs
+            .values_mut()
+            .filter(|peer| peer.journey_root() == root && peer.position() < position)
+        {
+            if peer.owner_browser_work_unstarted()
+                && peer.run.state == AuthenticationRunState::Ready
+                && peer.run.transition_count == 0
+                && peer.run.used_operation_ids.is_empty()
+                && peer.run.action_receipts.is_empty()
+                && peer.run.site_action_receipts.is_empty()
+                && peer.require_qualified_deadline(now).err().as_deref()
+                    == Some("authentication_run_deadline_expired")
+            {
+                cancel_authentication_run(peer, "service:retire-expired-inactive")
+                    .map_err(|error| error.cli_message())?;
+                peer.owner_activity = Some(OwnerActivity::Retired {
+                    observation: now.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Record admission before allowing an owner to address a browser. This and
+    /// expiry retirement contend on the same durable state.
+    pub fn admit_authentication_owner_browser_work(
+        &mut self,
+        run_id: &str,
+        now: &crate::ServiceTimeOrigin,
+    ) -> Result<(), String> {
+        let record = self
+            .authentication_runs
+            .get(run_id)
+            .ok_or("authentication_run_not_found")?;
+        record.require_qualified_deadline(now)?;
+        match self.authentication_journey_role(record) {
+            AuthenticationJourneyRole::Owner => (),
+            AuthenticationJourneyRole::Reconcile => {
+                return Err("authentication_run_effect_outcome_unknown".into())
+            }
+            _ => return Err("authentication_run_journey_input_held".into()),
+        }
+        let record = self
+            .authentication_runs
+            .get_mut(run_id)
+            .ok_or("authentication_run_not_found")?;
+        record.owner_activity = Some(OwnerActivity::Admitted);
+        Ok(())
+    }
+
+    /// Clear exactly the entry navigation acknowledged by the browser adapter.
+    pub fn complete_authentication_entry_navigation(
+        &mut self,
+        run_id: &str,
+        operation_id: &str,
+    ) -> Result<(), String> {
+        let record = self
+            .authentication_runs
+            .get_mut(run_id)
+            .ok_or("authentication_run_not_found")?;
+        take_matching_pending_effect(
+            record,
+            operation_id,
+            AuthenticationActionKind::NavigateLoginEntry,
+        )
+        .map_err(|error| error.cli_message())
+    }
 }
 
 impl ServiceAuthenticationRunRecord {
+    pub fn owner_browser_work_unstarted(&self) -> bool {
+        matches!(self.owner_activity, Some(OwnerActivity::Unstarted))
+    }
+
+    /// Join a current tab to the same profile access scope used at admission.
+    pub fn matches_current_access_scope(&self, handle: &ServiceTabHandle) -> bool {
+        self.compatible(&self.run.binding, handle)
+    }
+
+    /// Recheck the precise navigation reservation before dispatch.
+    pub fn require_reserved_entry_navigation(
+        &self,
+        operation_id: &str,
+        now: &crate::ServiceTimeOrigin,
+    ) -> Result<(), String> {
+        if self.run.state != AuthenticationRunState::Ready
+            || !self.pending_effect.as_ref().is_some_and(|pending| {
+                pending.operation_id == operation_id
+                    && pending.action == AuthenticationActionKind::NavigateLoginEntry
+            })
+        {
+            return Err("authentication_run_entry_navigation_admission_lost".into());
+        }
+        self.require_qualified_deadline_window(now)
+    }
+
     /// Validate an immutable relative origin against another qualified service
     /// observation. This performs no I/O and does not trust caller/guest UTC.
     pub fn require_qualified_deadline(&self, now: &crate::ServiceTimeOrigin) -> Result<(), String> {
         if self.pending_effect.is_some() {
             return Err("authentication_run_effect_outcome_unknown".into());
         }
+        self.require_qualified_deadline_window(now)
+    }
+
+    fn require_qualified_deadline_window(
+        &self,
+        now: &crate::ServiceTimeOrigin,
+    ) -> Result<(), String> {
         let origin = self
             .deadline_origin
             .as_ref()
@@ -472,6 +603,7 @@ pub fn complete_service_authentication_run_start(
         challenge_consumer_admission,
         pending_effect: None,
         journey: prepared.journey,
+        owner_activity: Some(OwnerActivity::Unstarted),
         run,
     })
 }
@@ -551,6 +683,7 @@ pub fn reserve_authentication_effect(
         state_instance_id: state_instance_id.to_string(),
         reserved_at: reserved_at.to_string(),
     });
+    record.owner_activity = Some(OwnerActivity::Admitted);
     Ok(())
 }
 
