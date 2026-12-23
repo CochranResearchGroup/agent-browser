@@ -1,15 +1,21 @@
 //! Idle retirement custody in the existing Browser Runtime SQLite owner.
 use super::browser_session_store::{
-    load_optional_document, save_document, BrowserSessionSqliteStore, SESSION_STATE_DOCUMENT,
+    load_optional_document, save_document, BrowserSessionSqliteStore,
+    BROWSER_RUNTIME_DATABASE_MAX_SCHEMA, SESSION_STATE_DOCUMENT,
 };
 use agent_browser_service_model::*;
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 const DOCUMENT: &str = "browser_idle_retirement_custody";
 const SCHEMA: &str = "agent-browser.browser-idle-retirement-custody.v1";
+// Separate from custody so older readers can retain their existing schema.
+const ACTIVITY_PUBLICATIONS: &str = "browser_activity_publications";
+const ACTIVITY_PUBLICATIONS_SCHEMA: &str = "agent-browser.browser-activity-publications.v1";
+const ACTIVITY_PUBLICATIONS_LIMIT: usize = 4096;
+
 type Error = BrowserIdleRetirementStoreError;
 type Result<T> = std::result::Result<T, Error>;
 
@@ -40,16 +46,70 @@ fn conflicts(a: &BrowserIdleRetirementIntent, b: &BrowserIdleRetirementIntent) -
                 .any(|b| a.browser.profile_id == b.browser.profile_id)
         })
 }
+pub(super) fn retirement_records(
+    connection: &Connection,
+) -> Result<Vec<BrowserIdleRetirementRecord>> {
+    Ok(ledger(connection)?.records.into_values().collect())
+}
+
+#[cfg(test)]
+thread_local! {
+    static CUSTODY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn ledger(connection: &Connection) -> Result<Ledger> {
     let ledger: Ledger =
         load_optional_document(connection, DOCUMENT, SCHEMA).map_err(|_| Error::InvalidRecord)?;
+    validate_ledger(connection, ledger)
+}
+
+/// Operation setup needs outstanding custody. Keep the original document for
+/// publication and historical readback, and deserialize only active rows here.
+fn operation_ledger(connection: &Connection) -> Result<Ledger> {
+    let row = connection
+        .query_row(
+            "SELECT schema_version, CASE
+            WHEN json_type(d.json, '$.records') IS 'object'
+             AND coalesce(json_type(d.json, '$.activities'), 'object') = 'object'
+            THEN json_set(d.json,
+                '$.records', (SELECT json_group_object(e.key,json(e.value))
+                    FROM json_each(d.json,'$.records') e
+                    WHERE json_type(e.value,'$.deferred') IS NOT 'true'
+                      AND json_type(e.value,'$.completed') IS NOT 'object'),
+                '$.activities', (SELECT json_group_object(e.key,json(e.value))
+                    FROM json_each(d.json,'$.activities') e
+                    WHERE json_type(e.value,'$.originalEnded') IS NOT 'true'))
+            ELSE d.json END
+         FROM state_documents d WHERE d.kind=?1",
+            [DOCUMENT],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(|_| Error::InvalidRecord)?;
+    let ledger = match row {
+        None => Ledger::default(),
+        Some((schema, json)) if schema == SCHEMA => {
+            serde_json::from_str(&json).map_err(|_| Error::InvalidRecord)?
+        }
+        Some(_) => return Err(Error::InvalidRecord),
+    };
+    validate_ledger(connection, ledger)
+}
+
+fn validate_ledger(connection: &Connection, ledger: Ledger) -> Result<Ledger> {
+    #[cfg(test)]
+    CUSTODY_READS.set(CUSTODY_READS.get() + 1);
     let version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|_| Error::Unavailable)?;
-    if !ledger.records.is_empty() && !(2..=4).contains(&version) {
+    // These are document introduction floors. Other browser features can
+    // promote the shared database without changing either custody document.
+    if !ledger.records.is_empty() && !(2..=BROWSER_RUNTIME_DATABASE_MAX_SCHEMA).contains(&version) {
         return Err(Error::InvalidRecord);
     }
-    if !ledger.activities.is_empty() && !(3..=4).contains(&version) {
+    if !ledger.activities.is_empty()
+        && !(3..=BROWSER_RUNTIME_DATABASE_MAX_SCHEMA).contains(&version)
+    {
         return Err(Error::InvalidRecord);
     }
     for (id, activity) in &ledger.activities {
@@ -57,7 +117,7 @@ fn ledger(connection: &Connection) -> Result<Ledger> {
             || uuid::Uuid::parse_str(id).is_err()
             || activity.browser.pid == 0
             || activity.browser.profile_id.is_empty()
-            || ((activity.process_identity.is_some() || activity.original_ended) && version != 4)
+            || ((activity.process_identity.is_some() || activity.original_ended) && version < 4)
             || activity.process_identity.as_ref().is_some_and(|identity| {
                 identity.pid != activity.browser.pid
                     || identity.start_token.trim().is_empty()
@@ -74,6 +134,9 @@ fn ledger(connection: &Connection) -> Result<Ledger> {
     let mut pending: Vec<&BrowserIdleRetirementIntent> = vec![];
     for (id, record) in &ledger.records {
         record.validate()?;
+        if record.retained_live && version < 5 {
+            return Err(Error::InvalidRecord);
+        }
         if id != &record.intent.id || !operations.insert(wire_identity(&record.intent)?) {
             return Err(Error::InvalidRecord);
         }
@@ -119,6 +182,18 @@ pub(super) fn reject_profile_metadata_mutation(
     Ok(())
 }
 
+/// Pool selection cannot reuse a desktop while retirement still owns it.
+/// Final launch admission rechecks this reservation under its transaction.
+pub(super) fn assignment_available(
+    connection: &Connection,
+    assignment: &RemoteViewAssignmentRecord,
+) -> Result<bool> {
+    Ok(!ledger(connection)?.records.values().any(|record| {
+        !record.is_terminal()
+            && record.intent.provider.assignment.desktop_id == assignment.desktop_id
+    }))
+}
+
 /// Check under the caller's immediate transaction, before admitting a launch
 /// or release. Pending native completion still protects its original profile.
 pub(super) fn reject_retirement_admission(
@@ -150,6 +225,22 @@ pub(super) fn reject_retirement_admission(
 /// Ordinary writers may advance unrelated work, but cannot replace the active
 /// physical projection of a pending operation. The exact atomic retirement
 /// publisher names the operations it settles; every other scope stays fenced.
+fn activity_ownership(connection: &Connection) -> Result<BrowserSessionState> {
+    let json: String = connection
+        .query_row(
+            "SELECT json_object('browsers',coalesce(json_extract(json,'$.browsers'),json('{}')),
+            'idleClosedBrowsers',coalesce(json_extract(json,'$.idleClosedBrowsers'),json('{}')),
+            'sharedBrowserIds',coalesce(json_extract(json,'$.sharedBrowserIds'),json('[]')),
+            'sessions',coalesce(json_extract(json,'$.sessions'),json('{}')),
+            'tabs',coalesce(json_extract(json,'$.tabs'),json('{}')))
+         FROM selection_live WHERE kind=?1 AND schema_version=?2",
+            rusqlite::params![SESSION_STATE_DOCUMENT, BROWSER_SESSION_STATE_SCHEMA_V1],
+            |row| row.get(0),
+        )
+        .map_err(|_| Error::Unavailable)?;
+    serde_json::from_str(&json).map_err(|_| Error::InvalidRecord)
+}
+
 pub(super) fn reject_retirement_publication(
     connection: &Connection,
     before: &BrowserSessionState,
@@ -157,7 +248,23 @@ pub(super) fn reject_retirement_publication(
     admitted_ids: &[String],
     activity_ids: &[String],
 ) -> Result<()> {
-    for activity in ledger(connection)?
+    check_retirement_publication(
+        &ledger(connection)?,
+        before,
+        after,
+        admitted_ids,
+        activity_ids,
+    )
+}
+
+fn check_retirement_publication(
+    records: &Ledger,
+    before: &BrowserSessionState,
+    after: &BrowserSessionState,
+    admitted_ids: &[String],
+    activity_ids: &[String],
+) -> Result<()> {
+    for activity in records
         .activities
         .values()
         .filter(|activity| !activity.original_ended && !activity_ids.contains(&activity.id))
@@ -176,7 +283,7 @@ pub(super) fn reject_retirement_publication(
             return Err(Error::ActivityActive);
         }
     }
-    for record in ledger(connection)?
+    for record in records
         .records
         .values()
         .filter(|record| !record.is_terminal() && !admitted_ids.contains(&record.intent.id))
@@ -264,6 +371,17 @@ pub(super) fn reject_retirement_publication(
 }
 
 impl BrowserIdleRetirementCustodyStore for BrowserSessionSqliteStore {
+    fn browser_operation_custody(
+        &mut self,
+    ) -> std::result::Result<BrowserOperationCustody, &'static str> {
+        let records = operation_ledger(self.remote_view_mutation_connection())
+            .map_err(|_| "browser_session_activity_readback_unavailable")?;
+        Ok(BrowserOperationCustody {
+            activities: records.activities.into_values().collect(),
+            retirements: records.records.into_values().collect(),
+        })
+    }
+
     fn browser_activity_records(&mut self) -> Result<Vec<BrowserActivityRecord>> {
         Ok(ledger(self.remote_view_mutation_connection())?
             .activities
@@ -285,8 +403,11 @@ impl BrowserIdleRetirementCustodyStore for BrowserSessionSqliteStore {
         }
         record.original_ended = true;
         save_document(&transaction, DOCUMENT, SCHEMA, &records).map_err(|_| Error::Unavailable)?;
+        let version: i64 = transaction
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(|_| Error::Unavailable)?;
         transaction
-            .pragma_update(None, "user_version", 4i64)
+            .pragma_update(None, "user_version", version.max(4))
             .map_err(|_| Error::Unavailable)?;
         transaction.commit().map_err(|_| Error::Unavailable)
     }
@@ -304,29 +425,71 @@ impl BrowserIdleRetirementCustodyStore for BrowserSessionSqliteStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::Unavailable)?;
         let mut records = ledger(&transaction)?;
-        if current(&transaction)? != *expected
-            || expected.browsers.get(&browser.id).is_none_or(|root| {
-                root.pid != browser.pid
-                    || root.cdp_endpoint != browser.cdp_endpoint
-                    || root.profile_id != browser.profile_id
-                    || root.desktop != browser.desktop
+        let actual = activity_ownership(&transaction)?;
+        // Metadata publication is independent of physical browser use. A peer
+        // counter, tab timestamp or session membership update must not veto a
+        // command on the same browser. Bind admission to the current resource
+        // inside this writer transaction, while preserving lifecycle exclusion.
+        let same_browser = |state: &BrowserSessionState| {
+            state.browsers.get(&browser.id).is_some_and(|root| {
+                root.id == browser.id
+                    && root.pid == browser.pid
+                    && root.cdp_endpoint == browser.cdp_endpoint
+                    && root.profile_id == browser.profile_id
+                    && root
+                        .desktop
+                        .as_ref()
+                        .map(|desktop| (&desktop.desktop_id, desktop.generation))
+                        == browser
+                            .desktop
+                            .as_ref()
+                            .map(|desktop| (&desktop.desktop_id, desktop.generation))
             })
-            || expected.idle_closed_browsers.contains_key(&browser.id)
-            || records.activities.contains_key(id)
-            || records.records.values().any(|record| {
-                !record.is_terminal()
-                    && record
-                        .intent
-                        .scopes
-                        .iter()
-                        .any(|scope| scope.browser.profile_id == browser.profile_id)
+        };
+        use agent_browser_service_model::BrowserActivityAdmissionConflict as Cause;
+        let conflict = if !same_browser(expected) {
+            Some(Cause::ExpectedIdentityChanged)
+        } else if !same_browser(&actual) {
+            Some(match actual.browsers.get(&browser.id) {
+                None => Cause::CurrentBrowserMissing,
+                Some(root) if root.pid != browser.pid => Cause::CurrentProcessChanged,
+                Some(root) if root.cdp_endpoint != browser.cdp_endpoint => {
+                    Cause::CurrentEndpointChanged
+                }
+                Some(root) if root.profile_id != browser.profile_id => Cause::CurrentProfileChanged,
+                Some(root)
+                    if root.desktop.as_ref().map(|d| (&d.desktop_id, d.generation))
+                        != browser
+                            .desktop
+                            .as_ref()
+                            .map(|d| (&d.desktop_id, d.generation)) =>
+                {
+                    Cause::CurrentDesktopChanged
+                }
+                _ => Cause::CurrentIdentityChanged,
             })
-        {
-            return Err(Error::Conflict);
+        } else if actual.idle_closed_browsers.contains_key(&browser.id) {
+            Some(Cause::BrowserRetired)
+        } else if records.activities.contains_key(id) {
+            Some(Cause::RequestAlreadyRecorded)
+        } else if records.records.values().any(|record| {
+            !record.is_terminal()
+                && record
+                    .intent
+                    .scopes
+                    .iter()
+                    .any(|scope| scope.browser.profile_id == browser.profile_id)
+        }) {
+            Some(Cause::RetirementActive)
+        } else {
+            None
+        };
+        if let Some(cause) = conflict {
+            return Err(Error::ActivityAdmission(cause));
         }
-        let root = expected.browsers.get(&browser.id).ok_or(Error::Conflict)?;
+        let root = actual.browsers.get(&browser.id).ok_or(Error::Conflict)?;
         let process_identity =
-            if root.desktop.is_none() || expected.shared_browser_ids.contains(&root.id) {
+            if root.desktop.is_none() || actual.shared_browser_ids.contains(&root.id) {
                 None
             } else {
                 match super::browser_launch_custody_store::published_process_identity(
@@ -493,6 +656,14 @@ impl BrowserIdleRetirementCustodyStore for BrowserSessionSqliteStore {
         }
         records.records.insert(next.intent.id.clone(), next.clone());
         save_document(&transaction, DOCUMENT, SCHEMA, &records).map_err(|_| Error::Unavailable)?;
+        if next.retained_live {
+            let version: i64 = transaction
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .map_err(|_| Error::Unavailable)?;
+            transaction
+                .pragma_update(None, "user_version", version.max(5))
+                .map_err(|_| Error::Unavailable)?;
+        }
         transaction.commit().map_err(|_| Error::Unavailable)
     }
     fn admit_idle_retirement_preparation(
@@ -582,21 +753,69 @@ impl BrowserSessionSqliteStore {
             .remote_view_mutation_connection()
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::Unavailable)?;
-        if current(&transaction)? != *expected {
-            return Err(Error::Conflict);
-        }
+        let activity_only = ids.is_empty() && launch.is_none() && expected == state;
+        let actual = if activity_only {
+            activity_ownership(&transaction)?
+        } else {
+            current(&transaction)?
+        };
+        let merged = if activity_only {
+            None
+        } else {
+            Some(
+                super::browser_session_host::reconciliation::reconcile_and_record(
+                    &transaction,
+                    expected,
+                    state,
+                    &actual,
+                )
+                .map_err(|_| Error::Unavailable)?,
+            )
+        };
+        let expected = &actual;
+        let state = merged.as_ref().unwrap_or(expected);
         let mut records = ledger(&transaction)?;
-        reject_retirement_publication(&transaction, expected, state, ids, activity_ids)?;
+        check_retirement_publication(&records, expected, state, ids, activity_ids)?;
         if activity_ids.iter().collect::<BTreeSet<_>>().len() != activity_ids.len() {
             return Err(Error::InvalidRecord);
         }
         for id in activity_ids {
-            if !records
-                .activities
-                .get(id)
-                .is_some_and(|record| record.acknowledged || record.original_ended)
-            {
-                return Err(Error::Conflict);
+            if let Some(record) = records.activities.get(id) {
+                if !record.acknowledged && !record.original_ended {
+                    return Err(Error::Conflict);
+                }
+            } else {
+                // Absence is not completion evidence. Only this exact receipt,
+                // committed with the original publication, permits idempotency.
+                let receipt = published_activity_receipt(&transaction, id)?;
+                let same_root = |candidate: Option<&ManagedBrowserInstance>| {
+                    candidate.is_some_and(|root| {
+                        root.id == receipt.browser.id
+                            && root.pid == receipt.browser.pid
+                            && root.profile_id == receipt.browser.profile_id
+                            && root.cdp_endpoint == receipt.browser.cdp_endpoint
+                            && root.desktop == receipt.browser.desktop
+                    })
+                };
+                if !receipt.acknowledged
+                    || receipt.original_ended
+                    || !same_root(expected.browsers.get(&receipt.browser.id))
+                    || !same_root(state.browsers.get(&receipt.browser.id))
+                {
+                    return Err(Error::Conflict);
+                }
+                if let Some(identity) = &receipt.process_identity {
+                    if super::browser_launch_custody_store::published_process_identity(
+                        &transaction,
+                        &receipt.browser,
+                    )
+                    .map_err(|_| Error::Conflict)?
+                    .as_ref()
+                        != Some(identity)
+                    {
+                        return Err(Error::Conflict);
+                    }
+                }
             }
         }
 
@@ -618,6 +837,13 @@ impl BrowserSessionSqliteStore {
                 state,
             )
             .map_err(|_| Error::Conflict)?;
+            super::browser_launch_custody_store::record_handoff_recovery_bindings(
+                &transaction,
+                intent,
+                expected,
+                state,
+            )
+            .map_err(|_| Error::Conflict)?;
         } else {
             super::browser_launch_custody_store::reject_fenced_browser_publication(
                 &transaction,
@@ -626,13 +852,16 @@ impl BrowserSessionSqliteStore {
             )
             .map_err(|_| Error::Conflict)?;
         }
-        save_document(
-            &transaction,
-            SESSION_STATE_DOCUMENT,
-            BROWSER_SESSION_STATE_SCHEMA_V1,
-            state,
-        )
-        .map_err(|_| Error::Unavailable)?;
+        if !activity_only {
+            save_document(
+                &transaction,
+                SESSION_STATE_DOCUMENT,
+                BROWSER_SESSION_STATE_SCHEMA_V1,
+                state,
+            )
+            .map_err(|_| Error::Unavailable)?;
+        }
+        let mut finished = Vec::new();
         for id in activity_ids {
             // Resource-ended history is immutable outcome evidence, not a
             // transient reservation to delete. A delayed publisher can still
@@ -642,28 +871,131 @@ impl BrowserSessionSqliteStore {
                 .get(id)
                 .is_some_and(|record| !record.original_ended)
             {
-                records.activities.remove(id);
+                let receipt = records.activities.remove(id).ok_or(Error::Conflict)?;
+                finished.push(receipt);
             }
         }
+        append_activity_receipts(&transaction, &finished)?;
         // History projection may archive terminal rows in this transaction.
         // Bind custody to the actual retained session document, not a pre-archive copy.
-        let published = current(&transaction)?;
-        for id in ids {
-            records
-                .records
-                .get_mut(id)
-                .ok_or(Error::Conflict)?
-                .record_publication(&published)?;
+        if !ids.is_empty() {
+            let published = current(&transaction)?;
+            for id in ids {
+                records
+                    .records
+                    .get_mut(id)
+                    .ok_or(Error::Conflict)?
+                    .record_publication(&published)?;
+            }
         }
         save_document(&transaction, DOCUMENT, SCHEMA, &records).map_err(|_| Error::Unavailable)?;
         transaction.commit().map_err(|_| Error::Unavailable)
     }
 }
 
+/// Old owners read the v1 JSON array directly. Keep that wire format while
+/// decoding only the exact receipt that could authorize this retry.
+fn published_activity_receipt(connection: &Connection, id: &str) -> Result<BrowserActivityRecord> {
+    let row: Option<String> = connection
+        .query_row(
+            "SELECT json(e.value) FROM state_documents d,jsonb_each(d.json) e
+         WHERE d.kind=?1 AND d.schema_version=?2 AND e.type='object'
+           AND json_extract(e.value,'$.id')=?3 LIMIT 1",
+            rusqlite::params![ACTIVITY_PUBLICATIONS, ACTIVITY_PUBLICATIONS_SCHEMA, id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| Error::Unavailable)?;
+    serde_json::from_str(&row.ok_or(Error::Conflict)?).map_err(|_| Error::InvalidRecord)
+}
+
+fn append_activity_receipts(
+    connection: &Connection,
+    finished: &[BrowserActivityRecord],
+) -> Result<()> {
+    if finished.is_empty() {
+        return Ok(());
+    }
+    if let [receipt] = finished {
+        // An ordinary command appends one acknowledgment. SQLite traverses the
+        // binary JSON to find a previous ID without allocating all 4,096
+        // browser/process records in Rust or serializing them back individually.
+        let shape: Option<(String, String, i64, String)> = connection
+            .query_row(
+                "SELECT schema_version,json_type(d.json),json_array_length(d.json),
+                    (SELECT json_group_array(e.key) FROM jsonb_each(d.json) e
+                     WHERE e.type='object' AND json_extract(e.value,'$.id')=?2)
+             FROM state_documents d WHERE kind=?1",
+                rusqlite::params![ACTIVITY_PUBLICATIONS, receipt.id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()
+            .map_err(|_| Error::Unavailable)?;
+        let Some((schema, kind, len, positions)) = shape else {
+            return save_document(
+                connection,
+                ACTIVITY_PUBLICATIONS,
+                ACTIVITY_PUBLICATIONS_SCHEMA,
+                &finished,
+            )
+            .map_err(|_| Error::Unavailable);
+        };
+        if schema != ACTIVITY_PUBLICATIONS_SCHEMA || kind != "array" {
+            return Err(Error::InvalidRecord);
+        }
+        let positions: Vec<usize> =
+            serde_json::from_str(&positions).map_err(|_| Error::InvalidRecord)?;
+        if len <= ACTIVITY_PUBLICATIONS_LIMIT as i64 && positions.len() <= 1 {
+            let drop_index = positions
+                .first()
+                .copied()
+                .or_else(|| (len == ACTIVITY_PUBLICATIONS_LIMIT as i64).then_some(0));
+            let drop_path = drop_index.map(|i| format!("$[{i}]"));
+            let encoded = serde_json::to_string(receipt).map_err(|_| Error::InvalidRecord)?;
+            connection
+                .execute(
+                    "INSERT INTO state_documents(kind,schema_version,json)
+                     SELECT kind,schema_version,json_insert(
+                        CASE WHEN ?2 IS NULL THEN jsonb(json) ELSE jsonb_remove(json,?2) END,
+                        '$[#]',jsonb(?3))
+                     FROM state_documents WHERE kind=?1
+                     ON CONFLICT(kind) DO UPDATE SET json=excluded.json",
+                    rusqlite::params![ACTIVITY_PUBLICATIONS, drop_path, encoded],
+                )
+                .map_err(|_| Error::Unavailable)?;
+            return Ok(());
+        }
+    }
+    // A multi-effect publication or a noncanonical legacy window is rebuilt
+    // once. Opaque unrelated historical records cannot veto the active task.
+    let mut window: Vec<serde_json::Value> = load_optional_document(
+        connection,
+        ACTIVITY_PUBLICATIONS,
+        ACTIVITY_PUBLICATIONS_SCHEMA,
+    )
+    .map_err(|_| Error::Unavailable)?;
+    let new_ids: BTreeSet<_> = finished.iter().map(|row| row.id.as_str()).collect();
+    window.retain(|row| row["id"].as_str().is_none_or(|id| !new_ids.contains(id)));
+    for receipt in finished {
+        window.push(serde_json::to_value(receipt).map_err(|_| Error::InvalidRecord)?);
+    }
+    window.drain(..window.len().saturating_sub(ACTIVITY_PUBLICATIONS_LIMIT));
+    save_document(
+        connection,
+        ACTIVITY_PUBLICATIONS,
+        ACTIVITY_PUBLICATIONS_SCHEMA,
+        &window,
+    )
+    .map_err(|_| Error::Unavailable)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::browser_session_store::BrowserSessionSqliteStore;
-    use super::{reject_profile_metadata_mutation, Error};
+    use super::{
+        reject_profile_metadata_mutation, Error, ACTIVITY_PUBLICATIONS,
+        ACTIVITY_PUBLICATIONS_SCHEMA,
+    };
     use agent_browser_service_model::*;
     use rusqlite::Connection;
     use serde_json::{json, Value};
@@ -687,6 +1019,109 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn operation_setup_reads_the_shared_custody_document_once() {
+        let fixture = Fixture::new();
+        let mut owner = fixture.open(true);
+        let (state, intent, _) = setup(&mut owner);
+        let id = uuid::Uuid::new_v4().to_string();
+        owner
+            .admit_browser_activity(&id, &intent.scopes[0].browser, &state)
+            .unwrap();
+        super::CUSTODY_READS.set(0);
+        let custody = owner.browser_operation_custody().unwrap();
+        assert_eq!(custody.activities[0].id, id);
+        assert!(custody.retirements.is_empty());
+        assert_eq!(super::CUSTODY_READS.get(), 1);
+    }
+
+    #[test]
+    fn publishing_acknowledged_activity_reads_custody_once() {
+        let fixture = Fixture::new();
+        let mut owner = fixture.open(true);
+        let (state, intent, _) = setup(&mut owner);
+        let id = uuid::Uuid::new_v4().to_string();
+        owner
+            .admit_browser_activity(&id, &intent.scopes[0].browser, &state)
+            .unwrap();
+        owner.acknowledge_browser_activity(&id).unwrap();
+        super::CUSTODY_READS.set(0);
+        owner
+            .publish_session_retirements(&state, &state, &[], None, &[id])
+            .unwrap();
+        assert_eq!(super::CUSTODY_READS.get(), 1);
+    }
+
+    #[test]
+    fn ordinary_activity_survives_unrelated_metadata_publication() {
+        let fixture = Fixture::new();
+        let mut owner = fixture.open(true);
+        let (baseline, intent, _) = setup(&mut owner);
+        let mut peer = fixture.open(false);
+        let mut metadata = baseline.clone();
+        metadata.next_session_sequence += 1;
+        metadata
+            .browsers
+            .get_mut("browser-a")
+            .unwrap()
+            .desktop
+            .as_mut()
+            .unwrap()
+            .friendly_route_label = "Current friendly label".into();
+        peer.compare_and_save_session_state(&baseline, &metadata)
+            .unwrap();
+        owner
+            .admit_browser_activity(
+                &uuid::Uuid::new_v4().to_string(),
+                &intent.scopes[0].browser,
+                &baseline,
+            )
+            .expect("unrelated metadata must not block activity on the unchanged browser");
+        assert_eq!(owner.load_session_state().unwrap(), metadata);
+    }
+
+    #[test]
+    fn ordinary_activity_rechecks_current_browser_identity_after_peer_publication() {
+        for change in ["pid", "endpoint", "profile", "desktop", "removed"] {
+            let fixture = Fixture::new();
+            let mut owner = fixture.open(true);
+            let (baseline, intent, _) = setup(&mut owner);
+            let mut peer = fixture.open(false);
+            let mut replacement = baseline.clone();
+            let browser = replacement.browsers.get_mut("browser-a").unwrap();
+            match change {
+                "pid" => browser.pid += 1,
+                "endpoint" => browser.cdp_endpoint.push_str("/replacement"),
+                "profile" => browser.profile_id = "replacement-profile".into(),
+                "desktop" => browser.desktop.as_mut().unwrap().generation += 1,
+                "removed" => {
+                    replacement.browsers.remove("browser-a");
+                }
+                _ => unreachable!(),
+            }
+            peer.compare_and_save_session_state(&baseline, &replacement)
+                .unwrap();
+            assert_eq!(
+                owner.admit_browser_activity(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &intent.scopes[0].browser,
+                    &baseline,
+                ),
+                Err(Error::ActivityAdmission(match change {
+                    "pid" => BrowserActivityAdmissionConflict::CurrentProcessChanged,
+                    "endpoint" => BrowserActivityAdmissionConflict::CurrentEndpointChanged,
+                    "profile" => BrowserActivityAdmissionConflict::CurrentProfileChanged,
+                    "desktop" => BrowserActivityAdmissionConflict::CurrentDesktopChanged,
+                    "removed" => BrowserActivityAdmissionConflict::CurrentBrowserMissing,
+                    _ => unreachable!(),
+                })),
+                "must reject changed current {change}"
+            );
+            assert!(owner.browser_activity_records().unwrap().is_empty());
+            assert_eq!(owner.load_session_state().unwrap(), replacement);
         }
     }
 
@@ -764,8 +1199,73 @@ mod tests {
                 &intent.scopes[0].browser,
                 &state
             ),
-            Err(BrowserIdleRetirementStoreError::Conflict)
+            Err(BrowserIdleRetirementStoreError::ActivityAdmission(
+                BrowserActivityAdmissionConflict::RetirementActive,
+            ))
         );
+    }
+
+    #[test]
+    fn activity_readback_survives_finite_handoff_schema_promotion() {
+        let fixture = Fixture::new();
+        let mut owner = fixture.open(true);
+        let (state, intent, _) = setup(&mut owner);
+        let id = uuid::Uuid::new_v4().to_string();
+        owner
+            .admit_browser_activity(&id, &intent.scopes[0].browser, &state)
+            .unwrap();
+        let before = owner.browser_activity_records().unwrap();
+        assert_eq!(before.len(), 1);
+        owner
+            .remote_view_mutation_connection()
+            .pragma_update(None, "user_version", 8)
+            .unwrap();
+        assert_eq!(owner.browser_activity_records().unwrap(), before);
+    }
+
+    #[test]
+    fn unrelated_historical_receipt_does_not_veto_new_activity_or_its_exact_retry() {
+        let fixture = Fixture::new();
+        let mut owner = fixture.open(true);
+        let (state, intent, _) = setup(&mut owner);
+        let id = uuid::Uuid::new_v4().to_string();
+        let unrelated_id = uuid::Uuid::new_v4().to_string();
+        let unrelated = json!({"id":unrelated_id,"unknownLegacyShape":true});
+        owner
+            .remote_view_mutation_connection()
+            .execute(
+                "INSERT INTO state_documents VALUES(?1,?2,?3)",
+                rusqlite::params![
+                    ACTIVITY_PUBLICATIONS,
+                    ACTIVITY_PUBLICATIONS_SCHEMA,
+                    json!([unrelated]).to_string()
+                ],
+            )
+            .unwrap();
+        owner
+            .admit_browser_activity(&id, &intent.scopes[0].browser, &state)
+            .unwrap();
+        owner.acknowledge_browser_activity(&id).unwrap();
+        for _ in 0..2 {
+            owner
+                .publish_session_retirements(&state, &state, &[], None, std::slice::from_ref(&id))
+                .unwrap();
+        }
+        let document: String = owner
+            .remote_view_mutation_connection()
+            .query_row(
+                "SELECT json FROM state_documents WHERE kind=?1",
+                [ACTIVITY_PUBLICATIONS],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let rows: Vec<Value> = serde_json::from_str(&document).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], unrelated);
+        assert_eq!(rows[1]["id"], id);
+        assert!(owner
+            .publish_session_retirements(&state, &state, &[], None, &[unrelated_id])
+            .is_err());
     }
 
     #[test]
@@ -886,6 +1386,14 @@ mod tests {
         let mut restarted = fixture.open(false);
         let retained = restarted.browser_activity_records().unwrap().remove(0);
         assert!(retained.original_ended);
+        assert!(
+            restarted
+                .browser_operation_custody()
+                .unwrap()
+                .activities
+                .is_empty(),
+            "completed activity leaked into live operation setup"
+        );
         assert!(!retained.acknowledged);
         assert_eq!(retained.process_identity, record.process_identity);
         assert_eq!(
@@ -1205,7 +1713,12 @@ mod tests {
         let mut owner = fixture.open(true);
         let (baseline, intent, prepared) = setup(&mut owner);
         owner.claim_idle_retirement(&intent, &baseline).unwrap();
-        let admitted = owner.idle_retirement_records().unwrap().pop().unwrap();
+        let admitted = owner
+            .browser_operation_custody()
+            .unwrap()
+            .retirements
+            .pop()
+            .unwrap();
         let mut started = admitted.clone();
         started.begin_preparation().unwrap();
         owner.update_idle_retirement(&admitted, &started).unwrap();

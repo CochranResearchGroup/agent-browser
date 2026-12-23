@@ -125,11 +125,185 @@ fn runtime_manifest_json_uncached() -> Value {
     })
 }
 
+/// Shared dashboard and per-session HTTP entry. Actor fields are rebuilt from
+/// the existing authenticated identity; mutation requires its current role.
+pub(super) async fn handle_siteguides_http(
+    stream: &mut tokio::net::TcpStream,
+    method: &str,
+    body: &str,
+    headers: &[(String, String)],
+    secure_cookie: bool,
+) {
+    let identity = match dashboard_auth::require_authenticated(headers, secure_cookie) {
+        Ok(identity) => identity,
+        Err(response) => {
+            let _ = stream.write_all(&response.into_http_bytes()).await;
+            return;
+        }
+    };
+    if !matches!(method, "GET" | "POST") {
+        write_json_result(
+            stream,
+            Err("SiteGuides supports GET and POST".into()),
+            "405 Method Not Allowed",
+        )
+        .await;
+        return;
+    }
+    let input = if method == "GET" {
+        json!({"operation":"list"})
+    } else {
+        match serde_json::from_str::<Value>(body) {
+            Ok(value) if value.is_object() => value,
+            _ => {
+                write_json_result(
+                    stream,
+                    Err("Invalid SiteGuides request".into()),
+                    "400 Bad Request",
+                )
+                .await;
+                return;
+            }
+        }
+    };
+    let operation = input
+        .get("operation")
+        .and_then(Value::as_str)
+        .unwrap_or("list");
+    match crate::native::workspace_siteguides::operation_is_write(operation) {
+        Ok(true) => {
+            if let Err(response) = dashboard_auth::require_superuser(headers, secure_cookie) {
+                let _ = stream.write_all(&response.into_http_bytes()).await;
+                return;
+            }
+        }
+        Ok(false) => {}
+        Err(error) => {
+            write_json_result(stream, Err(error), "400 Bad Request").await;
+            return;
+        }
+    }
+    let result = crate::native::workspace_siteguides::handle_workspace_siteguides(
+        &input,
+        &identity.username,
+        super::app_intelligence::operator_confirmation_directory(),
+    )
+    .await;
+    let status = if result.is_ok() {
+        "200 OK"
+    } else {
+        "503 Service Unavailable"
+    };
+    write_json_result(
+        stream,
+        result.map(|data| json!({"success":true,"data":data}).to_string()),
+        status,
+    )
+    .await;
+}
+
+pub(super) async fn handle_profile_library_http(
+    stream: &mut tokio::net::TcpStream,
+    method: &str,
+    body: &str,
+    headers: &[(String, String)],
+    secure_cookie: bool,
+) {
+    let identity = match dashboard_auth::require_authenticated(headers, secure_cookie) {
+        Ok(identity) => identity,
+        Err(response) => {
+            let _ = stream.write_all(&response.into_http_bytes()).await;
+            return;
+        }
+    };
+    if !matches!(method, "GET" | "POST") {
+        write_json_result(
+            stream,
+            Err("Profile library supports GET and POST".into()),
+            "405 Method Not Allowed",
+        )
+        .await;
+        return;
+    }
+    let input = if method == "GET" {
+        json!({"operation":"list"})
+    } else {
+        match serde_json::from_str::<Value>(body) {
+            Ok(value) if value.is_object() => value,
+            _ => {
+                write_json_result(
+                    stream,
+                    Err("Invalid profile library request".into()),
+                    "400 Bad Request",
+                )
+                .await;
+                return;
+            }
+        }
+    };
+    let mut command = json!({"action":"workspace_profile_library"});
+    for field in [
+        "operation",
+        "profileId",
+        "associations",
+        "expectedAssociations",
+        "sitePolicyId",
+        "account",
+        "organization",
+        "browserBuild",
+        "cdpConnected",
+    ] {
+        if let Some(value) = input.get(field) {
+            command[field] = value.clone();
+        }
+    }
+    if command.get("operation").and_then(Value::as_str) == Some("replace_associations") {
+        if let Err(response) = dashboard_auth::require_superuser(headers, secure_cookie) {
+            let _ = stream.write_all(&response.into_http_bytes()).await;
+            return;
+        }
+    }
+    command["servicePrincipalId"] = json!(format!("dashboard:{}", identity.username.trim()));
+    command["servicePrincipalProvenance"] = json!("authenticated_transport");
+    let result =
+        crate::native::workspace_profile_library::handle_workspace_profile_library(&command).await;
+    let status = match result.as_ref().err().map(String::as_str) {
+        Some(error)
+            if error.contains("changed; reload")
+                || error == "browser_inventory_identity_conflict" =>
+        {
+            "409 Conflict"
+        }
+        Some(error) if error.starts_with("browser_runtime_") => "503 Service Unavailable",
+        Some("Profile unavailable or permission denied") => "403 Forbidden",
+        Some(_) => "400 Bad Request",
+        None => "200 OK",
+    };
+    write_json_result(
+        stream,
+        result.map(|data| json!({"success":true,"data":data}).to_string()),
+        status,
+    )
+    .await;
+}
+
 fn runtime_environment_label(configured: Option<&str>) -> &'static str {
     match configured {
         Some("development") => "development",
         _ => "production",
     }
+}
+
+/// The Rust fallback is never a built frontend, even beside stale script files.
+fn dashboard_assets_built(index: Option<&[u8]>, has_javascript: bool) -> bool {
+    const PLACEHOLDER: &[u8] = b"Dashboard not built.";
+    has_javascript
+        && index.is_some_and(|html| {
+            !html.is_empty()
+                && !html
+                    .windows(PLACEHOLDER.len())
+                    .any(|window| window == PLACEHOLDER)
+        })
 }
 
 fn dashboard_asset_manifest() -> Value {
@@ -148,7 +322,15 @@ fn dashboard_asset_manifest() -> Value {
         }
         hasher.update([0]);
     }
+    let index = DashboardAssets::get("index.html");
+    let built = dashboard_assets_built(
+        index.as_ref().map(|content| content.data.as_ref()),
+        names
+            .iter()
+            .any(|name| name.starts_with("_next/static/") && name.ends_with(".js")),
+    );
     json!({
+        "built": built,
         "assetCount": names.len(),
         "totalBytes": total_bytes,
         "sha256": format!("{:x}", hasher.finalize()),
@@ -231,6 +413,16 @@ pub(super) async fn handle_http_request(
         }
     }
 
+    if path == "/api/dashboard/siteguides" && method != "POST" {
+        handle_siteguides_http(&mut stream, method, "", &headers, secure_cookie).await;
+        return;
+    }
+
+    if path == "/api/dashboard/profile-library" && method != "POST" {
+        handle_profile_library_http(&mut stream, method, "", &headers, secure_cookie).await;
+        return;
+    }
+
     if method == "GET" && path == "/api/dashboard-auth/status" {
         let response = dashboard_auth::auth_status_response(&headers, secure_cookie);
         let _ = stream.write_all(&response.into_http_bytes()).await;
@@ -246,7 +438,9 @@ pub(super) async fn handle_http_request(
     if method == "POST" {
         let full_body = read_full_body(&mut stream, peeked).await;
         if full_body.is_none()
-            && (path == "/api/chat"
+            && (path == "/api/dashboard/profile-library"
+                || path == "/api/dashboard/siteguides"
+                || path == "/api/chat"
                 || path == APP_INTELLIGENCE_INSPECT_HTTP_ROUTE
                 || path == APP_INTELLIGENCE_OPERATOR_TURN_HTTP_ROUTE
                 || path == APP_INTELLIGENCE_OPERATOR_CONFIRM_HTTP_ROUTE
@@ -264,6 +458,16 @@ pub(super) async fn handle_http_request(
             return;
         }
         let body_str = full_body.as_deref().unwrap_or("");
+        if path == "/api/dashboard/siteguides" {
+            handle_siteguides_http(&mut stream, method, body_str, &headers, secure_cookie).await;
+            return;
+        }
+        if path == "/api/dashboard/profile-library" {
+            handle_profile_library_http(&mut stream, method, body_str, &headers, secure_cookie)
+                .await;
+            return;
+        }
+
         if let Some((encoded_profile_id, operation)) = service_profile_repair_route(path) {
             let profile_id = match decode_path_segment(encoded_profile_id, "profile repair id") {
                 Ok(profile_id) => profile_id,
@@ -433,6 +637,20 @@ pub(super) async fn handle_http_request(
             return;
         }
 
+        if path == "/api/command"
+            && serde_json::from_str::<Value>(body_str)
+                .ok()
+                .as_ref()
+                .and_then(|value| value.get("action"))
+                .and_then(Value::as_str)
+                == Some("workspace_profile_library")
+        {
+            // The legacy raw-command alias must retain this action's same
+            // authenticated role and actor boundary before native dispatch.
+            handle_profile_library_http(&mut stream, method, body_str, &headers, secure_cookie)
+                .await;
+            return;
+        }
         if path == "/api/command" {
             let result = relay_command_to_daemon(session_name, body_str).await;
             let (status, resp_body) = match result {
@@ -468,6 +686,26 @@ pub(super) async fn handle_http_request(
         if path == APP_INTELLIGENCE_INSPECT_HTTP_ROUTE {
             let (status, value) = inspect_workspace_response(body_str);
             write_json_value(&mut stream, status, value).await;
+            return;
+        }
+
+        if super::remote_view_presentation::is_im_receipts_browser_post(method, path) {
+            let identity = match dashboard_auth::require_authenticated(&headers, secure_cookie) {
+                Ok(identity) => identity,
+                Err(response) => {
+                    let _ = stream.write_all(&response.into_http_bytes()).await;
+                    return;
+                }
+            };
+            let response =
+                super::remote_view_presentation::authenticated_im_receipts_browser_response(
+                    path,
+                    body_str,
+                    &headers,
+                    &identity.username,
+                )
+                .await;
+            let _ = stream.write_all(&response.into_http_bytes()).await;
             return;
         }
 
@@ -514,7 +752,21 @@ pub(super) async fn handle_http_request(
         }
 
         if path == SERVICE_REQUEST_HTTP_ROUTE {
-            let service_state = load_service_state();
+            if let Some(response) = super::super::service_store::sqlite_maintenance_refusal(
+                "service_request",
+                None,
+                false,
+            ) {
+                write_json_value(&mut stream, "503 Service Unavailable", json!(response)).await;
+                return;
+            }
+            let service_state = match checked_service_state() {
+                Ok(state) => state,
+                Err(error) => {
+                    write_json_result(&mut stream, Err(error), "503 Service Unavailable").await;
+                    return;
+                }
+            };
             let authenticated_principal =
                 match optional_profile_capability_authority(&headers, &service_state) {
                     Ok(authority) => authority,
@@ -966,7 +1218,13 @@ pub(super) async fn handle_http_request(
     }
 
     if method == "GET" && path == "/api/service/access-plan" {
-        let service_state = load_service_state();
+        let service_state = match checked_service_state() {
+            Ok(state) => state,
+            Err(error) => {
+                write_json_result(&mut stream, Err(error), "503 Service Unavailable").await;
+                return;
+            }
+        };
         let authenticated_principal =
             match optional_profile_capability_authority(&headers, &service_state) {
                 Ok(authority) => authority,
@@ -1262,6 +1520,11 @@ pub(super) async fn handle_http_request(
         };
         let result = relay_service_command(session_name, cmd).await;
         write_json_result(&mut stream, result, "502 Bad Gateway").await;
+        return;
+    }
+
+    if method == "GET" && path == "/api/service/failures" {
+        super::dashboard::write_failure_journal_response(&mut stream, query, false).await;
         return;
     }
 
@@ -1622,13 +1885,25 @@ async fn write_json_result(
 fn json_result_parts(result: Result<String, String>, error_status: &str) -> (&str, String) {
     match result {
         Ok(resp) => ("200 OK", resp),
-        Err(e) => (
-            error_status,
-            format!(
-                r#"{{"success":false,"error":{}}}"#,
-                serde_json::to_string(&e).unwrap_or_else(|_| format!("\"{}\"", e))
-            ),
-        ),
+        Err(error) => {
+            if let Some(error) = crate::service_recovery::marked_read_failure(&error) {
+                return (
+                    "503 Service Unavailable",
+                    crate::service_recovery::unavailable(error).to_string(),
+                );
+            }
+            // This adapter has no authenticated task or physical-effect proof.
+            // Typed admission rejections retain their own response path; raw
+            // owner errors acquire recourse without claiming safe replay.
+            let request = uuid::Uuid::new_v4().to_string();
+            let mut response = json!({"success":false,"error":error});
+            crate::native::service_failure::attach_public_failure(
+                &mut response,
+                &json!({"action":"http_service_gateway","requestId":request}),
+                "http_service_gateway",
+            );
+            (error_status, response.to_string())
+        }
     }
 }
 
@@ -1753,14 +2028,14 @@ async fn stream_api_send_input(port: u16, body: &str) -> Value {
     json!({"success": true})
 }
 
-async fn service_status_command(query: Option<&str>) -> Value {
+async fn service_status_command(query: Option<&str>) -> Result<Value, String> {
     let query = query.map(str::to_string);
     tokio::task::spawn_blocking(move || service_status_command_blocking(query.as_deref()))
         .await
-        .unwrap_or_else(|_| json!({ "action": "service_status" }))
+        .unwrap_or_else(|_| Ok(json!({ "action": "service_status" })))
 }
 
-fn service_status_command_blocking(query: Option<&str>) -> Value {
+fn service_status_command_blocking(query: Option<&str>) -> Result<Value, String> {
     let query = query_params(query);
     let full_tab_history = query.iter().any(|(key, value)| {
         matches!(key.as_str(), "full-tab-history" | "fullTabHistory")
@@ -1770,15 +2045,16 @@ fn service_status_command_blocking(query: Option<&str>) -> Value {
         .iter()
         .find(|(key, _)| key == "projection")
         .and_then(|(_, value)| (value == "dashboard-summary").then_some("dashboard_summary"));
-    json!({
+    let flags = parse_flags(&["service".to_string(), "status".to_string()]);
+    if let Some(error) = flags.service_state_error {
+        return Err(crate::service_recovery::mark_read_failure(error));
+    }
+    Ok(json!({
         "action": "service_status",
-        "launchConfig": launch_config_status(&parse_flags(&[
-            "service".to_string(),
-            "status".to_string(),
-        ])),
+        "launchConfig": launch_config_status(&flags),
         "fullTabHistory": full_tab_history,
         "statusProjection": status_projection,
-    })
+    }))
 }
 
 pub(crate) async fn service_status_http_with_relay<F, Fut>(
@@ -1790,25 +2066,36 @@ where
     F: FnOnce(String, Value) -> Fut,
     Fut: std::future::Future<Output = Result<String, String>>,
 {
-    if query_params(query)
-        .iter()
-        .any(|(key, value)| key == "projection" && value == "workspace")
-    {
-        return workspace_status_response()
+    if let Some(rail_only) = workspace_projection_query(query) {
+        return workspace_status_response(rail_only)
             .await
             .map(|response| response.to_string());
     }
     relay(
         session_name.to_string(),
-        service_status_command(query).await,
+        service_status_command(query).await?,
     )
     .await
 }
 
+/// Both the legacy full workspace and the live-only rail bypass diagnostic relay.
+pub(super) fn workspace_projection_query(query: Option<&str>) -> Option<bool> {
+    query_params(query).into_iter().find_map(|(key, value)| {
+        if key != "projection" {
+            return None;
+        }
+        match value.as_str() {
+            "rail" => Some(true),
+            "workspace" => Some(false),
+            _ => None,
+        }
+    })
+}
+
 /// Read the owner workspace directly for both HTTP listeners. Inventory must
 /// not enter diagnostic transport discovery or a full Service CLI fallback.
-pub(super) async fn workspace_status_response() -> Result<Value, String> {
-    let browser_runtime = crate::native::browser_session_store::BrowserSessionSqliteStore::default_observed_workspace_status().await?;
+pub(super) async fn workspace_status_response(rail_only: bool) -> Result<Value, String> {
+    let browser_runtime = crate::native::browser_session_store::BrowserSessionSqliteStore::default_observed_workspace_status(rail_only).await?;
     Ok(json!({"success": true, "data": {"browserRuntime": browser_runtime}}))
 }
 
@@ -2296,8 +2583,36 @@ fn service_request_command_with_state_and_authority(
         )
     })?;
     let mut command = normalized.command;
+    if let Some(object) = command.as_object_mut() {
+        object.remove("dashboardSignerStagesMs");
+    }
     command["id"] = json!(request_id);
     apply_service_request_attribution(&mut command, &normalized.attribution);
+    if action_hint == "workspace_profile_library" {
+        if command.get("operation").and_then(Value::as_str) == Some("replace_associations") {
+            let operator = authenticated_dashboard_user.ok_or_else(|| {
+                "Profile association writes require an authenticated dashboard operator".to_string()
+            });
+            operator.map_err(|message| {
+                ServiceRequestRejection::record(
+                    "http_service_request",
+                    Some(action_hint),
+                    &request_id,
+                    effective_session,
+                    ServiceRequestIssue::new(
+                        ServiceRequestIssueKind::OperatorFocusAuthority,
+                        message,
+                    ),
+                )
+            })?;
+        }
+        if let Some(username) = authenticated_dashboard_user {
+            command["servicePrincipalId"] = json!(format!("dashboard:{}", username.trim()));
+            command["servicePrincipalProvenance"] = json!("authenticated_transport");
+            command["clientSubjectId"] = command["servicePrincipalId"].clone();
+        }
+    }
+
     if action_hint == "tab_close" && command["operatorClose"] == true {
         let proof = authenticated_dashboard_user
             .zip(service_state)
@@ -2340,7 +2655,7 @@ fn service_request_command_with_state_and_authority(
             focus_command["action"] = json!("view_focus");
             command["operatorFocus"] = json!(true);
         }
-        let proof = authenticated_dashboard_user
+        let (proof, timing) = authenticated_dashboard_user
             .zip(service_state)
             .ok_or_else(|| {
                 "operator_focus_authority_required: authenticated dashboard required".to_string()
@@ -2360,6 +2675,9 @@ fn service_request_command_with_state_and_authority(
                     ),
                 )
             })?;
+        if let Some(timing) = timing {
+            command["dashboardSignerStagesMs"] = timing;
+        }
         command["operatorFocusProofToken"] = json!(proof);
         // Retain the authenticated actor for diagnosis, separately from the
         // caller's service/agent/task labels and without retaining the token.
@@ -2371,22 +2689,6 @@ fn service_request_command_with_state_and_authority(
             action_hint,
             "service_viewer_lease_request" | "service_controller_lease_takeover"
         ) {
-            let controller = action_hint == "service_controller_lease_takeover"
-                || command.get("viewerRole").and_then(Value::as_str) == Some("controller");
-            if controller {
-                dashboard_auth::require_current_operator_role(username).map_err(|message| {
-                    ServiceRequestRejection::record(
-                        "http_service_request",
-                        Some(action_hint),
-                        &request_id,
-                        effective_session,
-                        ServiceRequestIssue::new(
-                            ServiceRequestIssueKind::OperatorFocusAuthority,
-                            message,
-                        ),
-                    )
-                })?;
-            }
             command["viewerId"] = json!(format!("dashboard:{username}"));
         }
     }
@@ -2937,7 +3239,7 @@ fn service_collection_contents(path: &str, query: Option<&str>) -> Option<Value>
 }
 
 fn service_profile_lookup_response(query: Option<&str>) -> Result<Value, String> {
-    let service_state = load_service_state();
+    let service_state = checked_service_state()?;
     service_profile_lookup_response_for_state(query, &service_state)
 }
 
@@ -4612,6 +4914,17 @@ fn load_service_state_snapshot() -> Value {
     serde_json::to_value(parse_flags(&args).service_state).unwrap_or_else(|_| json!({}))
 }
 
+pub(super) fn checked_service_state() -> Result<ServiceState, String> {
+    let args = vec!["service".to_string(), "status".to_string()];
+    let flags = parse_flags(&args);
+    if let Some(error) = flags.service_state_error {
+        return Err(crate::service_recovery::mark_read_failure(error));
+    }
+    let mut state = flags.service_state;
+    state.refresh_profile_readiness();
+    Ok(state)
+}
+
 pub(super) fn load_service_state() -> ServiceState {
     let args = vec!["service".to_string(), "status".to_string()];
     let mut service_state = parse_flags(&args).service_state;
@@ -4721,11 +5034,54 @@ pub(super) async fn relay_command_to_daemon(
 
 async fn relay_service_command(session_name: &str, cmd: Value) -> Result<String, String> {
     let body = serde_json::to_string(&cmd).map_err(|e| e.to_string())?;
-    relay_command_to_daemon(session_name, &body).await
+    let response = relay_command_to_daemon(session_name, &body).await?;
+    if response.contains(crate::service_recovery::READ_FAILURE_PREFIX) {
+        if let Ok(value) = serde_json::from_str::<Value>(&response) {
+            if value["success"] == false {
+                if let Some(error) = value["error"].as_str() {
+                    if crate::service_recovery::marked_read_failure(error).is_some() {
+                        return Err(error.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    Ok(response)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn http_json_error_owner_projection_preserves_error_and_uncertainty() {
+        let directory =
+            std::env::temp_dir().join(format!("http-owner-failure-{}", uuid::Uuid::new_v4()));
+        let guard = crate::test_utils::EnvGuard::new(&["HOME", "AGENT_BROWSER_HOME"]);
+        guard.set("HOME", directory.to_str().unwrap());
+        guard.set("AGENT_BROWSER_HOME", directory.to_str().unwrap());
+        let error = "service_state_stale_revision: retain original owner";
+        let (status, body) = super::json_result_parts(Err(error.into()), "409 Conflict");
+        let response: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(status, "409 Conflict");
+        assert_eq!(response["error"], error);
+        assert_eq!(response["failure"]["code"], "service_state_stale_revision");
+        assert!(
+            response["failure"]["occurrenceId"].is_string(),
+            "{response}"
+        );
+        assert!(response["failure"].get("taskId").is_none());
+        let (_, body) =
+            super::json_result_parts(Err("opaque upstream response".into()), "502 Bad Gateway");
+        let response: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(response["failure"]["code"], "service_operation_failed");
+        assert_eq!(response["failure"]["effectState"], "effect_uncertain");
+        let original = "{\"success\":true,\"data\":{\"unchanged\":true}}";
+        assert_eq!(
+            super::json_result_parts(Ok(original.into()), "502 Bad Gateway"),
+            ("200 OK", original.into())
+        );
+        drop(guard);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
     use super::*;
     use crate::native::action_runtime::DaemonState;
     use crate::native::actions::execute_command;
@@ -4803,24 +5159,29 @@ mod tests {
 
     #[tokio::test]
     async fn workspace_status_does_not_wait_for_service_reconciliation() {
-        let response = service_status_http_with_relay(
-            "workspace-test",
-            Some("projection=workspace"),
-            |_, _| async { panic!("live inventory entered the diagnostic service pipeline") },
-        )
-        .await
-        .unwrap();
-        let response: Value = serde_json::from_str(&response).unwrap();
-        assert_eq!(response["success"], true);
-        assert!(response["data"]["browserRuntime"]["schemaVersion"].is_string());
-        assert!(response["data"].get("runtimeLifecycle").is_none());
+        for query in ["projection=workspace", "projection=rail"] {
+            let response =
+                service_status_http_with_relay("workspace-test", Some(query), |_, _| async {
+                    panic!("live inventory entered the diagnostic service pipeline")
+                })
+                .await
+                .unwrap();
+            let response: Value = serde_json::from_str(&response).unwrap();
+            assert_eq!(response["success"], true);
+            assert!(response["data"]["browserRuntime"]["schemaVersion"].is_string());
+            assert!(response["data"].get("runtimeLifecycle").is_none());
+        }
     }
 
     #[tokio::test]
     async fn service_status_command_maps_full_tab_history_query() {
-        let ordinary = service_status_command(None).await;
-        let full = service_status_command(Some("full-tab-history=true")).await;
-        let dashboard = service_status_command(Some("projection=dashboard-summary")).await;
+        let ordinary = service_status_command(None).await.unwrap();
+        let full = service_status_command(Some("full-tab-history=true"))
+            .await
+            .unwrap();
+        let dashboard = service_status_command(Some("projection=dashboard-summary"))
+            .await
+            .unwrap();
 
         assert_eq!(ordinary["fullTabHistory"], false);
         assert_eq!(full["fullTabHistory"], true);
@@ -6016,6 +6377,8 @@ mod tests {
         assert!(error.contains("requires serviceName, agentName, and taskName"));
     }
 
+    include!("p300_profile_library.rs");
+    include!("p300_siteguides.rs");
     include!("p237_physical_selection.rs");
     include!("p237_http_selection.rs");
     include!("p278_tab_close.rs");
@@ -6030,8 +6393,10 @@ mod tests {
             let auth = root.join("dashboard-auth.json");
             std::fs::write(&auth, serde_json::to_vec(&json!({
                 "version":1,"createdAt":"fixture","sessionSecret":"ERERERERERERERERERERERERERERERERERERERERERE",
-                "users":[{"username":"operator","displayName":"Operator","role":"superuser",
-                "passwordHash":"","createdAt":"fixture","bootstrap":false}]
+                "users":[
+                    {"username":"admin","displayName":"Admin","role":"superuser","passwordHash":"","createdAt":"fixture","bootstrap":false},
+                    {"username":"codex","displayName":"Codex","role":"observer","passwordHash":"","createdAt":"fixture","bootstrap":false}
+                ]
             })).unwrap()).unwrap();
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["native::stream::http::tests::authenticated_operator_focus_survives_dashboard_proxy_and_daemon_verification", "--exact", "--nocapture"])
@@ -6049,6 +6414,16 @@ mod tests {
             std::fs::remove_dir_all(root).unwrap();
             return;
         }
+        use crate::connection::stable_time::{fixture_stamp, Fixture};
+        let _issued_time = Fixture::set(Ok(fixture_stamp(1_000_000)));
+        // Real owner verification supplies an operator absent from the local store.
+        let ingress = dashboard_auth::test_ingress::TestIngress::start();
+        let identity = dashboard_auth::require_authenticated(
+            &[("Cookie".into(), ingress.cookie("operator"))],
+            false,
+        )
+        .unwrap();
+        assert_eq!(identity.username, "operator");
         let state: ServiceState = serde_json::from_value(json!({
             "profiles":{"profile-a":{"id":"profile-a"}},
             "browsers":{"browser-a":{"id":"browser-a","profileId":"profile-a","health":"ready","pid":100,
@@ -6066,16 +6441,25 @@ mod tests {
         let body = json!({"action":"view_focus","serviceName":"caller-label","agentName":"caller-agent","taskName":"focus",
             "browserId":"browser-a","sessionName":"session-a",
             "params":{"operatorFocus":true,"targetId":"target-a","routeId":"route-a","controllerLeaseId":"controller-a",
-            "operatorFocusProofToken":"caller-forged"}}).to_string();
+            "operatorFocusProofToken":"caller-forged","focusTiming":true,"dashboardSignerStagesMs":{"forged":true}}}).to_string();
         let command = service_request_command_with_dashboard_generation(
             &body,
             Some(&state),
-            "operator",
+            &identity.username,
             "session-a",
             None,
         )
         .unwrap();
         assert_ne!(command["operatorFocusProofToken"], "caller-forged");
+        assert!(command["dashboardSignerStagesMs"]["currentBinding"].is_u64());
+        assert!(command["dashboardSignerStagesMs"].get("forged").is_none());
+        {
+            let _expired_time = Fixture::set(Ok(fixture_stamp(1_031_000)));
+            assert_eq!(
+                dashboard_auth::verify_operator_focus(&state, &command).unwrap_err(),
+                "operator_focus_authority_unproven: signed focus request expired"
+            );
+        }
         dashboard_auth::verify_operator_focus(&state, &command).unwrap();
         assert_eq!(serde_json::to_value(&state).unwrap(), original);
         // The controller proof admits human focus without borrowing the
@@ -7576,9 +7960,9 @@ mod dashboard_asset_tests {
             return;
         }
 
-        // The exported page restores authentication before rendering login or
-        // the workspace. Route selection must survive that initial shell.
-        assert!(body.contains("Restoring session"));
+        // Ingress access is restored before the workspace renders. Route
+        // selection and the accessible loading state survive that initial shell.
+        assert!(body.contains("Restoring workspace access"));
         assert!(body.contains(r#"aria-busy="true""#));
         assert!(body.contains(&format!(r#"initialSection\":\"{expected_section}"#)));
     }
@@ -7621,6 +8005,24 @@ mod dashboard_asset_tests {
             content_type_for_dashboard_asset("js"),
             "application/javascript; charset=utf-8"
         );
+    }
+
+    #[test]
+    fn dashboard_build_state_requires_index_and_scripts_without_fallback() {
+        assert!(!super::dashboard_assets_built(None, true));
+        assert!(!super::dashboard_assets_built(Some(b""), true));
+        assert!(!super::dashboard_assets_built(
+            Some(b"Dashboard not built. Run: pnpm build"),
+            true
+        ));
+        assert!(!super::dashboard_assets_built(
+            Some(b"<html>App</html>"),
+            false
+        ));
+        assert!(super::dashboard_assets_built(
+            Some(b"<html>App</html>"),
+            true
+        ));
     }
 
     #[test]

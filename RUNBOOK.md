@@ -1,4 +1,257 @@
+[P316 reusable automation families](docs/dev/plans/0316-2026-12-20-automation-families.md) tracks application discovery, shared profiles and installed workflow acceptance under spec #945. PL-RECIPES.
+
+[P314 responsive workspace and teaching](docs/dev/plans/0314-2026-12-11-workspace-teaching.md) tracks tab expiry, desktop health, browser launch and agent SiteGuide workflows.
+
+## ChatGPT plugin guide candidate
+
+The [plugin guide](skills/agent-browser/references/chatgpt-plugins.md) separates
+connection checks from prompt submission. The advanced discovery fixture routes
+status to inspection and reconnect to installation. Both plugin procedures
+have documented readiness only. The field run that motivated this guide reached
+a connected entry and a matching hosted answer after consent recovery. It
+predated this revision and lacked an independent server invocation record.
+Installed discovery and independent execution of this revision remain open.
+
+## Contacts task recovery deployed | 2026-11-16
+
+[718](https://github.com/CochranResearchGroup/agent-browser/pull/718),
+[acceptance](docs/dev/maintenance/contacts-task-recovery.md): source bd89d29d6
+is installed as sealed binary3e1f3f85d4df. SQLite RED then focused8 and
+close-policy7 GREEN; strict local Rust gates, docs/policy and exact installer
+fixture pass. Preserving upgrade and doctor pass; all6 recorded original
+browser processes survive. Fresh installed LinkedIn acquisition completes
+in61.448s across8successful calls with profile URL, current role, history and
+education observed. Network remains incomplete. No causal speedup, complete
+network, UI-button/graph application or independent viewer proof is claimed.
+Keep prior failure receipts, original uncertain navigation and sealed rollback
+artifacts. The recovery paths retain profile/task identities without input replay.
+
+## CDP toggle707 installed and accepted | 2026-11-15
+
+[707](https://github.com/CochranResearchGroup/agent-browser/issues/707),
+[acceptance packet](docs/dev/maintenance/cdp-toggle707.md): PR715 source4533bc711
+is installed as `0.28.0-fade691c8cdd-efa0a7e32d39`. Preserving installation and
+installed doctor pass. Actual public dashboard and Native viewer controls pass
+CDP to CDP-free to CDP for official Chrome and Chromium, each with three tabs
+across two sessions. Public URL/storage assertions, logical tab continuity,
+same-link Native readiness and replacement process epochs pass. One noncurrent
+tab per browser used the installed MCP selector before its public URL assertion.
+Chrome for Testing is absent from the installed supported chooser.
+Normal closure of all five QA tasks leaves zero matching identities among54
+captured browser/observer processes. Synthetic durable QA profiles remain inert.
+The source packet retains harness route failures and external-path limitations;
+no account login or private profile cloning acceptance is claimed.
+
+## CDP toggle707 source qualification | 2026-11-15
+
+[707](https://github.com/CochranResearchGroup/agent-browser/issues/707),
+[source packet](docs/dev/maintenance/cdp-toggle707.md): the saved-session startup,
+owner refresh and observation-only readiness repairs are source-qualified in
+PR712. PR713's shared predicate is integrated. Focused5, host40, runtime36,
+mode17, Native-control62, argv1, formatting and strict Clippy pass. Pool evidence
+retains146 unaffected passes, one ignored case and its repaired147th caller.
+The initial timeout and fixture failures remain retained; the argv-recorder race
+has a deterministic one-second RED/GREEN kernel regression. No production process
+check was weakened. The original installed test still returned aboutblank before
+manual navigation recovered its storage marker; it was subsequently closed with
+fresh OS absence. This is failing-baseline evidence, not fixed-build acceptance.
+No707 candidate or installation yet. Independent external sign-in passes, but the
+old catalog returned503. Preserve uncertain requests and the separate711 install
+transaction; fresh external Chrome and Chromium acceptance remain open.
+
+## Unqualified launch no longer blocks unrelated tasks | 2026-11-15
+
+[711](https://github.com/CochranResearchGroup/agent-browser/issues/711),
+[evidence](docs/dev/maintenance/request-host711.md): PR713 merged `85c98e7abb`.
+The real owner/SQLite regression is RED then GREEN; three existing tests,
+Rustfmt, strict workspace Clippy, links and11policy checks pass locally.
+Sealed production binary `5d303f1f9e496583` is installed as generation
+`0.28.0-5d303f1f9e49-29a046eb5e20`; cooperative transaction
+`upgrade-ce88bb6b-8651-4230-a5cc-7717e5840973` is accepted.
+Installed MCP open/snapshot/normal close passes; the exact test root and12
+recorded descendants are absent. Doctor exits0 with an advisory missing
+new-generation authenticated viewer receipt; no human viewer acceptance is claimed.
+The unchanged broad integration-target compilation failure remains recorded;
+no comprehensive-suite or all-peer continuity claim. Original private-input
+journals and unrelated #707 work remain outside this repair.
+
+## External CDP toggle live qualification remains partial | 2026-11-14
+
+[704](https://github.com/CochranResearchGroup/agent-browser/issues/704),
+[evidence](docs/dev/maintenance/mode-owner-lookup704.md): PR706 merged as e83c07434;
+sealed production478f219f6756 was accepted by one preserving installation.
+The external owner lookup now returns200. Official stable Chrome completed
+CDP to CDP-free to CDP through the external workspace and existing Native
+handoff, with three process roots, correct debugging posture and unchanged
+logical/profile identity. Its stored marker survives after manual navigation,
+but the returned task is `about:blank`. Continuation therefore FAILS and
+[707](https://github.com/CochranResearchGroup/agent-browser/issues/707) owns the
+remaining repair. Chromium is NOT RUN; CFT is excluded. The exact test browser
+and its recorded processes and disposable data are absent; the final quiet
+doctor exited0.
+Original uncertain requests and the original observer remain preserved.
+
+## External mode owner repair qualified | 2026-11-14
+
+[704](https://github.com/CochranResearchGroup/agent-browser/issues/704),
+[evidence](docs/dev/maintenance/mode-owner-lookup704.md): external mode inspection
+incorrectly requires a legacy HTTP stream although its authenticated owner
+socket answers. Repair uses that exact owner socket without acquisition or
+fallback. RED fixtures also prove premature command ingress and dialog deadlines;
+the mode path now retains the existing90-second owner budget. Local dashboard70,
+ingress45, mounted recovery19, mode inspection, dashboard build, Rustfmt, strict
+Clippy, policy wiring11 and links pass. Sealed production installation and actual
+external supported-browser round trips remain pending; no CFT acceptance.
+
+## Workspace launch ingress deployed | 2026-11-14
+
+[700](https://github.com/CochranResearchGroup/agent-browser/issues/700),
+[evidence](docs/dev/maintenance/workspace-launch-ingress700.md): PR702 merged `0501d15cf`;
+sealed production `1f981ba3e542` accepted through one preserving installation.
+Ingress 43, strict Rust quality, exact-binary installer fixture and installed
+doctor exit 0 pass. The authenticated external workspace launches explicitly
+selected stable Chrome with HTTP 200/state ready after 20.275 seconds, beyond the
+former two-second deadline. Selected runtime/backend digests and retained QA
+process identity match. The isolated test browser is closed with fresh OS
+absence; disposable data follows its five-minute cleanup. Actual mode conversion
+remains unqualified: its operation inspection returns 503
+`browser_command_owner_unavailable`, tracked in [704](https://github.com/CochranResearchGroup/agent-browser/issues/704).
+Original uncertain requests remain preserved; no Chrome for Testing acceptance.
+
+## Maintenance mutex wait repaired and deployed | 2026-11-13
+
+[677](https://github.com/CochranResearchGroup/agent-browser/issues/677),
+[evidence](docs/dev/maintenance/handoff-maintenance677.md): PR696 merged as ce149abff;
+sealed production 975a387e7132 accepted through one preserving installation.
+The actual queued handoff is RED behind a blocked maintenance provider and GREEN
+with independent retained adapters, preserving its target and renewed activity.
+Pool 146, strict gates, daemon 13, regular tab-close contracts, exact installer
+fixture and doctor pass. The original synthetic browser process, profile, tab,
+target and handoff survive installation; scoped close and fresh OS check prove
+no process residue. Five public document probes from Cooper have medians 4.381s
+before and 4.982s after, with a 9.468s cold sample. No general speedup, independent
+off-host or first-pixel result is claimed. Keep #677 open for residual viewer
+latency; this bounded mutex repair/deployment is complete. Retain primary and
+all three sealed artifacts.
+
+## Stock popup default deployed | 2026-11-13
+
+[693](https://github.com/CochranResearchGroup/agent-browser/issues/693),
+[acceptance evidence](docs/dev/maintenance/stock-popup-default.md): PR694 merged
+as 0e2206dbee; sealed production binary 1d0d0b64f4b4 accepted by preserving install.
+Fresh installed MCP with configured StealthCDP blocks unsolicited popups and
+allows a real clicked popup, with webdriver=false. Scoped close and fresh OS
+readback prove zero owned profile writers. 93 focused tests and strict local gates
+pass. The exact installer fixture passed on an instrumented rerun; its initial
+null retirement-receipt failure is retained. Codec configuration qualification
+belongs to Chromium; codec-enabled build/playback remain pending there.
+Retain primary and sealed artifacts; see the packet for doctor limits.
+
+## Addressed handoff TDD repair deployed | 2026-11-13
+
+[677](https://github.com/CochranResearchGroup/agent-browser/issues/677),
+[deployment evidence](docs/dev/maintenance/handoff-maintenance677.md): PR691 merged
+as 3a7ab465f; production 88972f41067b accepted through one preserving install.
+Command-seam RED then GREEN, pool 145, model 424, strict gates, exact installer
+fixture and doctor pass. The original synthetic browser process, profile and
+handoff URL survived installation. Five public viewer-document probes from
+Cooper measured 3.519 to 7.915 seconds before and 3.483 to 13.607 afterward;
+medians 6.766 and 4.327. Retain the slower cold sample. This is not controlled
+latency or independent first-pixel proof. Global maintenance lock waiting remains
+open under #677. Scoped close and fresh OS check prove no synthetic process residue.
+Retain primary and both sealed artifacts; bounded TDD deployment is complete.
+
+## StealthCDP managed MCP default deployed | 2026-11-12
+
+[#676](https://github.com/CochranResearchGroup/agent-browser/issues/676),
+[closed packet](docs/dev/maintenance/mcp-stealthcdp-default.md): PR679 merged as
+ea9bcb186b41; sealed production binary 077575e68521 installed with preserving
+transaction accepted. Fresh installed MCP selects configured StealthCDP
+Chromium 156.0.8078.73, navigator.webdriver=false, then scoped close proves its
+PID gone. 118 focused source tests, strict gates, production build and doctor
+pass. Doctor retains the advisory missing authenticated dashboard journey
+receipt; full-suite and UI journey are not qualified. Retain primary and sealed
+artifact; no further deployment action for 676.
+
+## Replacement desktop placement source qualification | 2026-11-12
+
+[#672](https://github.com/CochranResearchGroup/agent-browser/issues/672), [source packet](docs/dev/maintenance/recovery-desktop-placement.md): pooled replacement launches prefer observed vacant capacity and persist wrap-around order. SQLite custody and manager publication permit only qualified replacement placement while preserving original history and handoff continuity. Final45 focused CLI cases, full service-model package, strict workspace Clippy, Rustfmt, policy/link/docs checks pass. Initial publication-guard, fixture-observation, stale synthetic-target and lint failures are retained in the packet. No production installation or existing browser relocation.
+
+## Interrupted-close restore accepted | 2026-11-12
+
+[P304](docs/dev/plans/0304-2026-11-12-restore-mode-after-interrupted-close.md) is CLOSED.
+PR658 is merged; sealed source c70042adf / installed binary be758b83d5b3 pass
+25 focused cases, strict Clippy, formatting, policy/link checks and the exact
+installer fixture. Preserving installation retained all five pre-apply browser
+roots; final doctor passes and monitor is healthy. Actual original restoration
+completed in CDP with one launch. The configured product connector verified its
+account/target and retained one visible overview section; overall coverage is
+partial. Its task was closed with original task/profile browser preserved.
+Fuller Contacts section and four-interface acceptance remain open. Failed timing
+attempts and cumulative build economics are retained in the linked plan and
+private consumer evidence; no global lease effect, reset or credential replay.
+
+## Terminal request619 source qualification | 2026-11-10
+
+[619 packet](docs/dev/maintenance/terminal-request619.md) retains all failed
+qualification attempts. After materially adequate memory became available, the
+same source compiled in195.119s. Exact built public fixtures pass2/2; the existing
+host_control group passes37/37 including those2. Runtime reconciliation remains
+separate and unexecuted; no installed default or shared supervisor changed.
+
+## Terminal control reconciliation611 | 2026-11-09
+
+[611 packet](docs/dev/maintenance/terminal-control-reconcile611.md) and its
+[validation receipt](docs/dev/maintenance/terminal-control-reconcile611-validation.json):
+stable identity source a5fcfd3b7 and sealed binary a6793b20 pass focused source,
+actual release activity/race, custody, isolated installer and no-launch gates.
+Parent owns preserving adoption and actual acceptance. The previous actual typed
+refusal was not recovered; its separately reproduced activity defect is repaired.
+No worker live reconciliation/control/input or extra broad review occurred.
+
+## Native deterministic saved login596 | 2026-11-09
+
+[596 source packet](docs/dev/maintenance/native-saved-login596.md) implements the ordinary password-manager flow through existing Native capture/input and original task-operation journals. Public missing-capability RED and first failures are retained. Final Native/MCP16cases, exactmodule10cases, SDK/types, strict workspace Clippy/Rustfmt and docs gates pass; sealed production-shaped candidate8edb25b passes exact artifact review, MCP stdio metadata and isolated installer fixture. Preserving adoption belongs to the coordinator. Convenience CLI login remains blocked by follow-up610; use MCP stdio/SDK for acceptance. No runtime replacement or live credential input.
+
+## Interactive invitation recovery | 2026-11-08
+
+[#583](https://github.com/CochranResearchGroup/agent-browser/issues/583), [bounded source plan](docs/dev/maintenance/recovered-interactive-invitation-583.md): physical recovery changes the original invitation digest and leaves Native view intent. Public host regression reproduces this in3.21s. Repair requires an exact per-tab mapping receipt committed with future recovery publication; existing legacy mapping cannot be invented and remains refused with the hold intact. Source qualification passes the public recovery case plus10 guarded refusals,373 related CLI tests (3 existing ignored), maintained strict workspace Clippy, Rustfmt and documentation gates. All first failures and environment corrections remain in the [validation receipt](docs/dev/maintenance/recovered-interactive-invitation-583-validation.json). PR integration and normal optimized candidate remain with the coordinator; no runtime effect or broad review counter consumed.
+
+## Overleaf97 dependency integration | 2026-11-08
+
+[Serial integration](docs/dev/maintenance/overleaf97-dependencies579580.md) combines
+[579](docs/dev/maintenance/retained-handoff-retirement-579.md) and
+[580](docs/dev/maintenance/enrolled-auth-helper-overleaf97.md). Public SDK, selector,
+client, explicit-source Auth composition, corrected CLI cases and strict combined
+Rust gates pass. Normal optimized CI candidate50fa92d is sealed; exact-binary
+installer fixture passes with zero owned-host residue. See the
+[consolidated qualification](docs/dev/maintenance/overleaf97-dependencies579580-validation.json). First missing fixture/source
+inputs are retained, not product failures. Root retains runtime/adoption and
+original-consumer acceptance. No final broad review or findings pass consumed.
+
+## Retained Native handoff recovery | 2026-11-07
+
+[#579](https://github.com/CochranResearchGroup/agent-browser/issues/579), [bounded repair](docs/dev/maintenance/retained-handoff-retirement-579.md): exact original browser close is settled but publication interrupted while logical task/handoff remain. The nonterminal retirement fences recovery. Isolated source regression is compiling; no runtime effects. Preserve canonical foreign CONTEXT.md and paused consumer authority. Next: RED host/SQLite retained-scope reproduction, scoped atomic close projection, focused local verification.
+
+2026-11-06 Native control checkpoint: [repair acceptance](docs/dev/maintenance/native-control-proof-798.md) passes eight consecutive same-browser takeover/input/return cycles, same-link reconnect, exact continued automation and normal owned cleanup. Provider PR550 and Remote View PR805–807 are installed with Native/peer preservation; doctor passes. Earlier failed receipts remain retained.529 narration/principal mapping and530 final donor readiness remain open; final broad review/TDD counters remain0.
+
+[Publication reconciliation repair](docs/dev/maintenance/operator-profile-diagnostic.md), #558: CLOSED, installed accepted through PR557/560, sourceffd3432d7/mainc2a8b879a and sealed binaryacd74b124577.97 regressions, strict workspace Clippy, exact-binary install fixture and installed doctor pass. The original calendar task continues through ready handoff and normal keep-open; both original uncertain requests and both coordinated browser processes are preserved. [Installed receipt](docs/dev/notes/2026-11-07-publication-reconciliation-installed.json). P300/530 and calendar acceptance remain separate.
+
+P300/530 current checkpoint: PR543 is merged and installed with preservation; exact-binary fixture and installed doctor pass. [Portability evidence](docs/dev/notes/2026-11-04-profile-copy-disposal-census.md) records three passing actual rows with exact cleanup. The fourth row awaits a human donor-readiness step; no fourth copy exists.529 actual narrated context/principal mapping remains open. Final broad review/remediation remain0. Earlier pre-install and NOT_RUN descriptions below are historical checkpoints.
+
+P300/530 continuation: PR542 source is locally qualified on 780b4275d, including exact completed-copy disposal and cumulative validation repairs. Canonical source integration, a sealed production candidate and preserving installation are next. Actual #529 narration and #530 portability remain open; final review/remediation remain0.
+
+[P301 Native handoff repair](docs/dev/plans/0301-2026-11-02-native-x11-authority-529.md): PR533 merged and preserve-mode installed; doctor passes and retained browser handoff is ready. Full P300 rail deployment and actual narrated/copy acceptance remain pending.
+
 # Runbook
+
+[Worktree reconciliation](docs/dev/maintenance/worktree-reconciliation-2026-11-09.md): registered population11 to5; six governed closures, five verified candidate archives, active/runtime-dependent checkouts retained. Next custody review2026-11-10. Handoff repair613 remains open.
+
+[P300 workspace execution](docs/dev/plans/0300-2026-11-01-workspace-siteguides-523.md): 524–528 source validated/CLOSED through368ac49e9; sealed fast_iteration candidate built, not installed. Three owned worker checkouts governed-closed.529 remains OPEN/needs-info for actual recording/context selection;530 is OPEN/ready-for-agent with donor selection complete and copy cleanup source qualified; combined integration underway. Actual narrated/copy rows remain NOT_RUN. Final review and TDD counts remain0.
+
+[Native operator-journey acceptance](docs/dev/notes/2026-10-31-native-journey-receipt.md), #512 / PR513, is installed accepted on sealed binary5a9f1250acef. Authenticated Native input, same-link reconnect, continued same-task automation and exact cleanup pass; operatorJourneyReady is now true. The idle profile-lease advisory remains separate.
+
+[P299 local validation](docs/dev/plans/0299-2026-10-31-local-validation-502.md), spec502 and all four children CLOSED through PR509/main9d1a18522; initial source readiness/reuse pass. The single final review and bounded TDD pass are complete through PR510/mainc738fb694; two Spec blockers and one redundant-suite finding are resolved. No hosted CI or runtime effects.
 
 [P295 standalone Auth](docs/dev/plans/0295-2026-10-26-standalone-auth-449.md): #449 and Auth #81/#91 are closed after criterion reconciliation with accepted #464/#193 evidence. Auth source `b5bd66ac910c3e6a07f79cc8962cb14b67a77290` is merged/adopted; owner web approval and Slack receipt delivery are separately verified. No new provider or runtime effects. The requested final review against original base99faef3d accepted one shared P2 fixed-clock fixture issue. Its single TDD repair passes the focused staged-factor seam and all five owner-auth source-composition scripts; policy/link/syntax/patch checks and the integrated docs build pass. PR501 preserves canonical retention PR500 and fixes its MDX table parsing without changing behavior. [Review receipt](docs/dev/notes/0295-2026-10-30-ticket-reconciliation-review.md).
 
@@ -416,3 +669,50 @@ the real endpoint-unavailable error before fallback and passed afterward.
 Final lookup counterexamples and existing wrong-PID attachment regression remain
 pending at this checkpoint. Verified attachment is unchanged; only explicit
 metadata discovery input changes after exact profile/process qualification.
+
+## Native login #596 coverage regression — 2026-11-09
+
+The [SDK coverage successor](docs/dev/maintenance/native-login596-coverage.md)
+reproduced a chooser below the default 694-row capture at the public client seam.
+Bounded overlapping tiles and fresh selected-tile recapture pass focused guards;
+source qualification is in progress. Earlier uncertain live input has not been
+attributed, replayed or reset. No runtime adoption or live effects in this slice.
+
+- [Native login outline repair621](docs/dev/maintenance/native-login-outlines621.md) — source-only same-widget perception qualification; runtime acceptance remains separate.
+
+
+### Ordinary activity metadata admission installed (2026-11-16)
+
+[Admission repair](docs/dev/maintenance/activity-metadata-admission.md), issue720,
+PR721, is merged and installed as sealed binary `abdbd60b73db`. A peer session
+counter no longer rejects work on the unchanged browser. Current selected
+resource checks and actual close/activity exclusion remain atomic. Twenty-one
+focused tests, strict Clippy, exact installer fixture repeat and installed doctor
+pass. Fresh installed MCP open/read/close succeeds, and all eight pre-install
+managed browser identities survive. Retained SIGPIPE fixture flake, stale client
+transport and corrected snapshot oracle are explicit in the acceptance note.
+No LinkedIn latency, all-source UI or historical error attribution claim.
+
+### Contacts command scope installed and UI job verified (2026-11-17)
+
+[Selected-browser correction](docs/dev/maintenance/contacts-browser-command-scope.md),
+PR727, and [doctor isolation correction](docs/dev/maintenance/install-doctor-home-isolation.md),
+PR735, are merged and installed as sealed binary408821d0c76f. The preserving
+transaction is accepted; standalone doctor passes with one supervised host.
+All14 original managed browser identities survive. Original service-probe failure,
+forward replacement, obsolete-daemon retirement and passing guarded resume are
+retained. Exact installer fixture passed on an unchanged-assertion diagnostic
+repeat after an unresolved null-retirement result; no first-pass clean claim.
+Local formatting and strict workspace Clippy pass; hosted CI omitted by policy.
+
+A native LinkedIn-only Enrich click completes all four stages, applies five
+updates and leaves one conflicting detail for review. Profile/career data and
+10connections are captured; the network remains partial. Spinner activity and
+completion are observed, with an intermittent reconnecting gap retained.
+
+Latency is not solved: the final quiet installed profile upper58.250seconds
+passes60seconds, but full acquisition upper129.289seconds exceeds the earlier
+76.833second observation. A trivial page read still costs upper9.940seconds.
+Next PL-BUGFIX diagnostic boundary is browser-command overhead; do not claim a
+speedup from zero peer observations or suppress source features. Native viewer
+journey remains an advisory doctor warning, separate from the Contacts workflow.

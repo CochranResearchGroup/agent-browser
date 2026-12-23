@@ -185,7 +185,9 @@ fn copy_operations(
             let cancelled = intent["cancelled"] == true;
             json!({"schemaVersion":"agent-browser.profile-duplication.v1","operationId":id,"phase":if cancelled {"cancelled"} else {"source_preparation_required"},"source":{"id":profile},"destination":{"id":intent["destination_profile_id"],"name":intent["destination_name"]},"launchRequested":intent["launch"],"actions":if cancelled {json!([])} else {json!([{"action":"open_source","requiresConfirmation":true},{"action":"cancel","requiresConfirmation":false}])}})
         };
-        view = super::profile_duplicate_host::decorate_retained_build(view, &raw)?;
+        view =
+            super::profile_duplicate_host::decorate_retained_build(view, &raw, binding.as_ref())?;
+        view = super::profile_duplicate_host::decorate_retained_disposal(database, view)?;
         view["kind"] = json!("profile_duplicate");
         view["profileId"] = json!(profile);
         view["browserId"] = binding
@@ -253,12 +255,17 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
             return Err("browser_operation_profile_missing".into());
         }
         let browser_id = task.map(|task| task.browser_id.as_str());
-        for browser in state
-            .browsers
-            .values()
-            .filter(|browser| browser.profile_id == profile)
-        {
-            super::super::browser_host_control::check(&browser.id, "url")?;
+        // Mode metadata is not a page observation. The mode owner checks
+        // explicit confirmation before lifecycle effects; a paused URL read
+        // must not prevent an operator from reaching that owner.
+        if kind != "mode_convert" {
+            for browser in state
+                .browsers
+                .values()
+                .filter(|browser| browser.profile_id == profile)
+            {
+                super::super::browser_host_control::check(&browser.id, "url")?;
+            }
         }
         let database = self.persistence.runtime_database_path()?;
         let id = optional_string(command, "operationId");

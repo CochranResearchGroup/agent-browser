@@ -91,11 +91,14 @@ export function developmentRuntimeDescriptor(env = process.env) {
     backend: `${namespace.name}-dashboard-backend.service`,
     dashboard: `${namespace.name}-dashboard.service`,
   };
+  const installedClock = join(userHome, '.local/bin/stable-time');
   const descriptor = {
     schemaVersion: DEVELOPMENT_RUNTIME_SCHEMA,
     environment: 'development',
     namespace: namespace.namespace,
     externalBrowserDiscovery: 'disabled',
+    clockBinary: env.AGENT_BROWSER_STABLE_TIME_BINARY || (existsSync(installedClock) ? installedClock : 'stable-time'),
+    clockConfig: env.AGENT_BROWSER_STABLE_TIME_CLIENT || join(userHome, '.local/share/stable-time/client.json'),
     executable: resolve(env.AGENT_BROWSER_DEV_BIN || join(userHome, '.local', 'bin', namespace.name)),
     installRoot,
     remoteView,
@@ -234,6 +237,11 @@ export function renderDevelopmentUnits(descriptor, generationBinary, environment
   }).filter(Boolean).join('\n');
   const common = [
     `Environment=HOME=${descriptor.pseudoHome}`,
+    ...Object.entries({ AGENT_BROWSER_STABLE_TIME_BINARY: descriptor.clockBinary, AGENT_BROWSER_STABLE_TIME_CLIENT: descriptor.clockConfig })
+      .map(([name, value]) => {
+        if (/[\r\n\0]/u.test(value)) throw new Error(`Invalid clock client setting: ${name}`);
+        return `Environment="${name}=${value.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('%', '%%')}"`;
+      }),
     `Environment=AGENT_BROWSER_RUNTIME_ENVIRONMENT=development`,
     `Environment=AGENT_BROWSER_EXTERNAL_BROWSER_DISCOVERY=disabled`,
     `Environment=AGENT_BROWSER_RUNTIME_HOST=1`,
@@ -767,6 +775,8 @@ export function renderDevelopmentLauncher(descriptor, generationBinary) {
   return `#!/usr/bin/env sh
 set -eu
 export HOME=${shellQuote(descriptor.pseudoHome)}
+if [ -z "\${AGENT_BROWSER_STABLE_TIME_BINARY:-}" ]; then export AGENT_BROWSER_STABLE_TIME_BINARY=${shellQuote(descriptor.clockBinary)}; fi
+if [ -z "\${AGENT_BROWSER_STABLE_TIME_CLIENT:-}" ]; then export AGENT_BROWSER_STABLE_TIME_CLIENT=${shellQuote(descriptor.clockConfig)}; fi
 ${descriptor.namespace ? `export AGENT_BROWSER_DEV_NAMESPACE=${shellQuote(descriptor.namespace)}\n` : ''}export AGENT_BROWSER_RUNTIME_ENVIRONMENT=development
 export AGENT_BROWSER_EXTERNAL_BROWSER_DISCOVERY=disabled
 export AGENT_BROWSER_RUNTIME_HOST=1

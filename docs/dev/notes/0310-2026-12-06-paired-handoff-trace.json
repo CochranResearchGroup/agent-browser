@@ -1,0 +1,244 @@
+{
+  "agentBrowserCommit": "ce34be6eeacf449878597db07e7d9aecc16f51c8",
+  "agentBrowserSha256": "081111ff81cedf78ae3775b08d8ef7864312be916e2ac6d57fad2179156a1d78",
+  "remoteViewCommit": "89714036065f4c157853948ebb747e399a06b1b9",
+  "remoteViewSha256": "1261758839331d405c01555298e38ec215e44dd209ff7d28519d0ee015561a5c",
+  "nativeReceiverReference": [
+    {
+      "transport": "WebSocket",
+      "observedPointerMoves": 100,
+      "clicks": 1,
+      "keyPresses": 1,
+      "clickMs": 7.108368,
+      "keyMs": 9.164958,
+      "clickPaintMs": 158.513104,
+      "keyPaintMs": 198.372853,
+      "stableTimeNativeUpperMs": 146.400503
+    },
+    {
+      "transport": "HTTP",
+      "observedPointerMoves": 100,
+      "clicks": 1,
+      "keyPresses": 1,
+      "clickMs": 23.44109,
+      "keyMs": 20.796814,
+      "clickPaintMs": 253.485621,
+      "keyPaintMs": 313.522881,
+      "stableTimeNativeUpperMs": 129.469146
+    }
+  ],
+  "pairedBrowserOutage": [
+    {
+      "browserMode": "cdp",
+      "transport": "WebSocket",
+      "suspendedAgentProcesses": 3,
+      "ownerCallsDuringOutage": {
+        "mode": 3,
+        "ownershipOrRebind": 0
+      },
+      "controlRequestsDuringGestures": 0,
+      "physicalReceiverEvents": [
+        "click",
+        "key",
+        "click",
+        "key",
+        "click",
+        "key"
+      ],
+      "peerStayedViewOnly": true,
+      "countedTransport": {
+        "webSocketUpgrades": 5,
+        "refusedUpgrades": 0,
+        "httpTunnelWrites": 0
+      },
+      "phases": [
+        {
+          "phase": "single desktop, first input",
+          "clickStableUpperMs": 311.375176,
+          "keyStableUpperMs": 430.378694,
+          "clickReceiverMs": 24.414677,
+          "clickPaintMs": 193.842073,
+          "keyReceiverMs": 29.961578,
+          "keyPaintMs": 270.506406
+        },
+        {
+          "phase": "single desktop, after reconnect",
+          "clickStableUpperMs": 317.436885,
+          "keyStableUpperMs": 288.059196,
+          "clickReceiverMs": 9.89444,
+          "clickPaintMs": 205.213274,
+          "keyReceiverMs": 7.64542,
+          "keyPaintMs": 166.554298
+        },
+        {
+          "phase": "root desktop",
+          "clickStableUpperMs": 341.715478,
+          "keyStableUpperMs": 356.704624,
+          "clickReceiverMs": 15.824861,
+          "clickPaintMs": 225.786967,
+          "keyReceiverMs": 10.860868,
+          "keyPaintMs": 218.412535
+        }
+      ]
+    },
+    {
+      "browserMode": "cdp",
+      "transport": "HTTP",
+      "suspendedAgentProcesses": 3,
+      "ownerCallsDuringOutage": {
+        "mode": 4,
+        "ownershipOrRebind": 0
+      },
+      "controlRequestsDuringGestures": 0,
+      "physicalReceiverEvents": [
+        "click",
+        "key",
+        "click",
+        "key",
+        "click",
+        "key"
+      ],
+      "peerStayedViewOnly": true,
+      "countedTransport": {
+        "webSocketUpgrades": 0,
+        "refusedUpgrades": 8,
+        "httpTunnelWrites": 646
+      },
+      "phases": [
+        {
+          "phase": "single desktop, first input",
+          "clickStableUpperMs": 430.103418,
+          "keyStableUpperMs": 379.615578,
+          "clickReceiverMs": 34.751366,
+          "clickPaintMs": 295.471973,
+          "keyReceiverMs": 35.218578,
+          "keyPaintMs": 244.425508
+        },
+        {
+          "phase": "single desktop, after reconnect",
+          "clickStableUpperMs": 385.414674,
+          "keyStableUpperMs": 344.218091,
+          "clickReceiverMs": 23.210733,
+          "clickPaintMs": 243.128074,
+          "keyReceiverMs": 10.763981,
+          "keyPaintMs": 221.665587
+        },
+        {
+          "phase": "root desktop",
+          "clickStableUpperMs": 617.788543,
+          "keyStableUpperMs": 710.387237,
+          "clickReceiverMs": 45.081474,
+          "clickPaintMs": 434.636622,
+          "keyReceiverMs": 118.730338,
+          "keyPaintMs": 537.662965
+        }
+      ]
+    },
+    {
+      "browserMode": "cdp_free",
+      "transport": "WebSocket",
+      "suspendedAgentProcesses": 3,
+      "ownerCallsDuringOutage": {
+        "mode": 3,
+        "ownershipOrRebind": 0
+      },
+      "controlRequestsDuringGestures": 0,
+      "physicalReceiverEvents": [
+        "click",
+        "key",
+        "click",
+        "key",
+        "click",
+        "key"
+      ],
+      "peerStayedViewOnly": true,
+      "countedTransport": {
+        "webSocketUpgrades": 5,
+        "refusedUpgrades": 0,
+        "httpTunnelWrites": 0
+      },
+      "phases": [
+        {
+          "phase": "single desktop, first input",
+          "clickStableUpperMs": 328.936985,
+          "keyStableUpperMs": 323.27789,
+          "clickReceiverMs": 16.332984,
+          "clickPaintMs": 223.151721,
+          "keyReceiverMs": 18.945431,
+          "keyPaintMs": 201.959477
+        },
+        {
+          "phase": "single desktop, after reconnect",
+          "clickStableUpperMs": 318.991558,
+          "keyStableUpperMs": 311.203116,
+          "clickReceiverMs": 10.463862,
+          "clickPaintMs": 215.154446,
+          "keyReceiverMs": 6.588232,
+          "keyPaintMs": 207.561589
+        },
+        {
+          "phase": "root desktop",
+          "clickStableUpperMs": 480.619598,
+          "keyStableUpperMs": 350.272764,
+          "clickReceiverMs": 23.617979,
+          "clickPaintMs": 332.133492,
+          "keyReceiverMs": 17.338764,
+          "keyPaintMs": 205.858701
+        }
+      ]
+    },
+    {
+      "browserMode": "cdp_free",
+      "transport": "HTTP",
+      "suspendedAgentProcesses": 3,
+      "ownerCallsDuringOutage": {
+        "mode": 3,
+        "ownershipOrRebind": 0
+      },
+      "controlRequestsDuringGestures": 0,
+      "physicalReceiverEvents": [
+        "click",
+        "key",
+        "click",
+        "key",
+        "click",
+        "key"
+      ],
+      "peerStayedViewOnly": true,
+      "countedTransport": {
+        "webSocketUpgrades": 0,
+        "refusedUpgrades": 8,
+        "httpTunnelWrites": 673
+      },
+      "phases": [
+        {
+          "phase": "single desktop, first input",
+          "clickStableUpperMs": 414.802413,
+          "keyStableUpperMs": 367.255076,
+          "clickReceiverMs": 40.285592,
+          "clickPaintMs": 285.081736,
+          "keyReceiverMs": 23.359024,
+          "keyPaintMs": 246.99324
+        },
+        {
+          "phase": "single desktop, after reconnect",
+          "clickStableUpperMs": 366.069548,
+          "keyStableUpperMs": 397.108041,
+          "clickReceiverMs": 21.136507,
+          "clickPaintMs": 232.620514,
+          "keyReceiverMs": 10.730286,
+          "keyPaintMs": 258.937791
+        },
+        {
+          "phase": "root desktop",
+          "clickStableUpperMs": 352.133568,
+          "keyStableUpperMs": 395.104825,
+          "clickReceiverMs": 24.1019,
+          "clickPaintMs": 208.618556,
+          "keyReceiverMs": 27.336867,
+          "keyPaintMs": 224.210112
+        }
+      ]
+    }
+  ]
+}

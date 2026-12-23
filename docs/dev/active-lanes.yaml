@@ -1,3 +1,4 @@
+# Worktree custody reviewed 2026-11-09; see maintenance/worktree-reconciliation-2026-11-09.md.
 schema_version: 1
 work_item_tracking: required
 lanes:
@@ -8,13 +9,1178 @@ lanes:
     target: main
     accountable_owner: ecochran76
     work_items: [CochranResearchGroup/agent-browser#506]
-    plan_state: OPEN
-    custody_state: BRANCH_OWNED
+    plan_state: CLOSED
+    custody_state: INTEGRATED
     overlaps: []
-    validation_status: "Targeted browser checks, dashboard/docs builds, policy/docs contracts, Rust format and strict Clippy pass; unrelated compact mode assertion fails on unchanged baseline"
+    validation_status: "PR508 source qualification on December 23 passes mounted inventory and compact workspace, production dashboard and docs builds, Rust format and strict Clippy, policy and documentation checks, and the login workflow."
     evidence: docs/dev/notes/2026-10-31-native-inventory-access.md
     pull_request: https://github.com/CochranResearchGroup/agent-browser/pull/508
-    limitations: ["Source qualification only; no production deployment", "Dedicated native-inventory-access checkout; preserve concurrent validation and Auth work"]
+    limitations: ["Source qualification only", "Eight CLI core failures and five legacy planning findings reproduce on pinned main"]
+    updated_at: 2026-12-23
+  - id: P317
+    product_lane: PL-PLATFORM
+    objective: Qualify installed Service State migration
+    plan: docs/dev/plans/0317-2026-12-21-installed-sqlite.md
+    branch: platform/sqlite-978
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#977]
+    plan_state: IN_PROGRESS
+    custody_state: ACTIVE_WORKTREE
+    dependencies: [P315]
+    overlaps: [P316]
+    reconciled_overlaps: ["P317 owns migration and cutover diagnostics. Preserve P316 discovery and profile contracts."]
+    validation_status: "Disposable qualification pending. No production authority."
+    updated_at: 2026-12-21
+  - id: P316
+    product_lane: PL-RECIPES
+    objective: Discover and qualify reusable application workflows
+    plan: docs/dev/plans/0316-2026-12-20-automation-families.md
+    branch: recipes/spec9451
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#945]
+    plan_state: IN_PROGRESS
+    custody_state: PAUSED_REF
+    dependencies: []
+    overlaps: [P315]
+    reconciled_overlaps: ["Consume the published Service profile contract. Preserve existing profile ownership and runtime stores."]
+    validation_status: "Installed standard conversation accepted at 8cb24d828. Other live checks remain open."
+    updated_at: 2026-12-20
+  - id: P315
+    product_lane: PL-PLATFORM
+    objective: Recover Service State and migrate transactional records
+    plan: docs/dev/plans/0315-2026-12-20-service-state.md
+    branch: platform/sqlite-928-remediation
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#928]
+    plan_state: CLOSED
+    custody_state: INTEGRATED
+    dependencies: []
+    overlaps: [PRIVATE-NATIVE-PASTE-786]
+    reconciled_overlaps: ["P315 owns Service persistence and reconciliation. Preserve private paste evidence and do not change its integration checkout."]
+    validation_status: "All eleven child issues closed through PR 943. Named Service acquisition verified after damage. Review and remediation recorded in PR 944 and P315."
+    updated_at: 2026-12-20
+  - id: SKILLS-923
+    product_lane: PL-PLATFORM
+    objective: Route browser work through one listed skill from pushed main
+    plan: docs/dev/maintenance/skill-publishing923.md
+    branch: platform/skill-consolidation-923
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#923]
+    plan_state: CLOSED
+    custody_state: BRANCH_OWNED
+    dependencies: []
+    overlaps: [DOWNLOAD-RETRY-920]
+    reconciled_overlaps: ["Own the declaration and browser skill references after PR 924. Preserve download guidance and development skill sync."]
+    validation_status: "Source checks recorded on issue 923 and its PR. Promotion requires separate operator approval."
+    updated_at: 2026-12-18
+  - id: DOWNLOAD-RETRY-920
+    product_lane: PL-BUGFIX
+    objective: Allow explicit download retries and recover evidence after lost replies
+    plan: docs/dev/maintenance/download-retry920.md
+    branch: fix/download-retry-warning
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#920]
+    plan_state: CLOSED
+    custody_state: MERGED_RETAINED
+    dependencies: []
+    overlaps: [CDP-SAVE-917]
+    reconciled_overlaps: ["Reuse the clean merged checkout from current main. Own download recourse, task operations, recovery inventories and docs here. Preserve pinned candidates, primary authentication changes and peer task work."]
+    validation_status: "PR 921 merged and preserving install accepted. Sealed and installed retry workflows passed. Retain checkout for pinned candidates and review by 2026-12-20."
+    updated_at: 2026-12-13
+  - id: CDP-SAVE-917
+    product_lane: PL-BUGFIX
+    objective: Reproduce and repair CDP restart persistence failure without closing peer work
+    plan: docs/dev/maintenance/cdp-save917.md
+    branch: fix/cdp-mode-save-failure
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#917]
+    plan_state: CLOSED
+    custody_state: MERGED_RETAINED
+    dependencies: []
+    overlaps: [WORKSPACE-TEACH-895]
+    reconciled_overlaps: ["Reuse clean merged844 checkout from fresh origin/main;917 owns the SQLite restart repair and bounded Native handoff lineage diagnosis; preserve primary dirty authentication work and all peers; no teaching edits"]
+    validation_status: "PR918 merged; exact sealed candidate installed and doctor passed; same-profile live Off/On/Off and original Native handoff ready with two-edge audit; synthetic task closed; seven peer identities preserved; pinned candidates retained"
+    updated_at: 2026-12-12
+  - id: WORKSPACE-TEACH-895
+    product_lane: PL-BUGFIX
+    objective: Responsive live workspace and demonstrated agent SiteGuides
+    plan: docs/dev/plans/0314-2026-12-11-workspace-teaching.md
+    plan_ref: refs/remotes/origin/main
+    checkpoint: 6661c2d6fc9496670116341f08ea95c56e8457cc
+    remote_ref: refs/remotes/origin/p314/integration
+    integration: Agent Browser PR 911 merged to main
+    integration_receipt: 38497c5a88a43f7655210e6acf60ac7946320c10
+    branch: p314/integration
+    target: refs/remotes/origin/main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#895]
+    plan_state: CLOSED
+    custody_state: INTEGRATED
+    dependencies: []
+    overlaps: []
+    reconciled_overlaps: ["Coordinator integrates shared rail, launcher and teaching contracts."]
+    validation_status: "Parent and twelve delivery tickets closed. P314 records workflow evidence and the post-closure review."
+    updated_at: 2026-12-12
+  - id: LIVE-RAIL-869
+    product_lane: PL-BUGFIX
+    objective: Display live browsers and connect the selected desktop immediately
+    plan: docs/dev/plans/0313-2026-12-09-live-rail.md
+    branch: fix/869-live-rail
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#869, CochranResearchGroup/agent-browser#870, CochranResearchGroup/agent-browser#871, CochranResearchGroup/agent-browser#872]
+    plan_state: CLOSED
+    custody_state: MERGED_RETAINED
+    dependencies: []
+    overlaps: []
+    reconciled_overlaps: ["Coordinator owns viewport integration. Inventory and recovery workers own the surfaces recorded in P313."]
+    validation_status: "PR 873 merged. GitHub confirmed closure of spec 869 and tickets 870 through 872. See P313 for the post-merge recovery regression."
+    updated_at: 2026-12-09
+  - id: MISSING-BROWSER-850
+    product_lane: PL-BUGFIX
+    objective: Offer explicit ChromiumQ recovery when a selected executable is missing
+    plan: docs/dev/maintenance/missing-browser-850.md
+    branch: fix/missing-profile-executable
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#850]
+    plan_state: CLOSED
+    custody_state: INTEGRATED
+    dependencies: []
+    overlaps: []
+    reconciled_overlaps: ["Operator explicitly admitted one isolated repair checkout; preserve all existing checkout and runtime custody."]
+    validation_status: "PR851 source acceptance;442 model and46 focused CLI tests passed,8 real-Chrome tests ignored; strict Rust/docs and source-pinned installer fixtures passed; no production deployment"
+    updated_at: 2026-12-07
+  - id: RESPONSIVE-HANDOFF-832
+    product_lane: PL-BUGFIX
+    objective: Preserve human input authority, measure visible response and recover desktop provisioning
+    plan: docs/dev/plans/0310-2026-12-05-responsive-handoffs-832.md
+    branch: fix/spec832-review-repairs
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#832, CochranResearchGroup/agent-browser#833, CochranResearchGroup/agent-browser#834, CochranResearchGroup/agent-browser#835, CochranResearchGroup/agent-browser#836, CochranResearchGroup/agent-browser#837, CochranResearchGroup/agent-browser#838, CochranResearchGroup/agent-browser#844, CochranResearchGroup/remote-view#1062]
+    plan_state: CLOSED
+    custody_state: MERGED_RETAINED
+    dependencies: []
+    overlaps: []
+    reconciled_overlaps: ["Coordinator owns integration and the plan. Pool recovery owns the new recovery recipe; journal work owns the existing legacy source anchor."]
+    validation_status: "Seven planned children and the retained conversion repair closed. Private paired evidence recorded. Issue 848 tracks intermittent paint."
+    updated_at: 2026-12-06
+  - id: PRIVATE-NATIVE-PASTE-786
+    product_lane: PL-AUTH
+    objective: Complete managed CDP-free sign-in with private Remote View password delivery
+    plan: docs/dev/plans/0309-2026-11-22-cdp-free-private-paste-786.md
+    branch: auth/spec786-integration
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#786, CochranResearchGroup/agent-browser#787, CochranResearchGroup/agent-browser#788, CochranResearchGroup/agent-browser#789]
+    plan_state: IN_PROGRESS
+    custody_state: ACTIVE_WORKTREE
+    dependencies: []
+    overlaps: []
+    reconciled_overlaps: ["Reuse a clean merged checkout; the primary owns the Agent Browser metadata contract and coordinates the separate Remote View provider and Auth Receipts receiver branches."]
+    validation_status: Stock Chrome CDP-free X11 delivery and separate Auth public-seam tests pass; composed isolated journey is in progress
+    updated_at: 2026-11-22
+  - id: INITIAL-LAUNCH-RECOVERY-778
+    product_lane: PL-BUGFIX
+    objective: Recover an original initial launch after external close or owner-host reboot
+    plan: docs/dev/plans/0308-2026-11-21-initial-launch-recovery-778.md
+    branch: fix/initial-launch-recovery778
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#778, CochranResearchGroup/agent-browser#779, CochranResearchGroup/agent-browser#780, CochranResearchGroup/agent-browser#781]
+    plan_state: IN_PROGRESS
+    custody_state: ACTIVE_WORKTREE
+    dependencies: []
+    overlaps: []
+    reconciled_overlaps: ["Coordinator owns shared contracts and docs. Dependent workers operate serially after validation."]
+    validation_status: Local initial launch status work in progress
+    updated_at: 2026-11-21
+  - id: AUTH-APPROVAL-RECOURSE-771
+    product_lane: PL-BUGFIX
+    objective: Preserve approval transport failure as operational recourse on the original request
+    plan: docs/dev/maintenance/auth-approval-recourse771.md
+    branch: fix/auth-approval-recourse
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#771]
+    plan_state: CLOSED
+    custody_state: MERGED_RETAINED
+    dependencies: [CochranResearchGroup/auth-receipts#446]
+    overlaps: []
+    reconciled_overlaps: ["Primary owns the one-code client contract and guidance; Auth446 owns the upstream broker and credential service; completed749 remains closed"]
+    validation_status: PR772 and Auth449 merged;2924 exact contracts;2038 Auth plus80 combined checks; strict local client/docs/lint; production source dd2ad701e installed;260-operation continuation and durable Native workflow pass; finite-time qualification pending;773 separate backlog
+    updated_at: 2026-11-20
+  - id: RECOVERABLE-WORK-749
+    product_lane: PL-PLATFORM
+    objective: Recoverable task capacity, executable refusal recourse, Native coordination and measured latency
+    plan: docs/dev/plans/0307-2026-11-19-recoverable-work749.md
+    branch: platform/spec749-integration
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#749, CochranResearchGroup/agent-browser#750, CochranResearchGroup/agent-browser#751, CochranResearchGroup/agent-browser#752, CochranResearchGroup/agent-browser#753, CochranResearchGroup/agent-browser#754, CochranResearchGroup/agent-browser#755, CochranResearchGroup/agent-browser#756, CochranResearchGroup/agent-browser#757, CochranResearchGroup/agent-browser#758, CochranResearchGroup/agent-browser#760, CochranResearchGroup/agent-browser#761, CochranResearchGroup/agent-browser#762, CochranResearchGroup/agent-browser#763, CochranResearchGroup/agent-browser#764, CochranResearchGroup/agent-browser#765, CochranResearchGroup/agent-browser#766, CochranResearchGroup/agent-browser#767, CochranResearchGroup/agent-browser#768, CochranResearchGroup/agent-browser#769]
+    plan_state: CLOSED
+    custody_state: MERGED_RETAINED
+    dependencies: []
+    overlaps: [LINKEDIN-COMMAND-STATE-LATENCY]
+    reconciled_overlaps: ["Root owns shared time/profile expiry, help/docs/CONTEXT, catalog and integration; capacity owns Auth/challenge; coordination owns finite handoff/schema8; latency owns startup/registry; a bounded provider worker delivered769 and capacity now qualifies that clean source. Shared writes serialized via named commits; foreign Contacts worktree and unknown artifacts preserved."]
+    validation_status: PR759 source acceptance;177 distinct Native/CLI and430 model tests;2923 contracts/all1526 originals; strict lint/docs/client/dashboard; final260-operation continuation and kernel-v2 budget pass; provider989 merged; one review/one remediation; subsequent authorized production adoption and durable Native workflow pass; finite-time qualification pending
+    updated_at: 2026-11-20
+  - id: LINKEDIN-COMMAND-STATE
+    product_lane: PL-BUGFIX
+    objective: Reduce aggregate history deserialization during retained-task inspection
+    plan: docs/dev/maintenance/linkedin-command-state-latency.md
+    branch: docs/linkedin747-installed
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#747]
+    plan_state: CLOSED
+    custody_state: MERGED_RETAINED
+    dependencies: []
+    overlaps: []
+    reconciled_overlaps: ["Reuse clean Contacts recovery checkout; canonical authentication lane remains untouched; primary writer owns mode inspection store and regression only"]
+    validation_status: PR747 merged;20 store tests, strict workspace lint and formatting; preserving deployment accepted revision13; doctor passes;24 browser identities retained; trivial median12.6s to7.0s, profile extraction16.3s to6.6s in one paired run; retain sealed candidate, review2026-11-19
+    updated_at: 2026-11-18
+  - id: LOGIN-PROGRESS-739
+    product_lane: PL-AUTH
+    objective: Evidence-backed login blockers and verified workflow completion
+    plan: docs/dev/plans/0306-2026-11-18-login-progress-739.md
+    branch: auth/spec739-integration
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#739, CochranResearchGroup/agent-browser#740, CochranResearchGroup/agent-browser#741, CochranResearchGroup/agent-browser#742, CochranResearchGroup/agent-browser#743, CochranResearchGroup/agent-browser#744, CochranResearchGroup/agent-browser#745]
+    plan_state: CLOSED
+    custody_state: ACTIVE_WORKTREE
+    dependencies: []
+    overlaps: []
+    reconciled_overlaps: ["Reuse clean canonical checkout from48174c314; preserve prior branch, all foreign checkouts and candidates; coordinator owns public contract and shared docs; disjoint worker auxiliaries admitted only after740 validates"]
+    validation_status: PR746 source validated;34 workflow and4 gate cases/types; format and strict Clippy; docs build and policy/link/selector checks pass; one review and one TDD remediation; unmerged, no installation
+    updated_at: 2026-11-18
+  - id: INSTALL-DOCTOR-HOME-734
+    product_lane: PL-BUGFIX
+    objective: Isolate no-launch readiness probe from production Service State
+    plan: docs/dev/maintenance/install-doctor-home-isolation.md
+    branch: docs/contacts-linkedin-installed
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#734]
+    plan_state: CLOSED
+    custody_state: MERGED_RETAINED
+    dependencies: []
+    overlaps: []
+    reconciled_overlaps: ["Reuse canonical primary after727 merge; sole install.rs writer; preserve sealed727 candidate and existing forward recovery transaction; no additional checkout"]
+    validation_status: PR735 merged6ccb45df4; sealed408821d0c76f installed; guarded resume accepted revision17; standalone doctor passes with one host;14 browsers preserved; exact fixture passes repeat with retained null-retirement flake; LinkedIn UI job completes; no latency speedup
+    updated_at: 2026-11-17
+  - id: ACTIVITY-METADATA-ADMISSION
+    product_lane: PL-BUGFIX
+    objective: Admit valid browser work despite unrelated stale metadata
+    plan: docs/dev/maintenance/activity-metadata-admission.md
+    branch: docs/activity-metadata-installed
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#720]
+    plan_state: CLOSED
+    custody_state: MERGED_RETAINED
+    dependencies: []
+    overlaps: [IDLE-ACTIVITY-562]
+    reconciled_overlaps: ["Canonical checkout primary owns admission; preserve prior publication repair and peer checkouts; no new worktree or runtime effect"]
+    validation_status: PR721 merged8ebf0c33a; sealedabdbd60b73db installed and ready;21focused cases and strict Clippy pass; exact installer fixture passes after retained SIGPIPE flake; doctor and fresh MCP open/read/close pass;8original browsers preserved
+    updated_at: 2026-11-16
+  - id: CONTACTS-TASK-RECOVERY
+    product_lane: PL-BUGFIX
+    objective: Recover task continuation after harmless peer membership changes and expose bounded restart
+    plan: docs/dev/maintenance/contacts-task-recovery.md
+    branch: docs/contacts-task-recovery-installed
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#629]
+    plan_state: CLOSED
+    custody_state: MERGED_RETAINED
+    dependencies: []
+    overlaps: [REQUEST-HOST-711, CONTACTS-AUTH-RECOVERY-698]
+    reconciled_overlaps: ["Reuse clean former Contacts repair checkout;629 owns observation seam; preserve previous branches and candidates; no new checkout"]
+    validation_status: PR718 merged bd89d29d6; sealed3e1f3f85d4df installed; exact installer fixture/doctor pass;6 browsers preserved; installed acquisition61.448s observes4 profile categories; network incomplete
+    updated_at: 2026-11-16
+  - id: CDP-TOGGLE-707
+    product_lane: PL-BUGFIX
+    objective: Complete operator-commanded mode restart with tabs and all session consumers preserved
+    plan: docs/dev/maintenance/cdp-toggle707.md
+    branch: fix/operator-restart707-acceptance
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#707]
+    plan_state: COMPLETE
+    custody_state: MERGED_RETAINED
+    dependencies: [MODE-OWNER-704, REQUEST-HOST-711]
+    overlaps: [MODE-HANDOFF-CONTROL-649, REQUEST-HOST-711]
+    reconciled_overlaps: ["Reuse canonical primary from6556af69d;707 owns readiness/startup and mode regressions;711 is primary writer for the compatible shared refresh predicate and independent two-profile regression; freeze707 predicate during validation and integrate provider711 first; preserve all foreign work; no new checkout"]
+    validation_status: PR715 source4533 installed generation fade691c8cdd; doctor and live public Chrome/Chromium three-tab two-session round trips pass; original handoffs ready; local MCP noncurrent-tab selection precedes public URL assertions; five tasks closed; zero matching identities among54 captured processes
+    updated_at: 2026-11-15
+  - id: REQUEST-HOST-711
+    product_lane: PL-BUGFIX
+    objective: Continue unrelated profile work after an unqualified launch with no logical delta
+    plan: docs/dev/maintenance/request-host711.md
+    branch: docs/request-host711-installed
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#711]
+    plan_state: CLOSED
+    custody_state: INTEGRATED
+    dependencies: []
+    overlaps: [CDP-TOGGLE-707]
+    reconciled_overlaps: ["Independent real-owner two-profile regression; same narrow pending-refresh predicate as707; preserve foreign dirty files and integrate serially without its other changes"]
+    validation_status: PR713 merged85c98e7; four focused tests, Rustfmt, strict Clippy, links and11policy checks pass; sealed5d303f1f9e49 installed; doctor exit0; owned MCP open/snapshot/close and OS cleanup pass; viewer receipt advisory remains
+    updated_at: 2026-11-15
+  - id: MODE-OWNER-704
+    product_lane: PL-BUGFIX
+    objective: Complete external CDP and CDP-free round trips through the existing owner
+    plan: docs/dev/maintenance/mode-owner-lookup704.md
+    branch: docs/mode704-live-verification
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#704, CochranResearchGroup/agent-browser#707]
+    plan_state: BLOCKED
+    custody_state: INTEGRATED
+    dependencies: [WORKSPACE-LAUNCH-700]
+    overlaps: [WORKSPACE-LAUNCH-700]
+    reconciled_overlaps: ["Sole writer owns dashboard owner routing and regression; preserve launch deadline, original uncertain requests and foreign mode/control checkouts"]
+    validation_status: PR706 merged e83c07434; sealed478f219f6756 preserving install accepted; owner lookup200 and stable Chrome process/profile round trip pass; navigation returns aboutblank; Chromium unrun;707 owns continuation
+    updated_at: 2026-11-14
+  - id: WORKSPACE-LAUNCH-700
+    product_lane: PL-BUGFIX
+    objective: Preserve bounded owner acknowledgement for external workspace launches
+    plan: docs/dev/maintenance/workspace-launch-ingress700.md
+    branch: docs/workspace-launch700-installed
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#700]
+    plan_state: OPEN
+    custody_state: INTEGRATED
+    dependencies: []
+    overlaps: [HANDOFF-MAINTENANCE-677]
+    reconciled_overlaps: ["Primary writer owns exact launcher deadline and TCP regression; preserve677 lifecycle/maintenance adapters and foreign mode/control worktrees; reuse clean canonical primary without a new checkout"]
+    validation_status: PR702 merged0501d15cf; sealed1f981ba3e542 preserving install accepted; exact fixture, doctor0 and external stock Chrome launch200 after20.275s pass; toggle prerequisite503 remains704
+    updated_at: 2026-11-14
+  - id: CONTACTS-AUTH-RECOVERY-698
+    product_lane: PL-BUGFIX
+    objective: Recover terminal evaluation failures without a false live-dispatch veto
+    plan: docs/dev/maintenance/contacts-auth-recovery698.md
+    branch: fix/terminal-evaluate-recovery
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#698]
+    plan_state: CLOSED
+    custody_state: INTEGRATED
+    dependencies: []
+    overlaps: [RECEIVING-BINDING-681]
+    reconciled_overlaps: ["Isolated Contacts repair; preserve prior receiving and maintenance branches and installed identity"]
+    validation_status: 48 tests, Rustfmt, strict Clippy, installer fixture and installed live recovery passed
+    limitations: ["No private input replay or native-input exception", "Auth389 owns consumer recovery and application acceptance", "Clean checkout reassigned to CONTACTS-TASK-RECOVERY; prior branch and candidates retained"]
+    updated_at: 2026-11-16
+  - id: STOCK-POPUP-693
+    product_lane: PL-BUGFIX
+    objective: Restore stock unsolicited popup blocking in ordinary managed launches
+    plan: docs/dev/maintenance/stock-popup-default.md
+    branch: fix/stock-popup-default
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#693]
+    plan_state: CLOSED
+    custody_state: INTEGRATED
+    dependencies: []
+    overlaps: [MCP-STEALTHCDP-676]
+    reconciled_overlaps: ["Reuse own clean primary; preserve prior branch and sealed artifacts; no new checkout or peer source changes"]
+    validation_status: Actual browser RED/GREEN;93 selected tests, strict workspace Clippy, Rustfmt and docs gates pass; merged production 1d0d0b64 installed; exact MCP default/click acceptance and cleanup pass
+    limitations: ["Codec qualification remains in the parent Chromium task"]
+    updated_at: 2026-11-13
+  - id: RECEIVING-BINDING-681
+    product_lane: PL-BUGFIX
+    objective: Freeze current receiving identity after reconciliation without relaxing retirement
+    plan: docs/dev/maintenance/receiving-binding681.md
+    branch: fix/reconciled-binding-inspect
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#681]
+    plan_state: OPEN
+    custody_state: ACTIVE_WORKTREE
+    dependencies: []
+    overlaps: [POINTERDOWN-BUTTON-659]
+    reconciled_overlaps: ["Same SSO primary continues;659 branch and candidates retained; no auxiliary checkout or changes to peer maintenance677, mode649 or launch676"]
+    validation_status: RED confirmed; 11 focused tests and standard strict workspace Clippy passed; exact production candidate pending
+    limitations: ["No runtime effect until exact candidate qualification", "Auth361 installed separately; actual password and SMS acceptance remains open"]
+    updated_at: 2026-11-13
+  - id: MCP-STEALTHCDP-676
+    product_lane: PL-BUGFIX
+    objective: Honor configured StealthCDP in managed MCP launches
+    plan: docs/dev/maintenance/mcp-stealthcdp-default.md
+    branch: fix/mcp-stealthcdp-default
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#676]
+    plan_state: CLOSED
+    custody_state: INTEGRATED
+    dependencies: []
+    overlaps: [RECOVERY-DESKTOP-672]
+    reconciled_overlaps: ["Own host startup executable selection and focused regressions only; preserve recovery placement PR675 and all peer checkouts; retained sixth operator-task primary and sealed production artifact, no auxiliary"]
+    validation_status: PR679 merged and deployed; 118 focused tests and strict gates pass; sealed production build, preserving install, fresh MCP StealthCDP webdriver false and scoped close pass
+    limitations: ["No full-suite claim; initial unrelated standalone integration import failure retained", "Authenticated dashboard journey remains unqualified; doctor warning retained", "Retain primary and sealed artifact as installed-source evidence"]
+    updated_at: 2026-11-12
+  - id: RECOVERY-DESKTOP-672
+    product_lane: PL-BUGFIX
+    objective: Prefer vacant desktops for replacement browsers with durable custody
+    plan: docs/dev/maintenance/recovery-desktop-placement.md
+    branch: fix/recovery-desktop-placement
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#672]
+    plan_state: OPEN
+    custody_state: INTEGRATION_READY
+    dependencies: [ORDINARY-HANDOFF-599, MODE-HANDOFF-CONTROL-649]
+    overlaps: []
+    reconciled_overlaps: ["Reuse clean canonical primary after integrated lifecycle work; serial writer owns placement, custody and focused tests; no runtime effects"]
+    validation_status: 45 focused CLI cases, complete service-model package, strict workspace Clippy, Rustfmt, policy/link checks and docs build pass; source only
+    updated_at: 2026-11-12
+  - id: POINTERDOWN-BUTTON-659
+    product_lane: PL-BUGFIX
+    objective: Open pointer-down account menus through ordinary owned task clicks
+    plan: docs/dev/maintenance/pointerdown-button-click659.md
+    branch: fix/sso-pointerdown-click
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#659]
+    plan_state: OPEN
+    custody_state: RETAINED_REF
+    dependencies: []
+    overlaps: []
+    reconciled_overlaps: ["Same owned SSO primary continues after integrated599 source; preserve its branch/candidates and all foreign mode-restoration work"]
+    validation_status: PR662 integrated and combined986 seal preserving-installed; strict Clippy and6 focused tests,4 real-Chrome cases and6 exact-binary phases pass; original-task page-read pending under664 keeps installed click acceptance open
+    limitations: ["Auth R3 source/adoption separate", "Full SSO and original viewer access remain open"]
+    updated_at: 2026-11-12
+  - id: ORDINARY-HANDOFF-599
+    product_lane: PL-BUGFIX
+    objective: Recover the retained profile and tab after ordinary browser exit
+    plan: docs/dev/maintenance/ordinary-handoff-recovery599.md
+    branch: fix/ordinary-handoff-recovery
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#599]
+    plan_state: OPEN
+    custody_state: INTEGRATED
+    dependencies: [MANUAL-IDLE-HANDOFF-599]
+    overlaps: [MANUAL-IDLE-HANDOFF-599]
+    reconciled_overlaps: ["Own launch custody, ordinary helper/tests and session-host reconstruction; preserve foreign649 human-control/mode recovery and shared glossary/catalog intent; isolated admitted worktree from4f0b61959"]
+    validation_status: PR653 merged ed6 with654; fmt and strict Clippy pass; sixteen distinct tests pass; sealed release passes six fixture/smoke phases; preserving adoption accepted; original same-link Native frame acknowledgement recorded
+    limitations: ["First short UI probe inconclusive; later same-link use followed owner diagnostic; user verification pending", "Human custody and paused reads retained; SSO qualification remains incomplete", "Source integrated; same primary checkout continues659 while599 runtime evidence/candidates remain retained"]
+    updated_at: 2026-11-12
+  - id: MODE-HANDOFF-CONTROL-649
+    product_lane: PL-BUGFIX
+    owner: ecochran76
+    accountable_owner: ecochran76
+    objective: Preserve fresh-profile page continuity when switching CDP off
+    work_items: [CochranResearchGroup/agent-browser#649, CochranResearchGroup/agent-browser#670, CochranResearchGroup/agent-browser#673]
+    plan: docs/dev/maintenance/first-run-mode673.md
+    plan_ref: fix/mode-handoff-control649
+    branch: fix/mode-handoff-control649
+    target: main
+    plan_state: COMPLETE
+    custody_state: ACTIVE_WORKTREE
+    remote_ref: refs/heads/fix/mode-handoff-control649
+    integration: pull request
+    dependencies: [AUTH-LOST-TASK-RETIREMENT-650]
+    overlaps: [retained Native handoff and mode conversion]
+    reconciled_overlaps: [673 primary owns manual Chrome args, pending assignment and observation-only Native lifecycle qualification with matched fixtures/guidance; peer placement and MCP defaults are integrated dependencies; preserve650 Auth qualification]
+    validation_status: PR686 installed and marker survives CDP-off replacement; public workflow still fails at exact pending desktop publication. PR688 merged and preserving-installed; strict Clippy/fmt,424 model,15 CLI,17 mode integration and exact artifact fixtures pass. Original pending operation reconciles with one launch; fresh public same-handoff CDP-off,page render,interactive and return pass; exact fresh-profile cleanup verified.
+    custody_note: Sealed candidates retained through governed closeout; no broad process cleanup or task-retirement effect.
+    updated_at: 2026-11-13
+  - id: RETAINED-MODE-TARGET-647
+    product_lane: PL-BUGFIX
+    objective: Preserve exact mode targeting across observation metadata drift
+    plan: docs/dev/maintenance/retained-mode-target647.md
+    branch: fix/retained-mode-target647
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#647]
+    plan_state: OPEN
+    custody_state: ACTIVE_WORKTREE
+    dependencies: [RETAINED-PROCESS-LIVENESS-644]
+    overlaps: [RETAINED-PROCESS-LIVENESS-644]
+    reconciled_overlaps: ["Borrow existing630 checkout at canonicalbcf97e15; no runtime effects or new worktree"]
+    validation_status: Concrete RED; 41 distinct focused passes; strict workspace Clippy, fmt and docs green; installed verification remains parent-owned
+    limitations: ["No runtime effects or commit/push before root review", "Installed acceptance belongs to parent lane"]
+    updated_at: 2026-11-11
+  - id: RETAINED-PROCESS-LIVENESS-644
+    product_lane: PL-BUGFIX
+    objective: Qualify exact signed retained return in an observation-only Remote View scope
+    plan: docs/dev/maintenance/retained-process-liveness644.md
+    branch: fix/retained-liveness644
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#644]
+    plan_state: OPEN
+    custody_state: ACTIVE_WORKTREE
+    dependencies: [STANDALONE-HANDOFF-RETURN-631]
+    overlaps: [STANDALONE-HANDOFF-RETURN-631, NATIVE-RETURN-COMPATIBILITY-638]
+    reconciled_overlaps: ["Exclusively borrow existing clean630 checkout and reanchor canonical2830; no new checkout; preserve all existing return and Native features and operation guards"]
+    validation_status: RED reproduced; 36 distinct focused passes and 7 final-source repeats; strict workspace Clippy, fmt and docs green; installed verification remains open
+    limitations: ["No runtime, control, auth, close or mode effects; root authorized qualified source commit and PR", "Root must verify actual installed public return; source tests alone cannot close that boundary"]
+    updated_at: 2026-11-11
+  - id: HANDOFF-PENDING-MODE-640
+    product_lane: PL-BUGFIX
+    objective: Keep an exact live browser handoff available during pending mode conversion
+    plan: docs/dev/maintenance/handoff-pending-mode640.md
+    branch: fix/handoff-pending-mode
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#640]
+    plan_state: COMPLETED
+    custody_state: INTEGRATED
+    dependencies: [NATIVE-RETURN-COMPATIBILITY-638]
+    overlaps: []
+    reconciled_overlaps: ["Reuse clean canonical checkout; no new worktree; preserve foreign compact596 edits and missing registrations"]
+    validation_status: PR641 merged and preserving-installed; original authenticated handoff200/connected/view-only; source checks and PR642 guidance parity pass
+    limitations: ["Original mode conversion remains pending and is preserved; unrelated human-control return is separate", "Private browser and install receipts remain outside Git; canonical checkout retained by shared upgrade"]
+    updated_at: 2026-11-11
+  - id: NATIVE-RETURN-COMPATIBILITY-638
+    product_lane: PL-BUGFIX
+    objective: Preserve deployed Native allowance and perception alongside standalone return and committed recovery
+    plan: docs/dev/maintenance/native-return-compatibility638.md
+    branch: fix/native-return-compatibility638
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#638]
+    plan_state: OPEN
+    custody_state: ACTIVE_WORKTREE
+    dependencies: [NATIVE-COMPACT-CHOOSER-596, STANDALONE-HANDOFF-RETURN-631, COMMITTED-DASHBOARD-RECOVERY-635]
+    overlaps: [NATIVE-COMPACT-CHOOSER-596, STANDALONE-HANDOFF-RETURN-631, COMMITTED-DASHBOARD-RECOVERY-635]
+    reconciled_overlaps: ["Root delegates the clean existing primary exclusively for638; merge mainae34e9dc and Native2cc01dac in place; preserve both source intents and shared guidance; no additional checkout"]
+    validation_status: Combined144disjoint Rust tests pass with one helper ignored; Native SDK named6 and legacy scenarios/types pass; strict workspace Clippy/fmt, docs, candidate contracts and parity pass; root review pending
+    limitations: ["No runtime or credential input effects; no commit or push before root review", "Existing sealed main candidate has different executable inputs and cannot qualify this composition"]
+    updated_at: 2026-11-11
+  - id: NATIVE-COMPACT-CHOOSER-596
+    product_lane: PL-BUGFIX
+    objective: Preserve selected MAC-key publication while bounding Native owner RPCs without replay
+    plan: docs/dev/maintenance/native-owner596-selected-lineage.md
+    branch: fix/native-login-allowance596
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#596]
+    plan_state: OPEN
+    custody_state: ACTIVE_WORKTREE
+    dependencies: [NATIVE-SAVED-LOGIN-596, TASK-OPERATION-KEY-627, FOREIGN-DISPLAY-630]
+    overlaps: [NATIVE-SAVED-LOGIN-596, TASK-OPERATION-KEY-627, FOREIGN-DISPLAY-630]
+    reconciled_overlaps: ["Reuse the existing596 primary; ordinary merge of selected main9e1d805 into qualified205f95f preserves both published histories; no canonical checkout writes, new checkout, prune or GC", "Keep source231 sealed artifact and stopped205 candidate inputs unchanged; no runtime installation or historical input replay"]
+    validation_status: Combined published630+7c resource34/key4/owner4/HTTP14/Native34 pass90; strict Clippy passes; initial skill-size failure retained and guidance compacted; artifact/installer qualification pending
+    limitations: ["No production install or website input", "Private pixels, OCR, original unknown inputs and canceled-build receipts remain outside Git; review2026-11-12"]
+    updated_at: 2026-11-11
+  - id: COMMITTED-DASHBOARD-RECOVERY-635
+    product_lane: PL-BUGFIX
+    objective: Recover a committed upgrade whose healthy dashboard remains staged
+    plan: docs/dev/maintenance/committed-dashboard-recovery635.md
+    branch: fix/committed-dashboard-recovery635
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#635]
+    plan_state: OPEN
+    custody_state: ACTIVE_WORKTREE
+    dependencies: [FOREIGN-DISPLAY-630, STANDALONE-HANDOFF-RETURN-631]
+    overlaps: [FOREIGN-DISPLAY-630, STANDALONE-HANDOFF-RETURN-631]
+    reconciled_overlaps: ["Root delegates the existing primary checkout exclusively for635 after stopping its exact build; no new worktree; preserve merged630 and631 hunks"]
+    validation_status: Two correct-seam REDs then20distinct tests GREEN; strict workspace Clippy, format, policy, docs build and link checks pass; uncommitted source frozen for root review
+    limitations: ["No runtime effects, deployment, commit or push within this delegated packet", "Keep635open until real same-transaction installed recovery readback succeeds"]
+    updated_at: 2026-11-11
+  - id: FOREIGN-DISPLAY-630
+    product_lane: PL-BUGFIX
+    objective: Protect foreign or unowned displays from Agent Browser cleanup classification
+    plan: docs/dev/maintenance/foreign-display-630.md
+    branch: fix/foreign-display-630
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#630]
+    plan_state: OPEN
+    custody_state: INTEGRATION_READY
+    dependencies: []
+    overlaps: [STANDALONE-HANDOFF-RETURN]
+    reconciled_overlaps: ["630 owns service_resources and focused resource guidance; standalone handoff owns its source and shared handoff docs; catalog changes are separate entry hunks; no production effects"]
+    validation_status: Exact production-inventory RED then34 module tests GREEN; strict Clippy, Rustfmt and documentation gates pass; frozen public inventory and GC dry-run pass with unchanged foreign process and zero fixture residue
+    limitations: ["Source packet only; foreign service remains active; no cleanup or deployment", "Retain scoped primary for review and governed closeout; known missing registrations untouched"]
+    updated_at: 2026-11-11
+  - id: STANDALONE-HANDOFF-RETURN-631
+    product_lane: PL-BUGFIX
+    objective: Return standalone human handoffs through the public agent control seam
+    plan: docs/dev/maintenance/standalone-handoff-return.md
+    branch: fix/standalone-handoff-return
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#631]
+    plan_state: OPEN
+    custody_state: ACTIVE_WORKTREE
+    dependencies: []
+    overlaps: [TERMINAL-CONTROL-611, OPERATOR-MODE-RELAUNCH-607]
+    reconciled_overlaps: ["Reuse clean canonical checkout at origin/main9e1d805e; preserve existing return/reconciliation and conversion behavior; no new worktree or peer edits"]
+    validation_status: Three exact red boundaries; final33control and custody tests, workspace Clippy/format and docs gates pass; installed acceptance pending
+    limitations: ["Preparing canonical PR integration; no installed repair or source capture claimed"]
+    updated_at: 2026-11-11
+  - id: TASK-OPERATION-KEY-627
+    product_lane: PL-BUGFIX
+    objective: Publish the task-operation MAC key safely across concurrent first writes
+    plan: docs/dev/maintenance/task-operation-key-627.md
+    branch: fix/task-operation-key-publication
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#627]
+    plan_state: OPEN
+    custody_state: INTEGRATION_READY
+    dependencies: []
+    overlaps: [NATIVE-SAVED-LOGIN-596, OPERATOR-MODE-RELAUNCH-607]
+    reconciled_overlaps: ["Reuse the clean canonical checkout after merged608; preserve the607 branch, pinned artifacts and all other registrations; no new checkout or pruning", "627 owns key publication and its tests in browser_task_operations.rs; PR626 owns Native invocation hunks; preserve the Auth lane and coordinate only this new catalog entry"]
+    validation_status: Exact public and native RED then GREEN;20 focused task-operation cases and34 cold MCP task lifecycles pass without serial warmup; Rustfmt strict workspace Clippy policy wiring and changed links pass
+    limitations: ["PR integration pending; source and disposable CLI acceptance only", "No production deployment or allocator-setting change"]
+    updated_at: 2026-11-11
+  - id: RETAINED-HANDOFF-613
+    product_lane: PL-BUGFIX
+    objective: Keep a valid handoff actionable after explicit task closure
+    plan: docs/dev/maintenance/retained-handoff-613.md
+    branch: fix/handoff613-deployment-receipt
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#613]
+    plan_state: COMPLETED
+    custody_state: INTEGRATED
+    dependencies: [MANUAL-IDLE-HANDOFF-599]
+    overlaps: [OPERATOR-MODE-RELAUNCH-607, TERMINAL-CONTROL-611, NATIVE-SAVED-LOGIN-596]
+    reconciled_overlaps: ["613 owns closed-link presentation and explicit reconstruction;607 mode relaunch and611 terminal requests retain their physical checkouts; shared host integration is serial"]
+    validation_status: PR618 and623 integrated; preserving successor installed accepted; original same-link action and guarded anonymous access, owned blank-task reopen with preserved profile and interactive Native viewer, doctor and exact QA process exit pass
+    limitations: ["Original website task not recreated; no website authentication claim", "Separate historical active-view warning report and cross-platform acceptance remain outside this outcome", "Two older OS-root samples ended without causal attribution; no full global preservation claim"]
+    updated_at: 2026-11-10
+  - id: NATIVE-LOGIN-596-COVERAGE
+    product_lane: PL-AUTH
+    objective: Cover complete login windows through bounded fresh SDK tile observations
+    plan: docs/dev/maintenance/native-login596-coverage.md
+    branch: fix/native-login596-coverage
+    target: fix/terminal-control-reconcile611
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#596]
+    plan_state: OPEN
+    custody_state: ACTIVE_WORKTREE
+    dependencies: [TERMINAL-CONTROL-611]
+    overlaps: [NATIVE-SAVED-LOGIN-596, TERMINAL-CONTROL-611]
+    reconciled_overlaps: ["Explicit successor SDK coverage repair; predecessor sealed artifacts and live episodes unchanged"]
+    validation_status: SDK lower-window and adverse guards, CheckJS, service-client, docs and exact-lane planning gates pass; installed acceptance pending
+    limitations: ["Source only; no install or live input", "Actual saved-login acceptance remains open"]
+    updated_at: 2026-11-09
+  - id: OPERATOR-MODE-RELAUNCH-607
+    product_lane: PL-BUGFIX
+    objective: Let operator-confirmed mode relaunch reach its existing owner during human handoff
+    plan: docs/dev/maintenance/operator-mode-relaunch-607.md
+    branch: fix/607-operator-mode-relaunch
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#607]
+    plan_state: COMPLETED
+    custody_state: INTEGRATION_READY
+    dependencies: [NATIVE-SAVED-LOGIN-596, TERMINAL-CONTROL-611]
+    overlaps: [HUMAN-HANDOFF-571, CDP-FREE-IDLE-585, MANUAL-IDLE-HANDOFF-599, NATIVE-SAVED-LOGIN-596, TERMINAL-CONTROL-611]
+    reconciled_overlaps: ["Reuse clean canonical checkout; no new checkout; own operation lookup and explicit close admission, preserve retirement/recovery and Native control ownership; 607 primary writer for process close; preserve596/610/611 source througha5fcfd3b7 and both lane records"]
+    validation_status: Sourced26086895 sealed8fe86355 installed accepted; doctor and exact installer fixture pass; isolated3cycles and real human-held process close, peer preservation and same-profile CDP reopen pass
+    limitations: ["PR608 not merged to main", "Shared global skill not published", "Private account evidence stays user-scoped", "First dev activation and preflight failures retained"]
+    updated_at: 2026-11-09
+  - id: TERMINAL-CONTROL-611
+    product_lane: PL-BUGFIX
+    objective: Reconcile terminal unknown requests through exact public owner observation
+    plan: docs/dev/maintenance/terminal-control-reconcile611.md
+    branch: fix/terminal-control-reconcile611
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#611, CochranResearchGroup/agent-browser#610]
+    plan_state: OPEN
+    custody_state: ACTIVE_WORKTREE
+    dependencies: [NATIVE-SAVED-LOGIN-596]
+    overlaps: [NATIVE-SAVED-LOGIN-596]
+    reconciled_overlaps: ["Primary611 owns control and shared docs; auxiliary610 owns mcp CLI branch and tests; original596 sealed source retained unchanged"]
+    validation_status: Sourcea5fcfd3b7 and sealeda6793b20 exactrelease activity+races and custody+nolaunch pass; all37 focused and strictRust pass; parent owns installed acceptance
+    limitations: ["No runtime control or input", "Actual Overleaf104 acceptance remains separate"]
+    updated_at: 2026-11-09
+  - id: NATIVE-SAVED-LOGIN-596
+    product_lane: PL-AUTH
+    objective: Complete native deterministic saved-credential login tooling and retained routine
+    plan: docs/dev/maintenance/native-saved-login596.md
+    branch: auth/native-saved-login596
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#596]
+    plan_state: OPEN
+    custody_state: ACTIVE_WORKTREE
+    dependencies: [CochranResearchGroup/agent-browser#586]
+    overlaps: [native-capture586]
+    reconciled_overlaps: ["596 owns new read-only perception and Native capture option;586 owns capture transport; parent serializes integration; no installed effects"]
+    validation_status: Source8edb25b and sealed production-shaped candidate qualified; successor611 owns terminal reconciliation and CLI610; actual saved-login acceptance remains open
+    limitations: ["Installed real saved-login acceptance remains open", "No production replacement or live login"]
+    updated_at: 2026-11-09
+  - id: HANDOFF-MODAL-603
+    product_lane: PL-BUGFIX
+    objective: Simplify handoff discovery and add instant search
+    plan: docs/dev/maintenance/handoff-modal-search.md
+    branch: fix/handoff-modal-search
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#603]
+    plan_state: COMPLETED
+    custody_state: INTEGRATED
+    dependencies: []
+    overlaps: []
+    reconciled_overlaps: ["Reuse clean canonical checkout from current main; preserve prior sealed candidate and all other runtime lanes; primary writer for modal styling and fixture; no new worktree"]
+    validation_status: PR604 source integrated; production-shaped source7ac7f95ca installed accepted; exact binary fixture and six service smokes pass; doctor and public authenticated modal hash/search/clear/no-results/anonymous guard verified
+    limitations: ["Six of seven original managed roots retained; disposable exit cause unconfirmed under605", "Original handoff owner-assisted recovery qualifies; automatic first-open remains open under599"]
+    updated_at: 2026-11-09
+  - id: MANUAL-IDLE-HANDOFF-599
+    product_lane: PL-BUGFIX
+    objective: Recover a retained manual handoff after conclusive automatic closure
+    plan: docs/dev/maintenance/manual-idle-handoff-reopen.md
+    branch: fix/manual-idle-handoff-reopen
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#599]
+    plan_state: OPEN
+    custody_state: INTEGRATED
+    dependencies: [CDP-FREE-IDLE-585, P321-RETIREMENT-570, RETAINED-HANDOFF-579]
+    overlaps: [CDP-FREE-IDLE-585]
+    reconciled_overlaps: ["Canonical checkout reused; primary writer for manual runtime classification and tests;598 owns separate workspace auth; preserve both glossary/catalog intents; no new checkout or runtime replacement"]
+    validation_status: Source installed through603 deployment; owner-assisted resolve reports ready and same-link viewer canvas appears; automatic first-open still reproduces unavailable and599 is reopened
+    limitations: ["Automatic first-open recovery unaccepted", "Owner-assisted result is not unattended recovery or website-action acceptance"]
+    updated_at: 2026-11-09
+  - id: AUTHELIA-AUTHORITY-597
+    product_lane: PL-BUGFIX
+    objective: Remove local dashboard role enrollment from Authelia-admitted workspace access
+    plan: docs/dev/maintenance/authelia-workspace-authority.md
+    branch: fix/authelia-workspace-authority
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#597]
+    plan_state: COMPLETED
+    custody_state: INTEGRATED
+    dependencies: [AUTHELIA-ONLY-591]
+    overlaps: [AUTHELIA-ONLY-591]
+    reconciled_overlaps: ["Reuse own clean591 checkout; preserve sealed candidates and former branch; own auth and auth documentation paragraphs;508 diagnostics remain untouched; no new checkout"]
+    validation_status: Source and exact production-shaped candidate pass268 stream cases plus5 children,13 refreshed assets, strict Rust gates, UI/client/docs/parity checks and33second installer fixture with2 owned hosts retired zero residue; installed preserving adoption doctor and authenticated managed desktop viewing accepted
+    limitations: ["Installed auth and current managed-desktop viewing accepted; no broad rail latency, all-tile, input or website-auth claim", "Retain former579 checkout and its three pinned candidates for a live executable reference; do not archive or remove while in use; review2026-11-10"]
+    updated_at: 2026-11-09
+  - id: CDP-FREE-IDLE-585
+    product_lane: PL-BUGFIX
+    objective: Close CDP-free browsers through exact OS identity and let explicit handoff supersede idle cleanup
+    plan: docs/dev/maintenance/cdp-free-idle-handoff.md
+    branch: fix/cdp-free-idle-handoff
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#585, CochranResearchGroup/agent-browser#589]
+    plan_state: ACTIVE
+    custody_state: ACTIVE_WORKTREE
+    dependencies: [P321-RETIREMENT-570, HUMAN-HANDOFF-571]
+    overlaps: [IDLE-ACTIVITY-562]
+    reconciled_overlaps: ["Reuse canonical checkout from current origin/main; preserve pre-existing CONTEXT.md changes; primary writer for retirement readback, bounded handoff recovery and589 handoff-map deletion precedence; preserve other reconciliation behavior; no new checkout or shared runtime effects"]
+    validation_status: Source14ddb083c qualifies47 focused CLI passes and418 model passes; strict Clippy fmt policy links and docs pass; PR588 ready for review
+    limitations: ["No installed repair or original browser termination", "Dispatched uncertainty cannot be treated as no effect"]
+    updated_at: 2026-11-08
+  - id: RECOVERED-INVITATION-583
+    product_lane: PL-BUGFIX
+    objective: Preserve the original interactive invitation through exact owned physical recovery
+    plan: docs/dev/maintenance/recovered-interactive-invitation-583.md
+    branch: fix/recovered-interactive-invitation
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#583]
+    plan_state: OPEN
+    custody_state: INTEGRATED
+    dependencies: [RETAINED-HANDOFF-579]
+    overlaps: [RETAINED-HANDOFF-579, HUMAN-HANDOFF-571]
+    reconciled_overlaps: ["Reuse clean owned579 checkout; original published branch preserved; root serializes integration and runtime effects; foreign canonical CONTEXT preserved"]
+    validation_status: Public recovery positive and10 guard scenarios pass;373 related CLI passes plus3 existing ignored; maintained strict Clippy Rustfmt policy links and docs build pass; all first failures retained
+    limitations: ["No runtime effects; source qualification and installed acceptance remain separate"]
+    updated_at: 2026-11-08
+  - id: OVERLEAF97-DEPS-579-580
+    product_lane: PL-BUGFIX
+    objective: Serially qualify retained handoff recovery and explicitly enrolled unattended Auth for Overleaf97
+    plan: docs/dev/maintenance/overleaf97-dependencies579580.md
+    branch: fix/overleaf97-dependencies579580
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#579, CochranResearchGroup/agent-browser#580]
+    plan_state: OPEN
+    custody_state: INTEGRATED
+    dependencies: [RETAINED-HANDOFF-579, ENROLLED-AUTH-580]
+    overlaps: [RETAINED-HANDOFF-579, ENROLLED-AUTH-580]
+    reconciled_overlaps: ["Explicitly directed isolated serial integration; preserve both source owners and foreign canonical context; root owns runtime effects and final consumer acceptance"]
+    validation_status: All selected source gates pass; corrected CLI4 and197handoff116recovery, strict workspace Clippy Rustfmt SDK client docs and reviewed-source Auth composition; normal optimized CI candidate sealed and exact installer fixture passes
+    limitations: ["PR582 source is merged; clean integration checkout closed; consumer acceptance remains separate; review2026-11-10", "No final broad review or remediation counter consumed"]
+    updated_at: 2026-11-09
+  - id: ENROLLED-AUTH-580
+    product_lane: PL-AUTH
+    objective: Connect explicitly enrolled unattended Auth consumers without Codex caller impersonation
+    plan: docs/dev/maintenance/enrolled-auth-helper-overleaf97.md
+    branch: auth/enrolled-helper-overleaf97
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#580]
+    plan_state: OPEN
+    custody_state: INTEGRATED
+    dependencies: []
+    overlaps: [P303, RETAINED-HANDOFF-579]
+    reconciled_overlaps: ["580 owns SDK helper and auth guidance;579 owns browser recovery; catalog top entries and distinct guidance paragraphs integrate serially; preserve foreign canonical CONTEXT and retained clean checkouts"]
+    validation_status: Public SDK RED then GREEN; primary combined SDK types CheckJS client selector policy links docs and strict Rust gates pass; source candidate prepared, actual consumer acceptance separate
+    limitations: ["Source only; no runtime install or enrollment", "Actual consumer/private-input acceptance belongs to Overleaf97", "Goal final review and remediation counters remain0", "Clean checkout closed; exact source checkpoint remains in origin/main; consumer acceptance is separate; review2026-11-10"]
+    updated_at: 2026-11-09
+  - id: RETAINED-HANDOFF-579
+    product_lane: PL-BUGFIX
+    objective: Recover retained Native handoff after settled close publication interruption
+    plan: docs/dev/maintenance/retained-handoff-retirement-579.md
+    branch: fix/retained-handoff-retirement-579
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#579]
+    plan_state: OPEN
+    custody_state: INTEGRATED
+    dependencies: [P321-RETIREMENT-570]
+    overlaps: [P321-RETIREMENT-570, HUMAN-HANDOFF-571]
+    reconciled_overlaps: ["Isolated sixth checkout; exact refreshed main base; preserve foreign canonical CONTEXT.md and four existing clean source checkouts; coordinator serializes runtime effects"]
+    limitations: ["No shared install or runtime mutation in source packet", "Original consumer viewer acceptance remains pending"]
+    updated_at: 2026-11-07
+  - id: HUMAN-HANDOFF-571
+    product_lane: PL-BUGFIX
+    objective: Open explicit human assistance interactive with coordinated automation custody
+    plan: docs/dev/maintenance/interactive-human-handoff-817.md
+    branch: fix/interactive-human-handoff
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#571, CochranResearchGroup/remote-view#817]
+    plan_state: COMPLETED
+    custody_state: INTEGRATED
+    dependencies: []
+    overlaps: [P321-OWNER-567]
+    reconciled_overlaps: ["Isolated primary; preserve canonical dirty retirement-publication work and retained peers; no shared runtime effects"]
+    validation_status: 41 focused and29 Native fixture tests required lint exact sealed workflow and installed authenticated Native acceptance pass
+    limitations: ["Live uses existing configured administrator; non-admin first input is source-qualified", "Deployment auxiliary closed through governed closeout; its sealed candidate is archived and fresh-process lookup verified; review2026-11-10"]
+    updated_at: 2026-11-09
+  - id: NATIVE-READY-575
+    product_lane: PL-BUGFIX
+    objective: Accept the exact public Native ready lifecycle in guarded input preflight
+    plan: docs/dev/maintenance/native-ready-state.md
+    branch: fix/native-ready-state
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#575]
+    plan_state: COMPLETED
+    custody_state: INTEGRATED
+    dependencies: [P321-RETIREMENT-570]
+    overlaps: [P300-RECOVERY, INTERACTIVE-HANDOFF-571]
+    reconciled_overlaps: ["One existing P321 source writer; PR573 owns handoff behavior; readiness parser disjoint; shared guidance limited to separate paragraphs; T0417 owns conversion/input; no competing runtime operation"]
+    validation_status: Exact-error RED then9 focused tests GREEN; format strict workspace Clippy policy11 links handoff docs and docs44pages passed; installed in combined canonical candidate; read-only policy window doctor inventory and fresh MCP qualification passed
+    limitations: ["No conversion, input, close, reset or mail runtime effects", "Existing-operation continuation and provider acceptance remain consumer-owned"]
+    updated_at: 2026-11-07
+  - id: P321-RETIREMENT-570
+    product_lane: PL-BUGFIX
+    objective: Finish the requested profiles settled retirement publication without repeating close
+    plan: docs/dev/maintenance/p321-retirement-publication.md
+    branch: fix/p321-retirement-publication
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#570]
+    plan_state: COMPLETED
+    custody_state: INTEGRATED
+    dependencies: [P321-OWNER-567]
+    overlaps: [P300-RECOVERY, IDLE-ACTIVITY-562]
+    reconciled_overlaps: ["Reuse current owning checkout after567 source integration; one writer; Mailroot owns provider work; no competing production build or reset; preserve interview patch"]
+    validation_status: Exact-code RED then72 CLI retirement and416 model tests passed; fmt strict workspace Clippy and docs passed; installed preserve accepted; doctor inventory and both existing-profile continuations passed
+    limitations: ["No unrelated retained-task changes or private-input replay", "No reset, state clearing or lock removal", "Consumer provider/account acceptance remains separate"]
+    updated_at: 2026-11-07
+  - id: P321-OWNER-567
+    product_lane: PL-BUGFIX
+    objective: Preserve orphan historical owner evidence without blocking unrelated browser inventory
+    plan: docs/dev/maintenance/p321-owner-inventory.md
+    branch: fix/p321-owner-inventory
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#567]
+    plan_state: COMPLETED
+    custody_state: INTEGRATED
+    dependencies: [IDLE-ACTIVITY-562]
+    overlaps: [IDLE-ACTIVITY-562, P300-RECOVERY]
+    reconciled_overlaps: ["Reuse canonical owning checkout; one source/build writer; Mailroot owns provider work; retention interview patch preserved privately"]
+    validation_status: Exact-error action RED then20 tests GREEN; format, strict workspace Clippy, policy11, links and docs build pass. Source qualification only; retirement publication and installed workflow remain separate.
+    limitations: ["No runtime reset, manual state edit, lock removal or private-input replay", "No568/569 changes", "Initial launch readback and installed qualification remain separate"]
+    updated_at: 2026-11-07
+  - id: RUNTIME-RESET-565
+    product_lane: PL-PLATFORM
+    objective: Provide a production runtime reset that preserves profiles and operation history
+    plan: docs/dev/maintenance/runtime-reset.md
+    branch: docs/runtime-reset-deployment
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#565]
+    plan_state: COMPLETED
+    custody_state: INTEGRATED
+    dependencies: [CochranResearchGroup/agent-browser#562]
+    overlaps: [IDLE-ACTIVITY-562]
+    reconciled_overlaps: ["Separate primary checkout; reset owns new orchestration/store-retirement modules and documentation; consume merged publication repair without editing its algorithms"]
+    validation_status: PR566 merged; sealed production 94ec05f29f12 installed accepted; doctor, preview, exact installer fixture, fresh MCP and process preservation pass; 16 focused source tests and quality/docs gates pass
+    limitations: ["Primary checkout closed; sealed candidate archived and independently verified; source checkpoint remains in origin/main; review2026-11-10", "Existing MCP clients may need reconnect; no reset apply executed during deployment", "Profile-data reset and target-platform matrix remain outside scope"]
+    updated_at: 2026-11-09
+  - id: LOCAL-WORKER-STATUS-ROUTING
+    product_lane: PL-BUGFIX
+    objective: Keep supervisor worker status on the control plane when managed tasks exist
+    plan: docs/dev/maintenance/worker-status-routing.md
+    branch: fix/worker-status-routing
+    target: main
+    accountable_owner: ecochran76
+    work_items: [LOCAL-WORKER-STATUS-ROUTING]
+    plan_state: COMPLETED
+    custody_state: ACTIVE_WORKTREE
+    dependencies: []
+    overlaps: [P300-RECOVERY, P300-OPERATOR-DIAGNOSIS]
+    reconciled_overlaps: ["Separate clean primary checkout from origin/main; own status classification, regression and lane docs only; preserve both existing checkouts and installed runtime"]
+    validation_status: Exact-error RED then candidate GREEN; build, fmt, strict workspace Clippy, 11 policy cases and documentation checks pass
+    limitations: ["No installed-runtime, bank or messaging effects", "Existing adjacent service-status smoke calls an absent MCP tool; reproduced in unchanged debug and repaired CI binaries", "PR563 is merged; retain checkout solely for three live process cwd references; no process termination or runtime migration authorized by reconciliation; review2026-11-10"]
+    updated_at: 2026-11-09
+  - id: IDLE-ACTIVITY-562
+    product_lane: PL-BUGFIX
+    objective: Diagnose and repair idle activity publication after dispatched work without replay
+    plan: docs/dev/maintenance/idle-activity-publication.md
+    branch: fix/idle-activity-publication
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#562]
+    plan_state: ACTIVE
+    custody_state: ACTIVE_WORKTREE
+    dependencies: [P300]
+    overlaps: [P300-RECOVERY, P300-OPERATOR-DIAGNOSIS]
+    reconciled_overlaps: ["Reuse canonical checkout; primary owns source/tests/docs after delegated worker stopped on a network-permission error. Completed source-provider checkout and sealed artifacts remain untouched. Calendar owner keeps live provider work; no competing install or replay."]
+    validation_status: Real SQLite changed-state lost-reply RED repaired; 41 distinct regressions, typed-cause and receipt rollback/window controls pass. Integrated format and strict Clippy pass; docs build and policy checks pass. Source only; live workflow remains open.
+    limitations: ["No source diagnosis inferred from generic error label", "No browser/form/body reads, state clear, provider action replay or runtime effect", "P300 donor human-verification gate and final review/TDD remain unchanged"]
+    updated_at: 2026-11-07
+  - id: P300-OPERATOR-DIAGNOSIS
+    product_lane: PL-BUGFIX
+    objective: Reconcile publication differences internally while preserving valid work and uncertain operations
+    plan: docs/dev/maintenance/operator-profile-diagnostic.md
+    branch: fix/operator-profile-diagnostic
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#558]
+    plan_state: COMPLETED
+    custody_state: INTEGRATED
+    dependencies: [P300]
+    overlaps: [P300-RECOVERY]
+    reconciled_overlaps: ["Operator expanded this lane to host publication reconciliation; canonical recovery source checkout remains untouched; integrated host fixes preserved; reuse existing isolated worktree"]
+    validation_status: Issue 558 CLOSED; PRs 557/560 and acceptance 561 merged. Installed acd74b accepted, 97 functional tests and strict workspace Clippy pass, doctor exit zero; original workflow and independent P300 donor handoff/input accepted without effect replay.
+    limitations: ["Primary checkout closed; both sealed candidates archived and independently verified; source checkpoint remains in origin/main; review2026-11-10", "Parent 530 and Plan 0321 calendar acceptance remain separate", "Expanded all-targets baseline test lints are not a passing gate"]
+    updated_at: 2026-11-09
+  - id: P300-RECOVERY
+    product_lane: PL-BUGFIX
+    objective: Restore donor recovery and durable handoff through exact custody readback and eligible desktop selection
+    plan: docs/dev/maintenance/donor-retirement-readback.md
+    branch: fix/p300-donor-retirement-readback
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#530]
+    plan_state: COMPLETED
+    custody_state: ACTIVE_WORKTREE
+    dependencies: [P300, CochranResearchGroup/agent-browser#558]
+    overlaps: [P300, P300-OPERATOR-DIAGNOSIS]
+    reconciled_overlaps: ["Reuse the canonical recovery checkout; preserve existing candidate and branch custody", "Operator-diagnostic lane is primary writer for host/SQLite publication reconciliation under558; P300 consumes its qualified canonical source only. Its source tests and processes remain untouched. Root retains serial donor/runtime acceptance and Native811 custody; no duplicate diagnostic deployment."]
+    validation_status: Installed acd74b accepted with doctor exit zero. Same preserved donor has fresh owned-window ready handoff and authenticated Native input proof, exact toolbar text, normal return and released keys; private test artifacts retained and owned viewer closed. Native 811 and shared 558 closed; no duplicate installation.
+    limitations: ["Parent 530 fourth copy still awaits human Google verification; 529 needs actual narration/media inputs", "Retain canonical checkout and candidate custody for P300 continuation", "P300 final broad review and remediation remain zero"]
+    updated_at: 2026-11-07
+  - id: TAB552
+    product_lane: PL-BUGFIX
+    objective: Preserve the connected Native viewer during same-desktop tab selection
+    plan: docs/dev/maintenance/native-tab-continuity.md
+    branch: fix/native-tab-continuity-552
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#552]
+    plan_state: COMPLETED
+    custody_state: INTEGRATED
+    dependencies: [P300]
+    overlaps: [P300]
+    reconciled_overlaps: ["Serial bounded maintenance in the existing checkout; owns native-task-viewport and continuity fixtures; preserve existing browser-mode context-menu edits and shared documentation hunks; no new checkout or branch transition"]
+    validation_status: PR553 merged; generation 0.28.0-31dac9aa8a92-a41dd8a76003 accepted with zero owner obligations; local gates and served assets pass; synthetic task cleaned and 6.6 GB cache reclaimed
+    limitations: ["Authenticated live rail remains unqualified because the Cooper session was not recognized by workspace status", "Receiver Native journey readiness is from a different handoff; two concurrent root exits have unproven cause", "All 12 candidate pins retained; broader P300 acceptance stays open"]
+    updated_at: 2026-11-06
+  - id: NATIVE798
+    product_lane: PL-BUGFIX
+    objective: Restore bounded current Native control proof without operation-history waits
+    plan: docs/dev/maintenance/native-control-proof-798.md
+    branch: fix/native-control-proof-798
+    target: main
+    work_items: [CochranResearchGroup/agent-browser#529, CochranResearchGroup/remote-view#798]
+    plan_state: CLOSED
+    custody_state: INTEGRATED
+    overlaps: [P300]
+    reconciled_overlaps: ["Root sole callback/ingress writer in necessary main-based auxiliary; preserve dirty P300 workspace; PR508 and PR454 source surfaces separate"]
+    updated_at: 2026-11-06
+    validation_status: Installed same-browser eight-cycle control, reconnect, exact automation and owned cleanup pass; parent narration/account gates remain separate
+    checkpoint: 51302239d4140c102dec8368498defc11072c2d3
+  - id: CLEANUP548
+    product_lane: PL-PLATFORM
+    objective: Publish recurring worktree integration and aggregate build-storage cleanup rules
+    branch: platform/worktree-storage-hygiene
+    target: main
+    accountable_owner: ecochran76
+    plan_state: COMPLETED
+    custody_state: INTEGRATED
+    work_items: [CochranResearchGroup/agent-browser#548]
+    dependencies: []
+    overlaps: [P300]
+    reconciled_overlaps: ["Cleanup owns policies 0004 and 0052, their hash bindings and this catalog entry only; preserve P300 and browser-mode dirty bytes; one temporary integration checkout closes in this slice"]
+    validation_status: Reviewed policy source; canonical integration is effective on merge of the issue548 PR; exact merge and temporary-checkout closeout receipts are linked from issue548
+    limitations: ["Source policy delivery only; no runtime deployment or unattended deletion; issue548 owns final integration and closeout readback"]
+    updated_at: 2026-11-06
+  - id: P303
+    product_lane: PL-AUTH
+    objective: Integrate ordinary managed-task authentication through Auth Receipts
+    plan: docs/dev/plans/0303-2026-11-04-managed-auth-546.md
+    branch: auth/managed-task-receiving
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#546, CochranResearchGroup/auth-receipts#255]
+    plan_state: OPEN
+    custody_state: ACTIVE_WORKTREE
+    dependencies: []
+    overlaps: [P300]
+    reconciled_overlaps: ["Separate source checkout from origin/main432d4c4c8; P300 unrelated dirty workspace/UI/skill source excluded; host_control adapter/test owned here; shared docs integrate serially; retain3 clean foreign checkouts"]
+    validation_status: Public CLI/MCP regression1, control23 and existing task-briefing1 pass; format check passes; source integration and installed adoption pending
+    limitations: ["No live credential input or production installation from source metadata checks", "Complete integrated authentication acceptance remains open"]
+    updated_at: 2026-11-04
+  - id: FULLSCREEN538
+    product_lane: PL-BUGFIX
+    objective: Add Native fullscreen CDP mode control through existing owner operation
+    branch: fix/fullscreen-mode-538
+    target: main
+    plan: docs/dev/maintenance/fullscreen-mode-538.md
+    plan_state: COMPLETE
+    custody_state: INTEGRATED
+    work_items: [CochranResearchGroup/agent-browser#538]
+    overlaps: []
+  - id: P302
+    product_lane: PL-BUGFIX
+    objective: Restore consistent profile copy through owned manual lifecycle closure
+    plan: docs/dev/plans/0302-2026-11-02-profile-copy-lifecycle-530.md
+    branch: fix/profile-copy-native-close-530
+    target: main
+    accountable_owner: ecochran76
+    plan_state: CLOSED
+    custody_state: INTEGRATED
+    work_items: [CochranResearchGroup/agent-browser#530]
+    dependencies: [P300, P301]
+    overlaps: [P300, MODE534]
+    reconciled_overlaps: ["P300 worker owns original source; root serially consumes frozen patch from canonical main; root owns docs/runtime; preserve foreign checkouts and retained refs", "MODE534 is merged canonical input; preserve mode reconciliation and P302 lifecycle close hooks together"]
+    limitations: ["Source and installed checkpoint qualified; actual profile portability remains unqualified", "No generic input-policy change or forced closure", "Final P300 broad review/remediation remain0"]
+    updated_at: 2026-11-02
+  - id: MODE534
+    product_lane: PL-BUGFIX
+    objective: Install browser context controls and reconcile CDP-free conversion without selective input
+    branch: fix/mode-recovery-selective-input
+    target: main
+    plan: docs/dev/maintenance/mode-recovery-selective-input.md
+    plan_state: COMPLETE
+    custody_state: INTEGRATED
+    work_items: [CochranResearchGroup/agent-browser#534]
+    overlaps: [P300, P302]
+    reconciled_overlaps: ["Own mode host/operation and manual reconciliation only; preserve P302 manual close hooks and P300 workspace edits"]
+  - id: P301
+    product_lane: PL-BUGFIX
+    objective: Restore authenticated Native manual browser publication and clean close
+    plan: docs/dev/plans/0301-2026-11-02-native-x11-authority-529.md
+    branch: fix/native-x11-authority-529
+    target: main
+    accountable_owner: ecochran76
+    plan_state: CLOSED
+    custody_state: INTEGRATED
+    work_items: [CochranResearchGroup/agent-browser#529]
+    dependencies: []
+    overlaps: [CochranResearchGroup/agent-browser#529]
+    reconciled_overlaps: ["P300 worker is sole source writer; P301 consumes frozen repair serially from fresh main; root owns docs/runtime; preserve foreign worktrees and pinned P300 candidate"]
+    limitations: ["No runtime authority inferred from source qualification", "P300 actual narrated/copy acceptance and final review remain separate"]
+    updated_at: 2026-11-02
+  - id: P301
+    product_lane: PL-BUGFIX
+    objective: Close bounded BILL login incident repair tickets
+    branch: fix/desktop-evidence-518
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#518, CochranResearchGroup/agent-browser#519, CochranResearchGroup/agent-browser#520, CochranResearchGroup/agent-browser#521, CochranResearchGroup/agent-browser#522]
+    plan: docs/dev/plans/0301-2026-11-01-bill-login-repairs.md
+    plan_state: OPEN
+    custody_state: PAUSED_REF
+    pull_request: https://github.com/CochranResearchGroup/agent-browser/pull/531
+    validation_status: "518-521 source closed;522 released-owner-assignment repair source0c0c48f73 qualified:105 pool tests plus408 model tests, strict Rust and docs pass; actual installed canonical acceptance remains open; formal review/TDD counts remain1 each"
+    overlaps: [P300]
+    reconciled_overlaps: ["518 owns evidence parser and bounded regression only; preserve P300 source and serialize catalog at integration"]
+    limitations: ["Explicit operator admission of dedicated checkout; close through governed helper after durable PR custody", "No runtime or provider effects"]
+    updated_at: 2026-11-01
+  - id: P300
+    product_lane: PL-PLATFORM
+    objective: Deliver compact workspace launch, profile identity management and SiteGuide teaching through existing Native owners
+    plan: docs/dev/plans/0300-2026-11-01-workspace-siteguides-523.md
+    branch: platform/spec523-acceptance
+    target: main
+    accountable_owner: ecochran76
+    plan_state: ACTIVE
+    custody_state: PAUSED_REF
+    work_items: [CochranResearchGroup/agent-browser#523, CochranResearchGroup/agent-browser#524, CochranResearchGroup/agent-browser#525, CochranResearchGroup/agent-browser#526, CochranResearchGroup/agent-browser#527, CochranResearchGroup/agent-browser#528, CochranResearchGroup/agent-browser#529, CochranResearchGroup/agent-browser#530]
+    dependencies: [CochranResearchGroup/agent-browser#478]
+    overlaps: [P302, CochranResearchGroup/agent-browser#506, CochranResearchGroup/agent-browser#519, CochranResearchGroup/agent-browser#520, CochranResearchGroup/agent-browser#538]
+    reconciled_overlaps: ["Ticket530 census repair: diagnostic worker is sole census source writer in existing acceptance auxiliary at canonical517e4b7; root owns serial docs/integration/runtime; no new checkout; retained candidates and foreign UI preserved", "P302 consumes frozen copy-lifecycle repair serially from canonical main; worker sole original source writer; root docs/runtime", "Ticket530 successor cleanup is limited to original-operation-owned copies; worker source in P300, root docs and serial integration; immutable P302 candidate untouched", "Issue538 owns fullscreen Native callbacks; P300 adds HTTP admission tests only and consumes canonical source serially in its retained auxiliary; no new checkout or foreign WIP consumption", "Root retains integration and sealed fast_iteration candidate;524-528 source validated/closed;3 owned auxiliaries governed-closed with branches retained;529/530 actual narration/account/runtime qualification remains open; preserve506/Auth foreign custody", "TAB552 leaves canonical main as the sole checkout; original P300 source checkpoint 981bbaaa4 is preserved on remote archive/tab552-pre-integration-20261106"]
+    validation_status: Source524-528 closed; workspace and PR543 census repair integrated/installed; exact-binary fixture and doctor pass; actual portability 3 of 4 passes with exact cleanup; fourth human donor-readiness gate;529 actual narration/principal mapping pending; final review/remediation0
+    limitations: ["No source-readiness inference of production/provider/private-account effects", "Actual narrated and real-account copy rows require exact selected context", "One final broad review and one bounded TDD pass"]
+    updated_at: 2026-11-04
+  - id: IDLE515
+    product_lane: PL-BUGFIX
+    objective: Diagnose valid idle registration without demanding runtime owner evidence
+    branch: fix/registered-idle-lease
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#515]
+    plan_state: CLOSED
+    custody_state: INTEGRATED
+    evidence: docs/dev/notes/2026-10-31-registered-idle-lease.md
+    validation_status: Source gates pass; sealed production artifact installed accepted; original idle repro, unchanged capability metadata, disposable Native journey and exact cleanup pass; only older workspace-candidate advisory remains
+    overlaps: [CochranResearchGroup/agent-browser#506]
+    reconciled_overlaps: ["515 primary writer for lease projection, typed recourse/schema/client and its documentation paragraphs;506 retains inventory UI; serialize shared guidance/catalog through main; reuse canonical checkout without another worktree"]
+    limitations: ["No capability rotation, identity rebinding, account access or profile reset; tenant evidence stays outside Git"]
+    updated_at: 2026-10-31
+  - id: JOURNEY512
+    product_lane: PL-BUGFIX
+    objective: Record selected dashboard acceptance from qualified Native handoff use
+    branch: fix/native-journey-receipt
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#512]
+    plan_state: CLOSED
+    custody_state: INTEGRATED
+    overlaps: [CochranResearchGroup/agent-browser#506]
+    reconciled_overlaps: ["512 owns ingress and native presentation receipt adapter;506 retains inventory UI hook/component/tests; serialize shared guidance/catalog at integration; reuse clean canonical checkout without another worktree"]
+    validation_status: "PR513/main8277ddba1;92 selected Rust tests, affected4-test rerun, strict quality, docs, source fixtures and exact installer fixture pass; sealed5a9f1250acef preserve install accepted; Native readiness assertion green after exact cleanup"
+    evidence: docs/dev/notes/2026-10-31-native-journey-receipt.md
+    limitations: ["Build-source46fda93e3 retained with explicit symbolic-HEAD metadata equivalence proof", "Separate owner-scoped profile-lease advisory remains; no reset, principal reconciliation or hosted CI"]
+    updated_at: 2026-10-31
+  - id: P299
+    product_lane: PL-PLATFORM
+    objective: Connect local validation selection, Auth preflight and source-bound readiness
+    plan: docs/dev/plans/0299-2026-10-31-local-validation-502.md
+    branch: platform/local-validation-502-owned
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#502, CochranResearchGroup/agent-browser#503, CochranResearchGroup/agent-browser#504, CochranResearchGroup/agent-browser#505, CochranResearchGroup/agent-browser#507]
+    plan_state: CLOSED
+    custody_state: INTEGRATED
+    dependencies: []
+    overlaps: []
+    reconciled_overlaps: ["Root owns selector/runner/package/docs; worker504 owns only Auth preflight/aggregate/new tests in one isolated auxiliary; preserve clean retention peer"]
+    limitations: ["Source-only local validation; no hosted CI or runtime/provider effects", "All source tickets and parent closed through PR509/main9d1a18522; actual13/13 readiness/reuse pass; single final review and bounded TDD completed through PR510/mainc738fb694;30/30 and actual12/12 source readiness pass"]
     updated_at: 2026-10-31
   - id: P298
     product_lane: PL-BUGFIX
@@ -235,7 +1401,7 @@ lanes:
     custody_state: INTEGRATED
     overlaps: [P283, P284]
     reconciled_overlaps: ["Own dashboard/http routing, bounded startup catch-up in selected-context/read-coordinator and rail freshness prose; P283/P284 retain profile/store/observation and installer source; reuse primary and retain pinned artifacts"]
-    validation_status: PR410 and PR416 installed on final e0d5525e92cc; cold visit1955.6ms versus3999.8ms, median776.8ms across five contexts;11 browser roots preserved and16 probe generations absent
+    validation_status: PR410 and PR416 installed on final e0d5525e92cc; cold visit1955.6ms versus3999.8ms, median776.8ms across five contexts;11 browser roots preserved and 16 probe generations absent
     limitations: ["Finite samples; no universal latency guarantee", "Native pixels and acquisition acceptance owned by P289", "Retain primary checkout and pinned candidates"]
     updated_at: 2026-10-24
   - id: P284
@@ -714,7 +1880,7 @@ lanes:
     dependencies: []
     overlaps: [P251, UX301]
     reconciled_overlaps: ["Integrated predecessors; primary writer for NativeTaskViewport, existing remote-view client refusal check and mounted tests; preserve foreign stale-session/resource worktrees and sealed candidates"]
-    validation_status: Source qualified: 13 mounted scenarios, typed HTTP200/400 refusals, clients, builds, fmt and strict Clippy pass. Full compact fixture subsequently repaired under P254/330; production publication pending.
+    validation_status: "Source qualified: 13 mounted scenarios, typed HTTP200/400 refusals, clients, builds, fmt and strict Clippy pass. Full compact fixture subsequently repaired under P254/330; production publication pending."
     updated_at: 2026-10-20
 
   - id: P252
@@ -1301,3 +2467,114 @@ lanes:
     validation_status: Installed hotfix accepted; canonical main6c composes with full model, selected native-MCP, provider-free contracts and strict Rust gates passed
     limitations: ["CI excluded", "No eligible batch opportunity in normal observation; helper positive and caller source-test qualified", "Branch and artifacts retained for PR491 integration; canonical main source composition is not installed"]
     updated_at: 2026-10-29
+  - id: DASHBOARD-BUILD-587
+    product_lane: PL-BUGFIX
+    objective: Prevent a missing dashboard from qualifying as an installable browser runtime
+    plan: docs/dev/maintenance/dashboard-build-readiness.md
+    branch: fix/dashboard-build-readiness
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#587]
+    plan_state: COMPLETED
+    custody_state: INTEGRATED
+    dependencies: []
+    overlaps: [RECOVERED-INVITATION-583, CDP-FREE-IDLE-585]
+    reconciled_overlaps: ["583 source is merged through584; reuse its clean checkout and preserve immutable candidate bytes; no new checkout;587 is primary writer for build-readiness paragraphs, while published588 owns idle-handoff paragraphs; installer/manifest code is disjoint; preserve both shared-doc changes at integration"]
+    validation_status: Build and manifest regressions RED then GREEN;156 dashboard and20 doctor tests, required quality gates, exact-source public installer fixture, public rejection/restore probe and tooling/docs checks pass; broad installer unit run explicitly not claimed
+    limitations: ["Source repair only; restored production runtime remains unchanged", "Retain checkout for sealed production candidate custody; review2026-11-09"]
+    updated_at: 2026-11-08
+  - id: AUTHELIA-ONLY-591
+    product_lane: PL-PLATFORM
+    objective: Require shared Authelia authentication across dashboard and Remote View
+    plan: docs/dev/maintenance/authelia-only-dashboard.md
+    branch: platform/authelia-only-dashboard
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#591]
+    plan_state: COMPLETED
+    custody_state: INTEGRATED
+    dependencies: []
+    overlaps: [DASHBOARD-BUILD-587, CDP-FREE-IDLE-585]
+    reconciled_overlaps: ["Reuse retained587 checkout after merge; preserve pinned candidate;591 owns auth and sign-in paragraphs;588 owns idle-handoff paragraphs;508 owns access diagnostics"]
+    validation_status: Composed main588 passes fmt strict Clippy and267 stream cases plus5 children; auth CLI and source-free installer fixture pass; production-shaped artifact and installed auth acceptance pass
+    limitations: ["Private runtime receipt retains instance details; no full-project or producer-pixel acceptance claim", "Retain sealed candidate custody; review2026-11-09"]
+    updated_at: 2026-11-08
+  - id: TERMINAL-REQUEST-619
+    product_lane: PL-BUGFIX
+    objective: Reconcile completed DOM requests owned by a live shared dispatcher without replay
+    plan: docs/dev/maintenance/terminal-request619.md
+    branch: fix/terminal-request619
+    target: fix/native-login596-coverage
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#619]
+    plan_state: CLOSED
+    custody_state: RETAINED_REF
+    dependencies: [NATIVE-LOGIN-596-COVERAGE]
+    overlaps: [NATIVE-LOGIN-596-COVERAGE]
+    reconciled_overlaps: ["619 owns control reconciliation only;615 source remains unchanged; no runtime install"]
+    updated_at: 2026-11-10
+  - id: NATIVE-LOGIN-OUTLINES-621
+    product_lane: PL-BUGFIX
+    objective: Canonicalize proven same-widget native login outlines without merging distinct controls
+    plan: docs/dev/maintenance/native-login-outlines621.md
+    branch: fix/native-login-outlines621
+    target: fix/terminal-request619
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#621]
+    plan_state: OPEN
+    custody_state: ACTIVE_WORKTREE
+    dependencies: [TERMINAL-REQUEST-619]
+    overlaps: [NATIVE-SAVED-LOGIN-596, TERMINAL-REQUEST-619]
+    reconciled_overlaps: ["Reuse former619 clean primary after installed acceptance;621 owns perception/corpus and shared behavior docs; retain619sealed0e95f60c47300425c2ddafb1d3e1646c unchanged; review2026-11-17; other checkouts and SDK pins untouched"]
+    validation_status: Public22 perception guards, offline private field disambiguation and final strict clippy/format/docs/planning pass; installed qualification pending
+    limitations: ["Source qualification only; no runtime capture/input or budget changes"]
+    updated_at: 2026-11-10
+  - id: AUTH-LOST-TASK-RETIREMENT-650
+    product_lane: PL-BUGFIX
+    objective: Retire an explicitly abandoned prior-boot task through exact owning-service evidence
+    branch: fix/auth339-owner-retirement
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#650, CochranResearchGroup/auth-receipts#339]
+    plan_state: OPEN
+    custody_state: RETAINED_REF
+    dependencies: []
+    overlaps: []
+    reconciled_overlaps: ["Separate owning-service source checkout; retain other active mode and handoff repair work unchanged"]
+    validation_status: Current-main integration passes fmt, workspace clippy, model423 and owner/MCP10; synthetic Auth composition and ci packaging remain separately scoped
+    limitations: ["Current live-kernel retirement acceptance held by unqualified browser profile evidence; preserve unknown intents", "No installed adoption or provider acceptance", "Full release build and integrated Auth gates remain required before production deployment"]
+    updated_at: 2026-11-12
+
+  - id: AUTH-CHANNEL-DISCOVERY-667
+    product_lane: PL-BUGFIX
+    objective: Expose verified Auth IM and Mail destination discovery before asking for retrievable login facts
+    plan: docs/dev/maintenance/auth-channel-discovery667.md
+    branch: fix/auth354-login-channel-discovery
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#667, CochranResearchGroup/agent-browser#669, CochranResearchGroup/auth-receipts#354, CochranResearchGroup/receipts#52]
+    plan_state: OPEN
+    custody_state: ACTIVE_WORKTREE
+    dependencies: []
+    overlaps: [AUTH-LOST-TASK-RETIREMENT-650]
+    reconciled_overlaps: ["Reuse the existing primary checkout after650 source merge; retain its branch/history and open provider evidence; no new checkout or browser/runtime mutation"]
+    validation_status: RED missing helper method then hosted and enrolled forwarding GREEN; existing Auth helper and TypeScript checks pass; full source and adoption checks pending
+    limitations: ["Requires qualified Auth354 SDK export; no fallback or inferred approval", "Installed SDK and component skill propagation remain open"]
+    updated_at: 2026-11-12
+
+  - id: HANDOFF-MAINTENANCE-677
+    product_lane: PL-BUGFIX
+    accountable_owner: ecochran76
+    objective: Remove maintenance contention that stalls authenticated handoffs
+    plan: docs/dev/maintenance/handoff-maintenance677.md
+    branch: docs/handoff677-maintenance-deployed
+    target: main
+    work_items: [CochranResearchGroup/agent-browser#677]
+    plan_state: OPEN
+    custody_state: ACTIVE_WORKTREE
+    dependencies: []
+    overlaps: [MCP-STEALTHCDP-676, MODE-HANDOFF-CONTROL-649]
+    reconciled_overlaps: ["677 owns maintenance/custody and regression surfaces;676 retains host launch defaults;673 retains Chrome onboarding; preserve dirty peers and reconcile catalog entries at integration"]
+    validation_status: PR696 merged; actual maintenance wait RED then GREEN with independent retained adapters and target renewal preserved; pool 146, strict gates, daemon 13 and regular tab-close contracts pass; sealed 975a387e7132 accepted; same original browser and handoff preserved; public median 4.381s before and 4.982s after shows no general speedup; scoped OS cleanup and doctor pass; bounded repair complete
+    limitations: ["Shared maintenance mutex regression repaired; public timing comparison shows no general speedup, residual viewer latency remains open", "No independent off-host or first-pixel timing", "Retain primary worktree and sealed artifact as deployment provenance"]
+    updated_at: 2026-11-13

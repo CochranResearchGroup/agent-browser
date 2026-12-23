@@ -22,11 +22,13 @@ pub struct RemoteViewSessionEffects<E, T, S> {
     pool: Option<RemoteViewSessionPool>,
     next_intent_id: fn() -> String,
     expected: Option<BrowserSessionState>,
+    retained_observation: Option<ManagedBrowserInstance>,
     pending: Option<(BrowserLaunchIntent, bool)>,
     view_clock: Option<fn() -> u64>,
     retirements: BTreeMap<String, BrowserIdleRetirementRecord>,
     active_retirements: BTreeMap<String, Weak<()>>,
     operation_retirements: BTreeSet<String>,
+    idle_retirement_holds: Vec<crate::BrowserRetentionHold>,
     activities: BTreeSet<String>,
 }
 
@@ -68,11 +70,13 @@ impl<
             pool: None,
             next_intent_id,
             expected: None,
+            retained_observation: None,
             pending: None,
             view_clock: None,
             retirements: BTreeMap::new(),
             active_retirements: BTreeMap::new(),
             operation_retirements: BTreeSet::new(),
+            idle_retirement_holds: Vec::new(),
             activities: BTreeSet::new(),
         })
     }
@@ -114,7 +118,27 @@ impl<
         let id = (self.next_intent_id)();
         self.store
             .admit_browser_activity(&id, browser, expected)
-            .map_err(|_| "browser_session_activity_admission_conflict")?;
+            .map_err(|error| {
+                let cause = match error {
+                    BrowserIdleRetirementStoreError::ActivityAdmission(cause) => match cause {
+                        BrowserActivityAdmissionConflict::ExpectedIdentityChanged => "expected_identity_stale",
+                        BrowserActivityAdmissionConflict::CurrentIdentityChanged => "current_identity_changed",
+                        BrowserActivityAdmissionConflict::CurrentBrowserMissing => "current_browser_missing",
+                        BrowserActivityAdmissionConflict::CurrentProcessChanged => "current_process_changed",
+                        BrowserActivityAdmissionConflict::CurrentEndpointChanged => "current_endpoint_changed",
+                        BrowserActivityAdmissionConflict::CurrentProfileChanged => "current_profile_changed",
+                        BrowserActivityAdmissionConflict::CurrentDesktopChanged => "current_desktop_changed",
+                        BrowserActivityAdmissionConflict::BrowserRetired => "browser_retired",
+                        BrowserActivityAdmissionConflict::RequestAlreadyRecorded => "original_activity_recorded",
+                        BrowserActivityAdmissionConflict::RetirementActive => "retirement_in_progress",
+                    },
+                    BrowserIdleRetirementStoreError::Unavailable => "evidence_unavailable",
+                    BrowserIdleRetirementStoreError::InvalidRecord => "evidence_invalid",
+                    BrowserIdleRetirementStoreError::ActivityActive => "activity_active",
+                    BrowserIdleRetirementStoreError::Conflict => "current_conflict_unclassified",
+                };
+                format!("browser_session_activity_admission_conflict:{cause}: browser={} profile={}; inspect exact-task browser_reconnect status and task_briefing, then reconnect to freshly probe the original target; retain original uncertain operations without replay", browser.id, browser.profile_id)
+            })?;
         // Unknown effects retain the durable veto and are never replayed here.
         let result = effect(&mut self.effects)?;
         self.store
@@ -169,6 +193,7 @@ impl<
     where
         E: BrowserSessionEffects,
     {
+        self.idle_retirement_holds.clear();
         if self.pool.is_none() || browsers.is_empty() {
             return acquire_guard(&mut self.effects);
         }
@@ -176,7 +201,7 @@ impl<
             .expected
             .clone()
             .ok_or("browser_session_idle_custody_unavailable")?;
-        let mut groups = BTreeMap::new();
+        let mut selected = Vec::new();
         for browser in browsers {
             if self.borrows_browser_without_native_desktop(browser) {
                 continue;
@@ -195,17 +220,59 @@ impl<
             if expected.idle_closed_browsers.contains_key(&baseline.id) {
                 continue;
             }
-            let assignment = self
-                .store
-                .published_launch_assignment(baseline)
-                .map_err(|_| "browser_session_idle_custody_unavailable")?;
-            groups.insert(assignment.assignment_id.clone(), assignment);
+            selected.push(baseline.clone());
         }
+        let selected_assignments = self
+            .store
+            .published_launch_assignments(&selected)
+            .map_err(|_| "browser_session_idle_custody_unavailable")?;
+        if selected_assignments.len() != selected.len()
+            || selected
+                .iter()
+                .any(|browser| !selected_assignments.contains_key(&browser.id))
+        {
+            return Err("browser_session_idle_custody_unavailable".into());
+        }
+        let groups = selected_assignments
+            .into_values()
+            .map(|assignment| (assignment.assignment_id.clone(), assignment))
+            .collect::<BTreeMap<_, _>>();
         // Qualify all new groups before any claim or provider mutation. A
         // deterministic legacy deferral must not leave an earlier group fenced.
         // Existing operations retain their exact immutable readback obligation.
         let mut original_identities = BTreeMap::new();
         let mut assignment_browser_ids: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        // Read each relevant peer once in a fresh custody snapshot. Repeated
+        // per-field aggregate loads otherwise amplify maintenance lock time.
+        // Existing operations keep their immutable journal readback path.
+        let peers = expected
+            .browsers
+            .values()
+            .filter(|browser| {
+                !expected.idle_closed_browsers.contains_key(&browser.id)
+                    && groups.values().any(|assignment| {
+                        !self.retirements.values().any(|record| {
+                            !record.is_terminal()
+                                && record.intent.provider.assignment == *assignment
+                        }) && browser.desktop.as_ref().is_some_and(|desktop| {
+                            desktop.desktop_id == assignment.desktop_id
+                                && desktop.generation == assignment.generation
+                        })
+                    })
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let peer_custody = self
+            .store
+            .published_launch_custody(&peers)
+            .map_err(|_| "browser_session_idle_custody_unavailable")?;
+        if peer_custody.len() != peers.len()
+            || peers
+                .iter()
+                .any(|browser| !peer_custody.contains_key(&browser.id))
+        {
+            return Err("browser_session_idle_custody_unavailable".into());
+        }
         for assignment in groups.values() {
             if self.retirements.values().any(|record| {
                 !record.is_terminal() && record.intent.provider.assignment == *assignment
@@ -219,18 +286,13 @@ impl<
                             && desktop.generation == assignment.generation
                     })
             }) {
-                let Some(identity) = self
-                    .store
-                    .published_launch_process_identity(browser)
-                    .map_err(|_| "browser_session_idle_custody_unavailable")?
-                else {
+                let custody = peer_custody
+                    .get(&browser.id)
+                    .ok_or("browser_session_idle_custody_unavailable")?;
+                let Some(identity) = custody.process_identity.clone() else {
                     return Err("browser_session_idle_original_identity_missing".into());
                 };
-                let published_assignment = self
-                    .store
-                    .published_launch_assignment(browser)
-                    .map_err(|_| "browser_session_idle_custody_unavailable")?;
-                if published_assignment != *assignment {
+                if custody.assignment != *assignment {
                     // A desktop can be allocated again within one lifecycle generation.
                     // Exclude earlier allocation history only after original-process
                     // readback proves it ended. Live or uncertain peers still veto.
@@ -320,7 +382,28 @@ impl<
                             .map_err(|_| "browser_session_idle_custody_unavailable")?
                     }
                     Ok(BrowserIdleRetirementAdmission::Existing(record)) => *record,
-                    Err(BrowserIdleRetirementStoreError::ActivityActive) => return Ok(None),
+                    Err(BrowserIdleRetirementStoreError::ActivityActive) => {
+                        if let Ok(activities) = self.store.browser_activity_records() {
+                            for activity in activities.into_iter().filter(|activity| {
+                                !activity.original_ended
+                                    && intent.scopes.iter().any(|scope| {
+                                        scope.browser.profile_id == activity.browser.profile_id
+                                    })
+                            }) {
+                                for browser in browsers {
+                                    let mut hold = crate::BrowserRetentionHold::browser(
+                                        browser,
+                                        "browser_session_idle_assignment_activity_active",
+                                        "Let the active browser operation finish or reconcile it through its owner.",
+                                    );
+                                    hold.target_id = activity.browser.id.clone();
+                                    hold.evidence_id = Some(activity.id.clone());
+                                    self.idle_retirement_holds.push(hold);
+                                }
+                            }
+                        }
+                        return Ok(None);
+                    }
                     Err(_) => return Err("browser_session_idle_readback_required".into()),
                 }
             };
@@ -483,10 +566,139 @@ impl<
         self.update_retirement(&record, next)
     }
 
+    /// Rejoin original Native custody. Startup retains its existing eligibility;
+    /// an explicit profile request may additionally publish settled ended scopes.
+    fn reconcile_native_retirements(
+        &mut self,
+        expected: &BrowserSessionState,
+        requested_profile: Option<&str>,
+        operation_profile: Option<&str>,
+    ) -> Result<(), String> {
+        // Recover exact native preparation before attempting any new effect.
+        // A known prepared operation with no admitted effects can publish an
+        // unchanged state atomically. That publication fences a delayed actor's
+        // future effect admission before native exclusion is completed.
+        let reconcilable = self
+            .retirements
+            .values()
+            .filter(|record| {
+                operation_profile.is_none_or(|profile| {
+                    record
+                        .intent
+                        .scopes
+                        .iter()
+                        .any(|scope| scope.browser.profile_id == profile)
+                })
+            })
+            .filter(|record| match requested_profile {
+                Some(profile) => {
+                    // A request may finish only its own proven settled scope.
+                    // No current browser identity or unresolved effect is bypassed.
+                    record
+                        .intent
+                        .scopes
+                        .iter()
+                        .all(|scope| scope.browser.profile_id == profile)
+                        && record.published_state_digest.is_none()
+                        && record.has_effect_attempts()
+                        && (**record).clone().record_publication(expected).is_ok()
+                }
+                None => {
+                    record.published_state_digest.is_some()
+                        || (record.preparation_started() && !record.has_effect_attempts())
+                        || record.retained_live
+                }
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for original in reconcilable {
+            let Ok(observed) = self
+                .adapter
+                .reconcile_idle_retirement(&original.intent.provider, original.prepared.as_ref())
+            else {
+                continue;
+            };
+            let mut record = self
+                .store
+                .idle_retirement_records()
+                .map_err(|_| "browser_session_idle_custody_unavailable")?
+                .into_iter()
+                .find(|record| record.intent == original.intent)
+                .ok_or("browser_session_idle_readback_required")?;
+            self.retirements
+                .insert(record.intent.id.clone(), record.clone());
+            if record.is_terminal() {
+                continue;
+            }
+            if record.published_state_digest.is_none() {
+                let publishable = if record.has_effect_attempts() {
+                    (requested_profile.is_some() || record.retained_live)
+                        && record.clone().record_publication(expected).is_ok()
+                        && matches!(
+                            observed.state,
+                            RemoteViewIdleRetirementReceiptState::Prepared
+                                | RemoteViewIdleRetirementReceiptState::Completed
+                        )
+                } else {
+                    observed.state == RemoteViewIdleRetirementReceiptState::Prepared
+                };
+                if !publishable {
+                    continue;
+                }
+                if record.prepared.is_none() {
+                    let mut next = record.clone();
+                    next.record_prepared(observed.clone())
+                        .map_err(|_| "browser_session_idle_readback_required")?;
+                    match self.store.update_idle_retirement(&record, &next) {
+                        Ok(()) => record = next,
+                        Err(BrowserIdleRetirementStoreError::Conflict) => continue,
+                        Err(_) => return Err("browser_session_idle_custody_unavailable".into()),
+                    }
+                }
+                match self.store.publish_idle_retirement_state(
+                    expected,
+                    expected,
+                    std::slice::from_ref(&record.intent.id),
+                ) {
+                    Ok(()) => (),
+                    Err(BrowserIdleRetirementStoreError::Conflict) => continue,
+                    Err(_) => return Err("browser_session_idle_custody_unavailable".into()),
+                }
+                record = self
+                    .store
+                    .idle_retirement_records()
+                    .map_err(|_| "browser_session_idle_custody_unavailable")?
+                    .into_iter()
+                    .find(|current| current.intent == record.intent)
+                    .ok_or("browser_session_idle_readback_required")?;
+            }
+            let completed = if observed.state == RemoteViewIdleRetirementReceiptState::Completed {
+                Ok(observed)
+            } else {
+                self.adapter.complete_idle_retirement(
+                    &record.intent.provider,
+                    record
+                        .prepared
+                        .as_ref()
+                        .ok_or("browser_session_idle_readback_required")?,
+                    record.has_owner_resolution(),
+                )
+            };
+            if let Ok(completed) = completed {
+                let mut next = record.clone();
+                next.record_completed(completed)
+                    .map_err(|_| "browser_session_idle_readback_required")?;
+                self.update_retirement(&record, next)?;
+            }
+        }
+        Ok(())
+    }
+
     fn begin_operation_scope(
         &mut self,
         expected: &BrowserSessionState,
         reconcile_native: bool,
+        operation_profile: Option<&str>,
     ) -> Result<(), String>
     where
         E: BrowserSessionEffects,
@@ -495,10 +707,10 @@ impl<
         // journal. It must not poison another task through process-local state.
         // Current profile reconciliation can join that observation again.
         self.pending = None;
-        let activities = self
-            .store
-            .browser_activity_records()
-            .map_err(|_| "browser_session_activity_readback_unavailable")?;
+        let custody = self.store.browser_operation_custody()?;
+        let activities = custody.activities;
+        let mut retirements = custody.retirements;
+        let mut refresh_after_settlement = false;
         // Only atomic publication removes transient acknowledged rows. A lost
         // reply may leave local IDs after that commit, even with unchanged
         // session JSON. Ended resources likewise keep history, not local vetoes.
@@ -512,10 +724,10 @@ impl<
         // exactly equal scope. Unknown evidence still retains every obligation;
         // positive original exit settles each durable activity independently.
         let mut observations: Vec<(BrowserIdleRetirementScope, bool)> = Vec::new();
-        for activity in activities
-            .into_iter()
-            .filter(|activity| !activity.original_ended)
-        {
+        for activity in activities.into_iter().filter(|activity| {
+            !activity.original_ended
+                && operation_profile.is_none_or(|profile| activity.browser.profile_id == profile)
+        }) {
             let scope = BrowserIdleRetirementScope {
                 browser: activity.browser.clone(),
                 process_identity: activity.process_identity.clone(),
@@ -526,113 +738,34 @@ impl<
             let original_ended = match observations.iter().find(|(seen, _)| seen == &scope) {
                 Some((_, ended)) => *ended,
                 None => {
-                    let ended =
-                        self.effects.observe_idle_retirement_effect(&scope, None) == Ok(true);
+                    let ended = self.effects.activity_original_ended(&scope);
                     observations.push((scope, ended));
                     ended
                 }
             };
             if original_ended {
+                refresh_after_settlement = true;
                 match self.store.settle_browser_activity_resource(&activity) {
                     Ok(()) | Err(BrowserIdleRetirementStoreError::Conflict) => (),
                     Err(_) => return Err("browser_session_activity_readback_unavailable".into()),
                 }
             }
         }
-        self.retirements = self
-            .store
-            .idle_retirement_records()
-            .map_err(|_| "browser_session_idle_custody_unavailable")?
+        // A settlement (including a conflicting peer settlement) may race a
+        // retirement. Refresh after that write before reconciling native state.
+        if refresh_after_settlement {
+            retirements = self
+                .store
+                .idle_retirement_records()
+                .map_err(|_| "browser_session_idle_custody_unavailable")?;
+        }
+        self.retirements = retirements
             .into_iter()
             .filter(|record| !record.is_terminal())
             .map(|record| (record.intent.id.clone(), record))
             .collect();
         if reconcile_native {
-            // Recover exact native preparation before attempting any new effect.
-            // A known prepared operation with no admitted effects can publish an
-            // unchanged state atomically. That publication fences a delayed actor's
-            // future effect admission before native exclusion is completed.
-            let reconcilable = self
-                .retirements
-                .values()
-                .filter(|record| {
-                    record.published_state_digest.is_some()
-                        || (record.preparation_started() && !record.has_effect_attempts())
-                })
-                .cloned()
-                .collect::<Vec<_>>();
-            for original in reconcilable {
-                let Ok(observed) = self.adapter.reconcile_idle_retirement(
-                    &original.intent.provider,
-                    original.prepared.as_ref(),
-                ) else {
-                    continue;
-                };
-                let mut record = self
-                    .store
-                    .idle_retirement_records()
-                    .map_err(|_| "browser_session_idle_custody_unavailable")?
-                    .into_iter()
-                    .find(|record| record.intent == original.intent)
-                    .ok_or("browser_session_idle_readback_required")?;
-                self.retirements
-                    .insert(record.intent.id.clone(), record.clone());
-                if record.is_terminal() {
-                    continue;
-                }
-                if record.published_state_digest.is_none() {
-                    if record.has_effect_attempts()
-                        || observed.state != RemoteViewIdleRetirementReceiptState::Prepared
-                    {
-                        continue;
-                    }
-                    if record.prepared.is_none() {
-                        let mut next = record.clone();
-                        next.record_prepared(observed.clone())
-                            .map_err(|_| "browser_session_idle_readback_required")?;
-                        match self.store.update_idle_retirement(&record, &next) {
-                            Ok(()) => record = next,
-                            Err(BrowserIdleRetirementStoreError::Conflict) => continue,
-                            Err(_) => return Err("browser_session_idle_custody_unavailable".into()),
-                        }
-                    }
-                    match self.store.publish_idle_retirement_state(
-                        expected,
-                        expected,
-                        std::slice::from_ref(&record.intent.id),
-                    ) {
-                        Ok(()) => (),
-                        Err(BrowserIdleRetirementStoreError::Conflict) => continue,
-                        Err(_) => return Err("browser_session_idle_custody_unavailable".into()),
-                    }
-                    record = self
-                        .store
-                        .idle_retirement_records()
-                        .map_err(|_| "browser_session_idle_custody_unavailable")?
-                        .into_iter()
-                        .find(|current| current.intent == record.intent)
-                        .ok_or("browser_session_idle_readback_required")?;
-                }
-                let completed = if observed.state == RemoteViewIdleRetirementReceiptState::Completed
-                {
-                    Ok(observed)
-                } else {
-                    self.adapter.complete_idle_retirement(
-                        &record.intent.provider,
-                        record
-                            .prepared
-                            .as_ref()
-                            .ok_or("browser_session_idle_readback_required")?,
-                        true,
-                    )
-                };
-                if let Ok(completed) = completed {
-                    let mut next = record.clone();
-                    next.record_completed(completed)
-                        .map_err(|_| "browser_session_idle_readback_required")?;
-                    self.update_retirement(&record, next)?;
-                }
-            }
+            self.reconcile_native_retirements(expected, None, operation_profile)?;
         }
         self.operation_retirements.clear();
 
@@ -642,12 +775,68 @@ impl<
             self.effects.begin_borrowed_retirement_operation(expected)?;
         }
         self.expected = Some(expected.clone());
+        self.retained_observation = None;
         Ok(())
+    }
+
+    fn refresh_manual_native_context(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+    ) -> Result<(), String>
+    where
+        E: BrowserSessionEffects + RemoteViewBrowserProcessEffects,
+    {
+        if !browser.cdp_endpoint.is_empty() || !self.effects.browser_is_live(browser)? {
+            return Ok(());
+        }
+        let desktop = browser
+            .desktop
+            .as_ref()
+            .ok_or("manual_login_native_desktop_missing")?;
+        let assignment = self
+            .store
+            .published_presentation_assignment(browser)
+            .map_err(|_| "manual_login_native_assignment_unavailable")?;
+        if assignment.desktop_id != desktop.desktop_id
+            || assignment.generation != desktop.generation
+        {
+            return Err("manual_login_native_assignment_changed".into());
+        }
+        let environment = self
+            .adapter
+            .launch_environment(&assignment)
+            .map_err(|_| "manual_login_native_context_unavailable")?;
+        let observation = self
+            .adapter
+            .observe_assignment(&assignment)
+            .map_err(|_| "manual_login_native_context_unavailable")?;
+        environment
+            .validate_observation(&observation, &assignment)
+            .map_err(|_| "manual_login_native_context_changed")?;
+        self.effects
+            .refresh_native_environment(browser, &assignment, environment, &observation)
+            .map_err(|_| "manual_login_native_context_rejected".into())
     }
 
     fn require_operation(&self) -> Result<(), String> {
         if self.expected.is_none() {
             return Err("remote_view_session_operation_baseline_missing".into());
+        }
+        if self.retained_observation.is_some() {
+            return Err("remote_view_session_observation_scope_only".into());
+        }
+        Ok(())
+    }
+
+    fn require_retained_browser(&self, browser: &ManagedBrowserInstance) -> Result<(), String> {
+        if self.retained_observation.as_ref() != Some(browser)
+            || self
+                .expected
+                .as_ref()
+                .and_then(|state| state.browsers.get(&browser.id))
+                != Some(browser)
+        {
+            return Err("remote_view_session_observation_target_changed".into());
         }
         Ok(())
     }
@@ -659,6 +848,57 @@ impl<
         S: BrowserLaunchCustodyStore + RemoteViewPoolRequestStore + BrowserIdleRetirementCustodyStore,
     > BrowserSessionEffects for RemoteViewSessionEffects<E, T, S>
 {
+    fn acquire_handoff_retention_guard(
+        &mut self,
+    ) -> Result<Option<Box<dyn BrowserIdleRetirementGuard>>, String> {
+        self.effects.acquire_handoff_retention_guard()
+    }
+
+    fn retain_live_browser_for_handoff(
+        &mut self,
+        expected: &BrowserSessionState,
+        browser: &ManagedBrowserInstance,
+    ) -> Result<(), String> {
+        self.require_operation()?;
+        let records = self
+            .store
+            .idle_retirement_records()
+            .map_err(|_| "browser_session_idle_custody_unavailable")?;
+        let Some(record) = records.into_iter().find(|record| {
+            record
+                .live_handoff_scope()
+                .is_some_and(|scope| scope.browser == *browser)
+        }) else {
+            return Ok(());
+        };
+        let _guard = self
+            .effects
+            .acquire_handoff_retention_guard()?
+            .ok_or("browser_session_idle_readback_required: could not confirm browser cleanup has stopped; inspect service status before reopening this handoff")?;
+        let scope = record.live_handoff_scope().unwrap();
+        if self.expected.as_ref() != Some(expected)
+            || expected.browsers.get(&browser.id) != Some(browser)
+            || self.effects.observe_idle_retirement_effect(scope, None) != Ok(false)
+        {
+            return Err("browser_session_idle_readback_required: could not verify that the original browser is still running; inspect service status before reopening this handoff".into());
+        }
+        let mut next = record.clone();
+        next.retain_live_for_handoff()
+            .map_err(|_| "browser_session_idle_readback_required")?;
+        self.update_retirement(&record, next)?;
+        self.reconcile_native_retirements(expected, Some(&browser.profile_id), None)?;
+        if self
+            .store
+            .idle_retirement_records()
+            .map_err(|_| "browser_session_idle_custody_unavailable")?
+            .iter()
+            .any(|row| row.intent.id == record.intent.id && !row.is_terminal())
+        {
+            return Err("browser_session_idle_readback_required: the browser is retained but Remote View is not ready; inspect service status before reopening this handoff".into());
+        }
+        Ok(())
+    }
+
     fn attach_app_browser(
         &mut self,
         request: &BrowserAttachmentRequest,
@@ -721,11 +961,68 @@ impl<
         {
             return Err("remote_view_native_target_changed".into());
         }
-        let assignment = remote_view_tab_assignment(&mut self.adapter, &mut self.store, target)?;
+        let assignment = published_native_assignment(&mut self.store, target)?;
         self.adapter
             .observe_assignment(&assignment)
             .map(|observed| observed.target)
             .map_err(|_| "remote_view_native_target_unavailable".into())
+    }
+    fn native_replacement_assignment_target(
+        &mut self,
+        target: &RemoteViewTabHandoffTarget,
+        recovery: &BrowserRecovery,
+    ) -> Result<RemoteViewApplicationTarget, String> {
+        self.require_operation()?;
+        let expected = self
+            .expected
+            .as_ref()
+            .ok_or("remote_view_session_operation_baseline_missing")?;
+        if expected.browsers.get(&target.browser.id) != Some(&target.browser)
+            || expected.tabs.get(&target.tab.id) != Some(&target.tab)
+            || expected.sessions.get(&target.session.id) != Some(&target.session)
+        {
+            return Err("remote_view_native_target_changed".into());
+        }
+        let intent = self
+            .pending
+            .as_ref()
+            .filter(|(_, observed)| *observed)
+            .map(|(intent, _)| intent.clone())
+            .ok_or("remote_view_native_replacement_unobserved")?;
+        let launch = &recovery.launch;
+        let desktop = launch
+            .desktop
+            .as_ref()
+            .ok_or("remote_view_native_replacement_desktop_missing")?;
+        if intent.profile_id != target.browser.profile_id
+            || launch.browser_id != target.browser.id
+            || desktop.desktop_id != intent.assignment.desktop_id
+            || desktop.generation != intent.assignment.generation
+        {
+            return Err("remote_view_native_replacement_changed".into());
+        }
+        let claim = self
+            .store
+            .unpublished_launch_records()
+            .map_err(|_| "remote_view_native_replacement_custody_unavailable")?
+            .into_iter()
+            .find(|claim| claim.intent == intent)
+            .ok_or("remote_view_native_replacement_custody_missing")?;
+        if claim.validate().is_err()
+            || claim.published
+            || claim.observed_browser_id.as_deref() != Some(launch.browser_id.as_str())
+            || claim.observed_pid != Some(launch.pid)
+            || claim.observed_process_identity != launch.process_identity
+        {
+            return Err("remote_view_native_replacement_changed".into());
+        }
+        // The original presentation stays published until atomic replacement
+        // commit. Only this exact observed launch supplies the readiness target.
+        // Native process qualification still independently checks the kernel.
+        self.adapter
+            .observe_assignment(&intent.assignment)
+            .map(|observed| observed.target)
+            .map_err(|_| "remote_view_native_replacement_target_unavailable".into())
     }
     fn register_native_handoff_observation(
         &mut self,
@@ -745,31 +1042,42 @@ impl<
         {
             return Err("remote_view_native_target_changed".into());
         }
-        let assignment = remote_view_tab_assignment(&mut self.adapter, &mut self.store, target)?;
-        if self
-            .adapter
-            .observe_assignment(&assignment)
-            .map_err(|_| "remote_view_native_target_unavailable")?
-            .target
-            != *provider_target
-        {
-            return Err("remote_view_native_target_changed".into());
-        }
+        let assignment = published_native_assignment(&mut self.store, target)?;
         let observation = self
             .adapter
-            .register_native_handoff_observation(
+            .register_native_handoff_for_target(
                 &assignment,
+                Some(provider_target),
                 target_digest.into(),
                 idempotency_key.into(),
                 300_000,
             )
-            .map_err(|_| "remote_view_native_registration_unavailable")?;
+            .map_err(|error| match error {
+                RemoteViewApplicationAdapterError::Response(
+                    RemoteViewApplicationResponseError::StaleTarget,
+                ) => "remote_view_native_target_changed",
+                _ => "remote_view_native_registration_unavailable",
+            })?;
         if observation.target != *provider_target {
             return Err("remote_view_native_target_changed".into());
         }
         Ok(observation)
     }
 
+    fn read_retained_native_handoff_use(
+        &mut self,
+        expected: &BrowserSessionState,
+        target: &RemoteViewTabHandoffTarget,
+        registered: &RemoteViewNativeHandoffObservation,
+    ) -> Result<RemoteViewNativeHandoffUseRead, String> {
+        read_native_use(
+            &mut self.store,
+            &mut self.adapter,
+            expected,
+            target,
+            registered,
+        )
+    }
     fn observe_native_handoff_use(
         &mut self,
         target: &RemoteViewTabHandoffTarget,
@@ -780,16 +1088,13 @@ impl<
             .expected
             .as_ref()
             .ok_or("remote_view_session_operation_baseline_missing")?;
-        if expected.browsers.get(&target.browser.id) != Some(&target.browser)
-            || expected.tabs.get(&target.tab.id) != Some(&target.tab)
-            || expected.sessions.get(&target.session.id) != Some(&target.session)
-        {
-            return Err("remote_view_native_target_changed".into());
-        }
-        let assignment = remote_view_tab_assignment(&mut self.adapter, &mut self.store, target)?;
-        self.adapter
-            .observe_native_handoff_use_state(&assignment, registered)
-            .map_err(|_| "remote_view_native_use_unavailable".into())
+        read_native_use(
+            &mut self.store,
+            &mut self.adapter,
+            expected,
+            target,
+            registered,
+        )
     }
     fn reconcile_profile_browser(
         &mut self,
@@ -799,24 +1104,49 @@ impl<
         navigation: &[BrowserNavigationRecord],
     ) -> Result<Option<BrowserRecovery>, String> {
         self.require_operation()?;
-        let Some(mut recovered) = self
+        let expected = self
+            .expected
+            .as_ref()
+            .ok_or("remote_view_session_operation_baseline_missing")?
+            .clone();
+        self.reconcile_native_retirements(&expected, Some(&profile.id), None)?;
+        let (recovered, attachment_error) = match self
             .effects
-            .reconcile_profile_browser(profile, browser, tabs, navigation)?
-        else {
-            if browser.is_none()
-                && self
+            .reconcile_profile_browser(profile, browser, tabs, navigation)
+        {
+            Ok(recovered) => (recovered, None),
+            Err(error) if browser.is_none() => (None, Some(error)),
+            Err(error) => return Err(error),
+        };
+        let Some(mut recovered) = recovered else {
+            if browser.is_none() {
+                let records = self
                     .store
                     .unpublished_launch_records()
-                    .map_err(|_| "remote_view_session_launch_readback_required")?
+                    .map_err(|_| "remote_view_session_launch_readback_required")?;
+                let mut claims = records
                     .iter()
-                    .any(|record| record.intent.profile_id == profile.id)
-            {
-                // A missing current attachment is not proof that an attempted
-                // initial launch had no effect. Explicit exact-absence settlement
-                // must precede a new launch through the original operation.
-                return Err("remote_view_session_launch_readback_required".into());
+                    .filter(|record| record.intent.profile_id == profile.id);
+                if let Some(record) = claims.next() {
+                    if claims.next().is_some() {
+                        return Err("remote_view_session_launch_readback_required: multiple claims for the profile; original launch identity is ambiguous".into());
+                    }
+                    // An attachment failure can still identify the original claim,
+                    // but only the ordinary absence path or manual readback may settle it.
+                    if attachment_error
+                        .as_deref()
+                        .is_none_or(|error| error == "manual_login_launch_readback_required")
+                        && self
+                            .store
+                            .reconcile_absent_initial_launch(record, &expected, profile)
+                            .map_err(|_| initial_launch_readback(&record.intent))?
+                    {
+                        return Ok(None);
+                    }
+                    return Err(initial_launch_readback(&record.intent));
+                }
             }
-            return Ok(None);
+            return attachment_error.map_or(Ok(None), Err);
         };
         // Physical reuse does not inherit an old presentation location. Join
         // only current native window evidence for this exact browser process.
@@ -1070,13 +1400,133 @@ impl<
     }
 
     fn begin_operation(&mut self, expected: &BrowserSessionState) -> Result<(), String> {
-        self.begin_operation_scope(expected, true)
+        self.begin_operation_scope(expected, true, None)
+    }
+
+    fn begin_browser_operation(
+        &mut self,
+        expected: &BrowserSessionState,
+        browser: &ManagedBrowserInstance,
+    ) -> Result<(), String> {
+        if expected.browsers.get(&browser.id) != Some(browser) {
+            return Err("browser_session_operation_target_changed".into());
+        }
+        self.begin_operation_scope(expected, true, Some(&browser.profile_id))
+    }
+
+    fn begin_retained_observation(
+        &mut self,
+        expected: &BrowserSessionState,
+        browser: &ManagedBrowserInstance,
+    ) -> Result<(), String> {
+        self.expected = None;
+        self.retained_observation = None;
+        if expected.browsers.get(&browser.id) != Some(browser) || self.pending.is_some() {
+            return Err("remote_view_session_observation_target_changed".into());
+        }
+        // Deliberately omit operation settlement, retirement and provider work.
+        self.effects.begin_retained_observation(expected, browser)?;
+        self.expected = Some(expected.clone());
+        self.retained_observation = Some(browser.clone());
+        Ok(())
+    }
+    fn reconcile_retained_browser_close(
+        &mut self,
+        expected: &BrowserSessionState,
+        browser: &ManagedBrowserInstance,
+        profile: &BrowserProfileCatalogEntry,
+        ended_at_ms: u64,
+    ) -> Result<Option<BrowserSessionState>, String> {
+        self.require_operation()?;
+        if self.expected.as_ref() != Some(expected) || browser.profile_id != profile.id {
+            return Err("browser_session_idle_publication_conflict".into());
+        }
+        let candidate = self.retirements.values().find_map(|record| {
+            let [scope] = record.intent.scopes.as_slice() else {
+                return None;
+            };
+            if scope.browser != *browser
+                || record.published_state_digest.is_some()
+                || !record.has_settled_browser_close(&browser.id)
+                || expected.browsers.get(&browser.id) != Some(browser)
+                || expected
+                    .tabs
+                    .values()
+                    .filter(|tab| tab.browser_id == browser.id)
+                    .count()
+                    != scope.tabs.len()
+                || scope
+                    .tabs
+                    .iter()
+                    .any(|tab| expected.tabs.get(&tab.id) != Some(tab))
+            {
+                return None;
+            }
+            let mut closed = expected.clone();
+            closed
+                .idle_closed_browsers
+                .insert(browser.id.clone(), ended_at_ms);
+            record.clone().record_publication(&closed).ok()?;
+            Some((record.clone(), closed))
+        });
+        let Some((mut record, closed)) = candidate else {
+            return Ok(None);
+        };
+        let scope = &record.intent.scopes[0];
+        // Settlement is historical evidence. Recheck immutable original exit
+        // and the entire profile before publishing that physical projection.
+        if self.effects.observe_idle_retirement_effect(scope, None) != Ok(true)
+            || self
+                .effects
+                .prove_recovery_absence(browser, profile)
+                .is_err()
+        {
+            return Err("browser_session_idle_readback_required".into());
+        }
+        let observed = self
+            .adapter
+            .reconcile_idle_retirement(&record.intent.provider, record.prepared.as_ref())
+            .map_err(|_| "browser_session_idle_readback_required")?;
+        self.store
+            .publish_idle_retirement_state(
+                expected,
+                &closed,
+                std::slice::from_ref(&record.intent.id),
+            )
+            .map_err(|_| "browser_session_idle_publication_conflict")?;
+        record = self
+            .store
+            .idle_retirement_records()
+            .map_err(|_| "browser_session_idle_custody_unavailable")?
+            .into_iter()
+            .find(|row| row.intent == record.intent)
+            .ok_or("browser_session_idle_readback_required")?;
+        let completed = if observed.state == RemoteViewIdleRetirementReceiptState::Completed {
+            observed
+        } else {
+            self.adapter
+                .complete_idle_retirement(
+                    &record.intent.provider,
+                    record
+                        .prepared
+                        .as_ref()
+                        .ok_or("browser_session_idle_readback_required")?,
+                    record.has_owner_resolution(),
+                )
+                .map_err(|_| "browser_session_idle_readback_required")?
+        };
+        let mut next = record.clone();
+        next.record_completed(completed)
+            .map_err(|_| "browser_session_idle_readback_required")?;
+        self.update_retirement(&record, next)?;
+        self.expected = Some(closed.clone());
+        Ok(Some(closed))
     }
     fn begin_borrowed_retirement_operation(
         &mut self,
         expected: &BrowserSessionState,
     ) -> Result<(), String> {
-        self.begin_operation_scope(expected, false)
+        self.begin_operation_scope(expected, false, None)
     }
     fn pending_browser_activity_ids(&self) -> Vec<String> {
         self.activities.iter().cloned().collect()
@@ -1092,6 +1542,23 @@ impl<
             .cloned()
             .collect()
     }
+    fn acknowledge_completed_idle_retirements(&mut self) -> Result<(), String> {
+        let records = self
+            .store
+            .idle_retirement_records()
+            .map_err(|_| "browser_session_idle_custody_unavailable")?;
+        for id in &self.operation_retirements {
+            let Some(previous) = self.retirements.get(id) else {
+                continue;
+            };
+            if let Some(completed) = records.iter().find(|record| {
+                record.intent.id == *id && previous.acknowledges_completed_publication(record)
+            }) {
+                self.retirements.insert(id.clone(), completed.clone());
+            }
+        }
+        Ok(())
+    }
     fn finish_idle_retirement_publication(&mut self, ids: &[String]) -> Result<(), String> {
         for id in ids {
             let record = self
@@ -1105,6 +1572,14 @@ impl<
                 return Err("browser_session_idle_readback_required".into());
             }
             if record.completed.is_some() {
+                if self
+                    .retirements
+                    .get(id)
+                    .is_none_or(|previous| !previous.acknowledges_completed_publication(&record))
+                {
+                    return Err("browser_session_idle_readback_required".into());
+                }
+                self.retirements.insert(id.clone(), record);
                 continue;
             }
             let completed = self
@@ -1115,7 +1590,7 @@ impl<
                         .prepared
                         .as_ref()
                         .ok_or("browser_session_idle_readback_required")?,
-                    true,
+                    record.has_owner_resolution(),
                 )
                 .map_err(|_| "browser_session_idle_readback_required")?;
             let mut next = record.clone();
@@ -1176,7 +1651,21 @@ impl<
                 self.pending = None;
                 reason
             }
-            _ => "remote_view_session_launch_readback_required".to_string(),
+            _ => self
+                .store
+                .unpublished_launch_records()
+                .ok()
+                .and_then(|records| {
+                    let mut matches = records
+                        .iter()
+                        .filter(|record| record.intent.profile_id == profile.id);
+                    let record = matches.next()?;
+                    matches
+                        .next()
+                        .is_none()
+                        .then(|| initial_launch_readback(&record.intent))
+                })
+                .unwrap_or_else(|| "remote_view_session_launch_readback_required".into()),
         })?;
         // Preserve the selected descriptive label for the ordinary manager's
         // full-value comparison. Coordinator custody already qualified UUID and
@@ -1186,21 +1675,31 @@ impl<
         Ok(launch)
     }
     fn browser_is_live(&mut self, browser: &ManagedBrowserInstance) -> Result<bool, String> {
-        self.require_operation()?;
+        if self.retained_observation.is_some() {
+            self.require_retained_browser(browser)?;
+        } else {
+            self.require_operation()?;
+        }
         self.effects.browser_is_live(browser)
     }
     fn permits_idle_browser_close(
         &mut self,
         browser: &ManagedBrowserInstance,
     ) -> Result<bool, String> {
+        Ok(self.idle_browser_close_holds(browser)?.is_empty())
+    }
+    fn idle_browser_close_holds(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+    ) -> Result<Vec<crate::BrowserRetentionHold>, String> {
         self.require_operation()?;
-        // Provider idleness cannot override current controller or operation
-        // protection supplied by the browser runtime authority.
-        if !self.effects.permits_idle_browser_close(browser)? {
-            return Ok(false);
-        }
-        if self.pool.is_none() || self.borrows_browser_without_native_desktop(browser) {
-            return Ok(true);
+        // Provider idleness cannot override current controller or operation custody.
+        let holds = self.effects.idle_browser_close_holds(browser)?;
+        if !holds.is_empty()
+            || self.pool.is_none()
+            || self.borrows_browser_without_native_desktop(browser)
+        {
+            return Ok(holds);
         }
         let assignment = self
             .store
@@ -1210,7 +1709,33 @@ impl<
             .adapter
             .observe_idle(&assignment)
             .map_err(|_| "browser_session_idle_viewer_observation_unavailable")?;
-        Ok(!observation.viewer_active)
+        Ok(if observation.viewer_active {
+            vec![crate::BrowserRetentionHold::browser(
+                browser,
+                "browser_session_idle_viewer_active",
+                "Close the active viewer or wait for the viewer to disconnect.",
+            )]
+        } else {
+            Vec::new()
+        })
+    }
+    fn idle_browser_is_empty(&mut self, browser: &ManagedBrowserInstance) -> Result<bool, String> {
+        self.require_operation()?;
+        self.effects.idle_browser_is_empty(browser)
+    }
+    fn close_empty_browser(&mut self, browser: &ManagedBrowserInstance) -> Result<(), String> {
+        self.require_operation()?;
+        if self.retirements.values().any(|record| {
+            !record.is_terminal()
+                && record
+                    .intent
+                    .scopes
+                    .iter()
+                    .any(|scope| scope.browser.id == browser.id)
+        }) {
+            return self.close_browser(browser);
+        }
+        self.effects.close_empty_browser(browser)
     }
     fn acquire_profile_cleanup_guard(
         &mut self,
@@ -1218,6 +1743,9 @@ impl<
     ) -> Result<Option<Box<dyn BrowserIdleRetirementGuard>>, String> {
         self.require_operation()?;
         self.effects.acquire_profile_cleanup_guard(allocation)
+    }
+    fn take_idle_retirement_holds(&mut self) -> Vec<crate::BrowserRetentionHold> {
+        std::mem::take(&mut self.idle_retirement_holds)
     }
     fn acquire_idle_retirement_guard(
         &mut self,
@@ -1250,6 +1778,49 @@ impl<
         }
         result
     }
+    fn dispatch_graceful_browser_close(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+    ) -> Result<(), String> {
+        self.require_operation()?;
+        if browser.cdp_endpoint.is_empty() {
+            self.refresh_manual_native_context(browser)?;
+        }
+        self.effects.dispatch_graceful_browser_close(browser)
+    }
+    fn close_browser_for_operator(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+    ) -> Result<(), String> {
+        self.require_operation()?;
+        if !browser.cdp_endpoint.is_empty() {
+            return self.close_browser(browser);
+        }
+        self.require_clear_profile_custody(&browser.profile_id)?;
+        let identity = self
+            .store
+            .published_launch_process_identity(browser)
+            .map_err(|_| "browser_lifecycle_original_identity_unavailable")?
+            .ok_or("browser_lifecycle_original_identity_missing")?;
+        let scope = BrowserIdleRetirementScope {
+            browser: browser.clone(),
+            process_identity: Some(identity),
+            tabs: Vec::new(),
+        };
+        if self.effects.observe_idle_retirement_effect(&scope, None)? {
+            return Ok(());
+        }
+        // Reuse original-kernel process termination, not WM_DELETE_WINDOW.
+        // This separate explicit close keeps its own durable intent and never
+        // replays or clears an earlier uncertain window-close operation.
+        self.with_browser_activity(browser, |effects| {
+            effects.apply_idle_retirement_effect(&scope, None)?;
+            if !effects.observe_idle_retirement_effect(&scope, None)? {
+                return Err("browser_lifecycle_process_exit_unproven".into());
+            }
+            Ok(())
+        })
+    }
     fn close_browser(&mut self, browser: &ManagedBrowserInstance) -> Result<(), String> {
         self.require_operation()?;
         let effect = BrowserIdleRetirementEffect::CloseBrowser {
@@ -1264,8 +1835,26 @@ impl<
                     .iter()
                     .find(|scope| scope.browser.id == browser.id)
                     .ok_or("browser_session_idle_custody_identity_changed")?;
-                self.effects.apply_idle_retirement_effect(scope, None)?;
+                match self.effects.apply_idle_retirement_effect(scope, None) {
+                    Err(error)
+                        if matches!(
+                            error.as_str(),
+                            "browser_session_idle_live_targets"
+                                | "browser_session_idle_inventory_unavailable"
+                        ) =>
+                    {
+                        let mut deferred = record.clone();
+                        deferred
+                            .defer_unattempted_browser_close(&effect)
+                            .map_err(|_| "browser_session_idle_readback_required")?;
+                        self.update_retirement(record, deferred)?;
+                        self.operation_retirements.remove(&record.intent.id);
+                        return Err(error);
+                    }
+                    outcome => outcome?,
+                }
             } else {
+                self.refresh_manual_native_context(browser)?;
                 self.effects.close_browser(browser)?;
             }
         }
@@ -1280,7 +1869,6 @@ impl<
         attributed_target_ids: &[String],
     ) -> Result<BrowserTabAcquisition, String> {
         self.require_operation()?;
-        self.require_clear_profile_custody(&browser.profile_id)?;
         self.with_browser_activity(browser, |effects| {
             effects.acquire_initial_tab(browser, attributed_target_ids)
         })
@@ -1293,7 +1881,6 @@ impl<
         attributed_target_ids: &[String],
     ) -> Result<BrowserTabAcquisition, String> {
         self.require_operation()?;
-        self.require_clear_profile_custody(&browser.profile_id)?;
         self.with_browser_activity(browser, |effects| {
             effects.acquire_session_initial_tab(browser, profile, session, attributed_target_ids)
         })
@@ -1303,7 +1890,6 @@ impl<
         browser: &ManagedBrowserInstance,
     ) -> Result<BrowserTabAcquisition, String> {
         self.require_operation()?;
-        self.require_clear_profile_custody(&browser.profile_id)?;
         self.with_browser_activity(browser, |effects| effects.create_tab(browser))
     }
     fn close_tab(
@@ -1329,6 +1915,7 @@ impl<
                 self.effects
                     .apply_idle_retirement_effect(scope, Some(tab))?;
             } else {
+                self.refresh_manual_native_context(browser)?;
                 self.effects.close_tab(browser, tab)?;
             }
         }
@@ -1337,6 +1924,23 @@ impl<
         }
         Ok(())
     }
+    fn expire_tab(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+        tab: &ManagedBrowserTab,
+        now_ms: u64,
+    ) -> Result<bool, BrowserTabExpiryError> {
+        self.require_operation()?;
+        if self
+            .retirements
+            .values()
+            .any(|record| record.has_conflicting_tab_effect(&browser.id, &tab.id))
+        {
+            return Err("browser_session_idle_readback_required".to_string().into());
+        }
+        self.refresh_manual_native_context(browser)?;
+        self.effects.expire_tab(browser, tab, now_ms)
+    }
     fn navigate(
         &mut self,
         browser: &ManagedBrowserInstance,
@@ -1344,7 +1948,6 @@ impl<
         url: &str,
     ) -> Result<(), String> {
         self.require_operation()?;
-        self.require_clear_profile_custody(&browser.profile_id)?;
         self.with_browser_activity(browser, |effects| effects.navigate(browser, tab, url))
     }
     fn focus_browser(
@@ -1370,6 +1973,7 @@ impl<
         // CDP selects the addressed target. Provider observations then fence the
         // current desktop generations and prove the owned process is foreground.
         // This is window proof only; it does not establish viewer connectivity.
+        self.refresh_manual_native_context(browser)?;
         self.with_browser_activity(browser, |effects| effects.focus_browser(browser, tab))?;
         let windows = self
             .adapter
@@ -1430,12 +2034,78 @@ impl<
         session_name: &str,
         command: &serde_json::Value,
     ) -> Result<serde_json::Value, String> {
+        if self.retained_observation.is_some() {
+            self.require_retained_browser(browser)?;
+            let expected = self.expected.as_ref().expect("qualified observation");
+            let task = expected
+                .sessions
+                .get(session_id)
+                .ok_or("remote_view_session_observation_target_changed")?;
+            if command["action"] != "url"
+                || command["hostControlFreshObservation"] != true
+                || command["retainedTaskOnly"] != true
+                || !command["hostControlReturnObservation"].is_object()
+                || task.browser_id != browser.id
+                || task.name != session_name
+                || task.current_tab_id.as_deref() != Some(tab.id.as_str())
+                || expected.tabs.get(&tab.id) != Some(tab)
+                || tab.browser_id != browser.id
+                || command["targetId"] != tab.target_id
+            {
+                return Err("remote_view_session_observation_scope_only".into());
+            }
+            // Host and runtime owner independently verify the signed proof.
+            // This exact read creates no launch, activity or retirement record.
+            return self
+                .effects
+                .execute_command(browser, tab, session_id, session_name, command);
+        }
         self.require_operation()?;
-        self.require_clear_profile_custody(&browser.profile_id)?;
         self.with_browser_activity(browser, |effects| {
             effects.execute_command(browser, tab, session_id, session_name, command)
         })
     }
+}
+
+// Native observation operations verify this exact assignment with Remote View.
+fn read_native_use<T: RemoteViewApplicationTransport>(
+    store: &mut impl BrowserLaunchCustodyStore,
+    adapter: &mut RemoteViewApplicationAdapter<T>,
+    expected: &BrowserSessionState,
+    target: &RemoteViewTabHandoffTarget,
+    registered: &RemoteViewNativeHandoffObservation,
+) -> Result<RemoteViewNativeHandoffUseRead, String> {
+    if expected.browsers.get(&target.browser.id) != Some(&target.browser)
+        || expected.tabs.get(&target.tab.id) != Some(&target.tab)
+        || expected.sessions.get(&target.session.id) != Some(&target.session)
+    {
+        return Err("remote_view_native_target_changed".into());
+    }
+    let assignment = published_native_assignment(store, target)?;
+    adapter
+        .observe_native_handoff_use_state(&assignment, registered)
+        .map_err(|_| "remote_view_native_use_unavailable".into())
+}
+
+fn published_native_assignment(
+    store: &mut impl BrowserLaunchCustodyStore,
+    target: &RemoteViewTabHandoffTarget,
+) -> Result<RemoteViewAssignmentRecord, String> {
+    let desktop = target
+        .browser
+        .desktop
+        .as_ref()
+        .ok_or("remote_view_tab_view_desktop_missing")?;
+    let assignment = store
+        .published_presentation_assignment(&target.browser)
+        .map_err(|_| "remote_view_tab_view_launch_custody_unavailable")?;
+    if assignment.desktop_id != desktop.desktop_id
+        || assignment.generation != desktop.generation
+        || assignment.state != RemoteViewAssignmentState::Active
+    {
+        return Err("remote_view_tab_view_assignment_conflict".into());
+    }
+    Ok(assignment)
 }
 
 fn remote_view_tab_assignment<T: RemoteViewApplicationTransport>(
@@ -1515,6 +2185,32 @@ impl<
         S: BrowserLaunchCustodyStore + RemoteViewPoolRequestStore + BrowserIdleRetirementCustodyStore,
     > RemoteViewSessionEffects<E, T, S>
 {
+    /// Share the persisted independent-launch cursor after pool vacancy filtering.
+    fn select_recovery_desktop(
+        &self,
+        candidates: &[RemoteViewDesktopCandidate],
+    ) -> Result<RemoteViewFixedDesktop, String> {
+        let ready = candidates
+            .iter()
+            .filter(|candidate| candidate.ready)
+            .collect::<Vec<_>>();
+        let last = self
+            .expected
+            .as_ref()
+            .and_then(|state| state.last_remote_view_desktop_id.as_ref());
+        let index = last
+            .and_then(|last| {
+                ready
+                    .iter()
+                    .position(|candidate| &candidate.desktop.desktop_id == last)
+            })
+            .map_or(0, |index| (index + 1) % ready.len());
+        ready
+            .get(index)
+            .map(|candidate| candidate.desktop.clone())
+            .ok_or_else(|| "browser_session_recovery_desktop_unavailable".into())
+    }
+
     fn recover_browser_with_target(
         &mut self,
         browser: &ManagedBrowserInstance,
@@ -1527,6 +2223,9 @@ impl<
         self.effects
             .prove_recovery_absence(browser, profile)
             .map_err(|_| "browser_session_recovery_absence_unproven")?;
+        // A missing local executable is an actionable selection problem, not
+        // an uncertain launch. Check it before custody or provider mutation.
+        self.effects.preflight_launch(profile)?;
         // Startup may have observed this profile live. Recheck its interrupted
         // launches when absence becomes provable in a long-lived host, before
         // reserving a replacement. No other profile's custody is changed.
@@ -1549,12 +2248,6 @@ impl<
                 .reconcile_absent_recovery(&claim, expected, browser)
                 .map_err(|_| "browser_session_recovery_readback_required")?;
         }
-        let borrowed = self
-            .expected
-            .as_ref()
-            .expect("qualified baseline")
-            .shared_browser_ids
-            .contains(&browser.id);
         let (mut assignment, mut desktop) = if let Some(desktop) = target {
             let placement = BrowserPlacement::Required {
                 desktop: BrowserDesktopBinding {
@@ -1579,27 +2272,23 @@ impl<
                 .cloned()
                 .ok_or("browser_reconnect_recovery_target_unavailable")?;
             (assignment, desktop.clone())
-        } else if let Some(desktop) = browser.desktop.as_ref().filter(|_| !borrowed) {
+        } else if let Some(desktop) = browser.desktop.as_ref().filter(|_| self.pool.is_none()) {
+            // Fixed-assignment adapters have no pool allocator to consult.
             let assignment = self
                 .store
                 .published_launch_assignment(browser)
                 .map_err(|_| "browser_session_recovery_prior_custody_unavailable")?;
             (assignment, desktop.clone())
         } else {
-            // Local and borrowed browsers have no native launch custody to
-            // inherit. Current profile absence qualifies a fresh placement.
+            // A replacement is fresh process demand after positive absence,
+            // even when its logical browser retains an older assignment.
             let pool = self
                 .pool
                 .as_ref()
                 .ok_or("browser_session_recovery_pool_missing")?;
             let prepared =
                 prepare_remote_view_session_pool(&mut self.adapter, &mut self.store, pool)?;
-            let desktop = prepared
-                .desktops
-                .first()
-                .ok_or("browser_session_recovery_desktop_unavailable")?
-                .desktop
-                .clone();
+            let desktop = self.select_recovery_desktop(&prepared.desktops)?;
             let assignment = prepared
                 .assignments
                 .into_iter()
@@ -1629,12 +2318,7 @@ impl<
                 .ok_or("browser_session_recovery_pool_missing")?;
             let prepared =
                 prepare_remote_view_session_pool(&mut self.adapter, &mut self.store, pool)?;
-            desktop = prepared
-                .desktops
-                .first()
-                .ok_or("browser_session_recovery_desktop_unavailable")?
-                .desktop
-                .clone();
+            desktop = self.select_recovery_desktop(&prepared.desktops)?;
             assignment = prepared
                 .assignments
                 .into_iter()
@@ -1644,17 +2328,61 @@ impl<
                 })
                 .ok_or("browser_session_recovery_assignment_unavailable")?;
         }
-        let intent = BrowserLaunchIntent {
+        let mut intent = BrowserLaunchIntent {
             intent_id: (self.next_intent_id)(),
             profile_id: profile.id.clone(),
             assignment,
         };
         // Provider read failures precede process admission. No launch intent
         // should survive when recovery never reached a process effect.
-        let environment = self
-            .adapter
-            .launch_environment(&intent.assignment)
-            .map_err(|_| "browser_session_recovery_environment_unavailable")?;
+        let environment = match self.adapter.launch_environment(&intent.assignment) {
+            Ok(environment) => environment,
+            Err(error) => {
+                let unavailable =
+                    || format!("browser_session_recovery_environment_unavailable:{error:?}");
+                // Denial alone is not release evidence. Require current validated
+                // owner inventory and every original assignment identity field.
+                // An explicit recovery target never silently moves elsewhere.
+                if target.is_some() {
+                    return Err(unavailable());
+                }
+                let inventory = self.adapter.inventory().map_err(|_| unavailable())?;
+                let mut released = intent.assignment.clone();
+                released.state = RemoteViewAssignmentState::Released;
+                if !inventory.assignments.contains(&released) {
+                    return Err(unavailable());
+                }
+                self.store
+                    .retain_owner_released_assignment(
+                        browser,
+                        self.expected.as_ref().expect("qualified baseline"),
+                        &released,
+                    )
+                    .map_err(|_| "browser_session_recovery_prior_custody_unavailable")?;
+                let pool = self
+                    .pool
+                    .as_ref()
+                    .ok_or("browser_session_recovery_pool_missing")?;
+                let prepared =
+                    prepare_remote_view_session_pool(&mut self.adapter, &mut self.store, pool)?;
+                desktop = self.select_recovery_desktop(&prepared.desktops)?;
+                intent.assignment = prepared
+                    .assignments
+                    .into_iter()
+                    .find(|assignment| {
+                        assignment.desktop_id == desktop.desktop_id
+                            && assignment.generation == desktop.generation
+                    })
+                    .ok_or("browser_session_recovery_assignment_unavailable")?;
+                // A single read-only preflight on the qualified replacement.
+                // Process custody and launch admission still follow below.
+                self.adapter
+                    .launch_environment(&intent.assignment)
+                    .map_err(|error| {
+                        format!("browser_session_recovery_environment_unavailable:{error:?}")
+                    })?
+            }
+        };
         let observation = self
             .adapter
             .observe_assignment(&intent.assignment)
@@ -1673,21 +2401,31 @@ impl<
         {
             LaunchCustodyAdmission::New => (),
             LaunchCustodyAdmission::Existing(_) => {
-                return Err("browser_session_recovery_readback_required".into())
+                return Err(launch_readback(
+                    "browser_session_recovery_readback_required",
+                    &intent,
+                ));
             }
         }
         self.pending = Some((intent.clone(), false));
         let mut launch = self
             .effects
             .recover_launch(browser, profile, &intent, environment, &observation)
-            .map_err(|_| "browser_session_recovery_launch_readback_required")?;
+            .map_err(|_| {
+                launch_readback("browser_session_recovery_launch_readback_required", &intent)
+            })?;
         if launch.browser_id != browser.id {
             return Err("browser_session_recovery_identity_conflict".into());
         }
         launch.desktop = Some(desktop.clone());
         self.store
             .observe_launch_intent(&intent, &launch)
-            .map_err(|_| "browser_session_recovery_observation_readback_required")?;
+            .map_err(|_| {
+                launch_readback(
+                    "browser_session_recovery_observation_readback_required",
+                    &intent,
+                )
+            })?;
         let mut restored_browser = browser.clone();
         restored_browser.pid = launch.pid;
         restored_browser.cdp_endpoint = launch.cdp_endpoint.clone();
@@ -1707,14 +2445,7 @@ impl<
         }
         // Custody remains unpublished throughout restoration. A crash or failed
         // restoration cannot authorize another process or duplicate tab replay.
-        for (index, tab) in tabs.iter().enumerate() {
-            let acquired = if index == 0 {
-                self.effects.acquire_initial_tab(&restored_browser, &[])?
-            } else {
-                self.effects.create_tab(&restored_browser)?
-            };
-            let mut restored_tab = tab.clone();
-            restored_tab.target_id = acquired.target_id.clone();
+        for tab in tabs {
             let url = navigation
                 .iter()
                 .filter(|row| {
@@ -1723,12 +2454,36 @@ impl<
                         && row.browser_id == browser.id
                 })
                 .max_by_key(|row| row.visited_at_ms)
-                .map_or("about:blank", |row| row.url.as_str());
-            self.effects
-                .navigate(&restored_browser, &restored_tab, url)?;
+                .map(|row| row.url.as_str());
+            let attributed = target_ids.values().cloned().collect::<Vec<_>>();
+            let acquired =
+                self.effects
+                    .acquire_recovery_tab(&restored_browser, &attributed, url)?;
+            // Chrome restored this document from the same profile. Navigation
+            // would replace its current page and could repeat a website action.
+            if acquired.source != BrowserTabSource::Bootstrap {
+                let mut restored_tab = tab.clone();
+                restored_tab.target_id = acquired.target_id.clone();
+                self.effects.navigate(
+                    &restored_browser,
+                    &restored_tab,
+                    url.unwrap_or("about:blank"),
+                )?;
+            }
             target_ids.insert(tab.id.clone(), acquired.target_id);
         }
         self.pending = Some((intent, true));
         Ok(BrowserRecovery { launch, target_ids })
     }
+}
+
+fn initial_launch_readback(intent: &BrowserLaunchIntent) -> String {
+    launch_readback("remote_view_session_launch_readback_required", intent)
+}
+
+fn launch_readback(code: &str, intent: &BrowserLaunchIntent) -> String {
+    format!(
+        "{code}: profileId={}; launchId={}; inspect with browser_command action=launch_status params.launchId={}",
+        intent.profile_id, intent.intent_id, intent.intent_id
+    )
 }

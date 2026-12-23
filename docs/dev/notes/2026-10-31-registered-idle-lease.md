@@ -1,0 +1,21 @@
+# Registered idle lease diagnostic repair
+
+Product lane: PL-BUGFIX. Work item: #515. Baseline: `54b2ed116b93b02f8ccdf0e0db7dd2d4d0154a15`.
+
+A current capability may be registered before the first browser launch. The unbound-capability projection unconditionally diagnosed a missing runtime-owner binding even when no owner or subordinate work existed. Requiring reconciliation in that state offered no executable repair.
+
+The projection now reports observation-only `registered_idle` with `acquire_profile` recourse when authority and profile identity are valid and no retained owner, browser, session, tab or cleanup obligation exists. Reads create no claim, binding or browser. Existing authenticated acquisition remains responsible for current ownership checks. Retained work, unresolved identity and invalid authority keep their diagnostics. Model, schema, generated client and user guidance share the additive recourse. Detailed workflow guidance moved into linked references to satisfy the existing 10 KB skill budget; the first parity failure is retained in local validation evidence.
+
+The real projection/doctor regression failed before the repair with `identity_reconciliation_required` instead of `registered_idle`. It passes after the repair, including exact Service State equality. Counterexamples retain owner, session or browser evidence, remove profile identity, or invalidate authority. All 53 focused lease tests and the complete service-model suite pass. Strict Rust formatting/clippy, generated client contracts/types and aggregate client checks, dashboard lease actions, API/MCP parity, policy wiring, documentation links, handoff guidance and docs build pass. Hosted CI is disabled by operator policy; no target-platform CI claim is made.
+
+Source qualification and installed proof are separate. Private runtime observations and the original live repro stay outside Git. Production acceptance must rerun that original repro without identity rebinding, capability rotation, profile reset or private-account access, then qualify the selected generation with a disposable Native handoff/continue workflow.
+
+## Installed acceptance
+
+PR516 merged the reviewed source `dc219a21fcb82aa9ef3d21c42d41bcb8d686a9f2` into canonical main at `3904164d45242b8aa44661659b7645a12dbc0ea1`. The production-shaped artifact sealed once with SHA256 `ded833ebae8331f4f095f0256c063ace05839faf3327f7064e9f4b28727dd9c7`. Fresh canonical readback proved source ancestry and identical tracked trees. All 608 executable payload inputs matched; the sole raw closure difference was the exact reviewed symbolic `.git/HEAD` branch reference. The original immutable seal and truthful built source revision were preserved, with a separate equivalence proof. The installer independently reported eligible artifact reuse, no active operation and no integrity preconditions.
+
+The preserved-runtime transaction `upgrade-b342c90e-4b47-48e2-8585-5eda2df64ff7` reached `accepted`, revision 13, in 48.906 seconds. Installed bytes match the seal. Selected generation: `0.28.0-ded833ebae83-db1eebd0470c`.
+
+The original installed repro passes without private-profile launch or identity repair. Target capability metadata is unchanged. A separate disposable task passed authenticated Native frame delivery, Native input, reopening the same opaque handoff, same-task/browser/tab continuation and resumed automation. A separate anonymous context redirected to the expected Cooper authentication realm. Exact task closure and a fresh OS process/start-token check proved the owned browser absent with zero profile-scoped process residue. Final doctor reports healthy profile leases; workstation readiness and `operatorJourneyReady` remain true after closure. The only remaining warning is the older workspace candidate differing from the installed artifact. This is a local installed Linux/WSL qualification, not a formal release or cross-platform claim.
+
+Raw runtime observations, build and install receipts, original repro, Native qualification and cleanup evidence remain in the private user-scoped acceptance directory `~/.local/state/agent-browser/acceptance/idle515-20261031/`. No private-account credentials or tenant records are tracked here.

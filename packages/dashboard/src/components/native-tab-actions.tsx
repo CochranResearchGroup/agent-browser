@@ -1,6 +1,10 @@
 "use client";
+import {dashboardConfirmationFailure,responseFailureMetadata} from "@/lib/response-failure";
+import {reportDashboardComponentFailure} from "@/lib/failure-observation";
+
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { BrowserModeDialog } from "@/components/browser-mode-dialog";
 import { MoreHorizontal } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -23,8 +27,11 @@ const createdTime = (value: unknown): string => {
  * Opening Properties and copying the supplied URL have no browser, selection
  * or handoff effect. Clipboard failure offers manual copying through Properties.
  * Close captures an exact identity and requires an owner-confirmed close receipt
- * before releasing the row or its selected native frame. */
-export function NativeTabActions({ node, tab, children, onClosed, onProfileChanged, onShare, shareBusy }: { node: WorkspaceNode; tab: WorkspaceServiceTab; children: ReactNode; onClosed?: () => Promise<void>; onProfileChanged?: () => Promise<void>; onShare?: (opener: HTMLElement | null) => void; shareBusy?: boolean }) {
+ * before releasing the row or its selected native frame. Mode menu actions
+ * open the existing whole-browser conversion review without relaunching. */
+export function NativeTabActions({ node, tab, children, onClosed, onProfileChanged, onShare, shareBusy }: { node: Pick<WorkspaceNode, "profileId">; tab: WorkspaceServiceTab; children: ReactNode; onClosed?: () => Promise<void>; onProfileChanged?: () => Promise<void>; onShare?: (opener: HTMLElement | null) => void; shareBusy?: boolean }) {
+  const [conversion, setConversion] = useState<"cdp" | "cdp_free" | null>(null);
+  const canConvert = tab.managedTask === true && Boolean(tab.sessionId && tab.ownerSessionId && tab.browserId);
   const [propertiesOpen, setPropertiesOpen] = useState(false);
   const [closeTarget, setCloseTarget] = useState<WorkspaceServiceTab | null>(null);
   const [closeBusy, setCloseBusy] = useState(false);
@@ -67,12 +74,12 @@ export function NativeTabActions({ node, tab, children, onClosed, onProfileChang
       });
       const body = await response.json();
       const saved = body?.data?.profile;
-      if (!response.ok || body?.success !== true || saved?.id !== expected.id || saved?.name !== profileName.trim()
-        || saved?.kind !== (promote ? "named" : expected.kind)) throw new Error("profile_save_unconfirmed");
+      if ((!response.ok || body?.success !== true || saved?.id !== expected.id || saved?.name !== profileName.trim()
+        || saved?.kind !== (promote ? "named" : expected.kind)) || responseFailureMetadata(body)) throw dashboardConfirmationFailure(body,"profile_save_unconfirmed",{source:"packages/dashboard/src/components/native-tab-actions.tsx",owningFunction:"saveProfile",...{profileId:expected.id}});
       setProfile(saved); setProfileName(saved.name);
       void onProfileChanged?.().catch(() => undefined);
       setProfileMessage(promote ? "Profile is now durable. Browser data and open tabs are preserved." : "Profile name saved.");
-    } catch {
+    } catch (error) {void reportDashboardComponentFailure(error,"native-tab-actions.tsx");
       setProfileUnconfirmed(true);
       setProfileMessage("Profile change could not be confirmed. Refresh browsers to read its current name and retention before retrying.");
     } finally { profilePending.current = false; setProfileBusy(false); }
@@ -93,13 +100,13 @@ export function NativeTabActions({ node, tab, children, onClosed, onProfileChang
           params: { targetId: target.targetId, operatorClose: true } },
       }));
       const data = response.data as Partial<ServiceTabCloseData> | undefined;
-      if (data?.source !== "managed-owner" || data.closedTabId !== target.id || data.targetId !== target.targetId
-          || data.physicalTabClosed !== true || data.unrelatedTargetsPreserved !== true) {
-        throw new Error("unconfirmed_exact_close_receipt");
+      if ((data?.source !== "managed-owner" || data.closedTabId !== target.id || data.targetId !== target.targetId
+          || data.physicalTabClosed !== true || data.unrelatedTargetsPreserved !== true) || responseFailureMetadata(response)) {
+        throw dashboardConfirmationFailure(response,"unconfirmed_exact_close_receipt",{source:"packages/dashboard/src/components/native-tab-actions.tsx",owningFunction:"closeTab",...{taskId:target.sessionId,browserId:target.browserId}});
       }
       setCloseTarget(null);
       await onClosed?.();
-    } catch (error) {
+    } catch (error) {void reportDashboardComponentFailure(error,"native-tab-actions.tsx");
       const failure = error instanceof ServiceOperationError || error instanceof ServiceRequestHttpError ? error.failure : null;
       setCloseError(failure?.code === "operator_tab_close_profile_policy_denied" && failure.effectState === "no_effect"
         ? "This profile does not allow you to close this tab. No tab was closed. Ask the profile owner to review close permission."
@@ -111,7 +118,7 @@ export function NativeTabActions({ node, tab, children, onClosed, onProfileChang
     try {
       await navigator.clipboard.writeText(tab.url);
       setCopyFeedback("copied");
-    } catch { setCopyFeedback("failed"); }
+    } catch (error) {void reportDashboardComponentFailure(error,"native-tab-actions.tsx"); setCopyFeedback("failed"); }
   };
   const provenanceFields: [string, unknown][] = [
     ["Service", metadata?.serviceName], ["Agent", metadata?.agentName],
@@ -140,25 +147,30 @@ export function NativeTabActions({ node, tab, children, onClosed, onProfileChang
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent className="native-tab-menu" align="end" onCloseAutoFocus={event => {
-              if (propertiesOpen || closeTarget) event.preventDefault();
+              if (propertiesOpen || closeTarget || conversion) event.preventDefault();
             }}>
               <DropdownMenuItem disabled={!onShare || shareBusy || !tab.desktopId} onSelect={() => onShare?.(returnFocus.current ?? trigger.current)}>Share</DropdownMenuItem>
               <DropdownMenuItem onSelect={() => setPropertiesOpen(true)}>Properties</DropdownMenuItem>
               <DropdownMenuItem disabled={!tab.url} onSelect={() => void copyUrl()}>Copy URL</DropdownMenuItem>
+              <DropdownMenuItem disabled={!canConvert} onSelect={() => setConversion("cdp")}>Relaunch with CDP</DropdownMenuItem>
+              <DropdownMenuItem disabled={!canConvert} onSelect={() => setConversion("cdp_free")}>Relaunch without CDP</DropdownMenuItem>
               <DropdownMenuItem disabled={!canClose || closeBusy} onSelect={openClose}>Close Tab</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
       </ContextMenuTrigger>
       <ContextMenuContent className="native-tab-menu" onCloseAutoFocus={event => {
-        if (propertiesOpen || closeTarget) event.preventDefault();
+        if (propertiesOpen || closeTarget || conversion) event.preventDefault();
       }}>
         <ContextMenuItem disabled={!onShare || shareBusy || !tab.desktopId} onSelect={() => onShare?.(returnFocus.current ?? trigger.current)}>Share</ContextMenuItem>
         <ContextMenuItem onSelect={() => setPropertiesOpen(true)}>Properties</ContextMenuItem>
         <ContextMenuItem disabled={!tab.url} onSelect={() => void copyUrl()}>Copy URL</ContextMenuItem>
+        <ContextMenuItem disabled={!canConvert} onSelect={() => setConversion("cdp")}>Relaunch with CDP</ContextMenuItem>
+        <ContextMenuItem disabled={!canConvert} onSelect={() => setConversion("cdp_free")}>Relaunch without CDP</ContextMenuItem>
         <ContextMenuItem disabled={!canClose || closeBusy} onSelect={openClose}>Close Tab</ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>
+    {canConvert && conversion && <BrowserModeDialog key={`${tab.sessionId}:${conversion}`} open onOpenChange={open => { if (!open) setConversion(null); }} tabId={tab.id} taskId={tab.sessionId!} sessionName={tab.ownerSessionId!} profileId={tab.profileId ?? node.profileId ?? undefined} browserId={tab.browserId!} mode={conversion} onRefresh={onProfileChanged ?? (async () => {})} />}
     {copyFeedback && <p className="native-tab-feedback" role={copyFeedback === "failed" ? "alert" : "status"}>
       {copyFeedback === "copied" ? "URL copied" : "Could not copy this URL. Open Properties to copy it manually."}
     </p>}

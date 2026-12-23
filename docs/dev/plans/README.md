@@ -1,4 +1,32 @@
+[P316 reusable automation families](0316-2026-12-20-automation-families.md) tracks application discovery, shared profiles and installed workflow acceptance under spec #945. PL-RECIPES.
+
 # Active plan index
+
+[P317 installed Service State migration](0317-2026-12-21-installed-sqlite.md) tracks #977 and its six acceptance tickets.
+
+[P315 Service State recovery and transactional records](0315-2026-12-20-service-state.md) records spec #928, completed tickets #929–939 and follow-up PR #944. PL-PLATFORM.
+
+[P314 responsive workspace and teaching](0314-2026-12-11-workspace-teaching.md), spec #895 and delivery tickets #896–907 closed. PL-BUGFIX.
+
+[P313 live rail and responsive desktop selection](0313-2026-12-09-live-rail.md), spec #869. PL-BUGFIX.
+[P312 dashboard startup and human handoff](0312-2026-12-08-dashboard-and-handoff.md), issues #422 and #684. PL-BUGFIX.
+
+[P310 responsive handoffs and recoverable browser opens](0310-2026-12-05-responsive-handoffs-832.md), spec #832 closed. Seven planned tickets and the retained conversion repair merged. Issue #848 tracks intermittent visible paint. PL-BUGFIX.
+
+[P309 CDP-free private password paste](0309-2026-11-22-cdp-free-private-paste-786.md), spec786. PL-AUTH.
+
+[P308 initial launch recovery](0308-2026-11-21-initial-launch-recovery-778.md), spec778. PL-BUGFIX.
+[P307 recoverable browser work](0307-2026-11-19-recoverable-work749.md), spec749:750–758/760–769, source accepted through PR759: configured capacity, actionable logged refusal recovery, Native activity coordination and measured latency. One review/one remediation; no deployment.
+
+[P306 evidence-backed login progress](0306-2026-11-18-login-progress-739.md), spec739:740 owns the public result contract;741–745 follow the validated dependency frontier. Source-only; no live login or installation.
+
+[P300 compact workspace, Profiles and SiteGuides](0300-2026-11-01-workspace-siteguides-523.md), spec523:524–528 CLOSED; workspace and PR543 cleanup repair are integrated/installed. Actual portability has 3 of 4 passing rows with exact cleanup;530 awaits human donor readiness for the final row.529 needs narrated context/principal mapping. Final review/remediation remain0. [Native control repair](../maintenance/native-control-proof-798.md) is installed accepted with eight same-browser cycles, reconnect, continued automation and cleanup.
+
+[P302 owned manual copy closure](0302-2026-11-02-profile-copy-lifecycle-530.md): source and installed repair checkpoint complete; actual account qualification remains under #530.
+
+[P301 BILL login repairs](0301-2026-11-01-bill-login-repairs.md), #518–521 source closed; one review/TDD pass complete; #522 original recovery evidence remains gated.
+
+[P299 local validation](0299-2026-10-31-local-validation-502.md), spec502 and all four children CLOSED through PR509/main9d1a18522; initial source readiness/reuse pass. The single final review and bounded TDD pass are complete through PR510/mainc738fb694; two Spec blockers and one redundant-suite finding are resolved. No hosted CI or runtime effects.
 
 [P297 independent task TTL](0297-2026-10-28-independent-tab-ttl.md), #490 closed: installed source `9d782cb3c` qualifies fresh logical/physical expiry, peer preservation, responsive owner status and the bounded helper smoke. Shared acceptance and the single zero-finding review are complete; canonical main composition passes source gates for PR491 integration while installed runtime remains the accepted hotfix.
 

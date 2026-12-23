@@ -17,6 +17,7 @@ enum Mode {
 }
 struct Fixture {
     root: PathBuf,
+    _time: Option<crate::connection::stable_time::HostFixtureClock>,
 }
 impl Fixture {
     fn new() -> Self {
@@ -26,7 +27,10 @@ impl Fixture {
         Self::with_root(root, true)
     }
     fn with_root(root: PathBuf, initialize: bool) -> Self {
-        let fixture = Self { root };
+        let fixture = Self {
+            root,
+            _time: crate::connection::stable_time::HostFixtureClock::install(100),
+        };
         let store = fixture.store(initialize);
         let mut catalog = BrowserProfileCatalog::default();
         for id in ["profile-a", "profile-b"] {
@@ -179,6 +183,41 @@ fn competing_write(root: &std::path::Path) {
         .unwrap();
 }
 impl RemoteViewBrowserProcessEffects for Process {
+    fn refresh_native_environment(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+        assignment: &RemoteViewAssignmentRecord,
+        environment: RemoteViewPrivateLaunchEnvironment,
+        observation: &RemoteViewAssignmentObservation,
+    ) -> Result<(), RemoteViewBrowserProcessError> {
+        if self.root.join("native-close-context-unavailable").exists() {
+            return Err(RemoteViewBrowserProcessError::Rejected);
+        }
+        let desktop = browser
+            .desktop
+            .as_ref()
+            .ok_or(RemoteViewBrowserProcessError::Rejected)?;
+        if desktop.desktop_id != assignment.desktop_id
+            || desktop.generation != assignment.generation
+        {
+            return Err(RemoteViewBrowserProcessError::Rejected);
+        }
+        if self.root.join("real-native-context-adoption").exists() {
+            use super::browser_session_runtime::BrowserManagerRuntime;
+            let mut runtime = BrowserManagerRuntime::start(Default::default())
+                .map_err(|_| RemoteViewBrowserProcessError::Rejected)?;
+            runtime.refresh_native_environment(browser, assignment, environment, observation)?;
+        } else {
+            environment
+                .into_environment(observation, assignment)
+                .map_err(|_| RemoteViewBrowserProcessError::Rejected)?;
+        }
+        let path = self.root.join("native-context-refresh-count");
+        let count = std::fs::read_to_string(&path).map_or(0, |value| value.parse::<u32>().unwrap());
+        std::fs::write(path, (count + 1).to_string()).unwrap();
+        Ok(())
+    }
+
     fn preflight_launch(&mut self, _profile: &BrowserProfileCatalogEntry) -> Result<(), String> {
         if self.root.join("preflight-pressure").exists() {
             Err("browser_launch_resource_pressure:browser_process_capacity_exhausted".into())
@@ -210,6 +249,15 @@ impl RemoteViewBrowserProcessEffects for Process {
         observation: &RemoteViewAssignmentObservation,
     ) -> Result<BrowserLaunch, RemoteViewBrowserProcessError> {
         self.prove_recovery_absence(browser, profile)?;
+        #[cfg(target_os = "linux")]
+        let environment = probe_manual_worker_arguments(
+            &self.root,
+            profile,
+            Some(browser),
+            intent,
+            environment,
+            observation,
+        );
         let mut launch = self.launch(profile, intent, environment, observation)?;
         launch.browser_id = browser.id.clone();
         std::fs::remove_file(self.root.join("idle-process-absent")).unwrap();
@@ -228,6 +276,19 @@ impl RemoteViewBrowserProcessEffects for Process {
         environment: RemoteViewPrivateLaunchEnvironment,
         observation: &RemoteViewAssignmentObservation,
     ) -> Result<BrowserLaunch, RemoteViewBrowserProcessError> {
+        #[cfg(target_os = "linux")]
+        let environment = if !self.root.join("idle-process-absent").exists() {
+            probe_manual_worker_arguments(
+                &self.root,
+                profile,
+                None,
+                intent,
+                environment,
+                observation,
+            )
+        } else {
+            environment
+        };
         let environment = environment
             .into_environment(observation, &intent.assignment)
             .unwrap();
@@ -278,6 +339,10 @@ impl RemoteViewBrowserProcessEffects for Process {
             )
             .unwrap();
         }
+        #[cfg(target_os = "linux")]
+        if self.root.join("copy-process-fixture").exists() {
+            return Ok(copy_process_launch(&self.root, profile, intent));
+        }
         let live_endpoint = self.root.join("live-cdp-endpoint.json");
         let live: Option<Value> = live_endpoint
             .exists()
@@ -290,11 +355,18 @@ impl RemoteViewBrowserProcessEffects for Process {
             process_identity: (!std::fs::read_to_string(self.root.join("legacy-launch-no-kernel"))
                 .ok()
                 .is_some_and(|legacy| legacy.trim() == profile.id))
-            .then(|| RecordedProcessIdentity {
-                pid,
-                start_token: format!("synthetic-original:{pid}"),
-                executable_path: Some("/synthetic/chrome".into()),
-                browser_family: None,
+            .then(|| {
+                live.as_ref()
+                    .and_then(|value| value.get("processIdentity"))
+                    .map_or_else(
+                        || RecordedProcessIdentity {
+                            pid,
+                            start_token: format!("synthetic-original:{pid}"),
+                            executable_path: Some("/synthetic/chrome".into()),
+                            browser_family: None,
+                        },
+                        |value| serde_json::from_value(value.clone()).unwrap(),
+                    )
             }),
             browser_id: format!("browser:{}", profile.id),
             pid,
@@ -326,10 +398,251 @@ impl Process {
         Ok(())
     }
 }
+// Synthetic process transport for public copy lifecycle tests. Every child is
+// owned here, exits normally on stdin EOF, and survives host-object reloads.
+#[cfg(target_os = "linux")]
+thread_local! {
+    static COPY_PROCESS_CHILDREN: std::cell::RefCell<std::collections::BTreeMap<(PathBuf, u32), std::process::Child>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+#[cfg(target_os = "linux")]
+#[path = "../../tests/support/argv_probe.rs"]
+mod argv_probe;
+
+/// Reach the real worker and Chrome argument builder, then stop at an owned
+/// executable that records argv and exits. No X server or browser is required.
+#[cfg(target_os = "linux")]
+fn probe_manual_worker_arguments(
+    root: &std::path::Path,
+    profile: &BrowserProfileCatalogEntry,
+    original: Option<&ManagedBrowserInstance>,
+    intent: &BrowserLaunchIntent,
+    environment: RemoteViewPrivateLaunchEnvironment,
+    observation: &RemoteViewAssignmentObservation,
+) -> RemoteViewPrivateLaunchEnvironment {
+    if !root.join("capture-manual-worker-arguments").exists() {
+        return environment;
+    }
+    use super::browser_session_runtime::{BrowserManagerRuntime, BrowserManagerRuntimeConfig};
+    let executable = root.join(if original.is_some() {
+        "recovery-chrome"
+    } else {
+        "initial-chrome"
+    });
+    use std::io::Write;
+    let mut compiler = std::process::Command::new("cc")
+        .args(["-x", "c", "-O0", "-o"])
+        .arg(&executable)
+        .arg("-")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("Rust fixture host must supply its native C linker/compiler");
+    compiler
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            br#"
+#include <stdio.h>
+int main(int argc, char **argv) {
+    char path[4096];
+    if (snprintf(path, sizeof(path), "%s.args", argv[0]) >= sizeof(path)) return 74;
+    FILE *out = fopen(path, "w");
+    if (!out) return 75;
+    for (int i = 1; i < argc; i++) fprintf(out, "%s\n", argv[i]);
+    return fclose(out) ? 76 : 73;
+}
+"#,
+        )
+        .unwrap();
+    let compiled = compiler.wait_with_output().unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let mut runtime = BrowserManagerRuntime::start(BrowserManagerRuntimeConfig {
+        executable_path: Some(executable.to_string_lossy().into_owned()),
+        ..Default::default()
+    })
+    .unwrap();
+    let result = match original {
+        Some(browser) => runtime.recover_launch(browser, profile, intent, environment, observation),
+        None => runtime.launch(profile, intent, environment, observation),
+    };
+    // A native executable satisfies the same process-identity fence as Chrome.
+    // Reap an admitted probe before inspecting its output or publishing fixtures.
+    if let Ok(launch) = &result {
+        use super::browser_session_runtime::BrowserRuntimeDriver;
+        let probe = ManagedBrowserInstance {
+            id: launch.browser_id.clone(),
+            profile_id: profile.id.clone(),
+            pid: launch.pid,
+            cdp_endpoint: launch.cdp_endpoint.clone(),
+            desktop: launch.desktop.clone(),
+            active_session_ids: vec![],
+        };
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match runtime.browser_is_live(&probe) {
+                Ok(false) => break,
+                Ok(true) => {}
+                Err(reason) => {
+                    // The recorder can exit between the worker's Child poll and
+                    // its independent OS read. Accept only that exact zombie
+                    // (or confirmed absence), then ask the owner to reap it.
+                    assert_eq!(reason, "manual_login_original_process_changed");
+                    let current = crate::process_identity::observe_process(probe.pid);
+                    let observed = match &current {
+                        crate::process_identity::ProcessObservation::Missing => Ok(None),
+                        crate::process_identity::ProcessObservation::Observed(current) => {
+                            current.start_token.as_deref().map(Some).ok_or(())
+                        }
+                        _ => Err(()),
+                    };
+                    let ended = argv_probe::original_has_ended(
+                        probe.pid,
+                        &launch.process_identity.as_ref().unwrap().start_token,
+                        observed,
+                    );
+                    assert!(ended, "argv probe must not ignore a changed live process");
+                }
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "owned argv probe must exit"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+    let args = std::fs::read_to_string(executable.with_extension("args")).unwrap_or_else(|error| {
+        panic!("actual worker did not reach argv probe: {error}; {result:?}")
+    });
+    let args = args.lines().collect::<Vec<_>>();
+    assert!(!args.iter().any(|arg| arg.contains("--remote-debugging")));
+    if original.is_some() {
+        assert!(
+            args.contains(&"--restore-last-session"),
+            "retained manual recovery must restore saved pages: {args:?}"
+        );
+        assert!(!args.contains(&profile.manual_login_url.as_deref().unwrap()));
+    } else {
+        assert!(args.contains(&profile.manual_login_url.as_deref().unwrap()));
+        assert!(!args.contains(&"--restore-last-session"));
+    }
+    // Issue a separate synthetic provider response; production private inputs
+    // remain single-consumption and are never cloned or serialized.
+    let mut response = wire()["launchEnvironment"].clone();
+    response["target"] = serde_json::to_value(&observation.target).unwrap();
+    RemoteViewPrivateLaunchEnvironment::from_response(response, observation, &intent.assignment)
+        .unwrap()
+}
+#[cfg(target_os = "linux")]
+struct CopyProcessFixture {
+    root: PathBuf,
+}
+#[cfg(target_os = "linux")]
+impl CopyProcessFixture {
+    fn new(root: &std::path::Path) -> Self {
+        std::fs::write(root.join("copy-process-fixture"), b"synthetic").unwrap();
+        Self { root: root.into() }
+    }
+}
+#[cfg(target_os = "linux")]
+impl Drop for CopyProcessFixture {
+    fn drop(&mut self) {
+        COPY_PROCESS_CHILDREN.with(|children| {
+            children.borrow_mut().retain(|(root, _), child| {
+                if root != &self.root {
+                    return true;
+                }
+                child.stdin.take();
+                child.wait().unwrap();
+                false
+            });
+        });
+    }
+}
+#[cfg(target_os = "linux")]
+fn copy_process_launch(
+    root: &std::path::Path,
+    profile: &BrowserProfileCatalogEntry,
+    intent: &BrowserLaunchIntent,
+) -> BrowserLaunch {
+    let child = std::process::Command::new("/bin/sh")
+        .args(["-c", "read line; exit 0", "synthetic-copy-browser"])
+        .arg(format!("--user-data-dir={}", profile.user_data_dir))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let crate::process_identity::ProcessObservation::Observed(observed) =
+        crate::process_identity::observe_process(pid)
+    else {
+        panic!("owned synthetic process must be observable");
+    };
+    let original = RecordedProcessIdentity {
+        pid,
+        start_token: observed.start_token.unwrap(),
+        executable_path: observed.executable_path,
+        browser_family: observed.browser_family,
+    };
+    let observation = serde_json::to_vec(
+        &serde_json::json!({"processIdentity":original,"desktopId":intent.assignment.desktop_id}),
+    )
+    .unwrap();
+    std::fs::write(root.join("copy-process-observation.json"), &observation).unwrap();
+    std::fs::write(
+        root.join(format!(
+            "copy-process-observation-{}.json",
+            intent.assignment.desktop_id
+        )),
+        &observation,
+    )
+    .unwrap();
+    COPY_PROCESS_CHILDREN.with(|children| children.borrow_mut().insert((root.into(), pid), child));
+    BrowserLaunch {
+        browser_id: format!("browser:{}", profile.id),
+        pid,
+        process_identity: Some(original),
+        cdp_endpoint: std::fs::read_to_string(root.join("copy-process-cdp-endpoint"))
+            .unwrap_or_default(),
+        desktop: Some(RemoteViewFixedDesktop {
+            desktop_id: intent.assignment.desktop_id.clone(),
+            generation: intent.assignment.generation,
+            friendly_route_label: String::new(),
+        }),
+    }
+}
+#[cfg(target_os = "linux")]
+fn copy_process_close(root: &std::path::Path, pid: u32) -> Result<(), String> {
+    COPY_PROCESS_CHILDREN.with(|children| {
+        let mut children = children.borrow_mut();
+        let child = children
+            .get_mut(&(root.into(), pid))
+            .ok_or("synthetic_copy_process_identity_missing")?;
+        child.stdin.take();
+        child
+            .wait()
+            .map_err(|_| "synthetic_copy_process_exit_unavailable")?;
+        Ok(())
+    })
+}
 struct TestRetirementGuard;
 impl BrowserIdleRetirementGuard for TestRetirementGuard {}
 
 impl BrowserSessionEffects for Process {
+    fn acquire_handoff_retention_guard(
+        &mut self,
+    ) -> Result<Option<Box<dyn BrowserIdleRetirementGuard>>, String> {
+        if self.root.join("handoff-cleanup-worker-active").exists() {
+            return Ok(None);
+        }
+        Ok(Some(Box::new(())))
+    }
     fn select_profile_browser_executable(
         &mut self,
         profile_id: String,
@@ -369,6 +682,11 @@ impl BrowserSessionEffects for Process {
         tabs: &[ManagedBrowserTab],
         _navigation: &[BrowserNavigationRecord],
     ) -> Result<Option<BrowserRecovery>, String> {
+        if self.root.join("real-manual-runtime-reconcile").exists() {
+            use super::browser_session_runtime::{BrowserManagerRuntime, BrowserRuntimeDriver};
+            let mut runtime = BrowserManagerRuntime::start(Default::default())?;
+            return runtime.reconcile_profile_browser(_profile, browser, tabs, _navigation);
+        }
         if !matches!(self.mode, Mode::LiveProfileReuse) {
             return Ok(None);
         }
@@ -395,6 +713,19 @@ impl BrowserSessionEffects for Process {
         Ok(())
     }
     fn browser_is_live(&mut self, _browser: &ManagedBrowserInstance) -> Result<bool, String> {
+        #[cfg(target_os = "linux")]
+        if self.root.join("copy-process-fixture").exists() {
+            return COPY_PROCESS_CHILDREN.with(|children| {
+                let mut children = children.borrow_mut();
+                let child = children
+                    .get_mut(&(self.root.clone(), _browser.pid))
+                    .ok_or("synthetic_copy_process_identity_missing")?;
+                child
+                    .try_wait()
+                    .map(|exit| exit.is_none())
+                    .map_err(|_| "synthetic_copy_process_readback_unavailable".into())
+            });
+        }
         Ok(!self.root.join("idle-process-absent").exists())
     }
     fn launch_browser(
@@ -409,6 +740,21 @@ impl BrowserSessionEffects for Process {
         scope: &BrowserIdleRetirementScope,
         tab: Option<&ManagedBrowserTab>,
     ) -> Result<(), String> {
+        if self.root.join("manual-window-close-stays-live").exists() {
+            use super::browser_session_runtime::{BrowserManagerRuntime, BrowserRuntimeDriver};
+            let mut runtime = BrowserManagerRuntime::start(Default::default())?;
+            runtime.apply_idle_retirement_effect(scope, tab)?;
+            #[cfg(target_os = "linux")]
+            COPY_PROCESS_CHILDREN.with(|children| {
+                if let Some(child) = children
+                    .borrow_mut()
+                    .get_mut(&(self.root.clone(), scope.browser.pid))
+                {
+                    assert!(child.try_wait().unwrap().is_some());
+                }
+            });
+            return Ok(());
+        }
         if self.root.join("replacement-kernel-observed").exists() {
             assert!(scope.process_identity.is_some());
             return Ok(()); // Scripted positive proof that the original ended.
@@ -423,6 +769,11 @@ impl BrowserSessionEffects for Process {
         scope: &BrowserIdleRetirementScope,
         tab: Option<&ManagedBrowserTab>,
     ) -> Result<bool, String> {
+        if self.root.join("operator-os-close-readback").exists() {
+            use super::browser_session_runtime::{BrowserManagerRuntime, BrowserRuntimeDriver};
+            let mut runtime = BrowserManagerRuntime::start(Default::default())?;
+            return runtime.observe_idle_retirement_effect(scope, tab);
+        }
         let count_path = self.root.join("activity-observation-count");
         if count_path.exists() {
             let count = std::fs::read_to_string(&count_path)
@@ -453,7 +804,33 @@ impl BrowserSessionEffects for Process {
         }
         Ok(self.root.join("idle-process-absent").exists())
     }
+    fn dispatch_graceful_browser_close(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+    ) -> Result<(), String> {
+        assert!(browser.cdp_endpoint.is_empty());
+        assert!(
+            self.root.join("native-context-refresh-count").exists(),
+            "strict close requires current owner inputs"
+        );
+        let path = self.root.join("manual-strict-close-count");
+        let count = std::fs::read_to_string(&path).map_or(0, |value| value.parse::<u32>().unwrap());
+        std::fs::write(path, (count + 1).to_string()).unwrap();
+        #[cfg(target_os = "linux")]
+        if self.root.join("copy-process-fixture").exists() {
+            return copy_process_close(&self.root, browser.pid);
+        }
+        Ok(())
+    }
     fn close_browser(&mut self, _browser: &ManagedBrowserInstance) -> Result<(), String> {
+        if self.root.join("manual-window-close-stays-live").exists() {
+            return Err("manual_login_close_readback_required: finish any browser close prompt, then close this task again".into());
+        }
+        #[cfg(target_os = "linux")]
+        if self.root.join("copy-process-fixture").exists() {
+            return copy_process_close(&self.root, _browser.pid);
+        }
+
         if self.root.join("count-retirement-closes").exists() {
             let path = self.root.join("retirement-effect-count");
             let count =
@@ -553,6 +930,9 @@ impl BrowserSessionEffects for Process {
         _tab: &ManagedBrowserTab,
         url: &str,
     ) -> Result<(), String> {
+        if self.root.join("copy-process-cdp-endpoint").exists() {
+            std::fs::write(self.root.join("copy-process-last-navigation"), url).unwrap();
+        }
         if std::fs::read_to_string(self.root.join("command-activity-unknown-profile"))
             .is_ok_and(|profile| profile == browser.profile_id)
             && url == "https://synthetic.example/unknown"
@@ -593,6 +973,18 @@ impl BrowserSessionEffects for Process {
         _browser: &ManagedBrowserInstance,
         _tab: Option<&ManagedBrowserTab>,
     ) -> Result<(), String> {
+        if _browser.cdp_endpoint.is_empty() {
+            assert!(
+                self.root.join("native-context-refresh-count").exists(),
+                "manual local effect requires fresh Native context"
+            );
+        }
+        if _browser.cdp_endpoint.is_empty() {
+            let path = self.root.join("manual-native-focus-count");
+            let count =
+                std::fs::read_to_string(&path).map_or(0, |value| value.parse::<u32>().unwrap());
+            std::fs::write(path, (count + 1).to_string()).unwrap();
+        }
         Ok(())
     }
     fn allocate_disposable_profile(
@@ -637,9 +1029,75 @@ impl ManagedBrowserCommandEffects for Process {
         session_name: &str,
         command: &Value,
     ) -> Result<Value, String> {
+        // Match the installed dispatcher failure observed on the reopen path;
+        // legacy direct-host fixtures below do not model runtime dispatch.
+        if command["action"] == "get_url" && command.get("resumeHandoffId").is_some() {
+            return Ok(serde_json::json!({"success":false,"error":"Not yet implemented: get_url"}));
+        }
+        if command.get("hostControlReopen").is_some() {
+            let state = open_store(&self.root, false).load_session_state().unwrap();
+            super::browser_host_control::check_state(&state, session_name, command)?;
+            for (field, value) in [
+                ("url", serde_json::json!("https://synthetic.example/forged")),
+                ("action", serde_json::json!("click")),
+                ("targetId", serde_json::json!("unrelated-target")),
+                ("resumeHandoffId", serde_json::json!("unrelated-handoff")),
+                (
+                    "hostControlReopen",
+                    serde_json::json!({"epoch":0,"attestation":"forged"}),
+                ),
+            ] {
+                let mut forged = command.clone();
+                forged[field] = value;
+                assert!(
+                    super::browser_host_control::check_state(&state, session_name, &forged)
+                        .is_err()
+                );
+            }
+            std::fs::write(self.root.join("reopen-admission-tested"), "synthetic").unwrap();
+        }
+        if command["action"] == "navigate" && self.root.join("count-navigation-dispatches").exists()
+        {
+            let path = self.root.join("navigation-dispatch-count");
+            let count = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|value| value.parse::<u32>().ok())
+                .unwrap_or(0);
+            std::fs::write(path, (count + 1).to_string()).unwrap();
+        }
+        if self
+            .root
+            .join("fail-activity-publication-after-dispatch")
+            .exists()
+        {
+            let path = self.root.join("command-dispatch-count");
+            let count = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|value| value.parse::<u32>().ok())
+                .unwrap_or(0);
+            std::fs::write(path, (count + 1).to_string()).unwrap();
+            std::fs::write(
+                self.root.join("activity-publication-baseline.json"),
+                serde_json::to_vec(&open_store(&self.root, false).load_session_state().unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+            open_store(&self.root, false)
+                .remote_view_mutation_connection()
+                .execute_batch(
+                    "CREATE TRIGGER fail_activity_session_publication BEFORE UPDATE ON state_documents
+                     WHEN NEW.kind='browser_session_state'
+                     BEGIN SELECT RAISE(ABORT, 'fixture storage unavailable'); END;",
+                )
+                .unwrap();
+        }
         assert!(tab.target_id.starts_with(&format!("target:{}", browser.id)));
         assert!(!session_id.is_empty());
         assert!(matches!(session_name, "Alice" | "Bob"));
+        if command["action"] == "view_focus" {
+            assert_eq!(command["targetId"], tab.target_id);
+            return Ok(serde_json::json!({"success":true,"data":{"targetId":tab.target_id}}));
+        }
         if command["action"] == "navigate" {
             return Ok(
                 serde_json::json!({"id": command["id"], "success": command["url"] != "https://synthetic.example/failure", "data": {"url": command["url"], "headers": command["headers"], "waitUntil": command["waitUntil"]}}),
@@ -897,12 +1355,36 @@ fn consumer_shared_profile_tabs_route_independently_and_close_preserves_peer() {
 }
 
 #[test]
-fn consumer_host_failed_launch_or_publication_retains_claim_without_restart_retry() {
+fn consumer_host_reconciles_publication_and_retains_unknown_launch_without_retry() {
     for mode in [Mode::UnknownProcess, Mode::CompetingPublication] {
         let fixture = Fixture::new();
         let calls = Rc::new(Cell::new(0));
         let requests = Rc::new(Cell::new(0));
         let mut host = fixture.host(mode, calls.clone(), requests.clone());
+        if matches!(mode, Mode::CompetingPublication) {
+            let opened = host
+                .open(OpenBrowserSession::exact_profile("Alice", "profile-a", 100))
+                .unwrap();
+            let again = host
+                .open(OpenBrowserSession::exact_profile("Alice", "profile-a", 101))
+                .unwrap();
+            assert_eq!(opened.session_id, again.session_id);
+            assert_eq!(
+                calls.get(),
+                1,
+                "metadata reconciliation cannot launch again"
+            );
+            let mut peer = fixture.store(false);
+            assert!(peer.unpublished_launch_records().unwrap().is_empty());
+            drop(host);
+            let mut restarted = fixture.host(Mode::Success, calls.clone(), requests.clone());
+            let resumed = restarted
+                .open(OpenBrowserSession::exact_profile("Alice", "profile-a", 102))
+                .unwrap();
+            assert_eq!(resumed.session_id, opened.session_id);
+            assert_eq!(calls.get(), 1, "restart must retain the original launch");
+            continue;
+        }
         assert!(host
             .open(OpenBrowserSession::exact_profile("Alice", "profile-a", 100))
             .is_err());
@@ -1255,3 +1737,7 @@ fn consumer_retention_claim_uses_owner_time_and_survives_sqlite_reopen() {
     assert_eq!(response["success"], true, "{response}");
     assert_eq!(response["data"]["released"], true);
 }
+
+#[cfg(target_os = "linux")]
+#[path = "operator_lifecycle_tests.rs"]
+mod operator_lifecycle_tests;

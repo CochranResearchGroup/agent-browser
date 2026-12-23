@@ -280,6 +280,7 @@ pub(crate) fn action_skips_browser_launch(action: &str) -> bool {
             | "service_viewer_lease_release"
             | "service_controller_lease_takeover"
             | "service_status"
+            | "worker_status"
             | "service_reconcile"
             | "service_browser_close"
             | "service_browser_repair"
@@ -292,6 +293,7 @@ pub(crate) fn action_skips_browser_launch(action: &str) -> bool {
             | "service_gc"
             | "service_prune_retained"
             | "service_repair_retained"
+            | "workspace_profile_library"
             | "service_access_plan"
             | "service_browser_capability_preflight"
             | "service_browser_capability_preference_guide"
@@ -532,6 +534,16 @@ pub(crate) async fn execute_managed_target_command(
     state: &mut DaemonState,
     target_id: &str,
 ) -> Value {
+    let admission_error = |code: &str| {
+        let mut response = error_response(cmd["id"].as_str().unwrap_or(""), code);
+        response["failure"] = json!({"code":code,"axis":"lifecycle_owner","phase":"child_admission","effectState":"no_effect"});
+        super::service_failure::attach_public_failure(
+            &mut response,
+            cmd,
+            "managed_target_admission",
+        );
+        response
+    };
     if cmd
         .get("targetId")
         .filter(|value| !value.is_null())
@@ -544,10 +556,7 @@ pub(crate) async fn execute_managed_target_command(
                     && value.as_str() != Some(format!("target:{target_id}").as_str())
             })
     {
-        return error_response(
-            cmd["id"].as_str().unwrap_or(""),
-            "browser_session_target_selector_conflict",
-        );
+        return admission_error("browser_session_target_selector_conflict");
     }
     if state
         .browser
@@ -555,15 +564,22 @@ pub(crate) async fn execute_managed_target_command(
         .and_then(|browser| browser.active_target_id().ok())
         != Some(target_id)
     {
-        return error_response(
-            cmd["id"].as_str().unwrap_or(""),
-            "browser_session_target_unproven",
-        );
+        return admission_error("browser_session_target_unproven");
     }
     execute_command_with_target_custody(cmd, state, true).await
 }
 
 async fn execute_command_with_target_custody(
+    cmd: &Value,
+    state: &mut DaemonState,
+    managed_target: bool,
+) -> Value {
+    let mut response = execute_command_with_target_custody_inner(cmd, state, managed_target).await;
+    super::service_failure::attach_public_failure(&mut response, cmd, "browser_dispatch");
+    response
+}
+
+async fn execute_command_with_target_custody_inner(
     cmd: &Value,
     state: &mut DaemonState,
     managed_target: bool,
@@ -597,7 +613,7 @@ async fn execute_command_with_target_custody(
     } else {
         None
     };
-    let admission = match super::browser_host_control::admit_command(
+    let admission = match super::browser_host_control::admit_command_at(
         state
             .session_name
             .as_deref()
@@ -613,6 +629,7 @@ async fn execute_command_with_target_custody(
                     .as_str()
                     .unwrap_or_default()
                     .starts_with("desktop_"),
+        !state.browser_session_manager_owned && super::browser_host_control::cdp_input(cmd),
     ) {
         Ok(admission) => admission,
         Err(error) => return error_response(cmd["id"].as_str().unwrap_or_default(), &error),
@@ -1022,6 +1039,7 @@ async fn execute_command_after_navigation_admission(
         .map(|browser| browser.client.subscribe());
     let command_preparation_ms = u64::try_from(cmd_start.elapsed().as_millis()).unwrap_or(u64::MAX);
     let action_started = std::time::Instant::now();
+    let mut action_latency_samples = Vec::new();
     let action_race = race_renderer_crash!(
         match action {
             "launch" => handle_launch(cmd, state).await,
@@ -1050,7 +1068,14 @@ async fn execute_command_after_navigation_admission(
             "inspect" => handle_inspect(state).await,
             "title" => handle_title(state).await,
             "content" => handle_content(state).await,
-            "evaluate" => handle_evaluate(cmd, state, explicit_service_handle).await,
+            "evaluate" =>
+                handle_evaluate(
+                    cmd,
+                    state,
+                    explicit_service_handle,
+                    &mut action_latency_samples
+                )
+                .await,
             "runtime_handoff_prepare" => handle_runtime_handoff_prepare(state).await,
             "runtime_handoff_abort" => handle_runtime_handoff_abort(state),
             "runtime_handoff_resume" => handle_runtime_handoff_resume(cmd, state).await,
@@ -1209,6 +1234,8 @@ async fn execute_command_after_navigation_admission(
             "service_gc" => handle_service_gc(cmd).await,
             "service_prune_retained" => handle_service_prune_retained(cmd).await,
             "service_repair_retained" => handle_service_repair_retained(cmd).await,
+            "workspace_profile_library" =>
+                super::workspace_profile_library::handle_workspace_profile_library(cmd).await,
             "service_access_plan" => handle_service_access_plan(cmd).await,
             "service_browser_capability_preflight" => {
                 handle_service_browser_capability_preflight(cmd).await
@@ -1430,6 +1457,7 @@ async fn execute_command_after_navigation_admission(
             Err(e) => error_response(&id, &super::browser::to_ai_friendly_error(&e)),
         }
     };
+    attach_action_latency(&mut resp, action_latency_samples);
     let action_execution_ms =
         u64::try_from(action_started.elapsed().as_millis()).unwrap_or(u64::MAX);
     if action != "dialog" {
@@ -1500,6 +1528,14 @@ async fn execute_command_after_navigation_admission(
 
 pub(crate) fn success_response(id: &str, data: Value) -> Value {
     json!({ "id" : id, "success" : true, "data" : data, })
+}
+
+/// Diagnostics enrich the response after its existing success/error adapter.
+/// Inactive sampling preserves the original envelope byte-for-byte as a Value.
+fn attach_action_latency(response: &mut Value, samples: Vec<Value>) {
+    if !samples.is_empty() {
+        crate::connection::latency::append(&mut response["data"], samples);
+    }
 }
 
 pub(crate) fn error_response(id: &str, error: &str) -> Value {

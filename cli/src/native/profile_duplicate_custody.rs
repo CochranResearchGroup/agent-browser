@@ -37,11 +37,11 @@ pub enum OriginalProcessState {
     Unknown,
 }
 #[derive(Default, Deserialize)]
-struct LaunchLedger {
+pub(super) struct LaunchLedger {
     #[serde(default)]
-    records: BTreeMap<String, BrowserLaunchCustodyRecord>,
+    pub(super) records: BTreeMap<String, BrowserLaunchCustodyRecord>,
     #[serde(default)]
-    reconciled_absent: BTreeSet<String>,
+    pub(super) reconciled_absent: BTreeSet<String>,
 }
 /// Private pre-close attachment provenance captured from the browser owner.
 /// Public commands cannot supply process identities or deserialize this value;
@@ -185,7 +185,9 @@ impl SourceCustody {
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(|_| "profile_duplicate_runtime_unavailable")?;
-        if !(2..=4).contains(&version) {
+        if !(2..=crate::native::browser_session_store::BROWSER_RUNTIME_DATABASE_MAX_SCHEMA)
+            .contains(&version)
+        {
             return Err("profile_duplicate_runtime_schema_unsupported".into());
         }
         connection
@@ -409,7 +411,7 @@ impl Drop for SourceCustody {
         }
     }
 }
-fn load_document<T: serde::de::DeserializeOwned>(
+pub(super) fn load_document<T: serde::de::DeserializeOwned>(
     connection: &Connection,
     kind: &str,
     schema: &str,
@@ -461,7 +463,9 @@ pub fn publish_recovered_copy(
     let version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|_| "profile_duplicate_runtime_unavailable")?;
-    if !(2..=4).contains(&version) {
+    if !(2..=crate::native::browser_session_store::BROWSER_RUNTIME_DATABASE_MAX_SCHEMA)
+        .contains(&version)
+    {
         return Err("profile_duplicate_runtime_schema_unsupported".into());
     }
     connection

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { getServiceContracts } from '../packages/client/src/service-observability.js';
@@ -8,14 +8,15 @@ import { getServiceContracts } from '../packages/client/src/service-observabilit
 import {
   assert,
   closeSession,
-  createSmokeContext,
+  createNoLaunchSmokeContext,
+  readLaunchRecords,
   httpJson,
   httpJsonResult,
   parseJsonOutput,
   runCli,
 } from './smoke-utils.js';
 
-const context = createSmokeContext({
+const context = createNoLaunchSmokeContext({
   prefix: 'ab-contracts-no-launch-',
   sessionPrefix: 'contracts-no-launch',
 });
@@ -86,7 +87,7 @@ function assertNoBrowserLaunchState() {
     return;
   }
 
-  const state = JSON.parse(readFileSync(statePath, 'utf8'));
+  const state = readLaunchRecords(statePath);
   const jobs = Object.values(state.jobs ?? {});
   assert(
     jobs.every((job) => !['launch', 'navigate', 'tab_new'].includes(job.action)),
@@ -344,7 +345,7 @@ try {
   const preflight = await httpJson(
     port,
     'GET',
-    '/api/service/browser-capability/preflight?browserBuild=stealthcdp_chromium&targetServiceId=canva&serviceName=contracts-smoke&agentName=codex&taskName=no-launch-preflight',
+    '/api/service/browser-capability/preflight?browserBuild=chromiumQ&targetServiceId=canva&serviceName=contracts-smoke&agentName=codex&taskName=no-launch-preflight',
   );
   assert(preflight.success === true, `browser capability preflight failed: ${JSON.stringify(preflight)}`);
   assert(preflight.data?.preflight === true, `preflight marker mismatch: ${JSON.stringify(preflight)}`);

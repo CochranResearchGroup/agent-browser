@@ -28,8 +28,10 @@ fn focus_authority<'a>(
             Err("operator_focus_browser_missing".into())
         };
     }
-    let store = BrowserSessionSqliteStore::default_sqlite()?;
-    let managed = store.load_session_state()?;
+    let store = BrowserSessionSqliteStore::open_read_only(
+        &BrowserSessionSqliteStore::default_sqlite_path()?,
+    )?;
+    let managed = store.load_focus_ownership()?;
     let browser = managed
         .browsers
         .get(browser_id)
@@ -87,7 +89,7 @@ fn focus_authority<'a>(
     ]))
     .map_err(|_| "operator_focus_identity_encoding_failed")?;
     let digest = format!("{:x}", Sha256::digest(identity));
-    let mut joined = state.clone();
+    let mut joined = managed_focus_context(state, command, &browser.profile_id);
     joined
         .profiles
         .entry(browser.profile_id.clone())
@@ -114,10 +116,38 @@ fn focus_authority<'a>(
     Ok((std::borrow::Cow::Owned(joined), Some(digest)))
 }
 
+fn managed_focus_context(
+    state: &crate::native::service_model::ServiceState,
+    command: &serde_json::Value,
+    profile_id: &str,
+) -> crate::native::service_model::ServiceState {
+    let mut selected = crate::native::service_model::ServiceState::default();
+    if let Some(profile) = state.profiles.get(profile_id) {
+        selected.profiles.insert(profile_id.into(), profile.clone());
+    }
+    if let Some((id, route)) = command["routeId"]
+        .as_str()
+        .and_then(|id| state.remote_view_routes.get_key_value(id))
+    {
+        selected
+            .remote_view_routes
+            .insert(id.clone(), route.clone());
+    }
+    if let Some((id, lease)) = command["controllerLeaseId"]
+        .as_str()
+        .and_then(|id| state.viewer_leases.get_key_value(id))
+    {
+        selected.viewer_leases.insert(id.clone(), lease.clone());
+    }
+    selected
+}
+
 fn current_binding(
     state: &crate::native::service_model::ServiceState,
     command: &serde_json::Value,
     managed_identity: Option<String>,
+    reservation_target: Option<&agent_browser_service_model::RemoteViewApplicationTarget>,
+    timing: Option<&mut serde_json::Value>,
 ) -> Result<OperatorFocusBinding, String> {
     let field = |name: &str| {
         command
@@ -154,7 +184,10 @@ fn current_binding(
             return Err("operator_focus_authority_scope_conflict".into());
         }
         OperatorFocusAuthority::NativeAssignment {
-            target: current_native_target(command)?,
+            target: match reservation_target {
+                Some(target) => target.clone(),
+                None => current_native_target(command, timing)?,
+            },
         }
     } else {
         let route_id = field("routeId")?;
@@ -189,22 +222,54 @@ fn current_binding(
     })
 }
 
-/// Called only after HTTP has authenticated the dashboard cookie. The public
+/// Use the issuing lower bound and the verifying upper bound so clock
+/// uncertainty cannot extend the lifetime of an authenticated focus request.
+fn focus_time() -> Result<crate::connection::stable_time::Stamp, String> {
+    crate::connection::stable_time::authority_now().map_err(|cause| {
+        format!("operator_focus_time_unavailable: {cause}; restore the StableTime observation and retry focus")
+    })
+}
+
+/// Called only after HTTP has verified the shared Authelia session. The public
 /// normalizer removes caller-supplied proof tokens before this issuance step.
 pub(crate) fn issue_operator_focus(
     state: &crate::native::service_model::ServiceState,
     command: &serde_json::Value,
     username: &str,
-) -> Result<String, String> {
+) -> Result<(String, Option<serde_json::Value>), String> {
     if command["action"] != "view_focus" {
         return Err("operator_focus_action_mismatch".into());
     }
+    let started = std::time::Instant::now();
     let (authority, managed_identity) = focus_authority(state, command)?;
     let state = authority.as_ref();
-    let binding = current_binding(state, command, managed_identity)?;
-    let now = now_epoch_seconds();
-    authorize_current(state, username, &binding, now)?;
-    issue(&load_auth_store()?, username, binding, now)
+    let owned = started.elapsed();
+    let mut target_timing = serde_json::Value::Null;
+    let binding = current_binding(
+        state,
+        command,
+        managed_identity,
+        None,
+        (command["focusTiming"] == true).then_some(&mut target_timing),
+    )?;
+    let bound = started.elapsed();
+    let now = focus_time()?;
+    authorize_current(state, username, &binding, now.latest_ms() / 1000)?;
+    let authorized = started.elapsed();
+    let store = load_auth_store()?;
+    let loaded = started.elapsed();
+    let proof = issue(&store, username, binding, now.earliest_ms() / 1000)?;
+    let timing = (command["focusTiming"] == true).then(|| {
+        json!({
+            "ownerIdentity": owned.as_millis(),
+            "currentBinding": (bound - owned).as_millis(),
+            "nativeTargetStagesMs": target_timing,
+            "authorize": (authorized - bound).as_millis(),
+            "loadSigner": (loaded - authorized).as_millis(),
+            "issueProof": (started.elapsed() - loaded).as_millis(),
+        })
+    });
+    Ok((proof, timing))
 }
 
 /// Close authority needs no viewer or native presentation route. The same
@@ -224,7 +289,7 @@ pub(crate) fn issue_operator_tab_close(
     }
     let (authority, managed_identity) = focus_authority(state, command)?;
     let state = authority.as_ref();
-    let binding = current_binding(state, command, managed_identity)?;
+    let binding = current_binding(state, command, managed_identity, None, None)?;
     let now = now_epoch_seconds();
     authorize_current(state, username, &binding, now)?;
     issue(&load_auth_store()?, username, binding, now)
@@ -242,7 +307,7 @@ pub(crate) fn verify_operator_tab_close(
         }
         let (authority, managed_identity) = focus_authority(state, command)?;
         let state = authority.as_ref();
-        let binding = current_binding(state, command, managed_identity)?;
+        let binding = current_binding(state, command, managed_identity, None, None)?;
         let token = command["operatorTabCloseProofToken"]
             .as_str()
             .ok_or("operator_tab_close_authority_required")?;
@@ -264,7 +329,7 @@ pub(crate) fn verify_operator_focus(
     state: &crate::native::service_model::ServiceState,
     command: &serde_json::Value,
 ) -> Result<(), String> {
-    verify_operator_focus_scope(state, command).map(|_| ())
+    checked_focus_scope(state, command, false).map(|_| ())
 }
 
 /// A verified effect scope is derived from current server-owned authority.
@@ -277,19 +342,35 @@ pub(crate) fn verify_operator_focus_scope(
     state: &crate::native::service_model::ServiceState,
     command: &serde_json::Value,
 ) -> Result<OperatorFocusScope, String> {
+    checked_focus_scope(state, command, true)
+}
+
+fn checked_focus_scope(
+    state: &crate::native::service_model::ServiceState,
+    command: &serde_json::Value,
+    reserving: bool,
+) -> Result<OperatorFocusScope, String> {
     if command["action"] != "view_focus" {
         return Err("operator_focus_action_mismatch".into());
     }
     let (authority, managed_identity) = focus_authority(state, command)?;
     let state = authority.as_ref();
-    let binding = current_binding(state, command, managed_identity)?;
     let token = command
         .get("operatorFocusProofToken")
         .and_then(serde_json::Value::as_str)
         .ok_or("operator_focus_authority_required: authenticated operator proof missing")?;
-    let now = now_epoch_seconds();
-    let username = verify(&load_auth_store()?, token, &binding, now)?;
-    authorize_current(state, &username, &binding, now)?;
+    let now = focus_time()?.latest_ms() / 1000;
+    let proof = verified_proof(&load_auth_store()?, token, now)?;
+    // Waiting for a queue or fence has no browser effect. Use the authenticated
+    // scope to choose it. After acquiring it, the caller verifies the current
+    // provider generation again before touching the target.
+    let reservation_target = match (&proof.binding.authority, reserving) {
+        (OperatorFocusAuthority::NativeAssignment { target }, true) => Some(target),
+        _ => None,
+    };
+    let binding = current_binding(state, command, managed_identity, reservation_target, None)?;
+    require_binding(&proof, &binding)?;
+    authorize_current(state, &proof.username, &binding, now)?;
     Ok(match binding.authority {
         OperatorFocusAuthority::ControllerRoute {
             route_id,
@@ -316,18 +397,24 @@ pub(crate) fn verify_operator_focus_scope(
 /// existing native consumer API. This creates no route or viewer grant.
 fn current_native_target(
     command: &serde_json::Value,
+    timing: Option<&mut serde_json::Value>,
 ) -> Result<agent_browser_service_model::RemoteViewApplicationTarget, String> {
     use crate::native::browser_session_store::BrowserSessionSqliteStore;
     use agent_browser_service_model::{BrowserLaunchCustodyStore, RemoteViewApplicationAdapter};
-    let mut store = BrowserSessionSqliteStore::default_sqlite()?;
-    let managed = store.load_session_state()?;
+    let lookup_started = std::time::Instant::now();
+    let mut store = BrowserSessionSqliteStore::open_read_only(
+        &BrowserSessionSqliteStore::default_sqlite_path()?,
+    )?;
+    let managed = store.load_focus_ownership()?;
     let browser = managed
         .browsers
         .get(command["browserId"].as_str().unwrap_or_default())
         .ok_or("operator_focus_browser_missing")?;
-    let assignment = store
-        .published_launch_assignment(browser)
-        .map_err(|_| "operator_focus_native_assignment_unproven")?;
+    let started = std::time::Instant::now();
+    let assignment = store.published_launch_assignment(browser).map_err(|cause| {
+        format!("operator_focus_native_assignment_unproven: local assignment lookup failed ({cause:?}, {} ms)", started.elapsed().as_millis())
+    })?;
+    let assignment_loaded = lookup_started.elapsed();
     let origin = std::env::var("AGENT_BROWSER_REMOTE_VIEW_ORIGIN")
         .map_err(|_| "operator_focus_native_provider_unconfigured")?;
     let application = std::env::var("AGENT_BROWSER_REMOTE_VIEW_APPLICATION")
@@ -339,14 +426,22 @@ fn current_native_target(
     .map_err(|_| "operator_focus_native_provider_unavailable")?;
     let mut adapter = RemoteViewApplicationAdapter::new(application, transport)
         .map_err(|_| "operator_focus_native_provider_unavailable")?;
-    let observation = adapter
-        .observe_assignment(&assignment)
-        .map_err(|_| "operator_focus_native_assignment_unproven")?;
+    let started = std::time::Instant::now();
+    let observation = adapter.observe_assignment(&assignment).map_err(|cause| {
+        format!("operator_focus_native_assignment_unproven: Remote View assignment lookup failed ({cause:?}, {} ms)", started.elapsed().as_millis())
+    })?;
     if browser.desktop.as_ref().is_none_or(|desktop| {
         desktop.desktop_id != observation.target.desktop_id
             || desktop.generation != observation.target.lifecycle_generation
     }) {
         return Err("operator_focus_native_assignment_changed".into());
+    }
+    if let Some(timing) = timing {
+        *timing = json!({
+            "localLookup": assignment_loaded.as_millis(),
+            "prepareTransport": (started.duration_since(lookup_started) - assignment_loaded).as_millis(),
+            "observeAssignment": started.elapsed().as_millis(),
+        });
     }
     Ok(observation.target)
 }
@@ -576,14 +671,9 @@ fn issue(
     binding: OperatorFocusBinding,
     now: u64,
 ) -> Result<String, String> {
-    if !binding.valid()
-        || !store
-            .users
-            .iter()
-            .any(|user| user.username == username && user.role == DASHBOARD_ROLE_SUPERUSER)
-    {
+    if !binding.valid() || !operator_principal_is_valid(username) {
         return Err(
-            "operator_focus_authority_required: current superuser and exact target required".into(),
+            "operator_focus_authority_required: verified operator and exact target required".into(),
         );
     }
     let payload = serde_json::to_vec(&FocusProof {
@@ -608,9 +698,25 @@ fn verify(
     binding: &OperatorFocusBinding,
     now: u64,
 ) -> Result<String, String> {
+    let proof = verified_proof(store, token, now)?;
+    require_binding(&proof, binding)?;
+    Ok(proof.username)
+}
+
+fn require_binding(proof: &FocusProof, binding: &OperatorFocusBinding) -> Result<(), String> {
+    if !binding.valid() || proof.binding != *binding {
+        return Err(
+            "operator_focus_authority_unproven: selected target binding changed before focus"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn verified_proof(store: &DashboardAuthStore, token: &str, now: u64) -> Result<FocusProof, String> {
     let denied =
         || "operator_focus_authority_unproven: refresh authenticated operator focus".to_string();
-    if token.len() > 8192 || !binding.valid() {
+    if token.len() > 8192 {
         return Err(denied());
     }
     let (payload, signature) = token.split_once('.').ok_or_else(denied)?;
@@ -621,22 +727,43 @@ fn verify(
     }
     let proof: FocusProof = serde_json::from_slice(&payload).map_err(|_| denied())?;
     if proof.purpose != PURPOSE
-        || proof.binding != *binding
-        || proof.issued_at > now
-        || proof.expires_at <= now
+        || !proof.binding.valid()
         || proof.expires_at.saturating_sub(proof.issued_at) != TTL_SECONDS
-        || !store
-            .users
-            .iter()
-            .any(|user| user.username == proof.username && user.role == DASHBOARD_ROLE_SUPERUSER)
+        || !operator_principal_is_valid(&proof.username)
     {
         return Err(denied());
     }
-    Ok(proof.username)
+    if proof.issued_at > now {
+        return Err(
+            "operator_focus_authority_unproven: signed focus request is not yet valid".into(),
+        );
+    }
+    if proof.expires_at <= now {
+        return Err("operator_focus_authority_unproven: signed focus request expired".into());
+    }
+    Ok(proof)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn managed_focus_context_excludes_unrelated_profile_history() {
+        use crate::native::service_model::{BrowserProfile, ServiceState};
+        let mut state = ServiceState::default();
+        for id in ["selected", "unrelated"] {
+            state.profiles.insert(
+                id.into(),
+                BrowserProfile {
+                    id: id.into(),
+                    ..Default::default()
+                },
+            );
+        }
+        let selected = super::managed_focus_context(&state, &serde_json::json!({}), "selected");
+        assert!(selected.profiles.contains_key("selected"));
+        assert!(!selected.profiles.contains_key("unrelated"));
+    }
+
     use super::*;
 
     #[test]
@@ -740,7 +867,7 @@ mod tests {
     }
 
     #[test]
-    fn operator_focus_proof_binds_request_target_and_current_role() {
+    fn operator_focus_proof_binds_request_target_without_local_roles() {
         let mut store = DashboardAuthStore {
             version: 1,
             created_at: String::new(),
@@ -806,8 +933,13 @@ mod tests {
         }
         assert!(verify(&store, &format!("{token}x"), &binding, 1001).is_err());
         assert!(verify(&store, &token, &binding, 999).is_err());
-        assert!(verify(&store, &token, &binding, 1030).is_err());
-        assert!(issue(&store, "unknown", binding.clone(), 1000).is_err());
+        assert_eq!(
+            verify(&store, &token, &binding, 1030).unwrap_err(),
+            "operator_focus_authority_unproven: signed focus request expired"
+        );
+        for invalid in ["", " operator", "operator\n"] {
+            assert!(issue(&store, invalid, binding.clone(), 1000).is_err());
+        }
         let mut native = binding.clone();
         native.managed_identity = Some("owner-published-target-digest".into());
         native.authority = OperatorFocusAuthority::NativeAssignment {
@@ -851,7 +983,10 @@ mod tests {
             "native proof cannot become a legacy controller grant"
         );
         store.users[0].role = DASHBOARD_ROLE_OBSERVER.into();
-        assert!(issue(&store, "operator", binding.clone(), 1000).is_err());
-        assert!(verify(&store, &token, &binding, 1001).is_err());
+        assert!(issue(&store, "operator", binding.clone(), 1000).is_ok());
+        assert!(verify(&store, &token, &binding, 1001).is_ok());
+        store.users.clear();
+        assert!(issue(&store, "operator", binding.clone(), 1000).is_ok());
+        assert!(verify(&store, &token, &binding, 1001).is_ok());
     }
 }

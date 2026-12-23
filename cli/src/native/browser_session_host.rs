@@ -23,13 +23,18 @@ use super::browser_session_store::{BrowserProfileCatalogLoad, BrowserSessionSqli
 #[path = "browser_build_open.rs"]
 mod browser_build_open;
 #[path = "browser_build_selection.rs"]
-mod browser_build_selection;
+pub(crate) mod browser_build_selection;
 #[path = "browser_mode_host.rs"]
 pub(crate) mod browser_mode_host;
 #[path = "browser_native_host.rs"]
 mod browser_native_host;
 #[path = "browser_operation_lookup.rs"]
 mod browser_operation_lookup;
+#[path = "browser_session_reconciliation.rs"]
+pub(crate) mod reconciliation;
+
+#[path = "workspace_browser_launch.rs"]
+pub(crate) mod workspace_browser_launch;
 
 #[path = "profile_duplicate_host.rs"]
 mod profile_duplicate_host;
@@ -43,11 +48,28 @@ pub(crate) type DefaultBrowserSessionHost = BrowserSessionHost<
     super::browser_session_remote_view::RuntimeSessionEffects,
 >;
 
-pub(crate) type SharedBrowserSessionHost =
-    std::sync::Arc<std::sync::Mutex<Option<DefaultBrowserSessionHost>>>;
+/// Foreground and maintenance retain independent adapters over the same durable
+/// owner state. Provider waits in maintenance must not hold the request mutex;
+/// SQLite publication and lifecycle custody still fence conflicting effects.
+#[derive(Default)]
+pub(crate) struct BrowserSessionHosts {
+    pub(crate) requests: std::sync::Mutex<Option<DefaultBrowserSessionHost>>,
+    pub(crate) maintenance: std::sync::Mutex<Option<DefaultBrowserSessionHost>>,
+}
+
+pub(crate) type SharedBrowserSessionHost = std::sync::Arc<BrowserSessionHosts>;
 
 /// Validate pending-human configuration before any owner or browser effect.
 /// Zero selects no automatic deadline; ordinary agent work has no human hold.
+fn unattended_contacts_enrichment(command: &serde_json::Value) -> bool {
+    command["originKind"] == "agent"
+        && command["serviceName"] == "contacts-receipts"
+        && command["manualLogin"] != true
+        && command["leaveOpen"] != true
+        && matches!(pending_human_retention(command), Ok(None))
+        && command.get("resumeHandoffId").is_none()
+}
+
 fn pending_human_retention(command: &serde_json::Value) -> Result<Option<u64>, String> {
     let human_handoff = match command.get("humanHandoff") {
         None => false,
@@ -100,7 +122,7 @@ fn matching_ordinary_session(
 /// Read retained session routing without constructing a runtime or launching.
 pub(crate) fn retained_managed_session_selected(name: &str, command: &serde_json::Value) -> bool {
     BrowserSessionSqliteStore::default_sqlite()
-        .and_then(|store| store.load_session_state())
+        .and_then(|store| store.load_focus_ownership())
         .is_ok_and(|state| matching_ordinary_session(&state, name, command))
 }
 
@@ -119,6 +141,7 @@ pub(crate) async fn shared_managed_request_selected(
     }
     tokio::task::spawn_blocking(move || {
         let host = shared
+            .requests
             .lock()
             .map_err(|_| "browser_session_host_lock_poisoned")?;
         if let Some(host) = host.as_ref() {
@@ -129,7 +152,7 @@ pub(crate) async fn shared_managed_request_selected(
             return Ok(true);
         }
         Ok(matching_ordinary_session(
-            &BrowserSessionSqliteStore::default_sqlite()?.load_session_state()?,
+            &BrowserSessionSqliteStore::default_sqlite()?.load_focus_ownership()?,
             &name,
             &command,
         ))
@@ -173,6 +196,27 @@ pub(crate) fn existing_native_task_handoff(command: &serde_json::Value) -> bool 
         })
 }
 
+/// A projection lives for one request. Preserve the ordinary owner's cached
+/// history if the request did not already reload a complete publication.
+fn restore_selection_history(
+    state: &mut BrowserSessionState,
+    old: BrowserSessionState,
+    addressed_tabs: &std::collections::BTreeSet<String>,
+) {
+    state.task_operations = old.task_operations;
+    state.task_artifact_references = old.task_artifact_references;
+    state.navigation_history = old.navigation_history;
+    state.navigation_daily_summaries = old.navigation_daily_summaries;
+    state.history_compaction_events = old.history_compaction_events;
+    state.session_history = old.session_history;
+    state.tab_history = old.tab_history;
+    state.remote_view_tab_handoffs.extend(
+        old.remote_view_tab_handoffs
+            .into_iter()
+            .filter(|(_, link)| !addressed_tabs.contains(&link.tab_id)),
+    );
+}
+
 /// Open a client-selected persistent profile through the application pool.
 /// Explicit paths are registered once; a changed ID/path binding fails closed.
 pub(crate) async fn execute_shared_remote_view_open(
@@ -180,63 +224,103 @@ pub(crate) async fn execute_shared_remote_view_open(
     name: String,
     mut command: serde_json::Value,
 ) -> Result<Option<serde_json::Value>, String> {
+    use super::browser_launch_custody_store::{
+        initial_open_readback, pending_initial_open_outcome, InitialOpenAdmission,
+        InitialOpenOutcome,
+    };
     command["humanHandoff"] = serde_json::json!(true);
     pending_human_retention(&command)?;
     tokio::task::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        let reads_before = super::browser_session_store::session_snapshot_read_count();
+        let measured = |mut reply: serde_json::Value, projected: bool| {
+            if std::env::var_os("AGENT_BROWSER_DEBUG").is_some() {
+                reply["browserSession"]["selectionDiagnostics"] = serde_json::json!({
+                    "projected": projected, "ownerMs": started.elapsed().as_millis(),
+                    "ownerSnapshotReads": super::browser_session_store::session_snapshot_read_count() - reads_before
+                });
+            }
+            Some(reply)
+        };
         let mut shared = shared
+            .requests
             .lock()
             .map_err(|_| "browser_session_host_lock_poisoned")?;
         if shared.is_none() {
             *shared = Some(load_default_browser_session_host()?);
         }
         let host = shared.as_mut().ok_or("browser_session_host_missing")?;
+        let selection = command.get("url").is_none()
+            && command["browserId"].is_string() && command["targetId"].is_string();
+        if selection && host.state == host.persisted_state
+            && host.effects.pending_launch_intent().is_none()
+            && host.effects.pending_idle_retirement_ids().is_empty()
+            && host.effects.pending_browser_activity_ids().is_empty()
+        {
+            let (current, catalog) = host.persistence.load_selection_snapshot(
+                required_string(&command, "browserId")?, required_string(&command, "targetId")?,
+            )?;
+            current.retention_policy.validate()?;
+            let addressed_tabs = current.tabs.values()
+                .filter(|tab| command["browserId"] == tab.browser_id && command["targetId"] == tab.target_id)
+                .map(|tab| tab.id.clone()).collect::<std::collections::BTreeSet<_>>();
+            let old_baseline = std::mem::replace(&mut host.persisted_state, current.clone());
+            let old_state = std::mem::replace(&mut host.state, current);
+            host.catalog = catalog;
+            host.selection_projection = true;
+            let result = (|| {
+                super::browser_host_control::check_state(&host.state, &name, &command)?;
+                super::browser_host_reconnect::check_state(&host.state, &name, &command)?;
+                super::browser_host_policy::prepare_command(&host.state, &name, &mut command)?;
+                if command.get("openRequestId").is_some() {
+                    return Err("openRequestId addresses a browser launch. Use the existing target handoff without an Open request ID.".into());
+                }
+                host.prepare_existing_task_handoff(&name, &command).map(|reply| measured(reply, true))
+            })();
+            if host.selection_projection {
+                restore_selection_history(&mut host.state, old_state, &addressed_tabs);
+                restore_selection_history(&mut host.persisted_state, old_baseline, &addressed_tabs);
+                host.selection_projection = false;
+            }
+            return result;
+        }
         host.refresh_before_ordinary_command()?;
         super::browser_host_control::check_state(&host.state, &name, &command)?;
         super::browser_host_reconnect::check_state(&host.state, &name, &command)?;
         super::browser_host_policy::prepare_command(&host.state, &name, &mut command)?;
         super::browser_host_policy::check_state(&host.state, &name, &command)?;
         if command.get("url").is_none() && command.get("browserId").is_some() && command.get("targetId").is_some() {
-            return host.prepare_existing_task_handoff(&name, &command).map(Some);
+            if command.get("openRequestId").is_some() {
+                return Err("openRequestId addresses a browser launch. Use the existing target handoff without an Open request ID.".into());
+            }
+            return host.prepare_existing_task_handoff(&name, &command).map(|reply| measured(reply, false));
         }
         validate_handoff_ttl(&command, current_unix_ms(), &agent_browser_service_model::BrowserRetentionPolicy::default())?;
+        let initial_open = if let Some(request_id) = optional_string(&command, "openRequestId") {
+            let scope = required_string(&command, "initialOpenCallerScope")?;
+            let fingerprint = required_string(&command, "initialOpenIntentFingerprint")?;
+            let owner_request_id = required_string(&command, "id")?;
+            // Ordinary Open policy checks above also apply to original readback.
+            match host.persistence.admit_initial_open_request(
+                scope, request_id, fingerprint, Some(owner_request_id),
+            )? {
+                InitialOpenAdmission::New(_) => Some((scope.to_owned(), request_id.to_owned(), fingerprint.to_owned())),
+                InitialOpenAdmission::Existing { owner_request_id, outcome } => {
+                    return Ok(Some(serde_json::json!({
+                        "initialOpenReadback":initial_open_readback(request_id, &owner_request_id, outcome)
+                    })));
+                }
+            }
+        } else {
+            None
+        };
         if command["browserBuild"] == "cdp_free_headed" {
             command["manualLogin"] = serde_json::json!(true);
         }
         let selected_build = optional_string(&command, "browserBuild");
-        let selected_executable = match selected_build {
-            None => None,
-            Some("stock_chrome" | "cdp_free_headed") => {
-                let launcher = super::cdp::chrome::find_chrome()
-                    .ok_or("browser_build_executable_unavailable:stock_chrome")?
-                    .canonicalize()
-                    .map_err(|_| "browser_build_executable_unavailable:stock_chrome")?;
-                // Linux Google Chrome discovery can return its shell wrapper.
-                // Launch the sibling browser binary so the process proof binds
-                // the executable itself rather than the wrapper script.
-                let binary = launcher.parent().map(|parent| parent.join("chrome"));
-                Some(
-                    if launcher
-                        .file_name()
-                        .is_some_and(|name| name.to_string_lossy().starts_with("google-chrome"))
-                        && binary.as_ref().is_some_and(|path| path.is_file())
-                    {
-                        binary.ok_or("browser_build_executable_unavailable:stock_chrome")?
-                    } else {
-                        launcher
-                    },
-                )
-            }
-            Some("stealthcdp_chromium") => {
-                let flags = crate::flags::parse_flags(&["agent-browser".into()]);
-                let manifest = flags
-                    .browser_build_manifest_status
-                    .get("stealthcdp_chromium")
-                    .filter(|status| status["ready"] == true)
-                    .ok_or("browser_build_manifest_unavailable:stealthcdp_chromium")?;
-                Some(PathBuf::from(required_string(manifest, "executablePath")?))
-            }
-            Some(_) => return Err("browser_build_selector_unsupported".into()),
-        };
+        let selected_executable = selected_build
+            .map(browser_build_selection::launch_build_executable)
+            .transpose()?;
         if let Some(path) = &selected_executable {
             let expected = path
                 .canonicalize()
@@ -283,7 +367,26 @@ pub(crate) async fn execute_shared_remote_view_open(
                 host.commit_state()?;
             }
         }
-        let mut response = host.execute_managed_command(&name, &command)?;
+        let response = host.execute_managed_command(&name, &command);
+        if let Some((scope, request_id, fingerprint)) = initial_open {
+            let outcome = match &response {
+                Ok(Some(response)) if response["success"] == true => {
+                    let identity = &response["browserSession"];
+                    Some(InitialOpenOutcome::Opened {
+                        task_id: required_string(identity, "sessionId")?.into(),
+                        profile_id: required_string(identity, "profileId")?.into(),
+                        browser_id: required_string(identity, "browserId")?.into(),
+                    })
+                }
+                Ok(Some(response)) => response["error"].as_str().and_then(pending_initial_open_outcome),
+                Err(error) => pending_initial_open_outcome(error),
+                Ok(None) => None,
+            };
+            if let Some(outcome) = outcome {
+                host.persistence.record_initial_open_outcome(&scope, &request_id, &fingerprint, outcome)?;
+            }
+        }
+        let mut response = response?;
         if let Some(response) = response
             .as_mut()
             .filter(|response| response["success"] == true)
@@ -357,12 +460,13 @@ pub(crate) async fn execute_shared_managed_command(
     }
     tokio::task::spawn_blocking(move || {
         let mut host = shared
+            .requests
             .lock()
             .map_err(|_| "browser_session_host_lock_poisoned")?;
         if host.is_none() {
             if !super::browser_session_remote_view::remote_view_settings_present()
                 && !matching_ordinary_session(
-                    &BrowserSessionSqliteStore::default_sqlite()?.load_session_state()?,
+                    &BrowserSessionSqliteStore::default_sqlite()?.load_focus_ownership()?,
                     &name,
                     &command,
                 )
@@ -387,6 +491,7 @@ pub(crate) async fn close_shared_operator_tab(
     tokio::task::spawn_blocking(move || {
         use super::service_store::{LockedServiceStateRepository, ServiceStateRepository};
         let mut host = shared
+            .requests
             .lock()
             .map_err(|_| "browser_session_host_lock_poisoned")?;
         let snapshot = LockedServiceStateRepository::default_json()?.load_snapshot()?;
@@ -402,6 +507,36 @@ pub(crate) async fn close_shared_operator_tab(
     .map_err(|_| "browser_session_host_join_failed")?
 }
 
+/// Temporary opt-in timings for the native handoff resume path.
+pub(crate) struct HandoffTiming {
+    stage: &'static str,
+    started: Option<std::time::Instant>,
+}
+
+impl HandoffTiming {
+    pub(crate) fn start(stage: &'static str) -> Self {
+        let enabled = std::env::var("AGENT_BROWSER_HANDOFF_TIMING").as_deref() == Ok("1");
+        Self {
+            stage,
+            started: enabled.then(std::time::Instant::now),
+        }
+    }
+}
+
+impl Drop for HandoffTiming {
+    fn drop(&mut self) {
+        if let Some(started) = self.started {
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "[DEBUG-handoff-timing] stage={} elapsed_us={}",
+                self.stage,
+                started.elapsed().as_micros()
+            );
+        }
+    }
+}
+
 /// Both socket dispatch and queued service resolution borrow the same owner.
 pub(crate) async fn resolve_shared_handoff_command(
     shared: SharedBrowserSessionHost,
@@ -410,10 +545,15 @@ pub(crate) async fn resolve_shared_handoff_command(
     let Some(id) = optional_string(&command, "handoffId").map(str::to_string) else {
         return Ok(None);
     };
+    let queue = HandoffTiming::start("daemon_dispatch");
     tokio::task::spawn_blocking(move || {
+        drop(queue);
+        let lock = HandoffTiming::start("session_request_lock");
         let mut host = shared
+            .requests
             .lock()
             .map_err(|_| "browser_session_host_lock_poisoned")?;
+        drop(lock);
         if host.is_none() {
             if !BrowserSessionSqliteStore::default_sqlite()?
                 .load_session_state()?
@@ -425,6 +565,7 @@ pub(crate) async fn resolve_shared_handoff_command(
             *host = Some(load_default_browser_session_host()?);
         }
         let host = host.as_mut().ok_or("browser_session_host_missing")?;
+        host.refresh_before_ordinary_command()?;
         if !host.state().remote_view_tab_handoffs.contains_key(&id) {
             return Ok(None);
         }
@@ -446,8 +587,11 @@ pub(crate) fn reap_shared_browser_sessions(
     shared: SharedBrowserSessionHost,
 ) -> Result<ReapBrowserSessionsResult, String> {
     let mut host = shared
+        .maintenance
         .lock()
         .map_err(|_| "browser_session_host_lock_poisoned")?;
+    // Initial launch recovery has no TTL requirement and must run for a vacant owner.
+    let _ = super::browser_launch_custody_store::reap_initial_launch_claims();
     reap_browser_session_host(&mut host, || {
         let state = BrowserSessionSqliteStore::default_sqlite()?.load_session_state()?;
         if state.browsers.is_empty() && state.disposable_profiles.is_empty() {
@@ -498,7 +642,7 @@ pub(crate) fn load_default_browser_session_host() -> Result<DefaultBrowserSessio
     let remote_view_desktops = Vec::new();
     let runtime = BrowserManagerRuntime::start(BrowserManagerRuntimeConfig {
         headless: display.is_none(),
-        executable_path: std::env::var("AGENT_BROWSER_EXECUTABLE_PATH").ok(),
+        executable_path: crate::flags::managed_browser_executable()?,
         display,
         remote_headed: false,
         maximum_browser_processes: None,
@@ -532,7 +676,7 @@ pub(crate) fn load_default_browser_session_host() -> Result<DefaultBrowserSessio
     }
     if std::env::var_os("AGENT_BROWSER_DISPOSABLE_HANDOFF_TTL_MS").is_some() {
         let ttl = configured_u64("AGENT_BROWSER_DISPOSABLE_HANDOFF_TTL_MS", 0)?;
-        policy.disposable_handoff_ttl_ms = (ttl != 0).then_some(ttl);
+        policy.disposable_handoff_ttl_ms = Some(ttl);
     }
     if std::env::var_os("AGENT_BROWSER_DISPOSABLE_INACTIVITY_MS").is_some() {
         policy.disposable_inactivity_ms =
@@ -556,7 +700,29 @@ fn configured_u64(name: &str, default: u64) -> Result<u64, String> {
     }
 }
 
+type OwnerRevision = Option<(i64, u64)>;
+
 pub(crate) trait BrowserSessionPersistence {
+    fn owner_revision(&self) -> OwnerRevision {
+        None
+    }
+
+    fn reconnect_request_limit(&self, _task: &str) -> Result<usize, String> {
+        Ok(
+            super::browser_session_store::task_operation_archive::CapacityPolicy::default()
+                .maximum_reconnect_requests,
+        )
+    }
+
+    /// Non-SQL test adapters retain explicit model defaults; the production SQL
+    /// owner reads live policy on each retention/popup admission only.
+    fn session_admission_limits(
+        &self,
+        _task: &str,
+    ) -> Result<(usize, usize, &'static str), String> {
+        Ok((4096, 64, "backend_default"))
+    }
+
     fn runtime_database_path(&self) -> Result<PathBuf, String> {
         Err("browser_runtime_database_path_unavailable".into())
     }
@@ -601,6 +767,20 @@ pub(crate) trait BrowserSessionPersistence {
         self.publish_session_state(expected, state, intent)
     }
     fn load_session_state(&self) -> Result<BrowserSessionState, String>;
+    fn publish_selection_links(
+        &mut self,
+        _before: &BrowserSessionState,
+        _after: &BrowserSessionState,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn handoff_selection(&self, _id: &str) -> Result<BrowserSessionState, String> {
+        self.load_session_state()
+    }
+    fn focus_ownership(&self) -> Result<BrowserSessionState, String> {
+        self.load_session_state()
+    }
+
     fn compare_and_save_session_state(
         &mut self,
         expected: &BrowserSessionState,
@@ -630,6 +810,32 @@ pub(crate) trait BrowserSessionPersistence {
 }
 
 impl BrowserSessionPersistence for BrowserSessionSqliteStore {
+    fn owner_revision(&self) -> OwnerRevision {
+        self.connection_revision()
+    }
+
+    fn publish_selection_links(
+        &mut self,
+        before: &BrowserSessionState,
+        after: &BrowserSessionState,
+    ) -> Result<bool, String> {
+        BrowserSessionSqliteStore::publish_selection_links(self, before, after)
+    }
+    fn handoff_selection(&self, id: &str) -> Result<BrowserSessionState, String> {
+        self.load_handoff_selection(id)
+    }
+    fn focus_ownership(&self) -> Result<BrowserSessionState, String> {
+        self.load_focus_ownership()
+    }
+
+    fn reconnect_request_limit(&self, task: &str) -> Result<usize, String> {
+        BrowserSessionSqliteStore::reconnect_request_limit(self, task)
+    }
+
+    fn session_admission_limits(&self, task: &str) -> Result<(usize, usize, &'static str), String> {
+        BrowserSessionSqliteStore::session_admission_limits(self, task)
+    }
+
     fn runtime_database_path(&self) -> Result<PathBuf, String> {
         self.database_path()
     }
@@ -666,7 +872,24 @@ impl BrowserSessionPersistence for BrowserSessionSqliteStore {
             self.publish_session_state(expected, state, intent)
         } else {
             self.publish_session_retirements(expected, state, retirement_ids, intent, activity_ids)
-                .map_err(|_| "browser_session_idle_publication_conflict".into())
+                .map_err(|error| {
+                    match error {
+                        agent_browser_service_model::BrowserIdleRetirementStoreError::Unavailable => {
+                            "browser_session_idle_publication_unavailable"
+                        }
+                        agent_browser_service_model::BrowserIdleRetirementStoreError::InvalidRecord => {
+                            "browser_session_idle_publication_invalid_record"
+                        }
+                        agent_browser_service_model::BrowserIdleRetirementStoreError::ActivityActive => {
+                            "browser_session_idle_publication_activity_active"
+                        }
+                        agent_browser_service_model::BrowserIdleRetirementStoreError::Conflict
+                        | agent_browser_service_model::BrowserIdleRetirementStoreError::ActivityAdmission(_) => {
+                            "browser_session_idle_publication_conflict"
+                        }
+                    }
+                    .into()
+                })
         }
     }
     fn publish_session_state(
@@ -717,10 +940,9 @@ impl BrowserSessionPersistence for super::browser_session_store::BrowserSessionJ
         expected: &BrowserSessionState,
         state: &BrowserSessionState,
     ) -> Result<(), String> {
-        if self.load_session_state()? != *expected {
-            return Err("browser_session_publication_conflict".into());
-        }
-        self.save_session_state(state)
+        let current = self.load_session_state()?;
+        let (merged, _) = reconciliation::reconcile(expected, state, &current)?;
+        self.save_session_state(&merged)
     }
 
     fn load_or_import_profile_catalog(
@@ -752,6 +974,7 @@ pub(crate) struct BrowserSessionHost<P, E> {
     manager_config: BrowserSessionManagerConfig,
     exact_url_history_maximum_bytes: u64,
     native_use_cursor: usize,
+    selection_projection: bool,
 }
 
 impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<P, E> {
@@ -804,6 +1027,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             },
             exact_url_history_maximum_bytes: config.exact_url_history_maximum_bytes,
             native_use_cursor: 0,
+            selection_projection: false,
         })
     }
 
@@ -828,31 +1052,6 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         hosted: Option<agent_browser_service_model::BrowserHostBinding>,
         task_policy: Option<&serde_json::Value>,
     ) -> Result<OpenBrowserSessionResult, String> {
-        let existing_task = self
-            .state
-            .sessions
-            .values()
-            .any(|session| session.name == request.session_name);
-        let existing_profile = match &request.profile_intent {
-            agent_browser_service_model::BrowserProfileIntent::Exact { profile_id } => self
-                .state
-                .browsers
-                .values()
-                .any(|browser| browser.profile_id == *profile_id),
-            _ => false,
-        };
-        if !existing_task
-            && !existing_profile
-            && super::browser_launch_admission::observe_browser_launch_admission(
-                Path::new("."),
-                None,
-            )
-            .is_memory_pressure_only()
-        {
-            // Reuse only the owner reaper's established idle/expiry eligibility.
-            // Existing task/profile continuation is never reclaimed here.
-            self.reap(request.activity_at_ms)?;
-        }
         let result = match self.manager()?.open(request.clone()) {
             Err(error)
                 if error.starts_with("browser_session_retirement_publication_required:")
@@ -921,7 +1120,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         activity_at_ms: u64,
     ) -> Result<agent_browser_service_model::BrowserTabAcquisition, String> {
         let result = self
-            .manager()?
+            .session_manager(session_id)?
             .tab_for_navigation(session_id, activity_at_ms)?;
         self.commit_state()?;
         Ok(result)
@@ -933,9 +1132,9 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         url: &str,
         visited_at_ms: u64,
     ) -> Result<agent_browser_service_model::BrowserNavigationRecord, String> {
-        let result = self
-            .manager()?
-            .record_navigation(session_id, url, visited_at_ms)?;
+        let result =
+            self.session_manager(session_id)?
+                .record_navigation(session_id, url, visited_at_ms)?;
         self.retain_handoff_destination(&result.tab_id, url);
         self.compact_navigation_history()?;
         self.commit_state()?;
@@ -953,6 +1152,85 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                 intent.url = Some(url.to_owned());
             }
         }
+    }
+
+    fn retain_ordinary_task_handoff(
+        &mut self,
+        session: &agent_browser_service_model::ManagedBrowserSession,
+        tab: &agent_browser_service_model::ManagedBrowserTab,
+        command: &serde_json::Value,
+        now_ms: u64,
+    ) -> Result<agent_browser_service_model::RemoteViewTabHandoff, String> {
+        let prior = super::browser_session_remote_view::reusable_tab_handoff(
+            &self.state,
+            &session.id,
+            &tab.id,
+        )?;
+        let id = prior
+            .map(|record| record.id.clone())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let mut record = agent_browser_service_model::RemoteViewTabHandoff::for_tab(
+            &self.state,
+            &id,
+            &session.id,
+            &tab.id,
+        )?;
+        if prior.is_none() {
+            let ttl = match command.get("handoffTtlMs") {
+                Some(value) => Some(
+                    value
+                        .as_u64()
+                        .filter(|ttl| *ttl > 0)
+                        .ok_or("remote_view_handoff_ttl_invalid")?,
+                ),
+                None => self.state.retention_policy.handoff_lifetime_ms(
+                    self.state
+                        .disposable_profiles
+                        .contains_key(&session.profile_id),
+                ),
+            };
+            if let Some(ttl) = ttl {
+                let origin = crate::connection::stable_time::authority_now()?.service_origin()?;
+                record.renew_link_lifetime(Some(origin), ttl)?;
+            } else {
+                record.initialize_profile_retention(now_ms, None)?;
+            }
+            let enrichment_ttl = self.manager_config.session_idle_timeout_ms;
+            if unattended_contacts_enrichment(command)
+                && enrichment_ttl > 0
+                && !self.state.tab_lifetimes.contains_key(&tab.id)
+            {
+                self.state.tab_lifetimes.insert(
+                    tab.id.clone(),
+                    agent_browser_service_model::BrowserTabLifetime {
+                        inactivity_ms: Some(enrichment_ttl),
+                        pressure_inactivity_ms: None,
+                    },
+                );
+                self.state
+                    .tab_lifetime_policy_sources
+                    .insert(id.clone(), "unattended_enrichment".to_owned());
+            }
+        }
+        record.resume = Some(
+            agent_browser_service_model::RemoteViewTabHandoffResumeIntent {
+                tab_lifetime: self.state.tab_lifetimes.get(&tab.id).cloned(),
+                task_metadata: self.state.tab_metadata.get(&tab.id).cloned(),
+                session_name: session.name.clone(),
+                profile_id: session.profile_id.clone(),
+                disposable_policy_id: self
+                    .state
+                    .disposable_profiles
+                    .get(&session.profile_id)
+                    .map(|allocation| allocation.policy_id.clone()),
+                url: record.resume.as_ref().and_then(|intent| intent.url.clone()),
+            },
+        );
+        self.state
+            .remote_view_tab_handoffs
+            .insert(record.id.clone(), record.clone());
+
+        Ok(record)
     }
 
     pub(crate) fn navigate(
@@ -974,9 +1252,22 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         target_id: Option<&str>,
         activity_at_ms: u64,
     ) -> Result<agent_browser_service_model::FocusBrowserResult, String> {
-        let result = self
-            .manager()?
-            .focus_browser(browser_id, target_id, activity_at_ms)?;
+        self.refresh_before_ordinary_command()?;
+        let browser = self
+            .state
+            .browsers
+            .get(browser_id)
+            .cloned()
+            .ok_or_else(|| format!("browser_session_browser_not_found:{browser_id}"))?;
+        self.effects
+            .begin_browser_operation(&self.persisted_state, &browser)?;
+        let result = BrowserSessionManager::new(
+            &mut self.state,
+            &self.catalog,
+            &mut self.effects,
+            self.manager_config.clone(),
+        )
+        .focus_browser(browser_id, target_id, activity_at_ms)?;
         self.commit_state()?;
         Ok(result)
     }
@@ -1096,7 +1387,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
     fn native_handoff_target(
         &self,
         id: &str,
-        now_ms: u64,
+        _now_ms: u64,
     ) -> Result<
         (
             agent_browser_service_model::RemoteViewTabHandoffTarget,
@@ -1107,11 +1398,33 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         self.state
             .remote_view_tab_handoffs
             .get(id)
-            .ok_or("remote_view_tab_handoff_missing")?
-            .check_link_at(now_ms)?;
+            .ok_or("remote_view_tab_handoff_missing")
+            .map_err(str::to_owned)
+            .and_then(super::browser_session_remote_view::check_handoff_time)?;
         let target = agent_browser_service_model::resolve_remote_view_tab_handoff(&self.state, id)?;
         let digest = agent_browser_service_model::remote_view_native_target_digest(id, &target)?;
         Ok((target, digest))
+    }
+
+    fn refresh_native_observation_target(
+        &mut self,
+        id: &str,
+        _now_ms: u64,
+        digest: &str,
+    ) -> Result<(), String> {
+        let current = self.persistence.handoff_selection(id)?;
+        let link = current
+            .remote_view_tab_handoffs
+            .get(id)
+            .ok_or("remote_view_tab_handoff_missing")?;
+        super::browser_session_remote_view::check_handoff_time(link)?;
+        let target = agent_browser_service_model::resolve_remote_view_tab_handoff(&current, id)?;
+        if Some(link) != self.state.remote_view_tab_handoffs.get(id)
+            || agent_browser_service_model::remote_view_native_target_digest(id, &target)? != digest
+        {
+            return Err("remote_view_human_use_target_changed".into());
+        }
+        Ok(())
     }
 
     fn prepare_native_handoff_observation(
@@ -1119,41 +1432,90 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         id: &str,
         now_ms: u64,
     ) -> Result<serde_json::Value, String> {
+        self.prepare_native_observation_read(id, now_ms)
+            .map(|(response, _)| response)
+    }
+
+    fn prepare_native_observation_read(
+        &mut self,
+        id: &str,
+        now_ms: u64,
+    ) -> Result<
+        (
+            serde_json::Value,
+            Option<agent_browser_service_model::RemoteViewNativeHandoffUseRead>,
+        ),
+        String,
+    > {
         use agent_browser_service_model::{
             RemoteViewNativeHandoffUseState, RemoteViewTabNativeObservation,
         };
         let (target, digest) = self.native_handoff_target(id, now_ms)?;
-        self.effects.begin_operation(&self.persisted_state)?;
-        let provider_target = self.effects.native_handoff_assignment_target(&target)?;
-        if self.native_handoff_target(id, now_ms)?.1 != digest
-            || self.persistence.load_session_state()? != self.persisted_state
-        {
-            return Err("remote_view_human_use_target_changed".into());
-        }
         let previous = self
             .state
             .remote_view_tab_handoffs
             .get(id)
             .and_then(|link| link.native_observation.clone());
-        let mut replace = previous.as_ref().is_none_or(|binding| {
-            binding.target_digest != digest || binding.provider_target != provider_target
-        });
-        if let Some(binding) = previous.as_ref().filter(|binding| {
-            binding.target_digest == digest && binding.provider_target == provider_target
-        }) {
-            if let Some(observation) = &binding.observation {
-                self.effects.begin_operation(&self.persisted_state)?;
-                let read = self
-                    .effects
-                    .observe_native_handoff_use(&target, observation)?;
-                if self.native_handoff_target(id, now_ms)?.1 != digest
-                    || self.persistence.load_session_state()? != self.persisted_state
-                {
-                    return Err("remote_view_human_use_target_changed".into());
+        // The retained-use read already compares the current generation before
+        // and after the provider request. Reuse that proof on a warm selection.
+        let mut read_error = None;
+        let mut expired = false;
+        if let Some((binding, observation)) = previous
+            .as_ref()
+            .and_then(|binding| {
+                binding
+                    .observation
+                    .as_ref()
+                    .map(|observation| (binding, observation))
+            })
+            .filter(|(binding, observation)| {
+                binding.target_digest == digest && binding.provider_target == observation.target
+            })
+        {
+            let read = super::browser_session_reaper::timing::measure("retainedNativeUse", || {
+                self.effects.read_retained_native_handoff_use(
+                    &self.persisted_state,
+                    &target,
+                    observation,
+                )
+            });
+            match read {
+                Ok(read) => {
+                    super::browser_session_reaper::timing::measure(
+                        "refreshHandoffSelection",
+                        || self.refresh_native_observation_target(id, now_ms, &digest),
+                    )?;
+                    if read.state != RemoteViewNativeHandoffUseState::Expired {
+                        return Ok((
+                            serde_json::json!({"handoffId":id,"tabId":target.tab.id,
+                            "targetId":target.tab.target_id,"correlationId":observation.correlation_id,
+                            "status":"native_use_pending"}),
+                            Some(read),
+                        ));
+                    }
+                    expired = true;
                 }
-                replace = read.state == RemoteViewNativeHandoffUseState::Expired;
+                Err(error) => read_error = Some((binding.provider_target.clone(), error)),
             }
         }
+        self.effects
+            .begin_browser_operation(&self.persisted_state, &target.browser)?;
+        let provider_target = self.effects.native_handoff_assignment_target(&target)?;
+        self.refresh_native_observation_target(id, now_ms, &digest)?;
+        if let Some((_, error)) =
+            read_error.filter(|(old_target, _)| old_target == &provider_target)
+        {
+            return Err(error);
+        }
+        let replace = expired
+            || previous.as_ref().is_none_or(|binding| {
+                binding.target_digest != digest
+                    || binding.provider_target != provider_target
+                    || binding
+                        .observation
+                        .as_ref()
+                        .is_some_and(|observation| observation.target != provider_target)
+            });
         if replace {
             self.state
                 .remote_view_tab_handoffs
@@ -1176,18 +1538,15 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         let observation = match binding.observation {
             Some(observation) => observation,
             None => {
-                self.effects.begin_operation(&self.persisted_state)?;
+                self.effects
+                    .begin_browser_operation(&self.persisted_state, &target.browser)?;
                 let observation = self.effects.register_native_handoff_observation(
                     &target,
                     &binding.provider_target,
                     &digest,
                     &binding.idempotency_key,
                 )?;
-                if self.native_handoff_target(id, now_ms)?.1 != digest
-                    || self.persistence.load_session_state()? != self.persisted_state
-                {
-                    return Err("remote_view_human_use_target_changed".into());
-                }
+                self.refresh_native_observation_target(id, now_ms, &digest)?;
                 self.state
                     .remote_view_tab_handoffs
                     .get_mut(id)
@@ -1198,9 +1557,10 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                 observation
             }
         };
-        Ok(
+        Ok((
             serde_json::json!({"handoffId":id,"tabId":target.tab.id,"targetId":target.tab.target_id,"correlationId":observation.correlation_id,"status":"native_use_pending"}),
-        )
+            None,
+        ))
     }
 
     /// Successful-use facts come only from the private provider transport. The
@@ -1209,6 +1569,15 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         &mut self,
         id: &str,
         now_ms: u64,
+    ) -> Result<serde_json::Value, String> {
+        self.consume_native_handoff_read(id, now_ms, None)
+    }
+
+    fn consume_native_handoff_read(
+        &mut self,
+        id: &str,
+        now_ms: u64,
+        prepared: Option<agent_browser_service_model::RemoteViewNativeHandoffUseRead>,
     ) -> Result<serde_json::Value, String> {
         use agent_browser_service_model::RemoteViewNativeHandoffUseState;
         let (target, digest) = self.native_handoff_target(id, now_ms)?;
@@ -1228,19 +1597,24 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         if observation.target_digest != digest || observation.target != binding.provider_target {
             return Err("remote_view_human_use_target_changed".into());
         }
-        self.effects.begin_operation(&self.persisted_state)?;
-        let read = self
-            .effects
-            .observe_native_handoff_use(&target, observation)?;
+        let read = match prepared {
+            Some(read) => read,
+            None => self.effects.read_retained_native_handoff_use(
+                &self.persisted_state,
+                &target,
+                observation,
+            )?,
+        };
+        if read.state != RemoteViewNativeHandoffUseState::Used {
+            self.refresh_native_observation_target(id, now_ms, &digest)?;
+            return Ok(
+                serde_json::json!({"handoffId":id,"tabId":target.tab.id,"status":if read.state == RemoteViewNativeHandoffUseState::Expired {"native_use_expired"} else {"native_use_pending"}}),
+            );
+        }
         if self.native_handoff_target(id, now_ms)?.1 != digest
             || self.persistence.load_session_state()? != self.persisted_state
         {
             return Err("remote_view_human_use_target_changed".into());
-        }
-        if read.state != RemoteViewNativeHandoffUseState::Used {
-            return Ok(
-                serde_json::json!({"handoffId":id,"tabId":target.tab.id,"status":if read.state == RemoteViewNativeHandoffUseState::Expired {"native_use_expired"} else {"native_use_pending"}}),
-            );
         }
         let used_at_ms = read
             .observation
@@ -1279,11 +1653,8 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             .first_human_use_at_ms
             .get_or_insert(used_at_ms);
         let metadata = self.state.tab_metadata.get(&target.tab.id).cloned();
-        let resume = agent_browser_service_model::remote_view_handoff_resume_intent(
-            &self.state,
-            id,
-            now_ms,
-        )?;
+        let resume =
+            super::browser_session_remote_view::handoff_resume_intent(&self.state, id, false)?;
         for link in self
             .state
             .remote_view_tab_handoffs
@@ -1323,21 +1694,44 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         )
     }
 
-    fn reap_phase(
+    fn reap_exact_phase(
         &mut self,
+        revision: &mut OwnerRevision,
         now_ms: u64,
-        borrowed_only: bool,
+        qualified: bool,
         protected: &BTreeSet<String>,
     ) -> Result<ReapBrowserSessionsResult, String> {
-        let result = if borrowed_only {
-            self.borrowed_retirement_manager()
-                .and_then(|mut manager| manager.reap_borrowed_task_tabs(now_ms))
-        } else {
-            self.manager()
-                .and_then(|mut manager| manager.reap_with_protected_sessions(now_ms, protected))
-        };
+        let mut manager = self.reaper_manager(revision, true)?;
+        if qualified {
+            manager.use_qualified_expiry();
+        }
+        let outcome = manager.reap_exact_task_tabs(now_ms, protected);
+        self.commit_reap_changes()?;
+        Ok(outcome)
+    }
+
+    fn reap_phase(
+        &mut self,
+        revision: &mut OwnerRevision,
+        now_ms: u64,
+        borrowed_only: bool,
+        qualified: bool,
+        protected: &BTreeSet<String>,
+        exact: ReapBrowserSessionsResult,
+    ) -> Result<ReapBrowserSessionsResult, String> {
+        let manager = self.reaper_manager(revision, borrowed_only);
+        let result = manager.and_then(|mut manager| {
+            if qualified {
+                manager.use_qualified_expiry();
+            }
+            if borrowed_only {
+                manager.reap_borrowed_task_tabs(now_ms)
+            } else {
+                manager.reap_browser_maintenance(now_ms, protected, exact)
+            }
+        });
         match result.and_then(|result| {
-            self.commit_state()?;
+            self.commit_reap_changes()?;
             Ok(result)
         }) {
             Ok(result) => Ok(result),
@@ -1354,10 +1748,28 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn reap(&mut self, now_ms: u64) -> Result<ReapBrowserSessionsResult, String> {
+        self.reap_at(now_ms, false, None)
+    }
+
+    fn reap_at(
+        &mut self,
+        now_ms: u64,
+        qualified: bool,
+        mut revision: OwnerRevision,
+    ) -> Result<ReapBrowserSessionsResult, String> {
         // Borrowed targets have no Native operation journal to recover. Publish
         // their qualified outcomes before unrelated Native/viewer/profile work.
-        let mut result = self.reap_phase(now_ms, true, &BTreeSet::new())?;
+        super::browser_session_reaper::timing::stage("borrowedTabs");
+        let mut result = self.reap_phase(
+            &mut revision,
+            now_ms,
+            true,
+            qualified,
+            &BTreeSet::new(),
+            ReapBrowserSessionsResult::default(),
+        )?;
         let deferred_sessions = self
             .state
             .sessions
@@ -1372,17 +1784,18 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         // One handoff per pass bounds private transport work under the host
         // mutex. Refresh pending context through the owner, so a perpetual
         // public link does not depend on dashboard navigation for registration.
+        super::browser_session_reaper::timing::stage("nativeHandoffUse");
+        let retention_now = std::cell::OnceCell::new();
         let candidates = self
             .state
             .remote_view_tab_handoffs
             .values()
             .filter(|link| {
-                link.check_link_at(now_ms).is_ok()
-                    && (self.state.pending_human_tabs.contains_key(&link.tab_id)
-                        || link
-                            .native_observation
-                            .as_ref()
-                            .is_some_and(|binding| binding.observation.is_some()))
+                (self.state.pending_human_tabs.contains_key(&link.tab_id)
+                    || link
+                        .native_observation
+                        .as_ref()
+                        .is_some_and(|binding| binding.observation.is_some()))
                     && self.state.tabs.contains_key(&link.tab_id)
                     && (self.state.pending_human_tabs.contains_key(&link.tab_id)
                         || self
@@ -1390,6 +1803,18 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                             .tab_metadata
                             .get(&link.tab_id)
                             .is_none_or(|metadata| metadata.first_human_use_at_ms.is_none()))
+                    && (link.expires_at_ms.is_none()
+                        || link
+                            .check_link_with_time(
+                                retention_now
+                                    .get_or_init(|| {
+                                        crate::connection::stable_time::authority_now()
+                                            .and_then(|reading| reading.service_origin())
+                                            .ok()
+                                    })
+                                    .as_ref(),
+                            )
+                            .is_ok())
             })
             .map(|link| link.id.clone())
             .collect::<Vec<_>>();
@@ -1398,9 +1823,10 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             let id = &candidates[self.native_use_cursor % candidates.len()];
             self.native_use_cursor = self.native_use_cursor.wrapping_add(1);
             let id = id.clone();
-            match self.prepare_native_handoff_observation(&id, now_ms) {
-                Ok(_) => {
-                    if let Err(reason) = self.consume_native_handoff_use(&id, now_ms) {
+            match self.prepare_native_observation_read(&id, now_ms) {
+                Ok((_, Some(read))) if read.state == agent_browser_service_model::RemoteViewNativeHandoffUseState::Pending => {}
+                Ok((_, read)) => {
+                    if let Err(reason) = self.consume_native_handoff_read(&id, now_ms, read) {
                         observation_error = Some(reason);
                     }
                 }
@@ -1408,7 +1834,17 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                 Err(reason) => observation_error = Some(reason),
             }
         }
-        let maintenance = self.reap_phase(now_ms, false, &deferred_sessions)?;
+        super::browser_session_reaper::timing::stage("exactTabExpiry");
+        let exact = self.reap_exact_phase(&mut revision, now_ms, qualified, &deferred_sessions)?;
+        super::browser_session_reaper::timing::stage("browserMaintenance");
+        let maintenance = self.reap_phase(
+            &mut revision,
+            now_ms,
+            false,
+            qualified,
+            &deferred_sessions,
+            exact,
+        )?;
         result.expired_tab_ids.extend(maintenance.expired_tab_ids);
         result
             .expired_session_ids
@@ -1425,6 +1861,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         result
             .deferred_browser_errors
             .extend(maintenance.deferred_browser_errors);
+        result.retention_holds.extend(maintenance.retention_holds);
         // A provider observation failure must remain visible, but cannot
         // starve unrelated eligible expiry. Existing manager/publication fences
         // still reject conflicting state before any cleanup is published.
@@ -1441,9 +1878,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         handoff_id: &str,
         now_ms: u64,
     ) -> Result<agent_browser_service_model::RemoteViewApplicationViewIssuance, String> {
-        if self.persistence.load_session_state()? != self.persisted_state {
-            return Err("browser_session_publication_conflict".into());
-        }
+        self.refresh_before_ordinary_command()?;
         let retained =
             agent_browser_service_model::resolve_remote_view_tab_handoff(&self.state, handoff_id)?;
         self.require_explicit_hosted_recovery(&retained.browser.id)?;
@@ -1564,8 +1999,16 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
     }
 
     pub(crate) fn reap_current(&mut self) -> Result<ReapBrowserSessionsResult, String> {
+        super::browser_session_reaper::timing::stage("refreshState");
+        let revision = self.persistence.owner_revision();
         self.refresh_before_ordinary_command()?;
-        self.reap(current_unix_ms())
+        if self.state.browsers.is_empty() && self.state.disposable_profiles.is_empty() {
+            return Ok(ReapBrowserSessionsResult::default());
+        }
+        super::browser_session_reaper::timing::stage("qualifyExpiry");
+        let current = crate::connection::stable_time::authority_now()?.service_origin()?;
+        self.state.observe_expiry_sources(&current);
+        self.reap_at(current.earliest_utc_ms, true, revision)
     }
 
     pub(crate) fn handle_command(&mut self, command: &serde_json::Value) -> serde_json::Value
@@ -1579,6 +2022,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         let admission = if command["action"]
             .as_str()
             .is_some_and(|action| action.starts_with("browser_session_"))
+            && command.get("operatorSessionCloseProof").is_none()
             && command["action"] != "browser_session_profile_duplicate"
             && command["action"] != "browser_session_mode_convert"
             && command["action"] != "browser_session_build_select"
@@ -1590,7 +2034,15 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         };
         let admission = match admission {
             Ok(value) => value,
-            Err(error) => return serde_json::json!({"id":id,"success":false,"error":error}),
+            Err(error) => {
+                let mut response = serde_json::json!({"id":id,"success":false,"error":error});
+                super::service_failure::attach_public_failure(
+                    &mut response,
+                    command,
+                    "managed_owner_admission",
+                );
+                return response;
+            }
         };
         let mut result = self.handle_command_result(command);
         if let Some(admission) = admission {
@@ -1598,10 +2050,13 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                 result = Err(error);
             }
         }
-        match result {
+        let mut response = match result {
             Ok(data) => serde_json::json!({ "id": id, "success": true, "data": data }),
             Err(error) => serde_json::json!({ "id": id, "success": false, "error": error }),
-        }
+        };
+        profile_duplicate_host::project_build_error(command, &mut response);
+        super::service_failure::attach_public_failure(&mut response, command, "managed_owner");
+        response
     }
 
     fn handle_command_result(
@@ -1615,6 +2070,36 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             .get("action")
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| "browser_session_action_missing".to_string())?;
+        if command.get("operatorSessionCloseProof").is_some() {
+            super::stream::verify_session_close(command)?;
+            self.refresh_before_ordinary_command()?;
+            let session_id = required_string(command, "sessionId")?;
+            let browser_id = required_string(command, "browserId")?;
+            if self
+                .state
+                .sessions
+                .get(session_id)
+                .is_none_or(|s| s.browser_id != browser_id)
+            {
+                return Err("browser_lifecycle_target_changed".into());
+            }
+            let closed = self.close_session(
+                session_id,
+                SessionEndReason::ExplicitClose,
+                current_unix_ms(),
+            )?;
+            return Ok(
+                serde_json::json!({"closed":true,"sessionId":closed.session_id,
+                "browserId":closed.browser_id,"disposition":session_close_disposition_name(closed.disposition),
+                "taskRetained":false}),
+            );
+        }
+        if action == "browser_session_workspace_expiry" {
+            return self.workspace_tab_expiry(command);
+        }
+        if action == "browser_session_workspace_open" {
+            return self.workspace_browser_launch(command);
+        }
         if let Some(readback) = self.operation_request_readback(command)? {
             return Ok(readback);
         }
@@ -1648,7 +2133,20 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             // consequence choices before a close. It never changes human control.
             return self.profile_duplicate(command);
         }
-        super::browser_host_control::check_state(&self.state, "", command)?;
+        if action == "service_remote_view_handoff_resolve"
+            && !(self.selection_projection && command["handoffOperation"] == "prepare_human")
+        {
+            // Nested hold publication validates the already selected tab under
+            // its writer transaction. Independent handoff commands refresh here.
+            // Handoff is an ordinary consumer of shared owner state too. Refresh
+            // before policy checks or target selection, without replaying effects.
+            self.refresh_before_ordinary_command()?;
+        }
+        // Whole-browser close has its own custody, peer and attribution checks.
+        // An operator-authorized lifecycle close may end a human-held process.
+        if !(action == "browser_session_close" && command["scope"] == "browser") {
+            super::browser_host_control::check_state(&self.state, "", command)?;
+        }
         if action.starts_with("browser_session_") && action != "browser_session_status" {
             self.refresh_before_ordinary_command()?;
         }
@@ -1658,6 +2156,16 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             return Ok(result);
         }
         if action == "browser_session_reconnect" {
+            let task = command["sessionId"]
+                .as_str()
+                .ok_or("browser_reconnect_session_id_required")?;
+            // Metadata-only inspection must remain available if capacity policy
+            // cannot currently be read or validated. Status never admits a request.
+            let request_limit = if command["operation"] == "status" {
+                0
+            } else {
+                self.persistence.reconnect_request_limit(task)?
+            };
             let persistence = &mut self.persistence;
             let persisted = &mut self.persisted_state;
             let result = super::browser_host_reconnect::execute(
@@ -1665,6 +2173,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                 &self.catalog,
                 &mut self.effects,
                 command,
+                request_limit,
                 &mut |expected, next, effects| {
                     let intent = effects.pending_launch_intent();
                     let retirement = effects.pending_idle_retirement_ids();
@@ -1702,9 +2211,6 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         match action {
             "service_remote_view_handoff_resolve" => {
                 let handoff_id = required_string(command, "handoffId")?;
-                if self.persistence.load_session_state()? != self.persisted_state {
-                    return Err("browser_session_publication_conflict".into());
-                }
                 if command["handoffOperation"] == "delete" {
                     // Revoke only the durable link. Tab lifetime and pending-human
                     // retention belong to the target, independent of this record.
@@ -1712,6 +2218,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                         .remote_view_tab_handoffs
                         .remove(handoff_id)
                         .ok_or("remote_view_tab_handoff_missing")?;
+                    self.state.tab_lifetime_policy_sources.remove(handoff_id);
                     self.commit_state()?;
                     return Ok(serde_json::json!({"handoffId":handoff_id,"status":"deleted"}));
                 }
@@ -1721,28 +2228,65 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                     .get(handoff_id)
                     .ok_or("remote_view_tab_handoff_missing")?;
                 if command["handoffOperation"] == "inspect" {
-                    let tab_lifetime = self.state.tab_lifetimes.get(&link.tab_id).or_else(|| {
-                        link.resume
-                            .as_ref()
-                            .and_then(|intent| intent.tab_lifetime.as_ref())
+                    let validity = super::browser_session_remote_view::handoff_time(link);
+                    let expired = validity
+                        .as_ref()
+                        .err()
+                        .is_some_and(|error| error == "remote_view_handoff_expired");
+                    let validity_error = validity.as_ref().err().cloned();
+                    let time_recovery = validity_error.as_ref().map(|error| {
+                        super::browser_session_remote_view::handoff_time_recovery(error, handoff_id)
                     });
+                    let tab_lifetime = super::browser_session_store::BrowserSessionSqliteStore::describe_tab_lifetime(
+                        &self.state, &link.tab_id, Some(link),
+                    );
                     let task_metadata = self.state.tab_metadata.get(&link.tab_id).or_else(|| {
                         link.resume
                             .as_ref()
                             .and_then(|intent| intent.task_metadata.as_ref())
                     });
+                    let retention_holds = self.state.tabs.get(&link.tab_id).map(|tab| {
+                        let current = crate::connection::stable_time::authority_now()
+                            .ok()
+                            .and_then(|reading| reading.service_origin().ok());
+                        super::browser_session_store::BrowserSessionSqliteStore::inspect_tab_retention(
+                            &self.state, tab, current.as_ref()
+                        )
+                    }).unwrap_or_default();
                     return Ok(serde_json::json!({"handoffId":handoff_id,
                         "handoffUrl":format!("/remote-view/{handoff_id}"),
                         "createdAtMs":link.created_at_ms,"expiresAtMs":link.expires_at_ms,
                         "tabId":link.tab_id,"tabLifetime":tab_lifetime,"taskMetadata":task_metadata,
+                        "retentionHolds":retention_holds,
                         "pendingHuman":self.state.pending_human_tabs.get(&link.tab_id).map(|hold| serde_json::json!({
                             "awaitingUse":true,"requestedAtMs":hold.requested_at_ms,"expiresAtMs":hold.expires_at_ms,
                             "retained":hold.expires_at_ms.is_none_or(|deadline| now_ms < deadline),
                         })),
-                        "expired":link.check_link_at(now_ms).is_err(),
-                        "status":if link.check_link_at(now_ms).is_err() {"expired"} else {"active"}}));
+                        "expired":if validity_error.is_none() || expired {serde_json::json!(expired)} else {serde_json::Value::Null},
+                        "retentionTime":link.retention_time,"timeError":validity_error,"timeRecovery":time_recovery,
+                        "status":if expired {"expired"} else if validity.is_err() {"time_unqualified"} else {"active"}}));
                 }
-                link.check_link_at(now_ms)?;
+                if command["handoffOperation"] == "set_link_lifetime" {
+                    let ttl = command["ttlMs"]
+                        .as_u64()
+                        .ok_or("remote_view_handoff_ttl_invalid")?;
+                    let origin = if ttl == 0 {
+                        None
+                    } else {
+                        Some(crate::connection::stable_time::authority_now()?.service_origin()?)
+                    };
+                    let link = self
+                        .state
+                        .remote_view_tab_handoffs
+                        .get_mut(handoff_id)
+                        .ok_or("remote_view_tab_handoff_missing")?;
+                    link.renew_link_lifetime(origin, ttl)?;
+                    let response = serde_json::json!({"handoffId":handoff_id,"handoffUrl":format!("/remote-view/{handoff_id}"),
+                        "status":"link_lifetime_updated","createdAtMs":link.created_at_ms,"expiresAtMs":link.expires_at_ms,"retentionTime":link.retention_time});
+                    self.commit_state()?;
+                    return Ok(response);
+                }
+                let retention_now = super::browser_session_remote_view::handoff_time(link)?;
                 if command["handoffOperation"] == "prepare_human" {
                     let ttl = command["pendingHumanRetentionMs"]
                         .as_u64()
@@ -1841,12 +2385,11 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                         inactivity_ms: (ttl != 0).then_some(ttl),
                         pressure_inactivity_ms,
                     };
-                    let mut intent =
-                        agent_browser_service_model::remote_view_handoff_resume_intent(
-                            &self.state,
-                            handoff_id,
-                            now_ms,
-                        )?;
+                    let mut intent = super::browser_session_remote_view::handoff_resume_intent(
+                        &self.state,
+                        handoff_id,
+                        false,
+                    )?;
                     intent.tab_lifetime = Some(lifetime.clone());
                     self.state
                         .tab_lifetimes
@@ -1858,17 +2401,18 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                         .filter(|link| link.tab_id == target.tab.id)
                     {
                         link.resume = Some(intent.clone());
+                        self.state
+                            .tab_lifetime_policy_sources
+                            .insert(link.id.clone(), "explicit_tab_policy".to_owned());
                     }
                     self.commit_state()?;
                     return Ok(serde_json::json!({"handoffId":handoff_id,
                         "tabId":target.tab.id,"status":"tab_lifetime_updated",
                         "tabLifetime":lifetime}));
                 }
-                if command["handoffOperation"] == "extend"
-                    || command["handoffOperation"] == "set_link_lifetime"
-                {
-                    // Link lifetime management does not require a live target
-                    // and must not recreate one as a side effect.
+                if command["handoffOperation"] == "extend" {
+                    // Extension requires current validity. Explicit renewal above
+                    // is the separate same-link repair for legacy/expired timing.
                     let ttl = command["ttlMs"]
                         .as_u64()
                         .ok_or("remote_view_handoff_ttl_invalid")?;
@@ -1877,13 +2421,16 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                         .remote_view_tab_handoffs
                         .get_mut(handoff_id)
                         .ok_or("remote_view_tab_handoff_missing")?;
-                    let status = if command["handoffOperation"] == "extend" {
-                        link.extend_link_retention(now_ms, ttl)?;
-                        "link_extended"
-                    } else {
-                        link.set_link_lifetime(now_ms, ttl)?;
-                        "link_lifetime_updated"
-                    };
+                    if link.expires_at_ms.is_some() || link.created_at_ms.is_none() {
+                        let origin = match retention_now {
+                            Some(origin) => origin,
+                            None => {
+                                crate::connection::stable_time::authority_now()?.service_origin()?
+                            }
+                        };
+                        link.extend_qualified_retention(origin, ttl)?;
+                    }
+                    let status = "link_extended";
                     let response = serde_json::json!({"handoffId":handoff_id,
                         "handoffUrl":format!("/remote-view/{handoff_id}"),
                         "status":status,"createdAtMs":link.created_at_ms,
@@ -1891,21 +2438,123 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                     self.commit_state()?;
                     return Ok(response);
                 }
-                self.recreate_expired_handoff(handoff_id, now_ms)?;
-                if command["nativeDesktop"] == true {
-                    if self.persistence.load_session_state()? != self.persisted_state {
-                        return Err("browser_session_publication_conflict".into());
+                let reopen = match command["handoffOperation"].as_str() {
+                    Some("reopen") => Some(false),
+                    Some("reopen_with_new_profile") => Some(true),
+                    _ => None,
+                };
+                self.recreate_expired_handoff(handoff_id, now_ms, reopen, false)?;
+                let reopening = self.state.remote_view_tab_handoffs[handoff_id]
+                    .reopen
+                    .is_some();
+                let retained = agent_browser_service_model::resolve_remote_view_tab_handoff(
+                    &self.state,
+                    handoff_id,
+                )?;
+                if command["nativeDesktop"] == true
+                    && reopen.is_none()
+                    && !reopening
+                    && self
+                        .state
+                        .profile_operation_ids
+                        .contains_key(&retained.browser.profile_id)
+                {
+                    let connection = rusqlite::Connection::open_with_flags(
+                        self.persistence.runtime_database_path()?,
+                        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                    )
+                    .map_err(|_| "browser_handoff_mode_recovery_unconfirmed")?;
+                    if let Some(operation) = browser_mode_host::pending_mode_handoff_proof(
+                        &connection,
+                        &self.state,
+                        handoff_id,
+                    )? {
+                        return Ok(serde_json::json!({"handoffId":handoff_id,
+                            "status":"mode_recovery", "modeRecovery":{"operationId":operation},
+                            "operatorVisible":{"state":"not_ready","reason":"mode_operation_pending"}}));
                     }
+                }
+                self.effects
+                    .begin_browser_operation(&self.persisted_state, &retained.browser)?;
+                self.effects
+                    .retain_live_browser_for_handoff(&self.persisted_state, &retained.browser)?;
+                if command["nativeDesktop"] == true || reopen.is_some() || reopening {
+                    self.refresh_before_ordinary_command()?;
                     let retained = agent_browser_service_model::resolve_remote_view_tab_handoff(
                         &self.state,
                         handoff_id,
                     )?;
-                    self.recover_browser_for_command(&retained.browser.id, command)?;
+                    // A durable human link may present the exact live original
+                    // while mode conversion is pending. Reconnect must not advance
+                    // that operation, close the browser, or launch its replacement.
+                    // Absent or changed originals retain ordinary recovery fences.
+                    if !self.effects.browser_is_live(&retained.browser)? {
+                        self.recover_browser_for_command(&retained.browser.id, command)?;
+                    }
                     let target = agent_browser_service_model::resolve_remote_view_tab_handoff(
                         &self.state,
                         handoff_id,
                     )?;
+                    let focus = HandoffTiming::start("focus_and_window_readback");
                     self.focus_browser(&target.browser.id, Some(&target.tab.target_id), now_ms)?;
+                    drop(focus);
+                    let digest = agent_browser_service_model::remote_view_native_target_digest(
+                        handoff_id, &target,
+                    )?;
+                    if !reopening
+                        && super::browser_host_control::recovery_rebind_pending(
+                            &target.browser.id,
+                            handoff_id,
+                            &digest,
+                        )?
+                    {
+                        let mut reconciliation =
+                            super::browser_host_control::reconcile_recovered_handoff(
+                                &self.persistence.runtime_database_path()?,
+                                &self.persisted_state,
+                                handoff_id,
+                                now_ms,
+                            );
+                        if reconciliation.as_ref().is_err_and(|reason| {
+                            reason == "browser_handoff_recovery_publication_conflict"
+                        }) {
+                            // A different task can publish metadata between
+                            // focus and this transaction. Re-read once, keeping
+                            // the exact physical target and every owner fence.
+                            self.refresh_before_ordinary_command()?;
+                            let fresh =
+                                agent_browser_service_model::resolve_remote_view_tab_handoff(
+                                    &self.state,
+                                    handoff_id,
+                                )?;
+                            if agent_browser_service_model::remote_view_native_target_digest(
+                                handoff_id, &fresh,
+                            )? != digest
+                            {
+                                return Err("browser_handoff_recovery_publication_conflict".into());
+                            }
+                            reconciliation =
+                                super::browser_host_control::reconcile_recovered_handoff(
+                                    &self.persistence.runtime_database_path()?,
+                                    &self.persisted_state,
+                                    handoff_id,
+                                    now_ms,
+                                );
+                        }
+                        match reconciliation {
+                            Err(reason)
+                                if reason == "browser_handoff_recovery_mapping_unrecorded" =>
+                            {
+                                self.reconstruct_unmapped_handoff(handoff_id, now_ms)?;
+                            }
+                            other => other?,
+                        }
+                    }
+                    self.complete_handoff_reopen_interaction(handoff_id, now_ms)?;
+                    let target = agent_browser_service_model::resolve_remote_view_tab_handoff(
+                        &self.state,
+                        handoff_id,
+                    )?;
                     return Ok(serde_json::json!({
                         "handoffId":handoff_id, "status":"opened",
                         "createdAtMs":self.state.remote_view_tab_handoffs[handoff_id].created_at_ms,
@@ -1979,13 +2628,29 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                 >(value)
                 .map_err(|_| "browser_retention_request_invalid")?;
                 // Retention uses owner time, never caller-supplied activity timestamps.
-                let receipt = self.manager()?.retain_session(request, current_unix_ms())?;
+                let (retention, popups, source) = self
+                    .persistence
+                    .session_admission_limits(&request.session_id)?;
+                let receipt = self
+                    .manager()?
+                    .with_admission_limits(retention, popups, source)?
+                    .retain_session(request, current_unix_ms())?;
                 self.commit_state()?;
                 serde_json::to_value(receipt)
                     .map_err(|_| "browser_retention_receipt_invalid".into())
             }
             "browser_session_close" => {
                 let session_id = self.session_id_from_command(command)?;
+                if let Some(browser_id) = optional_string(command, "browserId") {
+                    if self
+                        .state
+                        .sessions
+                        .get(&session_id)
+                        .is_none_or(|session| session.browser_id != browser_id)
+                    {
+                        return Err("browser_lifecycle_target_changed".into());
+                    }
+                }
                 let scope = command["scope"].as_str().unwrap_or("task");
                 if scope == "browser" {
                     let before = self.state.clone();
@@ -1997,14 +2662,20 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                         || {
                             // Only admitted effects enter the flight journal. Known
                             // scope/attribution refusals remain undispatched.
-                            admission = super::browser_host_control::admit_command(
-                                None, None, command, false,
+                            let browser_id = &before.sessions[&session_id].browser_id;
+                            admission = super::browser_host_control::admit_owned_browser_close(
+                                browser_id,
+                                command["id"].as_str().unwrap_or_default(),
+                                command["actor"].as_str().unwrap_or_default(),
+                                command["reason"].as_str().unwrap_or_default(),
                             )?;
-                            let closed = self.close_session(
+                            let expected_browser = &before.browsers[browser_id];
+                            let closed = self.manager()?.close_browser_scope(
                                 &session_id,
-                                SessionEndReason::ExplicitClose,
+                                expected_browser,
                                 now_ms,
                             )?;
+                            self.commit_state()?;
                             Ok(
                                 serde_json::json!({"closed":true,"sessionId":closed.session_id,"browserId":closed.browser_id,
                             "disposition":session_close_disposition_name(closed.disposition)}),
@@ -2051,7 +2722,23 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                     .or_else(|| opened.as_ref().map(|result| result.session_id.clone()))
                     .ok_or_else(|| "browser_session_field_missing:sessionId".to_string())?;
                 let url = required_string(command, "url")?;
-                let navigation = self.navigate(&session_id, url, now_ms)?;
+                let navigation = if unattended_contacts_enrichment(command) {
+                    validate_handoff_ttl(command, now_ms, &self.state.retention_policy)?;
+                    let navigation = self.manager()?.navigate(&session_id, url, now_ms)?;
+                    let tab = self.state.tabs[&navigation.tab_id].clone();
+                    let session = self.state.sessions[&session_id].clone();
+                    self.state
+                        .tab_metadata
+                        .entry(tab.id.clone())
+                        .or_insert_with(|| capture_browser_task_metadata(command, &tab));
+                    self.retain_ordinary_task_handoff(&session, &tab, command, now_ms)?;
+                    self.retain_handoff_destination(&navigation.tab_id, url);
+                    self.compact_navigation_history()?;
+                    self.commit_state()?;
+                    navigation
+                } else {
+                    self.navigate(&session_id, url, now_ms)?
+                };
                 Ok(serde_json::json!({
                     "sessionId": session_id,
                     "profileId": navigation.profile_id,
@@ -2112,7 +2799,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                 }))
             }
             "browser_session_reap" => {
-                let reaped = self.reap(now_ms)?;
+                let reaped = self.reap_current()?;
                 Ok(serde_json::json!({
                     "expiredSessionIds": reaped.expired_session_ids,
                     "expiredTabIds": reaped.expired_tab_ids,
@@ -2120,6 +2807,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                     "closedBrowserIds": reaped.closed_browser_ids,
                     "deletedDisposableProfileIds": reaped.deleted_disposable_profile_ids,
                     "deferredBrowserErrors": reaped.deferred_browser_errors,
+                    "retentionHolds": super::browser_session_reaper::public_retention_holds(&reaped.retention_holds),
                 }))
             }
             "browser_session_status" => {
@@ -2138,32 +2826,100 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
 
     /// Start a new ordinary command from current durable state. This is not an
     /// effect retry: keep the adapter and all of its original-operation journals.
-    /// Unpublished local state or launch/retirement work cannot be discarded.
+    /// Reconcile unpublished state through atomic publication; never retry an
+    /// original effect or discard its launch/retirement/operation evidence.
     fn refresh_before_ordinary_command(&mut self) -> Result<(), String> {
         let (current, catalog) = self.persistence.load_owner_snapshot()?;
         if current == self.persisted_state {
             self.catalog = catalog;
             return Ok(());
         }
+        if self.state == self.persisted_state && self.effects.pending_launch_intent().is_some() {
+            // A failed qualification left no logical delta to publish. Start
+            // a new observation scope against the current snapshot; the durable
+            // launch record still fences recovery of that exact replacement.
+            self.effects.begin_operation(&current)?;
+        }
+        if self.state == self.persisted_state
+            && self.effects.pending_launch_intent().is_none()
+            && !self.effects.pending_idle_retirement_ids().is_empty()
+        {
+            // A peer may have completed our exact settled retirement. Read its
+            // receipt before treating the cached ID as unpublished work. Never
+            // discard a local state delta or an unresolved launch/effect.
+            self.effects.acknowledge_completed_idle_retirements()?;
+        }
         if self.state != self.persisted_state
             || self.effects.pending_launch_intent().is_some()
             || !self.effects.pending_idle_retirement_ids().is_empty()
         {
-            return Err("browser_session_publication_conflict".into());
+            self.catalog = catalog;
+            self.commit_state()?;
+            return Ok(());
         }
         current.retention_policy.validate()?;
         self.catalog = catalog;
+        self.selection_projection = false;
         self.state = current.clone();
         self.persisted_state = current;
         Ok(())
     }
 
-    fn borrowed_retirement_manager(&mut self) -> Result<BrowserSessionManager<'_, E>, String> {
-        if self.persistence.load_session_state()? != self.persisted_state {
-            return Err("browser_session_publication_conflict".into());
+    fn reaper_manager(
+        &mut self,
+        previous: &mut OwnerRevision,
+        borrowed_only: bool,
+    ) -> Result<BrowserSessionManager<'_, E>, String> {
+        // Sample before loading. A concurrent commit during the read therefore
+        // forces the next phase to refresh, even if this read already saw it.
+        let revision = self.persistence.owner_revision();
+        if revision.is_none() || revision != *previous || self.selection_projection {
+            self.refresh_before_ordinary_command()?;
         }
+        *previous = revision;
+        if borrowed_only {
+            self.effects
+                .begin_borrowed_retirement_operation(&self.persisted_state)?;
+        } else {
+            self.effects.begin_operation(&self.persisted_state)?;
+        }
+        Ok(BrowserSessionManager::new(
+            &mut self.state,
+            &self.catalog,
+            &mut self.effects,
+            self.manager_config.clone(),
+        ))
+    }
+
+    /// Selected-task work must not reconcile another profile's maintenance.
+    fn session_manager(
+        &mut self,
+        session_id: &str,
+    ) -> Result<BrowserSessionManager<'_, E>, String> {
+        self.refresh_before_ordinary_command()?;
+        let browser_id = self
+            .state
+            .sessions
+            .get(session_id)
+            .ok_or_else(|| format!("browser_session_not_found:{session_id}"))?
+            .browser_id
+            .clone();
+        self.browser_manager(&browser_id)
+    }
+
+    fn browser_manager(
+        &mut self,
+        browser_id: &str,
+    ) -> Result<BrowserSessionManager<'_, E>, String> {
+        self.refresh_before_ordinary_command()?;
+        let browser = self
+            .state
+            .browsers
+            .get(browser_id)
+            .ok_or("browser_session_browser_missing")?
+            .clone();
         self.effects
-            .begin_borrowed_retirement_operation(&self.persisted_state)?;
+            .begin_browser_operation(&self.persisted_state, &browser)?;
         Ok(BrowserSessionManager::new(
             &mut self.state,
             &self.catalog,
@@ -2173,9 +2929,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
     }
 
     fn manager(&mut self) -> Result<BrowserSessionManager<'_, E>, String> {
-        if self.persistence.load_session_state()? != self.persisted_state {
-            return Err("browser_session_publication_conflict".into());
-        }
+        self.refresh_before_ordinary_command()?;
         self.effects.begin_operation(&self.persisted_state)?;
         Ok(BrowserSessionManager::new(
             &mut self.state,
@@ -2213,9 +2967,32 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         &mut self,
         browser_id: &str,
         command: &serde_json::Value,
-    ) -> Result<(), String> {
+    ) -> Result<(), String>
+    where
+        E: ManagedBrowserCommandEffects,
+    {
+        if command.get("hostControlReturnObservation").is_some()
+            && command["retainedTaskOnly"] == true
+        {
+            super::browser_host_control::check_state(&self.state, "", command)?;
+            let browser = self
+                .state
+                .browsers
+                .get(browser_id)
+                .ok_or("browser_session_browser_missing")?;
+            // Initialize only exact observation context, never ordinary
+            // operation settlement or mode reconciliation, before reattachment.
+            self.effects
+                .begin_retained_observation(&self.persisted_state, browser)?;
+            return if self.effects.browser_is_live(browser)? {
+                Ok(())
+            } else {
+                Err("browser_control_fresh_observation_cannot_recover_browser".into())
+            };
+        }
+        self.reconcile_pending_mode(browser_id)?;
         // Use the same publication and operation fence as manager recovery.
-        let _ = self.manager()?;
+        let _ = self.browser_manager(browser_id)?;
         let browser = self
             .state
             .browsers
@@ -2236,7 +3013,37 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             return Err("browser_control_fresh_observation_cannot_recover_browser".into());
         }
         self.require_explicit_hosted_recovery(browser_id)?;
-        self.manager()?.recover_retained_browser(browser_id)?;
+        let profile = self
+            .catalog
+            .profiles
+            .get(&browser.profile_id)
+            .or_else(|| {
+                self.state
+                    .disposable_profiles
+                    .get(&browser.profile_id)
+                    .map(|row| &row.profile)
+            })
+            .ok_or("browser_session_recovery_profile_missing")?
+            .clone();
+        if let Some(published) = self.effects.reconcile_retained_browser_close(
+            &self.persisted_state,
+            &browser,
+            &profile,
+            command
+                .get("activityAtMs")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or_else(current_unix_ms),
+        )? {
+            // This is the original retirement's atomic publication, not a
+            // competing writer or a synthetic change to task/control authority.
+            if self.persistence.load_session_state()? != published {
+                return Err("browser_session_idle_publication_conflict".into());
+            }
+            self.state = published.clone();
+            self.persisted_state = published;
+        }
+        self.browser_manager(browser_id)?
+            .recover_retained_browser(browser_id)?;
         self.commit_state()
     }
 
@@ -2247,22 +3054,59 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
     }
 
     fn commit_state(&mut self) -> Result<(), String> {
+        self.publish_state(false)
+    }
+
+    fn commit_reap_changes(&mut self) -> Result<(), String> {
+        self.publish_state(true)
+    }
+
+    fn publish_state(&mut self, skip_empty_reap: bool) -> Result<(), String> {
         self.state
             .host_policies
             .retain_active_tasks(&self.state.sessions.keys().cloned().collect());
         let intent = self.effects.pending_launch_intent();
         let retirement_ids = self.effects.pending_idle_retirement_ids();
+        let activity_ids = self.effects.pending_browser_activity_ids();
+        let no_lifecycle_effects = intent.is_none() && retirement_ids.is_empty();
+        // Each maintenance phase reads the current owner state before it runs.
+        // With neither a logical change nor an effect to settle, there is no
+        // publication. A later phase refreshes independently of this result.
+        if skip_empty_reap
+            && no_lifecycle_effects
+            && activity_ids.is_empty()
+            && self.state == self.persisted_state
+        {
+            return Ok(());
+        }
+        if self.selection_projection
+            && no_lifecycle_effects
+            && activity_ids.is_empty()
+            && self
+                .persistence
+                .publish_selection_links(&self.persisted_state, &self.state)?
+        {
+            self.persisted_state.clone_from(&self.state);
+            return Ok(());
+        }
+        // Activity publication updates its separate custody document. With no
+        // session or lifecycle change, the in-memory baseline stays valid.
+        let activity_only =
+            no_lifecycle_effects && self.state == self.persisted_state && !activity_ids.is_empty();
         self.persistence.publish_session_effects(
             &self.persisted_state,
             &self.state,
             intent.as_ref(),
             &retirement_ids,
-            &self.effects.pending_browser_activity_ids(),
+            &activity_ids,
         )?;
         // Publication may move completed history into the same durable archive.
         // Adopt its exact active projection so the next CAS sees the same state.
-        self.state = self.persistence.load_session_state()?;
-        self.persisted_state = self.state.clone();
+        if !activity_only {
+            self.state = self.persistence.load_session_state()?;
+            self.selection_projection = false;
+            self.persisted_state = self.state.clone();
+        }
         self.effects.acknowledge_launch_publication();
         self.effects
             .finish_idle_retirement_publication(&retirement_ids)?;
@@ -2338,11 +3182,14 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         let id = optional_string(command, "profileId")
             .or_else(|| optional_string(command, "runtimeProfile"));
         let Some(id) = id else {
-            return if explicit_manual == Some(true) {
-                Err("manual_login_requires_persistent_profile".into())
-            } else {
-                Ok(())
-            };
+            if explicit_manual == Some(true) {
+                if !self.effects.admits_ordinary_sessions() {
+                    return Err("manual_login_requires_native_remote_desktop".into());
+                }
+                reqwest::Url::parse(required_string(command, "url")?)
+                    .map_err(|_| "manual_login_url_invalid")?;
+            }
+            return Ok(());
         };
         let profile = self
             .catalog
@@ -2572,12 +3419,28 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         let request = if let Some(profile_id) = optional_string(command, "profileId") {
             OpenBrowserSession::exact_profile(session_name, profile_id, activity_at_ms)
         } else {
-            OpenBrowserSession::disposable(
+            let request = OpenBrowserSession::disposable(
                 session_name,
                 optional_string(command, "disposablePolicyId")
                     .unwrap_or(DEFAULT_DISPOSABLE_POLICY_ID),
                 activity_at_ms,
-            )
+            );
+            if command
+                .get("manualLogin")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            {
+                request.with_manual_login_url(required_string(command, "url")?)
+            } else {
+                request
+            }
+        };
+        let request = if let Some(selection) = command.get("workspaceDisposableBuild") {
+            let build = browser_build_selection::requested_build(selection, &[])?
+                .ok_or("workspace_build_required")?;
+            request.with_disposable_executable(build.path)
+        } else {
+            request
         };
         let request = if let Some(binding) = &hosted {
             request.with_placement(binding.placement.clone())
@@ -2643,33 +3506,113 @@ where
     P: BrowserSessionPersistence,
     E: BrowserSessionEffects + ManagedBrowserCommandEffects,
 {
-    /// Recreate only an automatically expired addressed task. Freeze the request
-    /// before effects and use the ordinary no-replay tab creation protocol.
-    fn recreate_expired_handoff(&mut self, handoff_id: &str, now_ms: u64) -> Result<(), String> {
-        if agent_browser_service_model::resolve_remote_view_tab_handoff(&self.state, handoff_id)
-            .is_ok()
+    /// Recreate automatic expiry or an explicitly reopened closed target through
+    /// the ordinary no-replay protocol. A profile replacement is a separate choice.
+    fn recreate_expired_handoff(
+        &mut self,
+        handoff_id: &str,
+        now_ms: u64,
+        choice: Option<bool>,
+        reconstruct_unmapped: bool,
+    ) -> Result<(), String> {
+        if !reconstruct_unmapped
+            && agent_browser_service_model::resolve_remote_view_tab_handoff(&self.state, handoff_id)
+                .is_ok()
         {
             return Ok(());
         }
-        let intent = agent_browser_service_model::remote_view_handoff_resume_intent(
-            &self.state,
-            handoff_id,
-            now_ms,
-        )?;
         let mut link = self
             .state
             .remote_view_tab_handoffs
             .get(handoff_id)
             .ok_or("remote_view_tab_handoff_missing")?
             .clone();
+        let pending_reopen = link
+            .reopen
+            .as_ref()
+            .zip(link.recreation.as_ref())
+            .is_some_and(|(saved, pending)| saved.request_id == pending.request_id);
+        let explicit = choice.is_some() || pending_reopen;
+        let intent = if explicit {
+            super::browser_session_remote_view::handoff_resume_intent(
+                &self.state,
+                handoff_id,
+                true,
+            )?
+        } else {
+            super::browser_session_remote_view::handoff_resume_intent(
+                &self.state,
+                handoff_id,
+                false,
+            )?
+        };
+        if let Some(requested) = choice {
+            if let Some(pending) = &link.recreation {
+                if link.reopen.as_ref().is_none_or(|saved| {
+                    saved.request_id != pending.request_id || saved.fresh_profile != requested
+                }) {
+                    return Err("remote_view_handoff_reopen_choice_conflict".into());
+                }
+            }
+        }
+        let fresh = if pending_reopen {
+            link.reopen
+                .as_ref()
+                .is_some_and(|saved| saved.fresh_profile)
+        } else {
+            choice.unwrap_or(false)
+        };
+        if explicit {
+            let profile = self.catalog.profiles.get(&intent.profile_id).or_else(|| {
+                self.state
+                    .disposable_profiles
+                    .get(&intent.profile_id)
+                    .map(|allocation| &allocation.profile)
+            });
+            let available =
+                profile.is_some_and(|profile| Path::new(&profile.user_data_dir).is_dir());
+            let fresh_allowed = intent
+                .disposable_policy_id
+                .as_ref()
+                .is_some_and(|policy| self.catalog.disposable_policies.contains_key(policy));
+            if !available && (!fresh || !fresh_allowed) {
+                return Err(if !fresh && fresh_allowed && link.recreation.is_none() {
+                    "remote_view_handoff_reopen_profile_replacement_required"
+                } else {
+                    "remote_view_handoff_resume_profile_unavailable"
+                }
+                .into());
+            }
+            if fresh && available {
+                return Err("remote_view_handoff_reopen_profile_replacement_not_required".into());
+            }
+        }
+        if explicit && !fresh {
+            for browser in self
+                .state
+                .browsers
+                .values()
+                .filter(|browser| browser.profile_id == intent.profile_id)
+            {
+                super::browser_host_control::preflight_reopen(&browser.id, handoff_id)?;
+            }
+        }
         if link.recreation.is_none() {
+            let request_id = uuid::Uuid::new_v4().to_string();
             link.resume = Some(intent.clone());
             link.recreation = Some(
                 agent_browser_service_model::RemoteViewTabHandoffRecreation {
-                    request_id: uuid::Uuid::new_v4().to_string(),
+                    request_id: request_id.clone(),
                     requested_at_ms: now_ms,
                 },
             );
+            if choice.is_some() {
+                link.reopen = Some(agent_browser_service_model::RemoteViewTabHandoffReopen {
+                    request_id,
+                    fresh_profile: fresh,
+                    reopened_tab_id: None,
+                });
+            }
             self.state
                 .remote_view_tab_handoffs
                 .insert(handoff_id.to_owned(), link.clone());
@@ -2683,11 +3626,12 @@ where
             "action":"tab_new", "activityAtMs":pending.requested_at_ms,
             "resumeHandoffId":handoff_id,
         });
-        if self.catalog.profiles.contains_key(&intent.profile_id)
-            || self
-                .state
-                .disposable_profiles
-                .contains_key(&intent.profile_id)
+        if !fresh
+            && (self.catalog.profiles.contains_key(&intent.profile_id)
+                || self
+                    .state
+                    .disposable_profiles
+                    .contains_key(&intent.profile_id))
         {
             request["profileId"] = serde_json::json!(intent.profile_id);
         } else if let Some(policy) = intent.disposable_policy_id {
@@ -2705,6 +3649,63 @@ where
         Ok(())
     }
 
+    /// Repair an old publication by admitting a new exact target through the
+    /// existing frozen reconstruction owner. Historical mapping stays absent.
+    fn reconstruct_unmapped_handoff(&mut self, id: &str, now_ms: u64) -> Result<(), String> {
+        let target = agent_browser_service_model::resolve_remote_view_tab_handoff(&self.state, id)?;
+        super::browser_host_control::preflight_reopen(&target.browser.id, id)?;
+        let connection = rusqlite::Connection::open(self.persistence.runtime_database_path()?)
+            .map_err(|_| "browser_handoff_reconstruction_custody_unconfirmed")?;
+        super::browser_launch_custody_store::qualify_unmapped_handoff_reconstruction(
+            &connection,
+            &self.persisted_state,
+            id,
+        )?;
+        let intent =
+            super::browser_session_remote_view::handoff_resume_intent(&self.state, id, false)?;
+        if intent.url.is_none() {
+            return Err("browser_handoff_reconstruction_destination_unavailable".into());
+        }
+        self.recreate_expired_handoff(id, now_ms, Some(false), true)?;
+        let target = agent_browser_service_model::resolve_remote_view_tab_handoff(&self.state, id)?;
+        self.focus_browser(&target.browser.id, Some(&target.tab.target_id), now_ms)?;
+        Ok(())
+    }
+
+    /// Finish only the published exact target's renewed human invitation.
+    /// Keeping the choice until this commit makes interruption safe to retry.
+    fn complete_handoff_reopen_interaction(&mut self, id: &str, now_ms: u64) -> Result<(), String> {
+        let Some(choice) = self
+            .state
+            .remote_view_tab_handoffs
+            .get(id)
+            .and_then(|link| link.reopen.clone())
+        else {
+            return Ok(());
+        };
+        let target = agent_browser_service_model::resolve_remote_view_tab_handoff(&self.state, id)?;
+        if choice.reopened_tab_id.as_deref() != Some(target.tab.id.as_str()) {
+            return Err("remote_view_handoff_reopen_target_unpublished".into());
+        }
+        let digest = agent_browser_service_model::remote_view_native_target_digest(id, &target)?;
+        super::browser_host_control::begin_reopened_handoff(
+            &target.browser.id,
+            id,
+            &digest,
+            &choice.request_id,
+        )?;
+        // The viewer needs a current private context in addition to cooperative
+        // ownership. Keep the choice until that binding is durably prepared.
+        self.prepare_native_handoff_observation(id, now_ms)?;
+        self.state
+            .remote_view_tab_handoffs
+            .get_mut(id)
+            .ok_or("remote_view_tab_handoff_missing")?
+            .reopen = None;
+        self.commit_state()?;
+        Ok(())
+    }
+
     /// Admit ordinary requests through the configured Remote View owner, or
     /// route to an existing managed session. Only unconfigured, unowned lanes
     /// return None for legacy routing. Retained idle browsers recover through
@@ -2718,15 +3719,18 @@ where
         name: &str,
         command: &serde_json::Value,
     ) -> Result<serde_json::Value, String> {
+        let started = std::time::Instant::now();
         let now_ms = current_unix_ms();
         let mut focus = command.clone();
         focus["action"] = serde_json::json!("view_focus");
         focus["operatorFocus"] = serde_json::json!(true);
-        use super::service_store::{LockedServiceStateRepository, ServiceStateRepository};
+        focus["existingDesktopSelection"] = serde_json::json!(true);
+        use super::service_store::LockedServiceStateRepository;
         super::stream::verify_operator_focus(
-            &LockedServiceStateRepository::default_json()?.load_snapshot()?,
+            &LockedServiceStateRepository::default_json()?.load_operator_focus_context(&focus)?,
             &focus,
         )?;
+        let proof_checked = started.elapsed();
         let browser_id = required_string(command, "browserId")?;
         let target_id = required_string(command, "targetId")?;
         let tab = self
@@ -2747,34 +3751,43 @@ where
         }
         validate_handoff_ttl(command, now_ms, &self.state.retention_policy)?;
         let ttl = pending_human_retention(command)?;
-        let id = self
+        let browser = self
             .state
-            .remote_view_tab_handoffs
-            .values()
-            .find(|link| {
-                link.session_id == session.id
-                    && link.tab_id == tab.id
-                    && link.check_link_at(now_ms).is_ok()
-            })
-            .map(|link| link.id.clone())
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let mut link = agent_browser_service_model::retain_remote_view_tab_handoff_at(
-            &mut self.state,
-            &id,
-            &session.id,
-            &tab.id,
-            now_ms,
-        )?;
+            .browsers
+            .get(browser_id)
+            .ok_or("operator_focus_browser_missing")?
+            .clone();
+        let target_resolved = started.elapsed();
+        self.effects
+            .begin_browser_operation(&self.persisted_state, &browser)?;
+        let operation_begun = started.elapsed();
+        self.effects
+            .retain_live_browser_for_handoff(&self.persisted_state, &browser)?;
+        let browser_retained = started.elapsed();
+        let mut link = self.retain_ordinary_task_handoff(&session, &tab, command, now_ms)?;
+        let id = link.id.clone();
         if let Some(ttl) = command
             .get("handoffTtlMs")
             .and_then(serde_json::Value::as_u64)
         {
-            link.extend_link_retention(now_ms, ttl)?;
-            self.state
-                .remote_view_tab_handoffs
-                .insert(id.clone(), link.clone());
+            if link.expires_at_ms.is_some() {
+                let origin = crate::connection::stable_time::authority_now()?.service_origin()?;
+                link.extend_qualified_retention(origin, ttl)?;
+                self.state
+                    .remote_view_tab_handoffs
+                    .insert(id.clone(), link.clone());
+            }
         }
-        self.commit_state()?;
+        let link_retained = started.elapsed();
+        // Reselecting an existing tab normally leaves its durable link unchanged.
+        if self.state != self.persisted_state
+            || self.effects.pending_launch_intent().is_some()
+            || !self.effects.pending_idle_retirement_ids().is_empty()
+            || !self.effects.pending_browser_activity_ids().is_empty()
+        {
+            self.commit_state()?;
+        }
+        let changes_committed = started.elapsed();
         let unused = self
             .state
             .tab_metadata
@@ -2786,18 +3799,40 @@ where
                     "handoffId":id,"handoffOperation":"prepare_human","pendingHumanRetentionMs":ttl,"activityAtMs":now_ms}))?;
             }
         }
+        let link_prepared = started.elapsed();
         self.prepare_native_handoff_observation(&id, now_ms)?;
+        let observation_prepared = started.elapsed();
         let selected = self.execute_operator_focus(&focus)?;
         if selected["success"] != true {
             return Ok(selected);
         }
-        Ok(serde_json::json!({"id":command["id"],"success":true,
+        let mut result = serde_json::json!({"id":command["id"],"success":true,
             "data":{"handoffPrepared":true,"tabNavigation":false},
             "browserSession":{"browserId":browser_id,"profileId":session.profile_id,
                 "sessionId":session.id,"sessionName":session.name,"tabId":tab.id,"targetId":tab.target_id,
                 "handoffId":id,"handoffUrl":format!("/remote-view/{id}"),
                 "handoffCreatedAtMs":link.created_at_ms,"handoffExpiresAtMs":link.expires_at_ms},
-            "presentationState":"native_desktop","operatorVisible":{"state":"ready","proofScope":"owned_browser_window"}}))
+            "presentationState":"native_desktop","operatorVisible":{"state":"ready","proofScope":"owned_browser_window"}});
+        if command["focusTiming"] == true || std::env::var_os("AGENT_BROWSER_DEBUG").is_some() {
+            result["browserSession"]["selectionStagesMs"] = serde_json::json!({
+                "runtimeSnapshotReads":selected["runtimeSnapshotReads"],
+                "focusStages":selected["focusStagesMs"],
+                "prepareLinkStagesMs":{
+                    "verifyProof":proof_checked.as_millis(),
+                    "resolveAndBegin":(operation_begun-proof_checked).as_millis(),
+                    "resolveTarget":(target_resolved-proof_checked).as_millis(),
+                    "beginOperation":(operation_begun-target_resolved).as_millis(),
+                    "retainBrowser":(browser_retained-operation_begun).as_millis(),
+                    "retainLink":(link_retained-browser_retained).as_millis(),
+                    "commitIfChanged":(changes_committed-link_retained).as_millis(),
+                    "prepareHumanIfNeeded":(link_prepared-changes_committed).as_millis(),
+                },
+                "prepareLink":link_prepared.as_millis(),
+                "prepareObservation":(observation_prepared-link_prepared).as_millis(),
+                "focus":(started.elapsed()-observation_prepared).as_millis(),
+            });
+        }
+        Ok(result)
     }
 
     /// Keep signed operator focus separate from agent child custody. The runtime
@@ -2836,23 +3871,39 @@ where
             .get(&tab.session_id)
             .ok_or("operator_focus_session_missing")?
             .clone();
+        let started = std::time::Instant::now();
+        let current = self.persistence.focus_ownership()?;
+        let ownership = started.elapsed();
         if session.name != name
             || session.browser_id != browser.id
-            || self.persistence.load_session_state()? != self.persisted_state
+            || !super::browser_session_store::same_focus_binding(&current, &self.state, &tab)
+            || current.idle_closed_browsers.contains_key(&browser.id)
         {
             return Err("operator_focus_binding_changed".into());
         }
-        self.effects.begin_operation(&self.persisted_state)?;
+        self.effects
+            .begin_browser_operation(&self.persisted_state, &browser)?;
+        let begin = started.elapsed();
         // Restart keeps the owned process but drops its in-memory CDP manager.
         // Reattach by exact recorded identity without launching a replacement.
         if !self.effects.browser_is_live(&browser)? {
             return Err("operator_focus_browser_unavailable".into());
         }
-        let response =
+        let live = started.elapsed();
+        let mut response =
             self.effects
                 .execute_command(&browser, &tab, &session.id, &session.name, command)?;
+        let executed = started.elapsed();
         if !self.effects.pending_browser_activity_ids().is_empty() {
             self.commit_state()?;
+        }
+        if command["focusTiming"] == true || std::env::var_os("AGENT_BROWSER_DEBUG").is_some() {
+            response["focusStagesMs"] = serde_json::json!({
+                "ownership":ownership.as_millis(), "beginOperation":(begin-ownership).as_millis(),
+                "browserLive":(live-begin).as_millis(), "dispatch":(executed-live).as_millis(),
+                "publishActivity":(started.elapsed()-executed).as_millis(),
+                "windowFocusUs":response["data"]["windowFocusUs"],
+            });
         }
         Ok(response)
     }
@@ -2868,23 +3919,30 @@ where
         let command = &prepared;
         let exact_task_id = self.exact_task_selector(session_name, command)?;
         super::browser_task_operations::check_expected(&self.state, command)?;
-        for task in self
-            .state
-            .sessions
-            .values()
-            .filter(|task| exact_task_id.map_or(task.name == session_name, |id| task.id == id))
-        {
-            if let Some(operation) = self.state.profile_operation_ids.get(&task.profile_id) {
-                return Err(format!("browser_profile_operation_pending:{operation}:inspect or cancel the owner operation before page actions"));
+        let return_observation = command.get("hostControlReturnObservation").is_some()
+            && command["retainedTaskOnly"] == true;
+        if return_observation {
+            // Validate the signature and exact retained target before allowing
+            // this read past a pending lifecycle operation. Ordinary work stays fenced.
+            super::browser_host_control::check_state(&self.state, session_name, command)?;
+        } else {
+            for task in
+                self.state.sessions.values().filter(|task| {
+                    exact_task_id.map_or(task.name == session_name, |id| task.id == id)
+                })
+            {
+                if let Some(operation) = self.state.profile_operation_ids.get(&task.profile_id) {
+                    return Err(format!("browser_profile_operation_pending:{operation}:inspect or cancel the owner operation before page actions"));
+                }
             }
-        }
 
-        super::browser_host_control::check_state(&self.state, session_name, command)?;
+            super::browser_host_control::check_state(&self.state, session_name, command)?;
+        }
         super::browser_host_reconnect::check_state(&self.state, session_name, command)?;
         super::browser_host_policy::check_state(&self.state, session_name, command)?;
         if matches!(
             command["action"].as_str(),
-            Some("native_input" | "native_capture")
+            Some("native_input" | "native_capture" | "native_paste_target")
         ) {
             return self.execute_native_task(session_name, command);
         }
@@ -2966,10 +4024,7 @@ where
         let session_id = match matching_ids.as_slice() {
             [] if automatic && exact_task_id.is_none() => {
                 if self.state.managed_tab_requests.values().any(|request| {
-                    request.response.is_none()
-                        && (request.session_name == session_name
-                            || profile_id
-                                .is_some_and(|id| request.profile_id.as_deref() == Some(id)))
+                    request.response.is_none() && request.session_name == session_name
                 }) {
                     return Err("browser_session_tab_creation_readback_required".into());
                 }
@@ -3009,13 +4064,20 @@ where
             .get(&browser_id)
             .is_some_and(|browser| browser.cdp_endpoint.is_empty())
         {
+            let profile_id = &self.state.sessions[&session_id].profile_id;
             let allowed = command["observeChildTabs"] != true
                 && match command["action"].as_str() {
                     Some("url") => true,
                     Some("navigate") => self
                         .catalog
                         .profiles
-                        .get(&self.state.sessions[&session_id].profile_id)
+                        .get(profile_id)
+                        .or_else(|| {
+                            self.state
+                                .disposable_profiles
+                                .get(profile_id)
+                                .map(|entry| &entry.profile)
+                        })
                         .and_then(|profile| profile.manual_login_url.as_deref())
                         .is_some_and(|url| command["url"] == url),
                     _ => false,
@@ -3057,58 +4119,7 @@ where
         // Retain the logical target before returning an identity to a client.
         // Provider route issuance and the operator URL are separate joins.
         let handoff = if automatic && command.get("resumeHandoffId").is_none() {
-            let id = self
-                .state
-                .remote_view_tab_handoffs
-                .values()
-                .find(|record| {
-                    record.session_id == session.id
-                        && record.tab_id == tab.id
-                        && record.check_link_at(now_ms).is_ok()
-                })
-                .map(|record| record.id.clone())
-                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-            let mut record = agent_browser_service_model::retain_remote_view_tab_handoff_at(
-                &mut self.state,
-                &id,
-                &session.id,
-                &tab.id,
-                now_ms,
-            )?;
-            let ttl = match command.get("handoffTtlMs") {
-                Some(value) => Some(
-                    value
-                        .as_u64()
-                        .filter(|ttl| *ttl > 0)
-                        .ok_or("remote_view_handoff_ttl_invalid")?,
-                ),
-                None if self
-                    .state
-                    .disposable_profiles
-                    .contains_key(&session.profile_id) =>
-                {
-                    self.state.retention_policy.disposable_handoff_ttl_ms
-                }
-                None => self.state.retention_policy.durable_handoff_ttl_ms,
-            };
-            record.initialize_profile_retention(now_ms, ttl)?;
-            record.resume = Some(
-                agent_browser_service_model::RemoteViewTabHandoffResumeIntent {
-                    tab_lifetime: self.state.tab_lifetimes.get(&tab.id).cloned(),
-                    task_metadata: self.state.tab_metadata.get(&tab.id).cloned(),
-                    session_name: session.name.clone(),
-                    profile_id: session.profile_id.clone(),
-                    disposable_policy_id: self
-                        .state
-                        .disposable_profiles
-                        .get(&session.profile_id)
-                        .map(|allocation| allocation.policy_id.clone()),
-                    url: record.resume.as_ref().and_then(|intent| intent.url.clone()),
-                },
-            );
-            self.state
-                .remote_view_tab_handoffs
-                .insert(record.id.clone(), record.clone());
+            let record = self.retain_ordinary_task_handoff(&session, &tab, command, now_ms)?;
             if self.state != self.persisted_state {
                 self.commit_state()?;
             }
@@ -3116,7 +4127,13 @@ where
         } else {
             None
         };
-        self.effects.begin_operation(&self.persisted_state)?;
+        if return_observation {
+            self.effects
+                .begin_retained_observation(&self.persisted_state, &browser)?;
+        } else {
+            self.effects
+                .begin_browser_operation(&self.persisted_state, &browser)?;
+        }
         let mut response =
             self.effects
                 .execute_command(&browser, &tab, &session.id, &session.name, command)?;
@@ -3139,8 +4156,25 @@ where
                     ))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
-            self.manager()?
-                .observe_child_tabs(&session.id, &children, now_ms)?;
+            let (retention, limit, source) =
+                self.persistence.session_admission_limits(&session.id)?;
+            let (admitted, deferred) = {
+                let mut manager = self
+                    .manager()?
+                    .with_admission_limits(retention, limit, source)?;
+                let admitted = manager
+                    .observe_child_tabs(&session.id, &children, now_ms)?
+                    .len();
+                (admitted, manager.deferred_child_tab_count())
+            };
+            let admission = serde_json::json!({"admittedCount":admitted,"deferredEligibleTargetCount":deferred,
+                "limit":limit,"policySource":source,"state":if deferred == 0 {"complete"}else{"deferred"},
+                "continuation":"Observe the same task again or increase maximumPopupAdmissions through task_operation capacity; no original input replay"});
+            if response["data"].is_object() {
+                response["data"]["popupAdmission"] = admission;
+            } else {
+                response["popupAdmission"] = admission;
+            }
             if self.state != self.persisted_state {
                 self.commit_state()?;
             }
@@ -3263,13 +4297,9 @@ where
                 self.state
                     .remote_view_tab_handoffs
                     .get(handoff)
-                    .ok_or("remote_view_tab_handoff_missing")?
-                    .check_link_at(
-                        command
-                            .get("activityAtMs")
-                            .and_then(serde_json::Value::as_u64)
-                            .unwrap_or_else(current_unix_ms),
-                    )?;
+                    .ok_or("remote_view_tab_handoff_missing")
+                    .map_err(str::to_owned)
+                    .and_then(super::browser_session_remote_view::check_handoff_time)?;
                 agent_browser_service_model::resolve_remote_view_tab_handoff(&self.state, handoff)
                     .map_err(|_| "browser_session_tab_request_target_closed")?;
             } else {
@@ -3353,13 +4383,12 @@ where
                 return Err("browser_session_browser_selector_conflict".into());
             }
         }
-        if self.state.managed_tab_requests.values().any(|request| {
-            request.response.is_none()
-                && (request.session_name == session_name
-                    || profile
-                        .as_ref()
-                        .is_some_and(|id| request.profile_id.as_ref() == Some(id)))
-        }) {
+        if self
+            .state
+            .managed_tab_requests
+            .values()
+            .any(|request| request.response.is_none() && request.session_name == session_name)
+        {
             return Err("browser_session_tab_creation_readback_required".into());
         }
         self.state.managed_tab_requests.insert(
@@ -3409,8 +4438,29 @@ where
         addressed["action"] = serde_json::json!(if command.get("url").is_some() {
             "navigate"
         } else {
-            "get_url"
+            "url"
         });
+        if optional_string(command, "resumeHandoffId").is_some_and(|id| {
+            self.state
+                .remote_view_tab_handoffs
+                .get(id)
+                .is_some_and(|link| link.reopen.is_some())
+        }) {
+            // Session admission is lazy about its initial tab. Publish that
+            // exact target before attesting the one reconstruction command.
+            self.tab_for_navigation(&session_id, now_ms)?;
+            let task = &self.state.sessions[&session_id];
+            let tab = &self.state.tabs[task
+                .current_tab_id
+                .as_ref()
+                .ok_or("browser_session_current_tab_missing")?];
+            addressed["sessionId"] = serde_json::json!(task.id);
+            addressed["sessionName"] = serde_json::json!(task.name);
+            addressed["browserId"] = serde_json::json!(task.browser_id);
+            addressed["profileId"] = serde_json::json!(task.profile_id);
+            addressed["targetId"] = serde_json::json!(tab.target_id);
+            super::browser_host_control::attest_reopen_command(&self.state, &mut addressed)?;
+        }
         let mut response = self
             .execute_managed_command(session_name, &addressed)?
             .ok_or("browser_session_managed_route_changed")?;
@@ -3438,7 +4488,7 @@ where
                 {
                     return Err("remote_view_handoff_recreation_conflict".into());
                 }
-                link.check_link_at(now_ms)?;
+                super::browser_session_remote_view::check_handoff_time(&link)?;
                 link.session_id = response["browserSession"]["sessionId"]
                     .as_str()
                     .ok_or("remote_view_handoff_recreation_identity_missing")?
@@ -3476,6 +4526,13 @@ where
                     self.state
                         .tab_metadata
                         .insert(link.tab_id.clone(), metadata.clone());
+                }
+                if let Some(choice) = link.reopen.as_mut() {
+                    if choice.request_id != id {
+                        return Err("remote_view_handoff_reopen_choice_conflict".into());
+                    }
+                    choice.reopened_tab_id = Some(link.tab_id.clone());
+                    link.native_observation = None;
                 }
                 link.resume = Some(target);
                 link.recreation = None;
@@ -3698,6 +4755,509 @@ fn current_unix_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn restoration_uses_published_profile_for_custody_before_selecting_previous_mode() {
+        let directory = TempDirectory::new();
+        fs::create_dir_all(directory.0.join("work")).unwrap();
+        let legacy = directory.0.join("state.json");
+        fs::write(&legacy, serde_json::json!({"profiles":{"work":{"id":"work","name":"Synthetic","userDataDir":directory.0.join("work"),"profileClass":"durable_named"}}}).to_string()).unwrap();
+        let launches = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut host = BrowserSessionHost::load(
+            BrowserSessionSqliteStore::open_or_migrate(&directory.0, &legacy)
+                .unwrap()
+                .0,
+            BrowserSessionEffectAdapter::new(FixtureRuntime {
+                launch_attempts: launches.clone(),
+                ..FixtureRuntime::default()
+            }),
+            &legacy,
+            BrowserSessionHostConfig {
+                session_idle_timeout_ms: 300_000,
+                remote_view_desktops: vec![],
+                default_disposable_policy: None,
+                exact_url_history_maximum_bytes: 64 * 1024 * 1024,
+            },
+        )
+        .unwrap();
+        let browser: ManagedBrowserInstance = serde_json::from_value(serde_json::json!({"id":"original","profileId":"work","pid":u32::MAX,"cdpEndpoint":"ws://synthetic-original","activeSessionIds":["task"]})).unwrap();
+        let session: agent_browser_service_model::ManagedBrowserSession = serde_json::from_value(serde_json::json!({"id":"task","name":"synthetic-mode-owner","profileId":"work","browserId":"original","createdAtMs":1,"lastActivityAtMs":1,"expiresAtMs":u64::MAX,"currentTabId":"tab"})).unwrap();
+        let tab: ManagedBrowserTab = serde_json::from_value(serde_json::json!({"id":"tab","targetId":"synthetic-target","browserId":"original","sessionId":"task","createdAtMs":1,"lastActivityAtMs":1})).unwrap();
+        host.state
+            .browsers
+            .insert(browser.id.clone(), browser.clone());
+        host.state
+            .sessions
+            .insert(session.id.clone(), session.clone());
+        host.state.tabs.insert(tab.id.clone(), tab.clone());
+        host.state
+            .profile_operation_ids
+            .insert("work".into(), "restore".into());
+        host.commit_state().unwrap();
+        let profile = host.catalog.profiles["work"].clone();
+        assert!(profile.manual_login_url.is_none());
+        let original = agent_browser_service_model::RecordedProcessIdentity {
+            pid: u32::MAX,
+            start_token: "synthetic-exited-original".into(),
+            executable_path: Some("/synthetic/must-not-launch".into()),
+            browser_family: None,
+        };
+        let binding = serde_json::json!({"profile":profile,"browser":browser,"session":session,"tab":tab,"original":original,"original_mode":"Cdp","selected_build":null,"previous_build":null,"profile_data_version":null});
+        let operation: crate::native::browser_mode_operation::Operation = serde_json::from_value(serde_json::json!({"request":{"operation_id":"restore","browser_id":"original","profile_id":"work","original_process":serde_json::to_string(&original).unwrap(),"executable":"/synthetic/must-not-launch","task_ids":["task"],"requested_mode":"CdpFree"},"phase":"OriginalExited","replacement":null,"close_method":null,"effective_mode":null,"failure":null,"launch_attempts":0,"restoring_previous":true})).unwrap();
+        let connection =
+            rusqlite::Connection::open(directory.0.join("runtime.mode.sqlite3")).unwrap();
+        crate::native::browser_mode_operation::OperationStore::open(
+            &directory.0.join("runtime.mode.sqlite3"),
+        )
+        .unwrap();
+        connection.execute_batch("CREATE TABLE browser_mode_owner_bindings(id TEXT PRIMARY KEY,binding TEXT NOT NULL)").unwrap();
+        connection
+            .execute(
+                "INSERT INTO browser_mode_owner_bindings VALUES('restore',?1)",
+                [binding.to_string()],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO browser_mode_operations(id,browser_id,terminal,state) VALUES('restore','original',0,?1)",
+                [serde_json::to_string(&operation).unwrap()],
+            )
+            .unwrap();
+        let result = host.handle_command_result(&serde_json::json!({"action":"browser_session_mode_convert","sessionId":"task","sessionName":"synthetic-mode-owner","operationId":"restore","mode":"cdp_free","choice":"restore_previous","ownerConfirmed":true})).unwrap();
+        assert_eq!(result["effectiveMode"], "cdp", "custody settlement must use the published profile before selecting the retained previous mode: {result}");
+        assert_eq!(result["launchAttempts"], 1);
+        assert_eq!(
+            result["failure"],
+            "browser_profile_build_selection_unsupported"
+        );
+        assert_eq!(
+            launches.get(),
+            0,
+            "the synthetic runtime must not launch a browser"
+        );
+        assert!(host.catalog.profiles["work"].manual_login_url.is_none());
+        assert_ne!(
+            result["failure"],
+            "mode_operation_launch_custody_readback_required"
+        );
+    }
+
+    #[test]
+    fn retained_mode_native_target_accepts_only_observation_metadata_drift() {
+        let directory = TempDirectory::new();
+        let legacy = directory.0.join("state.json");
+        fs::write(&legacy, serde_json::json!({"profiles":{"work":{"id":"work","name":"Work","userDataDir":directory.0.join("work"),"profileClass":"durable_named"}}}).to_string()).unwrap();
+        let mut host = BrowserSessionHost::load(
+            BrowserSessionSqliteStore::open_or_migrate(&directory.0, &legacy)
+                .unwrap()
+                .0,
+            BrowserSessionEffectAdapter::new(FixtureRuntime {
+                live: true,
+                initial_tabs: true,
+                ..FixtureRuntime::default()
+            }),
+            &legacy,
+            BrowserSessionHostConfig {
+                session_idle_timeout_ms: 300_000,
+                remote_view_desktops: vec![],
+                default_disposable_policy: None,
+                exact_url_history_maximum_bytes: 64 * 1024 * 1024,
+            },
+        )
+        .unwrap();
+        let opened = host
+            .open(OpenBrowserSession::exact_profile(
+                "mode-retained",
+                "work",
+                1_000,
+            ))
+            .unwrap();
+        host.tab_for_navigation(&opened.session_id, 1_000).unwrap();
+        host.state
+            .browsers
+            .get_mut(&opened.browser_id)
+            .unwrap()
+            .desktop = Some(agent_browser_service_model::RemoteViewFixedDesktop {
+            desktop_id: "fixture-desktop".into(),
+            friendly_route_label: "Fixture".into(),
+            generation: 1,
+        });
+        host.commit_state().unwrap();
+        let session = host.state.sessions[&opened.session_id].clone();
+        let retained = agent_browser_service_model::RemoteViewTabHandoffTarget {
+            browser: host.state.browsers[&session.browser_id].clone(),
+            tab: host.state.tabs[session.current_tab_id.as_ref().unwrap()].clone(),
+            session,
+        };
+        let session = host.state.sessions.get_mut(&opened.session_id).unwrap();
+        session.last_activity_at_ms += 5_000;
+        session.expires_at_ms += 5_000;
+        host.state
+            .tabs
+            .get_mut(&retained.tab.id)
+            .unwrap()
+            .last_activity_at_ms += 5_000;
+        host.commit_state().unwrap();
+        let target =
+            super::browser_mode_host::retained_mode_native_target(&retained, &host.state).unwrap();
+        let error = host
+            .native_browser_command(&target, &serde_json::json!({"action":"native_close"}))
+            .unwrap_err();
+        assert_eq!(error, "browser_native_original_identity_unavailable", "unchanged original target must pass the actual Native target guard; fixture has no process custody and cannot dispatch");
+        for (pointer, value) in [
+            ("/browser/id", serde_json::json!("other")),
+            ("/browser/profileId", serde_json::json!("other")),
+            ("/browser/pid", serde_json::json!(9001)),
+            ("/browser/cdpEndpoint", serde_json::json!("ws://other")),
+            ("/browser/desktop/desktop_id", serde_json::json!("other")),
+            ("/browser/desktop/generation", serde_json::json!(2)),
+            ("/browser/activeSessionIds", serde_json::json!(["peer"])),
+            ("/session/id", serde_json::json!("other")),
+            ("/session/name", serde_json::json!("other")),
+            ("/session/profileId", serde_json::json!("other")),
+            ("/session/browserId", serde_json::json!("other")),
+            ("/session/createdAtMs", serde_json::json!(9001)),
+            ("/session/currentTabId", serde_json::json!("other")),
+            ("/tab/id", serde_json::json!("other")),
+            ("/tab/targetId", serde_json::json!("other")),
+            ("/tab/browserId", serde_json::json!("other")),
+            ("/tab/sessionId", serde_json::json!("other")),
+            ("/tab/createdAtMs", serde_json::json!(9001)),
+        ] {
+            let mut changed = serde_json::json!({"browser":&target.browser,"session":&target.session,"tab":&target.tab});
+            *changed.pointer_mut(pointer).expect("fixture field exists") = value;
+            let changed = agent_browser_service_model::RemoteViewTabHandoffTarget {
+                browser: serde_json::from_value(changed["browser"].clone()).unwrap(),
+                session: serde_json::from_value(changed["session"].clone()).unwrap(),
+                tab: serde_json::from_value(changed["tab"].clone()).unwrap(),
+            };
+            let mut state = host.state.clone();
+            state
+                .browsers
+                .insert(retained.browser.id.clone(), changed.browser);
+            state
+                .sessions
+                .insert(retained.session.id.clone(), changed.session);
+            state.tabs.insert(retained.tab.id.clone(), changed.tab);
+            assert!(
+                super::browser_mode_host::retained_mode_native_target(&retained, &state).is_err(),
+                "identity change must reject: {pointer}"
+            );
+        }
+        let before = host.persisted_state.clone();
+        let mut concurrent = before.clone();
+        concurrent
+            .profile_operation_ids
+            .insert("peer-profile".into(), "peer-operation".into());
+        host.persistence
+            .compare_and_save_session_state(&before, &concurrent)
+            .unwrap();
+        assert_eq!(
+            host.native_browser_command(&target, &serde_json::json!({"action":"native_close"}))
+                .unwrap_err(),
+            "browser_native_target_changed:refresh task",
+            "current target metadata must not bypass concurrent persisted-state fence"
+        );
+    }
+
+    use agent_browser_service_model::{RemoteViewApplicationAdapter, RemoteViewSessionEffects};
+    #[test]
+    fn native_handoff_preserves_live_browser_and_pending_mode_operation() {
+        for (live, recovery) in [(true, false), (false, false), (false, true)] {
+            let directory = TempDirectory::new();
+            let legacy = directory.0.join("state.json");
+            fs::write(&legacy, serde_json::json!({"profiles":{"work":{"id":"work","name":"Work","userDataDir":directory.0.join("work"),"profileClass":"durable_named"}}}).to_string()).unwrap();
+            let launches = std::rc::Rc::new(std::cell::Cell::new(0));
+            let mut host = BrowserSessionHost::load(
+                BrowserSessionSqliteStore::open_or_migrate(&directory.0, &legacy)
+                    .unwrap()
+                    .0,
+                BrowserSessionEffectAdapter::new(FixtureRuntime {
+                    live,
+                    initial_tabs: true,
+                    launch_attempts: launches.clone(),
+                    ..FixtureRuntime::default()
+                }),
+                &legacy,
+                BrowserSessionHostConfig {
+                    session_idle_timeout_ms: 300_000,
+                    remote_view_desktops: Vec::new(),
+                    default_disposable_policy: None,
+                    exact_url_history_maximum_bytes: 64 * 1024 * 1024,
+                },
+            )
+            .unwrap();
+            let opened = host
+                .open(OpenBrowserSession::exact_profile(
+                    "handoff-pending",
+                    "work",
+                    1_000,
+                ))
+                .unwrap();
+            host.tab_for_navigation(&opened.session_id, 1_000).unwrap();
+            let tab = host.state.sessions[&opened.session_id]
+                .current_tab_id
+                .clone()
+                .unwrap();
+            agent_browser_service_model::retain_remote_view_tab_handoff(
+                &mut host.state,
+                "same-link",
+                &opened.session_id,
+                &tab,
+            )
+            .unwrap();
+            host.state
+                .profile_operation_ids
+                .insert("work".into(), "pending-mode".into());
+            if recovery {
+                host.state.browsers.get_mut(&opened.browser_id).unwrap().pid = u32::MAX;
+            }
+            host.commit_state().unwrap();
+            // Retain the actual nonterminal journal shape that blocks recovery.
+            let mode_path = host
+                .persistence
+                .runtime_database_path()
+                .unwrap()
+                .with_extension("mode.sqlite3");
+            let mut operations =
+                super::super::browser_mode_operation::OperationStore::open(&mode_path).unwrap();
+            let mut operation = operations
+                .request(super::super::browser_mode_operation::Request {
+                    operation_id: "pending-mode".into(),
+                    browser_id: opened.browser_id.clone(),
+                    profile_id: "work".into(),
+                    original_process: "original-process-fixture".into(),
+                    executable: "/fixture/chrome".into(),
+                    executable_sha256: None,
+                    task_ids: vec![opened.session_id.clone()],
+                    requested_mode: super::super::browser_mode_operation::Mode::CdpFree,
+                })
+                .unwrap();
+            operation.phase = super::super::browser_mode_operation::Phase::Closing;
+            if recovery {
+                operation.phase = super::super::browser_mode_operation::Phase::ClosePrompt;
+                operation.close_method =
+                    Some(super::super::browser_mode_operation::CloseMethod::Graceful);
+                let original = agent_browser_service_model::RecordedProcessIdentity {
+                    pid: u32::MAX,
+                    start_token: "linux:missing:1".into(),
+                    executable_path: Some("/fixture/chrome".into()),
+                    browser_family: Some("chrome".into()),
+                };
+                operation.request.original_process = serde_json::to_string(&original).unwrap();
+                let target = agent_browser_service_model::resolve_remote_view_tab_handoff(
+                    &host.state,
+                    "same-link",
+                )
+                .unwrap();
+                let frozen = serde_json::json!({"browser":target.browser,"session":target.session,"tab":target.tab});
+                let binding = serde_json::json!({"profile":host.catalog.profiles["work"],"browser":target.browser,"session":target.session,"tab":target.tab,"original":original,"original_mode":"Cdp","handoff_targets":{"same-link":frozen}});
+                let modes = rusqlite::Connection::open(&mode_path).unwrap();
+                modes.execute_batch("CREATE TABLE browser_mode_owner_bindings(id TEXT PRIMARY KEY,binding TEXT NOT NULL)").unwrap();
+                modes
+                    .execute(
+                        "INSERT INTO browser_mode_owner_bindings VALUES('pending-mode',?1)",
+                        [binding.to_string()],
+                    )
+                    .unwrap();
+            }
+            let journal = serde_json::to_string(&operation).unwrap();
+            rusqlite::Connection::open(&mode_path)
+                .unwrap()
+                .execute(
+                    "UPDATE browser_mode_operations SET state=?1 WHERE id='pending-mode'",
+                    [&journal],
+                )
+                .unwrap();
+            let before = launches.get();
+            let result = host.handle_command_result(&serde_json::json!({
+                "action":"service_remote_view_handoff_resolve", "handoffId":"same-link",
+                "nativeDesktop":true, "activityAtMs":2_000,
+            }));
+            if recovery {
+                let response = result.expect("missing frozen original exposes read-only controls");
+                assert_eq!(response["status"], "mode_recovery");
+                assert_eq!(response["operatorVisible"]["state"], "not_ready");
+                assert_eq!(response["modeRecovery"]["operationId"], "pending-mode");
+            } else if live {
+                let response =
+                    result.expect("a pending mode change must not block the original live desktop");
+                assert_eq!(response["operatorVisible"]["state"], "ready");
+                assert_eq!(response["browserId"], opened.browser_id);
+                assert_eq!(response["tabId"], tab);
+            } else {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .contains("browser_profile_operation_in_progress"),
+                    "a missing original must retain the original mode fence"
+                );
+            }
+            assert_eq!(
+                launches.get(),
+                before,
+                "handoff must not launch a replacement"
+            );
+            assert_eq!(host.state.profile_operation_ids["work"], "pending-mode");
+            assert_eq!(operations.read("pending-mode").unwrap(), Some(operation));
+            assert_eq!(host.state.remote_view_tab_handoffs["same-link"].tab_id, tab);
+        }
+    }
+
+    #[test]
+    fn host_control_return_observation_during_mode_conversion_preserves_pending_operation() {
+        retained_return_observation_fixture(|host| (host, None));
+    }
+
+    #[test]
+    fn configured_remote_host_control_return_preserves_pending_operation() {
+        retained_return_observation_fixture(|host| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let adapter = RemoteViewApplicationAdapter::new(
+                "agent-browser".into(),
+                super::super::remote_view_application_http::RemoteViewApplicationHttp::new(
+                    &format!("http://{}", listener.local_addr().unwrap()),
+                    std::time::Duration::from_secs(1),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let store = BrowserSessionSqliteStore::launch_custody_fixture(
+                rusqlite::Connection::open_in_memory().unwrap(),
+                true,
+            )
+            .unwrap();
+            let effects =
+                RemoteViewSessionEffects::new(host.effects, adapter, store, vec![], || {
+                    uuid::Uuid::new_v4().to_string()
+                })
+                .unwrap();
+            (
+                BrowserSessionHost {
+                    persistence: host.persistence,
+                    effects,
+                    catalog: host.catalog,
+                    state: host.state,
+                    persisted_state: host.persisted_state,
+                    manager_config: host.manager_config,
+                    exact_url_history_maximum_bytes: host.exact_url_history_maximum_bytes,
+                    native_use_cursor: host.native_use_cursor,
+                    selection_projection: host.selection_projection,
+                },
+                Some(listener),
+            )
+        });
+    }
+
+    fn retained_return_observation_fixture<
+        E: BrowserSessionEffects + ManagedBrowserCommandEffects,
+    >(
+        wrap: impl Fn(
+            BrowserSessionHost<BrowserSessionJsonStore, BrowserSessionEffectAdapter<FixtureRuntime>>,
+        ) -> (
+            BrowserSessionHost<BrowserSessionJsonStore, E>,
+            Option<std::net::TcpListener>,
+        ),
+    ) {
+        for live in [true, false] {
+            use crate::test_utils::EnvGuard;
+            let directory = TempDirectory::new();
+            let guard = EnvGuard::new(&[
+                "HOME",
+                "AGENT_BROWSER_HOME",
+                "AGENT_BROWSER_TEST_ALLOW_LIVE_HOME",
+            ]);
+            guard.set("HOME", directory.0.to_str().unwrap());
+            guard.set(
+                "AGENT_BROWSER_HOME",
+                directory.0.join(".agent-browser").to_str().unwrap(),
+            );
+            guard.set("AGENT_BROWSER_TEST_ALLOW_LIVE_HOME", "1");
+            fs::create_dir_all(directory.0.join(".agent-browser/service")).unwrap();
+            let legacy = directory.0.join("state.json");
+            fs::write(&legacy, serde_json::json!({"profiles":{"work":{"id":"work","name":"Work","userDataDir":directory.0.join("work"),"profileClass":"durable_named"}}}).to_string()).unwrap();
+            let launches = std::rc::Rc::new(std::cell::Cell::new(0));
+            let mut host = BrowserSessionHost::load(
+                BrowserSessionJsonStore::new(&directory.0),
+                BrowserSessionEffectAdapter::new(FixtureRuntime {
+                    live,
+                    initial_tabs: true,
+                    launch_attempts: launches.clone(),
+                    ..FixtureRuntime::default()
+                }),
+                &legacy,
+                BrowserSessionHostConfig {
+                    session_idle_timeout_ms: 300_000,
+                    remote_view_desktops: Vec::new(),
+                    default_disposable_policy: None,
+                    exact_url_history_maximum_bytes: 64 * 1024 * 1024,
+                },
+            )
+            .unwrap();
+            let opened = host
+                .open(OpenBrowserSession::exact_profile(
+                    "return-pending",
+                    "work",
+                    1_000,
+                ))
+                .unwrap();
+            host.tab_for_navigation(&opened.session_id, 1_000).unwrap();
+            let browser = host.state.sessions[&opened.session_id].browser_id.clone();
+            let tab = host.state.tabs[host.state.sessions[&opened.session_id]
+                .current_tab_id
+                .as_ref()
+                .unwrap()]
+            .clone();
+            // Hosted proof exercises the same signed observation admission. Public
+            // standalone tests additionally verify the actual managed OS process.
+            host.state.host_bindings.insert(opened.session_id.clone(), serde_json::from_value(serde_json::json!({"request":{"version":1,"hostId":"app","participantId":"participant","sessionId":"app-session","placement":{"mode":"required","desktop":{"desktopId":"desktop","generation":1}}},"desktop":{"desktop_id":"desktop","friendly_route_label":"Desktop 1","generation":1}})).unwrap());
+            host.state
+                .profile_operation_ids
+                .insert("work".into(), "pending-mode".into());
+            host.commit_state().unwrap();
+            super::super::browser_host_control::change(
+                &browser, "takeover", 0, "operator", "Assist", true,
+            )
+            .unwrap();
+            let proof = super::super::browser_host_control::attest_return_observation(serde_json::json!({"browserId":browser,"taskId":opened.session_id,"profileId":"work","targetId":tab.target_id,"expectedEpoch":1,"actor":"operator","reason":"Return after assistance"})).unwrap();
+            let command = serde_json::json!({"action":"url","sessionName":"return-pending","sessionId":opened.session_id,"targetId":tab.target_id,"hostControlFreshObservation":true,"retainedTaskOnly":true,"hostControlReturnObservation":proof});
+            let before = launches.get();
+            let (mut host, provider) = wrap(host);
+            let result = host.execute_managed_command("return-pending", &command);
+            if live {
+                let response = result.unwrap().unwrap();
+                assert_eq!(response["data"]["action"], "url");
+                assert_eq!(response["data"]["targetId"], tab.target_id);
+            } else {
+                assert_eq!(
+                    result.unwrap_err(),
+                    "browser_control_fresh_observation_cannot_recover_browser"
+                );
+            }
+            if let Some(provider) = provider {
+                assert!(
+                    matches!(provider.accept(),Err(error) if error.kind()==std::io::ErrorKind::WouldBlock)
+                );
+            }
+            assert_eq!(launches.get(), before);
+            assert_eq!(host.state().profile_operation_ids["work"], "pending-mode");
+            assert_eq!(
+                super::super::browser_host_control::metadata(&browser).unwrap()["owner"],
+                "human"
+            );
+            let mut ordinary = command;
+            ordinary
+                .as_object_mut()
+                .unwrap()
+                .remove("hostControlReturnObservation");
+            assert!(host
+                .execute_managed_command("return-pending", &ordinary)
+                .unwrap_err()
+                .contains("browser_profile_operation_pending"));
+        }
+    }
+
     #[test]
     fn host_control_return_observation_cannot_recover_while_human_is_still_held() {
         use crate::test_utils::EnvGuard;
@@ -3797,11 +5357,35 @@ mod tests {
         pending_intent: Option<BrowserLaunchIntent>,
         initial_tabs: bool,
         navigation_failure: bool,
+        browser_close_failure: bool,
         navigation_attempts: std::rc::Rc<std::cell::Cell<u32>>,
         acknowledgements: std::rc::Rc<std::cell::Cell<u32>>,
     }
 
+    impl agent_browser_service_model::RemoteViewBrowserProcessEffects for FixtureRuntime {
+        fn launch(
+            &mut self,
+            _profile: &BrowserProfileCatalogEntry,
+            _intent: &BrowserLaunchIntent,
+            _environment: agent_browser_service_model::RemoteViewPrivateLaunchEnvironment,
+            _observation: &agent_browser_service_model::RemoteViewAssignmentObservation,
+        ) -> Result<BrowserLaunch, agent_browser_service_model::RemoteViewBrowserProcessError>
+        {
+            panic!("retained observation must not launch a Remote View process")
+        }
+    }
+
     impl BrowserRuntimeDriver for FixtureRuntime {
+        fn begin_retained_observation(
+            &mut self,
+            expected: &BrowserSessionState,
+            browser: &ManagedBrowserInstance,
+        ) -> Result<(), String> {
+            if expected.browsers.get(&browser.id) != Some(browser) {
+                return Err("fixture_observation_changed".into());
+            }
+            Ok(())
+        }
         fn pending_launch_intent(&self) -> Option<BrowserLaunchIntent> {
             self.pending_intent.clone()
         }
@@ -3832,6 +5416,9 @@ mod tests {
         }
 
         fn close_browser(&mut self, _browser: &ManagedBrowserInstance) -> Result<(), String> {
+            if self.browser_close_failure {
+                return Err("synthetic_browser_cleanup_failed".into());
+            }
             Ok(())
         }
 
@@ -3937,6 +5524,121 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn pending_mode_replacement_window_observation_ignores_peer_activity() {
+        use std::io::{Read, Write};
+        use std::time::{Duration, Instant};
+        let environment = crate::test_utils::EnvGuard::new(&[
+            "AGENT_BROWSER_REMOTE_VIEW_ORIGIN",
+            "AGENT_BROWSER_REMOTE_VIEW_CONTROL_TOKEN_FILE",
+        ]);
+        environment.remove("AGENT_BROWSER_REMOTE_VIEW_CONTROL_TOKEN_FILE");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        environment.set(
+            "AGENT_BROWSER_REMOTE_VIEW_ORIGIN",
+            &format!("http://{}", listener.local_addr().unwrap()),
+        );
+        listener.set_nonblocking(true).unwrap();
+        let original =
+            crate::process_identity::capture_process_identity(std::process::id(), None, None)
+                .unwrap();
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../docs/dev/contracts/remote-view-application-r3.v1.fixture.json"
+        ))
+        .unwrap();
+        let target: agent_browser_service_model::RemoteViewApplicationTarget =
+            serde_json::from_value(fixture["assignmentObservation"]["target"].clone()).unwrap();
+        let token = original.start_token.strip_prefix("linux:").unwrap();
+        let (boot, start) = token.split_once(':').unwrap();
+        let snapshot = serde_json::json!({
+            "desktopId":target.viewing_desktop_id,"generation":target.viewing_generation,
+            "windows":{"windows":[{"id":1,"pid":original.pid,"active":true,
+                "x":0,"y":0,"width":100,"height":100,
+                "processIdentity":{"pid":original.pid,"executable":original.executable_path,
+                    "boot_id":boot,"start_token":start}}]}
+        })
+        .to_string();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(2)))
+                            .unwrap();
+                        let mut bytes = Vec::new();
+                        loop {
+                            let mut chunk = [0; 4096];
+                            let count = stream.read(&mut chunk).unwrap();
+                            assert!(count > 0, "observation request ended early");
+                            bytes.extend_from_slice(&chunk[..count]);
+                            assert!(bytes.len() < 32_768);
+                            if let Some(end) = bytes.windows(4).position(|v| v == b"\r\n\r\n") {
+                                let headers = String::from_utf8_lossy(&bytes[..end]);
+                                let length: usize = headers
+                                    .lines()
+                                    .find_map(|line| {
+                                        let (name, value) = line.split_once(':')?;
+                                        name.eq_ignore_ascii_case("content-length")
+                                            .then(|| value.trim().parse().unwrap())
+                                    })
+                                    .unwrap();
+                                if bytes.len() >= end + 4 + length {
+                                    break;
+                                }
+                            }
+                        }
+                        assert!(String::from_utf8_lossy(&bytes)
+                            .starts_with("POST /v1/agent-desktop/observe HTTP/1.1"));
+                        write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",snapshot.len(),snapshot).unwrap();
+                        return true;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("observation listener failed: {error}"),
+                }
+            }
+            false
+        });
+        let directory = TempDirectory::new();
+        let store = BrowserSessionSqliteStore::launch_custody_fixture(
+            rusqlite::Connection::open(directory.0.join("runtime.sqlite3")).unwrap(),
+            true,
+        )
+        .unwrap();
+        store
+            .save_profile_catalog(&BrowserProfileCatalog::default())
+            .unwrap();
+        let mut host = BrowserSessionHost::load(
+            store,
+            BrowserSessionEffectAdapter::new(FixtureRuntime::default()),
+            &directory.0.join("unused.json"),
+            BrowserSessionHostConfig {
+                session_idle_timeout_ms: 300_000,
+                remote_view_desktops: Vec::new(),
+                default_disposable_policy: None,
+                exact_url_history_maximum_bytes: 1024,
+            },
+        )
+        .unwrap();
+        let before = host.persisted_state.clone();
+        let mut current = before.clone();
+        current.next_session_sequence += 1;
+        host.persistence
+            .compare_and_save_session_state(&before, &current)
+            .unwrap();
+        let ready = host.native_process_window_ready(&original, &target);
+        let observed = server.join().unwrap();
+        assert!(
+            ready.is_ok(),
+            "peer activity must not block observation: {ready:?}"
+        );
+        assert!(observed, "readiness must observe the exact process window");
+        assert_eq!(host.persistence.load_session_state().unwrap(), current);
+    }
+
+    #[test]
     fn host_publishes_observed_launch_and_aggregate_atomically_before_acknowledgement() {
         use agent_browser_service_model::{LaunchCustodyAdmission, RemoteViewFixedDesktop};
         let directory = TempDirectory::new();
@@ -3993,6 +5695,7 @@ mod tests {
             manager_config: BrowserSessionManagerConfig::default(),
             exact_url_history_maximum_bytes: 1024,
             native_use_cursor: 0,
+            selection_projection: false,
         };
         host.state.browsers.insert(
             launch.browser_id.clone(),
@@ -4026,12 +5729,12 @@ mod tests {
         competing.next_session_sequence += 1;
         peer.compare_and_save_session_state(&initial, &competing)
             .unwrap();
-        assert!(host.commit_state().is_err());
-        assert_eq!(acknowledgements.get(), 0);
-        assert_eq!(peer.load_session_state().unwrap(), competing);
-        peer.compare_and_save_session_state(&competing, &initial)
-            .unwrap();
         host.commit_state().unwrap();
+        assert_eq!(
+            host.state.next_session_sequence,
+            competing.next_session_sequence
+        );
+        assert_eq!(peer.load_session_state().unwrap(), host.state);
         assert_eq!(acknowledgements.get(), 1);
         assert!(host.effects.pending_launch_intent().is_none());
         assert_eq!(host.persisted_state, host.state);
@@ -4179,6 +5882,7 @@ mod tests {
                 },
                 exact_url_history_maximum_bytes: 1024,
                 native_use_cursor: 0,
+                selection_projection: false,
             };
             let binding = BrowserHostBinding {
                 version: 1,
@@ -4246,7 +5950,92 @@ mod tests {
     }
 
     #[test]
-    fn startup_reaper_loads_retained_sessions_without_a_client_request() {
+    fn exact_tab_history_and_handoff_survive_later_browser_cleanup_failure() {
+        use crate::connection::stable_time::{fixture_stamp, Fixture};
+        let _time = Fixture::observe_with(|| Ok(fixture_stamp(10_000)));
+        let directory = TempDirectory::new();
+        let legacy_path = directory.0.join("state.json");
+        fs::write(
+            &legacy_path,
+            serde_json::json!({"profiles":{"work":{"id":"work","name":"Work",
+                "userDataDir":directory.0.join("work"),"profileClass":"durable_named"}}})
+            .to_string(),
+        )
+        .unwrap();
+        let mut host = BrowserSessionHost::load(
+            BrowserSessionSqliteStore::open_or_migrate(&directory.0, &legacy_path)
+                .unwrap()
+                .0,
+            BrowserSessionEffectAdapter::new(FixtureRuntime {
+                live: true,
+                initial_tabs: true,
+                browser_close_failure: true,
+                ..FixtureRuntime::default()
+            }),
+            &legacy_path,
+            BrowserSessionHostConfig {
+                session_idle_timeout_ms: 1_000,
+                remote_view_desktops: vec![],
+                default_disposable_policy: None,
+                exact_url_history_maximum_bytes: 1024,
+            },
+        )
+        .unwrap();
+        let original = host
+            .open(OpenBrowserSession::exact_profile("task", "work", 100))
+            .unwrap();
+        let tab = host.tab_for_navigation(&original.session_id, 100).unwrap();
+        host.state.tab_lifetimes.insert(
+            tab.tab_id.clone(),
+            agent_browser_service_model::BrowserTabLifetime {
+                inactivity_ms: Some(30),
+                pressure_inactivity_ms: None,
+            },
+        );
+        let session = host.state.sessions[&original.session_id].clone();
+        let original_tab = host.state.tabs[&tab.tab_id].clone();
+        let destination = "https://example.test/saved";
+        let handoff = host
+            .retain_ordinary_task_handoff(
+                &session,
+                &original_tab,
+                &serde_json::json!({"url": destination}),
+                100,
+            )
+            .unwrap();
+        host.retain_handoff_destination(&tab.tab_id, destination);
+        host.commit_state().unwrap();
+
+        assert_eq!(
+            host.reap(130).unwrap_err(),
+            "synthetic_browser_cleanup_failed"
+        );
+        assert!(!host.state.tabs.contains_key(&tab.tab_id));
+        assert!(host.state.remote_view_tab_handoffs[&handoff.id].target_expired);
+        let history = host.state.tab_history.last().unwrap();
+        assert_eq!(history.id, tab.tab_id);
+        assert_eq!(
+            history.reason,
+            agent_browser_service_model::BrowserTabEndReason::InactivityExpired
+        );
+
+        host.recreate_expired_handoff(&handoff.id, 131, None, false)
+            .unwrap();
+        let restored =
+            agent_browser_service_model::resolve_remote_view_tab_handoff(&host.state, &handoff.id)
+                .unwrap();
+        assert_ne!(restored.tab.id, tab.tab_id);
+        assert_eq!(restored.session.profile_id, "work");
+        assert_eq!(restored.browser.id, original.browser_id);
+        assert!(host
+            .state
+            .navigation_history
+            .iter()
+            .any(|row| { row.tab_id == restored.tab.id && row.url == destination }));
+    }
+
+    #[test]
+    fn startup_reaper_preserves_alice_when_bob_expires_and_closes_after_renewed_deadline() {
         let directory = TempDirectory::new();
         let legacy_path = directory.0.join("state.json");
         fs::write(&legacy_path, serde_json::json!({"profiles":{"work":{"id":"work","name":"Work","userDataDir":directory.0.join("work"),"profileClass":"durable_named"}}}).to_string()).unwrap();
@@ -4257,8 +6046,14 @@ mod tests {
             exact_url_history_maximum_bytes: 1024,
         };
         let mut initial = BrowserSessionHost::load(
-            BrowserSessionJsonStore::new(&directory.0),
-            BrowserSessionEffectAdapter::new(FixtureRuntime::default()),
+            BrowserSessionSqliteStore::open_or_migrate(&directory.0, &legacy_path)
+                .unwrap()
+                .0,
+            BrowserSessionEffectAdapter::new(FixtureRuntime {
+                live: true,
+                initial_tabs: true,
+                ..FixtureRuntime::default()
+            }),
             &legacy_path,
             config.clone(),
         )
@@ -4266,24 +6061,39 @@ mod tests {
         let opened = initial
             .open(OpenBrowserSession::exact_profile("alice", "work", 1_000))
             .unwrap();
-        let tab = initial
-            .manager()
+        let tab_id = initial
+            .tab_for_navigation(&opened.session_id, 1_000)
             .unwrap()
-            .new_tab(&opened.session_id, 1_000)
-            .unwrap();
+            .tab_id;
         agent_browser_service_model::retain_remote_view_tab_handoff(
             &mut initial.state,
             "startup-handoff",
             &opened.session_id,
-            &tab.tab_id,
+            &tab_id,
         )
         .unwrap();
         initial.commit_state().unwrap();
+        let bob = initial
+            .open(OpenBrowserSession::exact_profile("bob", "work", 1_001))
+            .unwrap();
+        assert_eq!(opened.browser_id, bob.browser_id);
+        let bob_tab = initial.tab_for_navigation(&bob.session_id, 1_001).unwrap();
         drop(initial);
+        use crate::connection::stable_time::{fixture_stamp, Fixture};
+        let now = std::rc::Rc::new(std::cell::Cell::new(1_000_000));
+        let source = now.clone();
+        let _time = Fixture::observe_with(move || {
+            let utc = source.get();
+            let mut stamp = fixture_stamp(utc);
+            if utc >= 1_300_001 {
+                stamp.epoch = "22222222-2222-4222-8222-222222222222".into();
+            }
+            Ok(stamp)
+        });
         let mut restarted = None;
-        reap_browser_session_host(&mut restarted, || {
+        let observed = reap_browser_session_host(&mut restarted, || {
             BrowserSessionHost::load(
-                BrowserSessionJsonStore::new(&directory.0),
+                BrowserSessionSqliteStore::open(&directory.0).unwrap(),
                 BrowserSessionEffectAdapter::new(FixtureRuntime::default()),
                 &legacy_path,
                 config,
@@ -4291,13 +6101,36 @@ mod tests {
             .map(Some)
         })
         .unwrap();
+        // A second pass at the same instant has no expiry or publication to do.
+        let owner = restarted.as_mut().unwrap();
+        let db = rusqlite::Connection::open(owner.persistence.database_path().unwrap()).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_idle_reaper_rewrite BEFORE UPDATE ON state_documents
+            WHEN NEW.kind='browser_session_state' AND NEW.json=OLD.json
+            BEGIN SELECT RAISE(ABORT,'idle reaper rewrote unchanged session state'); END;",
+        )
+        .unwrap();
+        let before = super::super::browser_session_store::session_snapshot_read_count();
+        owner
+            .reap_current()
+            .expect("an idle pass must preserve unchanged history");
+        assert_eq!(
+            super::super::browser_session_store::session_snapshot_read_count() - before,
+            1,
+            "idle reaper phases must share one current history read"
+        );
+        db.execute_batch("DROP TRIGGER reject_idle_reaper_rewrite")
+            .unwrap();
         let host = restarted
             .as_ref()
             .expect("restart reaping must load retained ownership without a client request");
-        assert!(host
+        assert!(!host
             .state
             .idle_closed_browsers
             .contains_key(&opened.browser_id));
+        assert!(host.state.sessions.contains_key(&opened.session_id));
+        assert!(observed.expired_session_ids.is_empty());
+        assert!(observed.closed_browser_ids.is_empty());
         assert!(
             agent_browser_service_model::resolve_remote_view_tab_handoff(
                 &host.state,
@@ -4306,10 +6139,51 @@ mod tests {
             .is_ok()
         );
         assert_eq!(
-            BrowserSessionJsonStore::new(&directory.0)
+            BrowserSessionSqliteStore::open(&directory.0)
+                .unwrap()
                 .load_session_state()
                 .unwrap(),
             host.state
+        );
+        let mut host = restarted.take().unwrap();
+        now.set(1_200_000);
+        host.manager()
+            .unwrap()
+            .record_navigation(&opened.session_id, "https://example.test", 2_000)
+            .unwrap();
+        host.commit_state().unwrap();
+        let observed = host.handle_command(&serde_json::json!({
+            "action": "browser_session_reap", "activityAtMs": u64::MAX
+        }));
+        assert_eq!(observed["success"], true, "{observed}");
+        assert_eq!(observed["data"]["expiredSessionIds"], serde_json::json!([]));
+        drop(host);
+        now.set(1_300_001);
+        let result = reap_browser_session_host(&mut restarted, || {
+            BrowserSessionHost::load(
+                BrowserSessionSqliteStore::open(&directory.0).unwrap(),
+                BrowserSessionEffectAdapter::new(FixtureRuntime::default()),
+                &legacy_path,
+                BrowserSessionHostConfig {
+                    session_idle_timeout_ms: 300_000,
+                    remote_view_desktops: vec![],
+                    default_disposable_policy: None,
+                    exact_url_history_maximum_bytes: 1024,
+                },
+            )
+            .map(Some)
+        })
+        .unwrap();
+        assert_eq!(result.expired_session_ids, [bob.session_id]);
+        assert!(result.closed_browser_ids.is_empty());
+        let host = restarted.as_mut().unwrap();
+        assert!(host.state.sessions.contains_key(&opened.session_id));
+        assert!(host.state.tabs.contains_key(&tab_id));
+        assert!(!host.state.tabs.contains_key(&bob_tab.tab_id));
+        now.set(1_500_001);
+        assert_eq!(
+            host.reap_current().unwrap().closed_browser_ids,
+            [opened.browser_id]
         );
     }
 
@@ -4392,11 +6266,12 @@ mod tests {
         let selected = focused
             .execute_operator_focus(&serde_json::json!({
                 "action":"view_focus", "operatorFocus":true,
-                "browserId":first.browser_id, "targetId":target, "sessionName":"alice"
+                "browserId":first.browser_id, "targetId":target, "sessionName":"alice", "focusTiming":true
             }))
             .expect("operator focus must attach the exact live browser after restart");
         assert_eq!(selected["success"], true);
         assert_eq!(selected["data"]["browserId"], first.browser_id);
+        assert!(selected["focusStagesMs"]["dispatch"].is_u64());
         assert_eq!(focused.state(), &before_focus);
 
         let mut unavailable = BrowserSessionHost::load(
@@ -4608,7 +6483,7 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_refresh_preserves_unpublished_navigation_after_peer_advances() {
+    fn ordinary_refresh_reconciles_unpublished_navigation_after_peer_advances() {
         let directory = TempDirectory::new();
         let legacy_path = directory.0.join("state.json");
         fs::write(
@@ -4647,7 +6522,39 @@ mod tests {
             "sessionName":"alice", "profileId":"work", "url":"https://synthetic.example/unknown",
             "activityAtMs":1_000}));
         assert_eq!(failed["error"], "synthetic_navigation_outcome_unknown");
+        let task = uncertain
+            .state()
+            .sessions
+            .values()
+            .find(|task| task.name == "alice")
+            .unwrap()
+            .clone();
+        let tab = &uncertain.state().tabs[task.current_tab_id.as_ref().unwrap()];
+        let operation = agent_browser_service_model::BrowserTaskOperation {
+            request_id: "original-uncertain-navigation".into(),
+            task_id: task.id.clone(),
+            profile_id: task.profile_id.clone(),
+            browser_id: task.browser_id.clone(),
+            tab_id: tab.id.clone(),
+            target_id: tab.target_id.clone(),
+            process_pid: uncertain.state().browsers[&task.browser_id].pid,
+            process_identity: None,
+            control_epoch: 0,
+            action: "navigate".into(),
+            fingerprint: "synthetic-original".into(),
+            state: agent_browser_service_model::BrowserTaskOperationState::Uncertain,
+            created_at_ms: 1000,
+            completed_at_ms: None,
+            evidence_references: Default::default(),
+        };
+        uncertain
+            .state
+            .task_operations
+            .entry(task.id)
+            .or_default()
+            .insert(operation.request_id.clone(), operation);
         let held = uncertain.state().clone();
+        assert!(!held.task_operations.is_empty());
         let mut peer = BrowserSessionHost::load(
             BrowserSessionSqliteStore::open(&directory.0).unwrap(),
             BrowserSessionEffectAdapter::new(FixtureRuntime {
@@ -4662,11 +6569,39 @@ mod tests {
         peer.open(OpenBrowserSession::exact_profile("bob", "work", 2_000))
             .unwrap();
         let durable = peer.state().clone();
-        let rejected = uncertain
+        let continued = uncertain
             .handle_command(&serde_json::json!({"action":"browser_session_open",
             "sessionName":"charlie", "profileId":"work", "activityAtMs":3_000}));
-        assert_eq!(rejected["error"], "browser_session_publication_conflict");
-        assert_eq!(uncertain.state(), &held);
+        assert_eq!(
+            continued["success"], true,
+            "valid independent work must continue: {continued}"
+        );
+        for (id, operation) in &held.task_operations {
+            assert_eq!(uncertain.state().task_operations.get(id), Some(operation));
+        }
+        for (id, session) in &durable.sessions {
+            if session.name != "alice" {
+                assert_eq!(uncertain.state().sessions.get(id), Some(session));
+            }
+        }
+        let alice = held
+            .sessions
+            .values()
+            .find(|session| session.name == "alice")
+            .unwrap();
+        assert_eq!(
+            uncertain.state().sessions[&alice.id].current_tab_id,
+            alice.current_tab_id
+        );
+        assert_eq!(
+            uncertain.state().tabs[alice.current_tab_id.as_ref().unwrap()],
+            held.tabs[alice.current_tab_id.as_ref().unwrap()]
+        );
+        assert!(uncertain
+            .state()
+            .sessions
+            .values()
+            .any(|session| session.name == "charlie"));
         let status =
             uncertain.handle_command(&serde_json::json!({"action":"browser_session_status"}));
         assert_eq!(
@@ -4683,7 +6618,7 @@ mod tests {
                 .unwrap()
                 .load_session_state()
                 .unwrap(),
-            durable
+            *uncertain.state()
         );
     }
 
@@ -4835,20 +6770,16 @@ mod tests {
         assert!(restarted.state().browsers.is_empty());
 
         // A different persistence owner advances state after this host loaded it.
-        // Refuse the next manager operation before it can launch a browser.
+        // Reconcile the peer advance before the next manager operation.
         let peer = BrowserSessionJsonStore::new(&directory.0);
         let mut newer = peer.load_session_state().unwrap();
         newer.next_session_sequence += 1;
         peer.save_session_state(&newer).unwrap();
-        let before = restarted.state().clone();
-        assert_eq!(
-            restarted
-                .open(OpenBrowserSession::exact_profile("alice", "work", 4_000))
-                .unwrap_err(),
-            "browser_session_publication_conflict"
-        );
-        assert_eq!(*restarted.state(), before);
-        assert_eq!(peer.load_session_state().unwrap(), newer);
+        restarted
+            .open(OpenBrowserSession::exact_profile("alice", "work", 4_000))
+            .unwrap();
+        assert!(restarted.state().next_session_sequence >= newer.next_session_sequence);
+        assert_eq!(peer.load_session_state().unwrap(), *restarted.state());
     }
 }
 
@@ -4893,3 +6824,7 @@ fn validate_handoff_ttl(
     }
     Ok(())
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "browser_session_default_build_tests.rs"]
+mod default_build_tests;

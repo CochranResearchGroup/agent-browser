@@ -11,6 +11,7 @@ pub(crate) mod authentication_run;
 pub mod browser;
 #[allow(dead_code)]
 pub mod browser_context;
+pub(crate) mod browser_diagnostic_retention;
 #[allow(dead_code)]
 pub mod browser_download;
 #[allow(dead_code)]
@@ -28,7 +29,7 @@ pub mod browser_input;
 pub mod browser_inspection;
 #[allow(dead_code)]
 pub(crate) mod browser_launch_admission;
-mod browser_launch_custody_store;
+pub(crate) mod browser_launch_custody_store;
 #[allow(dead_code)]
 pub mod browser_lifecycle;
 #[allow(dead_code)]
@@ -37,6 +38,7 @@ pub mod browser_locator;
 pub(crate) mod browser_mode_operation;
 pub(crate) mod browser_native_control;
 pub(crate) mod browser_native_image;
+pub(crate) mod browser_native_readiness;
 #[allow(dead_code)]
 pub mod browser_navigation;
 #[allow(dead_code)]
@@ -56,6 +58,7 @@ pub(crate) mod browser_session_runtime;
 pub(crate) mod browser_session_store;
 #[allow(dead_code)]
 pub mod browser_tabs;
+pub(crate) mod browser_task_operation_retention;
 pub(crate) mod browser_task_operations;
 #[allow(dead_code)]
 pub mod browser_wait;
@@ -113,6 +116,8 @@ pub mod element;
 pub mod inspect_server;
 #[allow(dead_code)]
 pub mod interaction;
+mod native_login_ocr;
+pub(crate) mod native_login_perception;
 #[allow(dead_code)]
 pub mod network;
 #[allow(dead_code)]
@@ -216,6 +221,7 @@ pub mod service_resources;
 pub mod service_retained_state;
 pub(crate) mod service_runtime_backup;
 pub(crate) mod service_state_migration;
+pub(crate) mod service_state_source;
 pub(crate) mod service_state_validation;
 #[allow(dead_code)]
 pub mod service_status_projection;
@@ -246,3 +252,9 @@ pub(crate) mod x11_scene;
 mod e2e_tests;
 #[cfg(test)]
 mod parity_tests;
+
+mod workspace_profile_library;
+
+mod teaching_capture;
+pub(crate) mod teaching_jobs;
+mod workspace_siteguides;

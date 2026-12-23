@@ -18,6 +18,28 @@ use sha2::{Digest, Sha256};
 
 use super::browser_session_store::BrowserSessionSqliteStore;
 
+#[path = "browser_human_handoff.rs"]
+mod human_handoff;
+pub(crate) use human_handoff::{
+    begin_handoff, begin_reopened_handoff, handoff_intent, prepare_handoff,
+    reconcile_recovered_handoff, recovery_rebind_pending,
+};
+
+#[cfg(test)]
+pub(crate) use human_handoff::return_handoff;
+
+#[path = "browser_handoff_reopen_control.rs"]
+mod reopen_control;
+pub(crate) use reopen_control::{attest_reopen_command, preflight as preflight_reopen};
+
+#[cfg(unix)]
+#[path = "browser_lost_task_control.rs"]
+mod lost_task_control;
+#[cfg(all(test, unix))]
+pub(crate) use lost_task_control::fixture_guard;
+#[cfg(unix)]
+pub(crate) use lost_task_control::{binding_guard, retirement_guard, RetirementGuard};
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Control {
@@ -85,8 +107,9 @@ fn load_return_key(_browser_id: &str) -> Option<agent_browser_lease_authority::C
 }
 
 // Optional provenance sidecar: failure disables the optimization, never the
-// existing control/reconciliation path. Only takeover may initialize it, under
-// the existing control lock; no return-path durability write is introduced.
+// existing control/reconciliation path. Takeover or explicit owner-side
+// reconstruction may initialize it under the control lock. Explicit standalone
+// return can also prepare it after verifying the original process.
 #[cfg(unix)]
 fn prepare_return_key(browser_id: &str) -> Result<(), String> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -147,6 +170,7 @@ fn transaction<T>(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Control::default(),
         Err(_) => return Err("browser_control_read_failed".into()),
     };
+    human_handoff::retire_legacy_viewers(&mut control);
     let result = update(&mut control)?;
     let bytes = serde_json::to_vec(&control).map_err(|_| "browser_control_encode_failed")?;
     let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
@@ -171,7 +195,10 @@ pub(crate) fn read(browser_id: &str) -> Result<Control, String> {
     let path = path(browser_id)?;
     match std::fs::read(&path) {
         Ok(bytes) => {
-            serde_json::from_slice(&bytes).map_err(|_| "browser_control_state_invalid".into())
+            let mut control = serde_json::from_slice(&bytes)
+                .map_err(|_| "browser_control_state_invalid".to_string())?;
+            human_handoff::retire_legacy_viewers(&mut control);
+            Ok(control)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Control::default()),
         Err(_) => Err("browser_control_read_failed".into()),
@@ -193,6 +220,8 @@ pub(crate) fn metadata(browser_id: &str) -> Result<Value, String> {
     Ok(
         json!({"epoch":control.epoch,"owner":if control.human {"human"} else if control.awaiting_observation {"awaiting_observation"} else {"agent"},
         "pauseReads":control.pause_reads,"cooperativeOnly":true,"actor":control.actor,
+        "agentInteractionActive":!control.human && control.flights.values().any(|state| state == "dispatched"),
+        "humanCoordination":human_handoff::coordination_metadata(&control),
         "pendingOutcomeCount":pending.len(),"pendingOutcomes":pending.iter().take(32).map(|(id,state)|json!({"requestId":id,"state":state})).collect::<Vec<_>>(),"outcomesTruncated":pending.len()>32,"lastChange":control.audit.last()}),
     )
 }
@@ -220,6 +249,7 @@ pub(crate) fn observation(action: &str) -> bool {
             | "snapshot"
             | "screenshot"
             | "native_capture"
+            | "native_paste_target"
             | "content"
             | "gettext"
             | "inputvalue"
@@ -271,7 +301,7 @@ fn permits(control: &Control, action: &str) -> Result<(), String> {
         return Err("browser_control_human: explicitly return control before automation".into());
     }
     if control.awaiting_observation {
-        return Err("browser_control_fresh_observation_required".into());
+        return Err("browser_control_fresh_observation_required: observe the retained task with browser_continue or Native capture, then continue; reconcile any original uncertain dispatch without replay".into());
     }
     Ok(())
 }
@@ -313,6 +343,28 @@ fn flight_clear(control: &Control) -> bool {
         .any(|state| state == "dispatched" || state == "uncertain_in_flight")
 }
 
+/// Explicit standalone return may prepare missing observation provenance only
+/// after the public adapter verifies the original process. This keeps existing
+/// human control and epoch intact until the same target has been observed.
+pub(crate) fn prepare_standalone_return(
+    browser_id: &str,
+    expected: u64,
+    actor: &str,
+    reason: &str,
+) -> Result<(), String> {
+    validate_attribution(actor, reason)?;
+    transaction(&path(browser_id)?, |control| {
+        if control.epoch != expected {
+            return Err("browser_control_epoch_changed".into());
+        }
+        human_handoff::ordinary_return_allowed(control)?;
+        if !control.human || control.awaiting_observation || !flight_clear(control) {
+            return Err("browser_control_return_observation_unavailable".into());
+        }
+        prepare_return_key(browser_id)
+    })
+}
+
 /// Eligibility is read-only; ordinary automation remains human-held until the
 /// post-observation commit. Legacy awaiting/flight states use existing recovery.
 pub(crate) fn eligible_return_observation(
@@ -326,6 +378,7 @@ pub(crate) fn eligible_return_observation(
     if control.epoch != expected {
         return Err("browser_control_epoch_changed".into());
     }
+    human_handoff::ordinary_return_allowed(&control)?;
     Ok(control.human
         && !control.awaiting_observation
         && flight_clear(&control)
@@ -359,6 +412,30 @@ pub(crate) fn attest_return_observation(value: Value) -> Result<Value, String> {
         .map_err(|_| "browser_control_return_observation_scope_invalid".into())
 }
 
+/// Standalone return uses the existing managed process identity. A signed
+/// observation remains task-bound and cannot adopt a replacement process.
+fn standalone_return_process_is_current(
+    state: &BrowserSessionState,
+    browser: &agent_browser_service_model::ManagedBrowserInstance,
+) -> bool {
+    use super::browser_session_store::BrowserSessionSqliteStore;
+    let Ok(path) = BrowserSessionSqliteStore::default_sqlite_path() else {
+        return false;
+    };
+    let Ok(store) = BrowserSessionSqliteStore::open_read_only(&path) else {
+        return false;
+    };
+    let Some(original) = store.original_browser_identity(state, browser) else {
+        return false;
+    };
+    crate::process_identity::assess_process_ownership(
+        Some(&original),
+        crate::process_identity::observe_process(browser.pid),
+        crate::process_identity::LegacyProfileProof::Unproven,
+    )
+    .authorizes_adoption()
+}
+
 fn authorize_return_observation(
     state: &BrowserSessionState,
     command: &Value,
@@ -385,7 +462,9 @@ fn authorize_return_observation(
         || tab.browser_id != proof.browser_id
         || tab.session_id != proof.task_id
         || tab.target_id != proof.target_id
-        || !state.host_bindings.contains_key(&proof.task_id)
+        || (!state.host_bindings.contains_key(&proof.task_id)
+            && (command["retainedTaskOnly"] != true
+                || !standalone_return_process_is_current(state, browser)))
         || command
             .get("browserId")
             .is_some_and(|id| id.as_str() != Some(proof.browser_id.as_str()))
@@ -423,6 +502,7 @@ pub(crate) fn commit_observed_return(
         if control.epoch != expected {
             return Err("browser_control_epoch_changed".into());
         }
+        human_handoff::ordinary_return_allowed(control)?;
         if !control.human || control.awaiting_observation || !flight_clear(control) {
             return Err("browser_control_return_observation_unavailable".into());
         }
@@ -447,6 +527,9 @@ pub(crate) fn check_state(
     name: &str,
     command: &Value,
 ) -> Result<(), String> {
+    if command.get("hostControlReopen").is_some() {
+        return reopen_control::authorize(state, command);
+    }
     if command.get("hostControlReturnObservation").is_some() {
         return authorize_return_observation(state, command);
     }
@@ -459,14 +542,7 @@ pub(crate) fn check_state(
             || command["profileId"].as_str() == Some(task.profile_id.as_str())
             || command["runtimeProfile"].as_str() == Some(task.profile_id.as_str())
     }) {
-        if state.host_bindings.keys().any(|id| {
-            state
-                .sessions
-                .get(id)
-                .is_some_and(|owned| owned.browser_id == task.browser_id)
-        }) {
-            check(&task.browser_id, action)?;
-        }
+        check(&task.browser_id, action)?;
     }
     Ok(())
 }
@@ -491,6 +567,9 @@ pub(crate) fn change(
     transaction(&path(browser_id)?, |control| {
         if control.epoch != expected {
             return Err("browser_control_epoch_changed".into());
+        }
+        if operation == "return" {
+            human_handoff::ordinary_return_allowed(control)?;
         }
         match operation {
             "takeover" => {
@@ -545,56 +624,155 @@ pub(crate) fn observed(browser_id: &str, expected: u64) -> Result<(), String> {
     })
 }
 
-/// Explicit observation reconciliation records uncertainty without replaying the
-/// effect. The caller first freshly observes the same existing page.
+/// Read existing producer provenance; never create a completion or accept caller
+/// supplied evidence. Restrict the live-supervisor exception to terminal ordinary
+/// journal-eligible requests. Native input and unjournaled uncertainty retain
+/// positive-dispatcher-exit rules.
+/// Completion presence is producer bookkeeping, not trusted guest elapsed time;
+/// the terminal dispatcher flight, exact original and fresh observation remain required.
+fn completed_ordinary_request(
+    browser_id: &str,
+    caller_task_id: &str,
+    expected: u64,
+    request_id: &str,
+) -> bool {
+    let Ok(path) = BrowserSessionSqliteStore::default_sqlite_path() else {
+        return false;
+    };
+    let Ok(store) = BrowserSessionSqliteStore::open_read_only(&path) else {
+        return false;
+    };
+    let Ok(state) = store.load_session_state() else {
+        return false;
+    };
+    let originals: Vec<_> = state
+        .task_operations
+        .values()
+        .filter_map(|rows| rows.get(request_id))
+        .collect();
+    let [original] = originals.as_slice() else {
+        return false;
+    };
+    let Some(task) = state.sessions.get(&original.task_id) else {
+        return false;
+    };
+    let Some(browser) = state.browsers.get(browser_id) else {
+        return false;
+    };
+    let Some(tab) = state.tabs.get(&original.tab_id) else {
+        return false;
+    };
+    original.task_id == caller_task_id
+        && super::browser_task_operations::eligible_action(&original.action)
+        && original.state == agent_browser_service_model::BrowserTaskOperationState::Uncertain
+        && original.completed_at_ms.is_some()
+        // Current expected epoch is already matched to the current control
+        // generation by reconcile_ready. Historical completed originals keep
+        // their immutable earlier epoch across actual human takeover/return.
+        && original.control_epoch <= expected
+        && original.browser_id == browser_id
+        && original.request_id == request_id
+        && original.profile_id == task.profile_id
+        && task.browser_id == browser_id
+        && task.current_tab_id.as_ref() == Some(&original.tab_id)
+        && tab.browser_id == browser_id
+        && tab.session_id == task.id
+        && tab.target_id == original.target_id
+        && original.process_pid == browser.pid
+        && original.process_identity.is_some()
+        && store.original_browser_identity(&state, browser) == original.process_identity
+}
+
+/// Read-first admission: terminal ordinary requests may use existing completion proof;
+/// all other uncertainty requires positive dispatcher absence or PID reuse.
+fn reconcile_ready(
+    browser_id: &str,
+    caller_task_id: &str,
+    control: &Control,
+    expected: u64,
+    request_id: &str,
+) -> Result<(), String> {
+    if control.epoch != expected {
+        return Err("browser_control_epoch_changed".into());
+    }
+    if control.human {
+        return Err("browser_control_human".into());
+    }
+    let outcome = control
+        .flights
+        .get(request_id)
+        .ok_or("browser_control_request_missing")?;
+    if !matches!(
+        outcome.as_str(),
+        "dispatched" | "uncertain_in_flight" | "uncertain_no_replay"
+    ) {
+        return Err("browser_control_outcome_already_observed".into());
+    }
+    let (pid, start) = control
+        .owners
+        .get(request_id)
+        .filter(|(pid, start)| *pid > 0 && !start.is_empty())
+        .ok_or("browser_control_dispatch_owner_unknown")?;
+    // Only the dispatch owner writes this terminal flight state after its run
+    // returns. A task completion timestamp alone can also follow a lost reply.
+    if outcome == "uncertain_no_replay"
+        && completed_ordinary_request(browser_id, caller_task_id, expected, request_id)
+    {
+        return Ok(());
+    }
+    match crate::process_identity::observe_process(*pid) {
+        crate::process_identity::ProcessObservation::Missing => Ok(()),
+        crate::process_identity::ProcessObservation::Observed(process)
+            if process
+                .start_token
+                .as_ref()
+                .is_some_and(|actual| actual != start) =>
+        {
+            Ok(())
+        }
+        _ => Err("browser_control_dispatch_still_in_flight".into()),
+    }
+}
+
+/// Check the retained original before a fresh existing-target observation.
+/// No history or control state is changed by this preflight.
+pub(crate) fn check_reconcile(
+    browser_id: &str,
+    caller_task_id: &str,
+    expected: u64,
+    request_id: &str,
+) -> Result<(), String> {
+    reconcile_ready(
+        browser_id,
+        caller_task_id,
+        &read(browser_id)?,
+        expected,
+        request_id,
+    )
+}
+
+/// The public caller first observes the same existing page and process. Commit
+/// an attributable observation of uncertainty without replay or epoch changes.
 pub(crate) fn reconcile(
     browser_id: &str,
+    caller_task_id: &str,
     expected: u64,
     request_id: &str,
     actor: &str,
     reason: &str,
 ) -> Result<(), String> {
-    if actor.trim().is_empty()
-        || reason.trim().is_empty()
-        || actor.len() > 160
-        || reason.len() > 320
-    {
-        return Err("browser_control_attribution_required".into());
-    }
+    validate_attribution(actor, reason)?;
     transaction(&path(browser_id)?, |control| {
-        if control.epoch != expected || control.human || !control.awaiting_observation {
-            return Err("browser_control_return_required".into());
+        reconcile_ready(browser_id, caller_task_id, control, expected, request_id)?;
+        if control.flights.iter().any(|(id, state)| {
+            id != request_id && matches!(state.as_str(), "dispatched" | "uncertain_in_flight")
+        }) {
+            return Err("browser_control_in_flight_requires_reconciliation".into());
         }
-        let retained = control
+        control
             .flights
-            .get(request_id)
-            .ok_or("browser_control_request_missing")?;
-        if matches!(retained.as_str(), "dispatched" | "uncertain_in_flight") {
-            let (pid, start) = control
-                .owners
-                .get(request_id)
-                .ok_or("browser_control_dispatch_owner_unknown")?;
-            match crate::process_identity::observe_process(*pid) {
-                crate::process_identity::ProcessObservation::Missing => {}
-                crate::process_identity::ProcessObservation::Observed(process)
-                    if process
-                        .start_token
-                        .as_ref()
-                        .is_some_and(|actual| actual != start) => {}
-                _ => return Err("browser_control_dispatch_still_in_flight".into()),
-            }
-        }
-        let outcome = control
-            .flights
-            .get_mut(request_id)
-            .ok_or("browser_control_request_missing")?;
-        if !matches!(
-            outcome.as_str(),
-            "dispatched" | "uncertain_in_flight" | "uncertain_no_replay"
-        ) {
-            return Err("browser_control_outcome_already_observed".into());
-        }
-        *outcome = "observed_uncertain_no_replay".into();
+            .insert(request_id.into(), "observed_uncertain_no_replay".into());
+        control.awaiting_observation = false;
         control.audit.push(json!({"epoch":control.epoch,"operation":"reconcile","requestId":request_id,"actor":actor,"reason":reason}));
         Ok(())
     })
@@ -603,9 +781,13 @@ pub(crate) fn reconcile(
 pub(crate) struct Admission {
     path: PathBuf,
     id: String,
+    observation_epoch: Option<u64>,
 }
 impl Admission {
     pub(crate) fn undispatched(self) -> Result<(), String> {
+        if self.observation_epoch.is_some() {
+            return Ok(());
+        }
         transaction(&self.path, |control| {
             control.flights.remove(&self.id);
             control.owners.remove(&self.id);
@@ -614,6 +796,15 @@ impl Admission {
     }
     pub(crate) fn finish(self, success: bool) -> Result<(), String> {
         transaction(&self.path, |control| {
+            if let Some(expected) = self.observation_epoch {
+                if success && control.epoch == expected && !control.human && flight_clear(control) {
+                    control.awaiting_observation = false;
+                    control
+                        .audit
+                        .push(json!({"epoch":expected,"operation":"fresh_page_observation"}));
+                }
+                return Ok(());
+            }
             control.flights.insert(
                 self.id.clone(),
                 if success {
@@ -630,9 +821,58 @@ impl Admission {
 /// Each cooperating route calls this immediately before actual page dispatch.
 pub(crate) fn admit(browser_id: &str, action: &str, id: &str) -> Result<Option<Admission>, String> {
     if status(action) || observation(action) {
-        check(browser_id, action)?;
+        let control = read(browser_id)?;
+        permits(&control, action)?;
+        // Only an actual successful page/capture result may satisfy freshness;
+        // process/status proof and passive metadata never do.
+        if control.awaiting_observation
+            && !control.human
+            && matches!(
+                action,
+                "url"
+                    | "snapshot"
+                    | "screenshot"
+                    | "content"
+                    | "native_capture"
+                    | "desktop_capture"
+                    | "desktop_evidence_observe"
+            )
+        {
+            return Ok(Some(Admission {
+                path: path(browser_id)?,
+                id: String::new(),
+                observation_epoch: Some(control.epoch),
+            }));
+        }
         return Ok(None);
     }
+    admit_mutation(browser_id, action, id, None)
+}
+
+/// Only the owned whole-browser lifecycle path may call this, after validating
+/// process custody, peer isolation, attribution and close policy. Closing is not
+/// a page observation or a return of an interactive invitation.
+pub(crate) fn admit_owned_browser_close(
+    browser_id: &str,
+    id: &str,
+    actor: &str,
+    reason: &str,
+) -> Result<Option<Admission>, String> {
+    validate_attribution(actor, reason)?;
+    admit_mutation(
+        browser_id,
+        "browser_session_close",
+        id,
+        Some((actor, reason)),
+    )
+}
+
+fn admit_mutation(
+    browser_id: &str,
+    action: &str,
+    id: &str,
+    owned_close: Option<(&str, &str)>,
+) -> Result<Option<Admission>, String> {
     let path = path(browser_id)?;
     let id = if id.is_empty() {
         uuid::Uuid::new_v4().to_string()
@@ -646,9 +886,16 @@ pub(crate) fn admit(browser_id: &str, action: &str, id: &str) -> Result<Option<A
         _ => return Err("browser_control_dispatch_owner_unknown".into()),
     };
     transaction(&path, |control| {
-        permits(control, action)?;
+        if owned_close.is_none() {
+            permits(control, action)?;
+        }
         if control.flights.contains_key(&id) {
             return Err("browser_control_request_already_dispatched: inspect retained outcome; do not replay".into());
+        }
+        if let Some((actor, reason)) = owned_close {
+            control.audit.push(json!({"epoch":control.epoch,
+                "operation":"owned_browser_close", "actor":actor,
+                "reason":reason, "requestId":id}));
         }
         control.flights.insert(id.clone(), "dispatched".into());
         control
@@ -656,7 +903,11 @@ pub(crate) fn admit(browser_id: &str, action: &str, id: &str) -> Result<Option<A
             .insert(id.clone(), (std::process::id(), owner));
         Ok(())
     })?;
-    Ok(Some(Admission { path, id }))
+    Ok(Some(Admission {
+        path,
+        id,
+        observation_epoch: None,
+    }))
 }
 
 /// Last managed-runtime admission, before target activation or special operator
@@ -668,7 +919,7 @@ pub(crate) fn guarded(
 ) -> Result<Value, String> {
     let mut addressed = command.clone();
     addressed["browserId"] = json!(browser_id);
-    let admission = admit_command(None, None, &addressed, false)?;
+    let admission = admit_command_at(None, None, &addressed, false, cdp_input(&addressed))?;
     let result = run();
     if let Some(admission) = admission {
         if result
@@ -677,10 +928,75 @@ pub(crate) fn guarded(
         {
             admission.undispatched()?;
         } else {
-            admission.finish(result.as_ref().is_ok_and(|value| value["success"] != false))?;
+            let actual_observation = admission.observation_epoch.is_none()
+                || result.as_ref().is_ok_and(|value| {
+                    value["urlObserved"] != false && value["data"]["urlObserved"] != false
+                });
+            admission.finish(
+                actual_observation && result.as_ref().is_ok_and(|value| value["success"] != false),
+            )?;
         }
     }
     result
+}
+
+/// CDP implements these gestures without consulting the native input owner.
+/// Locator commands default to click and can also request pure observations.
+pub(crate) fn cdp_input(command: &Value) -> bool {
+    match command["action"].as_str().unwrap_or_default() {
+        "getbyrole" | "getbytext" | "getbylabel" | "getbyplaceholder" | "getbyalttext"
+        | "getbytitle" | "getbytestid" | "nth" => matches!(
+            command["subaction"].as_str().unwrap_or("click"),
+            "click" | "fill" | "check" | "uncheck" | "hover"
+        ),
+        "wait" => executable_wait(command),
+        "waitforfunction" | "auth_login" | "download" | "diff_url" | "file_transfer" => true,
+        "dialog" => command["response"] != "status",
+        "clipboard" => matches!(
+            command
+                .get("subAction")
+                .or_else(|| command.get("operation"))
+                .and_then(Value::as_str),
+            Some("copy" | "paste" | "write")
+        ),
+        "dependent_batch" => command["commands"].as_array().is_some_and(|commands| {
+            commands.iter().any(|step| {
+                let action = step["action"].as_str().unwrap_or_default();
+                super::dependent_batch::nested_batch_allowed(action) && cdp_input(step)
+            })
+        }),
+        "ui_action" => command["uiAction"]["steps"]
+            .as_array()
+            .is_some_and(|steps| {
+                steps.iter().any(|step| match step["type"].as_str() {
+                    Some(
+                        "click" | "semantic_click" | "fill" | "type" | "select" | "focus" | "clear"
+                        | "menu_select",
+                    ) => true,
+                    Some("dialog") => {
+                        matches!(step["response"].as_str(), Some("accept" | "dismiss"))
+                    }
+                    Some("wait") => executable_wait(step),
+                    _ => false,
+                })
+            }),
+        "navigate" | "back" | "forward" | "reload" | "setcontent" | "addscript"
+        | "addinitscript" | "click" | "dblclick" | "fill" | "type" | "press" | "hover"
+        | "scroll" | "select" | "check" | "uncheck" | "mouse" | "keyboard" | "drag"
+        | "multiselect" | "focus" | "clear" | "selectall" | "scrollintoview" | "dispatch"
+        | "tap" | "setvalue" | "upload" | "wheel" | "swipe" | "input_mouse" | "input_keyboard"
+        | "input_touch" | "keydown" | "keyup" | "inserttext" | "mousemove" | "mousedown"
+        | "mouseup" | "evaluate" | "evalhandle" => true,
+        _ => false,
+    }
+}
+
+// Match the wait handler's precedence: a selector, text or URL does not evaluate JavaScript.
+fn executable_wait(command: &Value) -> bool {
+    command["function"].is_string()
+        && ["text", "selector", "url"]
+            .iter()
+            .all(|key| !command[*key].is_string())
 }
 
 /// Join a daemon lane/PID to the same durable hosted-browser identity.
@@ -690,8 +1006,22 @@ pub(crate) fn admit_command(
     command: &Value,
     check_only: bool,
 ) -> Result<Option<Admission>, String> {
+    admit_command_at(name, pid, command, check_only, false)
+}
+
+/// The physical CDP route observes the switch once immediately before its input.
+pub(crate) fn admit_command_at(
+    name: Option<&str>,
+    pid: Option<u32>,
+    command: &Value,
+    check_only: bool,
+    check_automation_input: bool,
+) -> Result<Option<Admission>, String> {
     let name = command["sessionName"].as_str().or(name);
-    let Some(state) = BrowserSessionSqliteStore::default_session_state_read_only()? else {
+    let Some(state) = BrowserSessionSqliteStore::dispatch_state_read_only(command)? else {
+        if command.get("hostControlReopen").is_some() {
+            return Err("browser_handoff_reopen_scope_invalid".into());
+        }
         if command.get("hostControlReturnObservation").is_some() {
             return Err("browser_control_return_observation_scope_invalid".into());
         }
@@ -699,6 +1029,10 @@ pub(crate) fn admit_command(
     };
     super::browser_host_reconnect::check_state(&state, name.unwrap_or_default(), command)?;
     super::browser_host_policy::check_state(&state, name.unwrap_or_default(), command)?;
+    if command.get("hostControlReopen").is_some() {
+        reopen_control::authorize(&state, command)?;
+        return Ok(None);
+    }
     if command.get("hostControlReturnObservation").is_some() {
         authorize_return_observation(&state, command)?;
         return Ok(None);
@@ -716,13 +1050,18 @@ pub(crate) fn admit_command(
     let Some(task) = browser else {
         return Ok(None);
     };
-    if !state.host_bindings.keys().any(|id| {
-        state
-            .sessions
-            .get(id)
-            .is_some_and(|peer| peer.browser_id == task.browser_id)
-    }) {
-        return Ok(None);
+    if check_automation_input {
+        let input = super::browser_session_remote_view::desktop_automation_input(
+            &state,
+            &task.browser_id,
+            "automation_status",
+        )?;
+        if let Some(input) = input.filter(|input| !input.enabled()) {
+            if command.get("taskOperationExpected").is_some() {
+                super::browser_task_operations::record_blocked_automation(command, &input)?;
+            }
+            return Err(super::browser_session_remote_view::AUTOMATION_INPUT_BLOCKED.into());
+        }
     }
     if check_only {
         check(
@@ -856,6 +1195,66 @@ mod integration_tests {
         std::fs::remove_dir_all(directory).unwrap();
     }
     #[test]
+    fn known_focus_dispatch_policy_and_control_do_not_read_the_session_document() {
+        fixture(|| {
+            BrowserSessionSqliteStore::default_sqlite().unwrap();
+            let mut command = json!({"action":"view_focus","operatorFocus":true,
+                "browserId":"browser:fixture","targetId":"fixture-tab","sessionName":"fixture-task"});
+            let before = super::super::browser_session_store::session_snapshot_read_count();
+            super::super::browser_host_policy::prepare_dispatch(
+                Some("fixture-task"),
+                None,
+                &mut command,
+            )
+            .unwrap();
+            let result =
+                guarded("browser:fixture", &command, || Ok(json!({"success":true}))).unwrap();
+            assert_eq!(result["success"], true);
+            assert_eq!(
+                super::super::browser_session_store::session_snapshot_read_count(),
+                before
+            );
+        });
+    }
+
+    #[test]
+    fn returned_control_requires_successful_current_epoch_page_observation() {
+        fixture(|| {
+            let location = path("browser").unwrap();
+            transaction(&location, |control| {
+                control.awaiting_observation = true;
+                Ok(())
+            })
+            .unwrap();
+            assert!(admit("browser", "browser_pid", "status").unwrap().is_none());
+            assert!(read("browser").unwrap().awaiting_observation);
+            admit("browser", "url", "failed-observation")
+                .unwrap()
+                .unwrap()
+                .finish(false)
+                .unwrap();
+            assert!(check("browser", "click").is_err());
+            let stale = admit("browser", "native_capture", "stale-observation")
+                .unwrap()
+                .unwrap();
+            transaction(&location, |control| {
+                control.epoch += 1;
+                Ok(())
+            })
+            .unwrap();
+            stale.finish(true).unwrap();
+            assert!(check("browser", "click").is_err());
+            admit("browser", "native_capture", "fresh-observation")
+                .unwrap()
+                .unwrap()
+                .finish(true)
+                .unwrap();
+            assert!(!read("browser").unwrap().awaiting_observation);
+            assert!(check("browser", "click").is_ok());
+        });
+    }
+
+    #[test]
     fn host_control_atomic_takeover_retains_dispatch_and_requires_fresh_return() {
         fixture(|| {
             let flight = admit("browser", "click", "effect").unwrap().unwrap();
@@ -879,6 +1278,7 @@ mod integration_tests {
             assert!(
                 reconcile(
                     "browser",
+                    "task",
                     epoch,
                     "effect",
                     "operator",

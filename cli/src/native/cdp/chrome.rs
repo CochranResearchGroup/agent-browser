@@ -15,7 +15,9 @@ use crate::runtime_profile::{
     write_runtime_state, RuntimeLaunchRecord, RuntimeProfileSummary, RuntimeState,
 };
 
-use crate::native::service_store::{JsonServiceStateStore, ServiceStateStore};
+use crate::native::service_store::JsonServiceStateStore;
+#[cfg(test)]
+use crate::native::service_store::ServiceStateStore;
 
 use super::discovery::discover_cdp_url;
 
@@ -933,6 +935,7 @@ fn build_chrome_args(
             "--hide-crash-restore-bubble".to_string(),
         ]
     } else {
+        // Keep stock popup blocking; workflows may opt out through explicit args.
         vec![
             "--no-first-run".to_string(),
             "--no-default-browser-check".to_string(),
@@ -941,7 +944,6 @@ fn build_chrome_args(
             "--disable-component-update".to_string(),
             "--disable-default-apps".to_string(),
             "--disable-hang-monitor".to_string(),
-            "--disable-popup-blocking".to_string(),
             "--disable-prompt-on-repost".to_string(),
             "--disable-sync".to_string(),
             "--disable-features=Translate".to_string(),
@@ -949,6 +951,15 @@ fn build_chrome_args(
             "--metrics-recording-only".to_string(),
         ]
     };
+
+    // A fresh automation profile can still require Chrome's first-run UI when
+    // relaunched without CDP. Keep setup/default-browser prompts from consuming
+    // its saved-session restoration, without adding automation or mock-keychain
+    // flags to the manual browser. CDP-backed manual login keeps its own posture.
+    if manual_login_mode && !remote_debugging {
+        args.push("--no-first-run".to_string());
+        args.push("--no-default-browser-check".to_string());
+    }
 
     if remote_debugging {
         args.push("--remote-debugging-port=0".to_string());
@@ -1084,6 +1095,9 @@ pub(crate) fn launch_chrome_manual_owned(options: &LaunchOptions) -> Result<Chro
         .map(PathBuf::from)
         .or_else(find_chrome)
         .ok_or("manual_login_browser_unavailable")?;
+    crate::native::browser_session_host::browser_build_selection::reject_testing_chrome(
+        &executable,
+    )?;
     validate_profile_browser_family(options, &executable)?;
     let profile = build_chrome_args(options, false)?.user_data_dir;
     cleanup_stale_profile_lock(&profile);
@@ -1092,22 +1106,20 @@ pub(crate) fn launch_chrome_manual_owned(options: &LaunchOptions) -> Result<Chro
     try_launch_chrome(&executable, options, &HashMap::new(), false)
 }
 
-pub fn launch_chrome(options: &LaunchOptions) -> Result<ChromeProcess, String> {
+pub fn launch_chrome(
+    options: &LaunchOptions,
+    cause: &mut Option<&'static str>,
+) -> Result<ChromeProcess, String> {
+    *cause = Some("chrome_launch_preflight_failed");
     let chrome_path = match &options.executable_path {
         Some(p) => PathBuf::from(p),
         None => find_chrome().ok_or_else(|| {
-            let cache_dir = crate::install::get_browsers_dir();
-            format!(
-                "Chrome not found. Checked:\n  \
-                 - agent-browser cache: {}\n  \
-                 - System Chrome installations\n  \
-                 - Puppeteer browser cache\n  \
-                 - Playwright browser cache\n\
-                 Run `agent-browser install` to download Chrome, or use --executable-path.",
-                cache_dir.display()
-            )
+            "Stock Google Chrome not found. Install it through your operating system or configure a Chromium StealthCDP build.".to_string()
         })?,
     };
+    crate::native::browser_session_host::browser_build_selection::reject_testing_chrome(
+        &chrome_path,
+    )?;
     validate_profile_browser_family(options, &chrome_path)?;
     if let Some(runtime_profile) = options.runtime_profile.as_deref() {
         agent_browser_lease_authority::validate_runtime_profile_name(runtime_profile)?;
@@ -1125,12 +1137,27 @@ pub fn launch_chrome(options: &LaunchOptions) -> Result<ChromeProcess, String> {
 
     for attempt in 1..=max_attempts {
         cleanup_stale_profile_lock(&build_chrome_args(options, true)?.user_data_dir);
+        *cause = Some("chrome_profile_occupancy_check_failed");
         ensure_profile_not_in_use(&build_chrome_args(options, true)?.user_data_dir)?;
         match try_launch_chrome(&chrome_path, options, &linux_keyring_env, true) {
             Ok(process) => {
+                *cause = None;
                 return Ok(process);
             }
             Err(e) => {
+                *cause = Some(if e.starts_with("Chrome exited early") {
+                    if e.contains("UtilAcceptVsock") && e.contains("accept4 failed 110") {
+                        "chrome_vsock_accept_timeout"
+                    } else {
+                        "chrome_exited_before_devtools"
+                    }
+                } else if e.starts_with("Timeout waiting for Chrome DevTools endpoint") {
+                    "chrome_devtools_endpoint_timeout"
+                } else if e.starts_with("Failed to launch Chrome at") {
+                    "chrome_spawn_failed"
+                } else {
+                    "chrome_process_setup_failed"
+                });
                 attempt_errors.push(format!("attempt {attempt}: {e}"));
                 if attempt < max_attempts {
                     // Use write! instead of eprintln! to avoid panicking
@@ -1192,18 +1219,12 @@ pub fn launch_chrome_detached(options: &LaunchOptions) -> Result<ManualChromeLau
     let chrome_path = match &options.executable_path {
         Some(p) => PathBuf::from(p),
         None => find_chrome().ok_or_else(|| {
-            let cache_dir = crate::install::get_browsers_dir();
-            format!(
-                "Chrome not found. Checked:\n  \
-                 - agent-browser cache: {}\n  \
-                 - System Chrome installations\n  \
-                 - Puppeteer browser cache\n  \
-                 - Playwright browser cache\n\
-                 Run `agent-browser install` to download Chrome, or use --executable-path.",
-                cache_dir.display()
-            )
+            "Stock Google Chrome not found. Install it through your operating system or configure a Chromium StealthCDP build.".to_string()
         })?,
     };
+    crate::native::browser_session_host::browser_build_selection::reject_testing_chrome(
+        &chrome_path,
+    )?;
     validate_profile_browser_family(options, &chrome_path)?;
 
     unlock_macos_keychain(options.keychain_password.as_deref())?;
@@ -1325,7 +1346,11 @@ pub fn launch_chrome_detached(options: &LaunchOptions) -> Result<ManualChromeLau
             launch_record: Some(RuntimeLaunchRecord {
                 target_url: options.args.first().cloned(),
                 browser_family: options.expected_browser_family.clone(),
-                browser_build: options.expected_browser_family.clone(),
+                browser_build: options
+                    .expected_browser_family
+                    .as_deref()
+                    .map(agent_browser_service_model::BrowserBuild::normalize_chromiumq_label)
+                    .map(str::to_owned),
                 display: launch_display.clone(),
                 started_at: time::OffsetDateTime::now_utc()
                     .format(&time::format_description::well_known::Rfc3339)
@@ -1360,12 +1385,10 @@ pub fn launch_chrome_detached(options: &LaunchOptions) -> Result<ManualChromeLau
 fn ensure_profile_not_in_use(user_data_dir: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
-        if let Some(pid) = singleton_lock_pid(user_data_dir) {
-            let assessment =
-                crate::runtime_profile::profile_lock_process_assessment(user_data_dir, pid);
-            if assessment.preserves_evidence() {
-                return Err(locked_profile_message(user_data_dir, pid));
-            }
+        if let Some(pid) = singleton_lock_pid(user_data_dir)? {
+            // Cleanup has already run. A remaining or newly acquired lock
+            // cannot be treated as permission to launch another browser.
+            return Err(locked_profile_message(user_data_dir, pid));
         }
     }
 
@@ -1447,7 +1470,7 @@ fn matching_service_browsers(pid: u32, runtime_profile_names: &HashSet<String>) 
     let Ok(path) = JsonServiceStateStore::default_path() else {
         return Vec::new();
     };
-    let Ok(state) = JsonServiceStateStore::new(path).load() else {
+    let Ok(state) = crate::native::service_state_source::load_existing(&path) else {
         return Vec::new();
     };
     state
@@ -1592,16 +1615,19 @@ fn compact_json(value: &Value) -> String {
 fn cleanup_stale_profile_lock(user_data_dir: &Path) {
     #[cfg(unix)]
     {
-        if let Some(pid) = singleton_lock_pid(user_data_dir) {
+        if let Ok(Some(pid)) = singleton_lock_pid(user_data_dir) {
             let assessment =
                 crate::runtime_profile::profile_lock_process_assessment(user_data_dir, pid);
             if assessment.authorizes_cleanup() {
                 for name in [
-                    "SingletonLock",
                     "SingletonSocket",
                     "SingletonCookie",
                     "DevToolsActivePort",
+                    "SingletonLock",
                 ] {
+                    if singleton_lock_pid(user_data_dir) != Ok(Some(pid)) {
+                        return;
+                    }
                     let _ = std::fs::remove_file(user_data_dir.join(name));
                 }
             }
@@ -1610,11 +1636,12 @@ fn cleanup_stale_profile_lock(user_data_dir: &Path) {
 }
 
 #[cfg(unix)]
-fn singleton_lock_pid(user_data_dir: &Path) -> Option<u32> {
-    let lock_path = user_data_dir.join("SingletonLock");
-    let target = std::fs::read_link(lock_path).ok()?;
-    let value = target.to_string_lossy();
-    value.rsplit('-').next()?.parse().ok()
+fn singleton_lock_pid(user_data_dir: &Path) -> Result<Option<u32>, &'static str> {
+    match std::fs::read_link(user_data_dir.join("SingletonLock")) {
+        Ok(target) => crate::runtime_profile::local_singleton_pid(&target).map(Some),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err("browser_session_profile_lock_unavailable"),
+    }
 }
 
 fn try_launch_chrome(
@@ -1671,6 +1698,12 @@ fn try_launch_chrome(
     }
 
     apply_private_launch_environment(&mut cmd, options);
+    #[cfg(target_os = "linux")]
+    if options.manual_login && !remote_debugging && options.private_launch_environment.is_some() {
+        // Fresh desktops may have no prior accessibility clients. Publish the
+        // native controls for this managed process without a debugging endpoint.
+        cmd.env("ACCESSIBILITY_ENABLED", "1");
+    }
 
     // In local headed mode on Unix, default DISPLAY to :0.0 when it is unset
     // so WSL and similar environments can attach to the user's primary X
@@ -2194,35 +2227,20 @@ fn chrome_launch_error(
 }
 
 pub fn find_chrome() -> Option<PathBuf> {
-    // 1. Check Chrome downloaded by `agent-browser install`
-    if let Some(p) = crate::install::find_installed_chrome() {
-        return Some(p);
-    }
-
-    // If the cache directory exists but no Chrome was found, warn -- this
-    // likely means the cache is corrupted or the directory layout is unexpected.
-    let cache_dir = crate::install::get_browsers_dir();
-    if cache_dir.exists() {
-        let _ = writeln!(
-            std::io::stderr(),
-            "Warning: Chrome cache directory exists ({}) but no Chrome binary found inside. \
-             Falling back to system Chrome. Run `agent-browser install` to re-download.",
-            cache_dir.display()
-        );
-    }
-
-    // 2. Check system-installed Chrome
+    // Managed StealthCDP is selected through its configured build.
+    let supported = |path: &Path| {
+        path.is_file()
+            && crate::native::browser_session_host::browser_build_selection::reject_testing_chrome(
+                path,
+            )
+            .is_ok()
+    };
     #[cfg(target_os = "macos")]
     {
-        let candidates = [
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
-            "/Applications/Chromium.app/Contents/MacOS/Chromium",
-            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-        ];
+        let candidates = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"];
         for c in &candidates {
             let p = PathBuf::from(c);
-            if p.exists() {
+            if supported(&p) {
                 return Some(p);
             }
         }
@@ -2230,20 +2248,14 @@ pub fn find_chrome() -> Option<PathBuf> {
 
     #[cfg(target_os = "linux")]
     {
-        let candidates = [
-            "google-chrome",
-            "google-chrome-stable",
-            "chromium-browser",
-            "chromium",
-            "brave-browser",
-            "brave-browser-stable",
-        ];
+        let candidates = ["google-chrome", "google-chrome-stable"];
         for name in &candidates {
             if let Ok(output) = Command::new("which").arg(name).output() {
                 if output.status.success() {
                     let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                    if !path.is_empty() {
-                        return Some(PathBuf::from(path));
+                    let path = PathBuf::from(path);
+                    if supported(&path) {
+                        return Some(path);
                     }
                 }
             }
@@ -2258,29 +2270,16 @@ pub fn find_chrome() -> Option<PathBuf> {
         ];
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
             let chrome = PathBuf::from(&local).join(r"Google\Chrome\Application\chrome.exe");
-            if chrome.exists() {
+            if supported(&chrome) {
                 return Some(chrome);
-            }
-            let brave =
-                PathBuf::from(&local).join(r"BraveSoftware\Brave-Browser\Application\brave.exe");
-            if brave.exists() {
-                return Some(brave);
             }
         }
         for c in &candidates {
             let p = PathBuf::from(c);
-            if p.exists() {
+            if supported(&p) {
                 return Some(p);
             }
         }
-    }
-
-    // 3. Fallback: check Puppeteer / Playwright browser caches
-    if let Some(p) = find_puppeteer_chrome() {
-        return Some(p);
-    }
-    if let Some(p) = find_playwright_chromium() {
-        return Some(p);
     }
 
     None
@@ -2706,138 +2705,6 @@ fn should_disable_dev_shm(existing_args: &[String]) -> bool {
     }
 
     false
-}
-
-/// Search Puppeteer's browser cache for a Chrome binary.
-/// Puppeteer v19+ stores Chrome in ~/.cache/puppeteer/chrome/<platform>-<version>/
-fn find_puppeteer_chrome() -> Option<PathBuf> {
-    let mut search_dirs = Vec::new();
-
-    if let Ok(custom) = std::env::var("PUPPETEER_CACHE_DIR") {
-        search_dirs.push(PathBuf::from(custom).join("chrome"));
-    }
-
-    if let Some(home) = dirs::home_dir() {
-        search_dirs.push(home.join(".cache/puppeteer/chrome"));
-    }
-
-    for dir in &search_dirs {
-        if !dir.is_dir() {
-            continue;
-        }
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            let mut matches: Vec<PathBuf> = entries
-                .filter_map(|e| e.ok())
-                .filter(|e| e.path().is_dir())
-                .filter_map(|e| {
-                    let candidate = build_puppeteer_binary_path(&e.path());
-                    if candidate.exists() {
-                        Some(candidate)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            matches.sort();
-            matches.reverse();
-            if let Some(p) = matches.into_iter().next() {
-                return Some(p);
-            }
-        }
-    }
-
-    None
-}
-
-#[cfg(target_os = "linux")]
-fn build_puppeteer_binary_path(version_dir: &Path) -> PathBuf {
-    version_dir.join("chrome-linux64/chrome")
-}
-
-#[cfg(target_os = "macos")]
-fn build_puppeteer_binary_path(version_dir: &Path) -> PathBuf {
-    // Puppeteer uses chrome-mac-arm64 or chrome-mac-x64 depending on arch
-    let arm = version_dir.join(
-        "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-    );
-    if arm.exists() {
-        return arm;
-    }
-    version_dir.join(
-        "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-    )
-}
-
-#[cfg(target_os = "windows")]
-fn build_puppeteer_binary_path(version_dir: &Path) -> PathBuf {
-    version_dir.join(r"chrome-win64\chrome.exe")
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-fn build_puppeteer_binary_path(version_dir: &Path) -> PathBuf {
-    version_dir.join("chrome")
-}
-
-/// Search Playwright's browser cache for a Chromium binary.
-/// Legacy fallback for users who previously installed Chromium via Playwright.
-fn find_playwright_chromium() -> Option<PathBuf> {
-    let mut search_dirs = Vec::new();
-
-    if let Ok(custom) = std::env::var("PLAYWRIGHT_BROWSERS_PATH") {
-        search_dirs.push(PathBuf::from(custom));
-    }
-
-    if let Some(home) = dirs::home_dir() {
-        search_dirs.push(home.join(".cache/ms-playwright"));
-    }
-
-    for dir in &search_dirs {
-        if !dir.is_dir() {
-            continue;
-        }
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            let mut matches: Vec<PathBuf> = entries
-                .filter_map(|e| e.ok())
-                .filter(|e| {
-                    e.file_name()
-                        .to_str()
-                        .map(|n| n.starts_with("chromium-"))
-                        .unwrap_or(false)
-                })
-                .filter_map(|e| {
-                    let candidate = build_playwright_binary_path(&e.path());
-                    if candidate.exists() {
-                        Some(candidate)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            // Sort descending so the newest version wins
-            matches.sort();
-            matches.reverse();
-            if let Some(p) = matches.into_iter().next() {
-                return Some(p);
-            }
-        }
-    }
-
-    None
-}
-
-#[cfg(target_os = "linux")]
-fn build_playwright_binary_path(chromium_dir: &Path) -> PathBuf {
-    chromium_dir.join("chrome-linux64/chrome")
-}
-
-#[cfg(target_os = "macos")]
-fn build_playwright_binary_path(chromium_dir: &Path) -> PathBuf {
-    chromium_dir.join("chrome-mac/Chromium.app/Contents/MacOS/Chromium")
-}
-
-#[cfg(target_os = "windows")]
-fn build_playwright_binary_path(chromium_dir: &Path) -> PathBuf {
-    chromium_dir.join("chrome-win/chrome.exe")
 }
 
 fn expand_tilde(path: &str) -> String {
@@ -3301,7 +3168,7 @@ mod tests {
             private_launch_environment: Some(environment),
             ..LaunchOptions::default()
         };
-        let error = match launch_chrome(&options) {
+        let error = match launch_chrome(&options, &mut None) {
             Err(error) => error,
             Ok(_) => panic!("synthetic child must fail"),
         };
@@ -3743,7 +3610,7 @@ mod tests {
             ..LaunchOptions::default()
         };
 
-        let error = match launch_chrome(&options) {
+        let error = match launch_chrome(&options, &mut None) {
             Ok(_) => panic!("invalid runtime profile must fail before launch"),
             Err(error) => error,
         };
@@ -3753,28 +3620,6 @@ mod tests {
             "Invalid runtime profile 'custom:invalid'. Must match /^[a-zA-Z0-9_-]+$/"
         );
         assert!(!error.contains("attempt 1:"));
-    }
-
-    #[test]
-    fn test_find_playwright_chromium_nonexistent() {
-        let guard = EnvGuard::new(&["PLAYWRIGHT_BROWSERS_PATH", "HOME", "USERPROFILE"]);
-        guard.set("PLAYWRIGHT_BROWSERS_PATH", "/nonexistent/path");
-
-        let temp_home = std::env::temp_dir().join(format!(
-            "agent-browser-test-home-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("system clock should be after unix epoch")
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&temp_home).expect("temp home should be created");
-        let temp_home = temp_home.to_string_lossy().to_string();
-        guard.set("HOME", &temp_home);
-        guard.set("USERPROFILE", &temp_home);
-
-        let result = find_playwright_chromium();
-        assert!(result.is_none());
     }
 
     #[test]
@@ -4018,12 +3863,16 @@ mod tests {
         let dir = TempDir::new("singleton-lock");
         std::fs::create_dir_all(&*dir).unwrap();
         std::os::unix::fs::symlink(
-            format!("host-{}", std::process::id()),
+            format!(
+                "{}-{}",
+                sysinfo::System::host_name().unwrap(),
+                std::process::id()
+            ),
             dir.join("SingletonLock"),
         )
         .unwrap();
 
-        assert_eq!(singleton_lock_pid(&dir), Some(std::process::id()));
+        assert_eq!(singleton_lock_pid(&dir), Ok(Some(std::process::id())));
     }
 
     #[cfg(unix)]
@@ -4033,7 +3882,11 @@ mod tests {
         std::fs::create_dir_all(&*dir).unwrap();
         let child = spawn_noop_child();
         let pid = child.id();
-        std::os::unix::fs::symlink(format!("host-{pid}"), dir.join("SingletonLock")).unwrap();
+        std::os::unix::fs::symlink(
+            format!("{}-{pid}", sysinfo::System::host_name().unwrap()),
+            dir.join("SingletonLock"),
+        )
+        .unwrap();
         let mut process = ChromeProcess {
             child,
             aux_processes: Vec::new(),
@@ -4104,7 +3957,11 @@ mod tests {
         })
         .unwrap();
         std::os::unix::fs::symlink(
-            format!("host-{}", ambiguous_browser.id()),
+            format!(
+                "{}-{}",
+                sysinfo::System::host_name().unwrap(),
+                ambiguous_browser.id()
+            ),
             user_data_dir.join("SingletonLock"),
         )
         .unwrap();
@@ -4187,10 +4044,41 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn startup_preserves_foreign_and_invalid_singleton_locks() {
+        let host = sysinfo::System::host_name().unwrap();
+        for target in [
+            format!("other-{host}-4294967294"),
+            format!("{host}-+4294967294"),
+            format!("{host}-0"),
+            "malformed".to_owned(),
+        ] {
+            let dir = TempDir::new("foreign-lock");
+            std::fs::create_dir_all(&*dir).unwrap();
+            std::os::unix::fs::symlink(&target, dir.join("SingletonLock")).unwrap();
+            std::fs::write(dir.join("SingletonCookie"), "untouched").unwrap();
+            cleanup_stale_profile_lock(&dir);
+            assert!(ensure_profile_not_in_use(&dir).is_err(), "{target}");
+            assert_eq!(
+                std::fs::read_link(dir.join("SingletonLock")).unwrap(),
+                Path::new(&target)
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join("SingletonCookie")).unwrap(),
+                "untouched"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn test_cleanup_stale_profile_lock_removes_stale_files() {
         let dir = TempDir::new("stale-lock");
         std::fs::create_dir_all(&*dir).unwrap();
-        std::os::unix::fs::symlink("host-999999", dir.join("SingletonLock")).unwrap();
+        std::os::unix::fs::symlink(
+            format!("{}-4294967294", sysinfo::System::host_name().unwrap()),
+            dir.join("SingletonLock"),
+        )
+        .unwrap();
         std::os::unix::fs::symlink("cookie", dir.join("SingletonCookie")).unwrap();
         std::os::unix::fs::symlink("socket", dir.join("SingletonSocket")).unwrap();
         std::fs::write(
@@ -4236,8 +4124,11 @@ mod tests {
             launch_record: None,
         })
         .unwrap();
-        std::os::unix::fs::symlink(format!("host-{pid}"), user_data_dir.join("SingletonLock"))
-            .unwrap();
+        std::os::unix::fs::symlink(
+            format!("{}-{pid}", sysinfo::System::host_name().unwrap()),
+            user_data_dir.join("SingletonLock"),
+        )
+        .unwrap();
         std::os::unix::fs::symlink("cookie", user_data_dir.join("SingletonCookie")).unwrap();
         std::os::unix::fs::symlink("socket", user_data_dir.join("SingletonSocket")).unwrap();
         std::fs::write(user_data_dir.join("DevToolsActivePort"), "9\nstale").unwrap();
@@ -4288,7 +4179,7 @@ mod tests {
         })
         .unwrap();
         std::os::unix::fs::symlink(
-            format!("host-{}", child.id()),
+            format!("{}-{}", sysinfo::System::host_name().unwrap(), child.id()),
             user_data_dir.join("SingletonLock"),
         )
         .unwrap();
@@ -4332,8 +4223,11 @@ mod tests {
             launch_record: None,
         })
         .unwrap();
-        std::os::unix::fs::symlink(format!("host-{}", child.id()), dir.join("SingletonLock"))
-            .unwrap();
+        std::os::unix::fs::symlink(
+            format!("{}-{}", sysinfo::System::host_name().unwrap(), child.id()),
+            dir.join("SingletonLock"),
+        )
+        .unwrap();
 
         let err = ensure_profile_not_in_use(&dir).unwrap_err();
         assert!(err.contains("already in use"));
@@ -5259,6 +5153,39 @@ mod tests {
             .any(|a| a == "--disable-background-networking"));
         assert!(result.args.iter().any(|a| a == "--password-store=basic"));
         assert!(!result.args.iter().any(|a| a == "--use-mock-keychain"));
+    }
+
+    #[test]
+    fn test_build_args_cdp_free_restore_suppresses_first_run_without_automation() {
+        let opts = LaunchOptions {
+            headless: false,
+            manual_login: true,
+            attachable: false,
+            args: vec!["--restore-last-session".into()],
+            ..Default::default()
+        };
+        let result = build_chrome_args(&opts, false).unwrap();
+        for required in [
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--restore-last-session",
+        ] {
+            assert!(result.args.iter().any(|arg| arg == required), "{required}");
+        }
+        assert!(!result
+            .args
+            .iter()
+            .any(|arg| arg.contains("--remote-debugging")));
+        for forbidden in [
+            "--enable-automation",
+            "--use-mock-keychain",
+            "--disable-sync",
+        ] {
+            assert!(
+                !result.args.iter().any(|arg| arg == forbidden),
+                "{forbidden}"
+            );
+        }
     }
 
     #[test]

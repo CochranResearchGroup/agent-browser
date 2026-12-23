@@ -16,7 +16,7 @@ use crate::native::service_contracts::{DESKTOP_CAPTURE_HARD_MAX_BYTES, SERVICE_R
 use crate::native::service_failure_journal::{
     ServiceFailureCategory, ServiceFailureRecord, ServiceFailureReferences,
 };
-use crate::native::service_model::ServiceState;
+use crate::native::service_model::{BrowserBuild, ServiceState};
 use crate::native::service_principal::{AuthenticatedServicePrincipal, ServicePrincipalProvenance};
 use crate::native::service_profile_access_policy::ServiceProfileAccessDecision;
 
@@ -27,7 +27,12 @@ const REPAIR_POLICIES: &[&str] = &[
     "open_if_missing",
     "replace_duplicates",
 ];
-const BROWSER_BUILDS: &[&str] = &["stock_chrome", "stealthcdp_chromium", "cdp_free_headed"];
+const BROWSER_BUILDS: &[&str] = &[
+    "stock_chrome",
+    "chromiumQ",
+    "cdp_free_headed",
+    "stealthcdp_chromium",
+];
 const BROWSER_HOSTS: &[&str] = &[
     "local_headless",
     "local_headed",
@@ -150,6 +155,7 @@ impl ServiceRequestFieldSpec {
 const SERVICE_REQUEST_FIELDS: &[ServiceRequestFieldSpec] = &[
     ServiceRequestFieldSpec::structural("action", FieldKind::String, true),
     ServiceRequestFieldSpec::structural("params", FieldKind::Object, false),
+    ServiceRequestFieldSpec::field("openRequestId", FieldKind::String, true, false, false),
     ServiceRequestFieldSpec::field(
         "jobTimeoutMs",
         FieldKind::PositiveInteger,
@@ -542,6 +548,8 @@ impl ServiceRequestIssue {
 pub(crate) struct ServiceRequestRejection {
     issue: ServiceRequestIssue,
     request_id: String,
+    occurrence_id: String,
+    logging: Option<Value>,
 }
 
 impl ServiceRequestRejection {
@@ -555,13 +563,21 @@ impl ServiceRequestRejection {
         let record = service_request_rejection_failure_record(
             source, action, request_id, session_id, &issue,
         );
+        let occurrence_id = record.occurrence_id.clone();
         #[cfg(not(test))]
-        crate::native::service_failure_journal::append_service_failure_best_effort(&record);
+        let logging = Some(
+            match crate::native::service_failure_journal::append_service_failure(&record) {
+                Ok(_) => json!({"state":"durable_pending","projection":"asynchronous"}),
+                Err(_) => json!({"state":"failed","code":"failure_journal_custody_failed"}),
+            },
+        );
         #[cfg(test)]
-        let _ = record;
+        let logging = None;
         Self {
             issue,
             request_id: request_id.to_string(),
+            occurrence_id,
+            logging,
         }
     }
 
@@ -602,6 +618,16 @@ impl ServiceRequestRejection {
         failure.code = self.issue.code().to_string();
         failure.phase = ServiceFailurePhase::IngressValidation;
         failure.effect_state = ServiceEffectState::NoEffect;
+        failure.occurrence_id = Some(self.occurrence_id.clone());
+        failure.logging = self.logging.clone();
+        if failure.executable_next_action.is_none() {
+            failure.executable_next_action = Some(json!({
+                "executable":true,"interface":"mcp","method":"resources/read",
+                "params":{"uri":"agent-browser://contracts"},
+                "alternatives":[{"interface":"http","method":"GET","path":"/api/service/contracts"}],
+                "purpose":"Read the supported request contract and correct the rejected request"
+            }));
+        }
         let mut response = json!({ "success": false, "id": self.request_id,
             "error": self.issue.message(), "failure": failure });
         if let Some(decision) = self.issue.access_decision.as_ref() {
@@ -790,8 +816,30 @@ pub(crate) fn normalize_service_request(
                     | "profileChildAccess"
                     | "operatorFocusProofToken"
                     | "operatorTabCloseProofToken"
+                    | "operatorSessionCloseProof"
+                    | "openRequestId"
+                    | "initialOpenCallerScope"
+                    | "initialOpenIntentFingerprint"
             ) {
                 command[key] = value.clone();
+            }
+        }
+    }
+
+    if action == "workspace_profile_library" {
+        // Params are untrusted public input. Only the authenticated transport
+        // may introduce actor proof after canonical normalization.
+        if let Some(fields) = command.as_object_mut() {
+            for field in [
+                "servicePrincipalId",
+                "servicePrincipalProvenance",
+                "serviceProfileCapabilityId",
+                "serviceProfileCapabilityRevision",
+                "actor",
+                "identityAssurance",
+                "operatorIdentity",
+            ] {
+                fields.remove(field);
             }
         }
     }
@@ -814,6 +862,88 @@ pub(crate) fn normalize_service_request(
         if spec.trace {
             trace[spec.name] = value.clone();
         }
+    }
+
+    if let Some(build) = request_browser_build(request)? {
+        let command_fields = command.as_object_mut().expect("command is an object");
+        command_fields.remove("browser_build");
+        command_fields.remove("browser-build");
+        command["browserBuild"] = json!(build.label());
+        if request.contains_key("browserBuild") {
+            trace["browserBuild"] = json!(build.label());
+        }
+    }
+
+    if let Some(open_id) = request.get("openRequestId") {
+        if command["dryRun"] == true
+            || (command.get("url").is_none()
+                && command.get("browserId").is_some()
+                && command.get("targetId").is_some())
+        {
+            return Err(issue(ServiceRequestIssueKind::InvalidRequest,
+                "openRequestId addresses a browser launch. Use dry run or the existing target handoff without an Open request ID"));
+        }
+        if action != "remote_view_open"
+            || open_id.as_str().is_none_or(|id| {
+                id.trim().is_empty() || id.len() > 128 || id.chars().any(char::is_control)
+            })
+        {
+            return Err(issue(ServiceRequestIssueKind::InvalidRequest,
+                "openRequestId is a nonempty request identity of up to 128 bytes for remote_view_open"));
+        }
+        // Caller labels are descriptive. Use only the identity supplied by
+        // authenticated ingress or the existing trusted local service client.
+        let principal = input
+            .authenticated_principal
+            .filter(|principal| principal.provenance != ServicePrincipalProvenance::UnprovenLegacy)
+            .map(|principal| {
+                (
+                    principal.provenance.as_str(),
+                    principal.principal_id.as_str(),
+                )
+            })
+            .or_else(|| {
+                input
+                    .fallback_principal
+                    .filter(|fallback| {
+                        matches!(
+                            fallback.source,
+                            ServiceRequestPrincipalSource::AuthenticatedDashboard
+                                | ServiceRequestPrincipalSource::LocalProcess
+                        )
+                    })
+                    .map(|fallback| (fallback.source.as_str(), fallback.principal))
+            })
+            .ok_or_else(|| {
+                issue(ServiceRequestIssueKind::MissingAccountablePrincipal,
+                "Open replay requires an authenticated service identity or a trusted local caller")
+            })?;
+        let profile = command["runtimeProfile"]
+            .as_str()
+            .or_else(|| command["profileId"].as_str())
+            .filter(|profile| !profile.trim().is_empty())
+            .ok_or_else(|| {
+                issue(
+                    ServiceRequestIssueKind::InvalidRequest,
+                    "Open replay requires the exact configured runtime profile ID",
+                )
+            })?;
+        let task = command["sessionName"]
+            .as_str()
+            .or_else(|| command["session"].as_str())
+            .or(input.effective_session)
+            .unwrap_or_default();
+        // Capture caller intent before live route hints can select a different
+        // session alias after the original launch created its managed task.
+        let scope = serde_json::to_vec(&("native-application-pool", principal, profile, task))
+            .expect("scope tuple serializes");
+        command["initialOpenCallerScope"] = json!(format!("{:x}", Sha256::digest(scope)));
+        let mut canonical = input.request.clone();
+        canonical.sort_all_objects();
+        command["initialOpenIntentFingerprint"] = json!(format!(
+            "{:x}",
+            Sha256::digest(canonical.to_string().as_bytes())
+        ));
     }
 
     if action == "remote_view_open" {
@@ -1016,6 +1146,35 @@ fn desktop_interact_operation_principal_id(request: &Map<String, Value>) -> Stri
         "operation-principal-v1:{:x}",
         Sha256::digest(canonical.as_bytes())
     )
+}
+
+fn request_browser_build(
+    request: &Map<String, Value>,
+) -> Result<Option<BrowserBuild>, ServiceRequestIssue> {
+    let top_level = request.get("browserBuild").into_iter();
+    let nested = ["browserBuild", "browser_build", "browser-build"]
+        .into_iter()
+        .filter_map(|key| request.get("params").and_then(|params| params.get(key)));
+    let mut selected = None;
+    for value in top_level.chain(nested) {
+        let build = value
+            .as_str()
+            .and_then(BrowserBuild::parse_label)
+            .ok_or_else(|| {
+                issue(
+                    ServiceRequestIssueKind::InvalidRequest,
+                    "browserBuild must select a supported browser build",
+                )
+            })?;
+        if selected.is_some_and(|previous| previous != build) {
+            return Err(issue(
+                ServiceRequestIssueKind::InvalidRequest,
+                "conflicting browserBuild declarations",
+            ));
+        }
+        selected = Some(build);
+    }
+    Ok(selected)
 }
 
 fn validate_canonical_fields(request: &Map<String, Value>) -> Result<(), ServiceRequestIssue> {
@@ -2688,6 +2847,86 @@ mod tests {
     }
 
     #[test]
+    fn focus_time_rejection_returns_the_clock_cause_and_supported_trace_call() {
+        let message = "operator_focus_time_unavailable: stable_time_client_response_invalid";
+        let issue =
+            ServiceRequestIssue::new(ServiceRequestIssueKind::OperatorFocusAuthority, message);
+        let response = ServiceRequestRejection::record(
+            "http_service_request",
+            Some("remote_view_open"),
+            "focus-time-fixture",
+            "fixture",
+            issue,
+        )
+        .response();
+        let failure = &response["failure"];
+        assert_eq!(response["error"], message);
+        assert_eq!(failure["code"], "operator_focus_time_unavailable");
+        assert_eq!(failure["effectState"], "no_effect");
+        assert_eq!(failure["axis"], "service_state");
+        let next = &failure["executableNextAction"];
+        assert_eq!(next["interface"], "cli");
+        assert_eq!(next["command"], "agent-browser");
+        assert_eq!(
+            next["arguments"],
+            json!([
+                "--json",
+                "service",
+                "trace",
+                "--service-name",
+                "agent-browser-dashboard",
+                "--limit",
+                "1"
+            ])
+        );
+    }
+
+    #[test]
+    fn focus_assignment_rejection_reports_the_lookup_failure() {
+        let message = "operator_focus_native_assignment_unproven: Remote View assignment lookup failed (Transport(Unavailable), 12 ms)";
+        let issue =
+            ServiceRequestIssue::new(ServiceRequestIssueKind::OperatorFocusAuthority, message);
+        let response = ServiceRequestRejection::record(
+            "http_service_request",
+            Some("remote_view_open"),
+            "focus-request",
+            "fixture",
+            issue,
+        )
+        .response();
+        assert_eq!(response["error"], message);
+        assert_eq!(response["id"], "focus-request");
+        assert_eq!(
+            response["failure"]["code"],
+            "operator_focus_native_assignment_unproven"
+        );
+        assert_eq!(response["failure"]["axis"], "presentation");
+        assert_eq!(
+            response["failure"]["executableNextAction"]["request"]["action"],
+            "service_trace"
+        );
+    }
+
+    #[test]
+    fn browser_build_request_accepts_alias_and_rejects_conflicting_declarations() {
+        let request = |top, nested| {
+            json!({
+                "action": "tab_new",
+                "url": "https://example.test/",
+                "serviceName": "test",
+                "agentName": "test",
+                "taskName": "test",
+                "browserBuild": top,
+                "params": {"browserBuild": nested}
+            })
+        };
+        let accepted = normalize(request("stealthcdp_chromium", "chromiumQ")).unwrap();
+        assert_eq!(accepted.command["browserBuild"], "chromiumQ");
+        assert_eq!(accepted.trace["browserBuild"], "chromiumQ");
+        assert!(normalize(request("chromiumQ", "stock_chrome")).is_err());
+    }
+
+    #[test]
     fn handoff_creation_context_is_required_before_service_queueing() {
         let complete = json!({"action":"remote_view_open",
             "serviceName":"codex","agentName":"Codex","taskName":"Open accounting",
@@ -2723,6 +2962,43 @@ mod tests {
             .is_ok(),
             "sharing an existing task must not rewrite creation provenance"
         );
+    }
+
+    #[test]
+    fn native_initial_open_identity_is_stable_under_transport_id_changes() {
+        let request = json!({"action":"remote_view_open","runtimeProfile":"accounting",
+            "openRequestId":"open-1","sessionName":"initial-work",
+            "serviceName":"codex","agentName":"Codex","taskName":"Open accounting",
+            "params":{"url":"https://example.test/","originKind":"agent",
+                "initialOpenCallerScope":"forged","initialOpenIntentFingerprint":"forged"}});
+        let normalize_request = |request_id, fallback_principal| {
+            normalize_service_request(ServiceRequestNormalization {
+                request: &request,
+                service_state: None,
+                authenticated_principal: None,
+                fallback_principal,
+                request_id,
+                effective_session: Some("test-normalizer"),
+            })
+        };
+        let local = Some(ServiceRequestFallbackPrincipal {
+            source: ServiceRequestPrincipalSource::LocalProcess,
+            principal: "local:test-normalizer",
+        });
+        let first = normalize_request("transport-1", local).unwrap().command;
+        let retry = normalize_request("transport-2", local).unwrap().command;
+        assert_eq!(first["openRequestId"], "open-1");
+        assert_eq!(
+            first["initialOpenCallerScope"],
+            retry["initialOpenCallerScope"]
+        );
+        assert_eq!(
+            first["initialOpenIntentFingerprint"],
+            retry["initialOpenIntentFingerprint"]
+        );
+        assert_ne!(first["initialOpenCallerScope"], "forged");
+        assert_ne!(first["initialOpenIntentFingerprint"], "forged");
+        assert!(normalize_request("transport-3", None).is_err());
     }
 
     #[test]

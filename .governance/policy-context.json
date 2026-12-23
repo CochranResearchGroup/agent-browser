@@ -54,7 +54,7 @@
   "governance_inventory": [
     {
       "path": "AGENTS.md",
-      "sha256": "8186bbfeffd3ee099b8ac2b412f739a87064d0e2204c8ffc4c39526940fa1da3"
+      "sha256": "8c1848a09a5df24e5dea5487f3be02155adeb83c34df108c6613eb4b306616b7"
     },
     {
       "path": "docs/dev/policies/0001-policy-management.md",
@@ -70,7 +70,7 @@
     },
     {
       "path": "docs/dev/policies/0004-git-worktree-hygiene.md",
-      "sha256": "6a69a16996dffcfbf1ea351a7ed17f9b7b0a26fee547af0c33543c5f9bc25158"
+      "sha256": "ef166ab27d71ac950593d8ef51075e7f9ae7fbe8ad71d795f0e8cfba994421ef"
     },
     {
       "path": "docs/dev/policies/0005-commit-history-discipline.md",
@@ -238,7 +238,7 @@
     },
     {
       "path": "docs/dev/policies/0052-session-and-worktree-admission.md",
-      "sha256": "005f558a9cfff75171639ee911238ce2468747f9f0e46b5b120d68b9b5838a35"
+      "sha256": "c7ff18f8898fd6b3b13746bd6255ba9bcc440ac08b31dc7c91fb86aa06077947"
     },
     {
       "path": "docs/dev/policies/0053-policy-context-pilot.md",
@@ -246,7 +246,7 @@
     },
     {
       "path": "docs/dev/policies/0054-browser-product-contract.md",
-      "sha256": "f398d4bc0c5bfd6be9d064a4e19b460ac9e3371bed8ceeb1a3d35cbb83c0a6a5"
+      "sha256": "7095435448cceb7d5878d442d6097af75d8d768b5598dc0b72def475fac52d1f"
     }
   ],
   "profiles": [
@@ -259,7 +259,7 @@
       "sources": [
         {
           "path": "docs/dev/policies/0004-git-worktree-hygiene.md",
-          "sha256": "6a69a16996dffcfbf1ea351a7ed17f9b7b0a26fee547af0c33543c5f9bc25158",
+          "sha256": "ef166ab27d71ac950593d8ef51075e7f9ae7fbe8ad71d795f0e8cfba994421ef",
           "sections": [
             {
               "heading_path": [
@@ -325,7 +325,7 @@
         },
         {
           "path": "AGENTS.md",
-          "sha256": "8186bbfeffd3ee099b8ac2b412f739a87064d0e2204c8ffc4c39526940fa1da3",
+          "sha256": "8c1848a09a5df24e5dea5487f3be02155adeb83c34df108c6613eb4b306616b7",
           "sections": [
             {
               "heading_path": [
@@ -382,7 +382,7 @@
         },
         {
           "path": "docs/dev/policies/0052-session-and-worktree-admission.md",
-          "sha256": "005f558a9cfff75171639ee911238ce2468747f9f0e46b5b120d68b9b5838a35",
+          "sha256": "c7ff18f8898fd6b3b13746bd6255ba9bcc440ac08b31dc7c91fb86aa06077947",
           "sections": [
             {
               "heading_path": [
@@ -393,7 +393,7 @@
         },
         {
           "path": "docs/dev/policies/0054-browser-product-contract.md",
-          "sha256": "f398d4bc0c5bfd6be9d064a4e19b460ac9e3371bed8ceeb1a3d35cbb83c0a6a5",
+          "sha256": "7095435448cceb7d5878d442d6097af75d8d768b5598dc0b72def475fac52d1f",
           "sections": [
             {
               "heading_path": [
@@ -596,7 +596,7 @@
       "sources": [
         {
           "path": "docs/dev/policies/0004-git-worktree-hygiene.md",
-          "sha256": "6a69a16996dffcfbf1ea351a7ed17f9b7b0a26fee547af0c33543c5f9bc25158",
+          "sha256": "ef166ab27d71ac950593d8ef51075e7f9ae7fbe8ad71d795f0e8cfba994421ef",
           "sections": [
             {
               "heading_path": [
@@ -662,7 +662,7 @@
         },
         {
           "path": "AGENTS.md",
-          "sha256": "8186bbfeffd3ee099b8ac2b412f739a87064d0e2204c8ffc4c39526940fa1da3",
+          "sha256": "8c1848a09a5df24e5dea5487f3be02155adeb83c34df108c6613eb4b306616b7",
           "sections": [
             {
               "heading_path": [
@@ -731,7 +731,7 @@
         },
         {
           "path": "docs/dev/policies/0052-session-and-worktree-admission.md",
-          "sha256": "005f558a9cfff75171639ee911238ce2468747f9f0e46b5b120d68b9b5838a35",
+          "sha256": "c7ff18f8898fd6b3b13746bd6255ba9bcc440ac08b31dc7c91fb86aa06077947",
           "sections": [
             {
               "heading_path": [
@@ -742,7 +742,7 @@
         },
         {
           "path": "docs/dev/policies/0054-browser-product-contract.md",
-          "sha256": "f398d4bc0c5bfd6be9d064a4e19b460ac9e3371bed8ceeb1a3d35cbb83c0a6a5",
+          "sha256": "7095435448cceb7d5878d442d6097af75d8d768b5598dc0b72def475fac52d1f",
           "sections": [
             {
               "heading_path": [
@@ -965,7 +965,7 @@
       "sources": [
         {
           "path": "docs/dev/policies/0004-git-worktree-hygiene.md",
-          "sha256": "6a69a16996dffcfbf1ea351a7ed17f9b7b0a26fee547af0c33543c5f9bc25158",
+          "sha256": "ef166ab27d71ac950593d8ef51075e7f9ae7fbe8ad71d795f0e8cfba994421ef",
           "sections": [
             {
               "heading_path": [
@@ -1031,7 +1031,7 @@
         },
         {
           "path": "AGENTS.md",
-          "sha256": "8186bbfeffd3ee099b8ac2b412f739a87064d0e2204c8ffc4c39526940fa1da3",
+          "sha256": "8c1848a09a5df24e5dea5487f3be02155adeb83c34df108c6613eb4b306616b7",
           "sections": [
             {
               "heading_path": [
@@ -1088,7 +1088,7 @@
         },
         {
           "path": "docs/dev/policies/0052-session-and-worktree-admission.md",
-          "sha256": "005f558a9cfff75171639ee911238ce2468747f9f0e46b5b120d68b9b5838a35",
+          "sha256": "c7ff18f8898fd6b3b13746bd6255ba9bcc440ac08b31dc7c91fb86aa06077947",
           "sections": [
             {
               "heading_path": [
@@ -1099,7 +1099,7 @@
         },
         {
           "path": "docs/dev/policies/0054-browser-product-contract.md",
-          "sha256": "f398d4bc0c5bfd6be9d064a4e19b460ac9e3371bed8ceeb1a3d35cbb83c0a6a5",
+          "sha256": "7095435448cceb7d5878d442d6097af75d8d768b5598dc0b72def475fac52d1f",
           "sections": [
             {
               "heading_path": [
@@ -1301,7 +1301,7 @@
       "sources": [
         {
           "path": "docs/dev/policies/0004-git-worktree-hygiene.md",
-          "sha256": "6a69a16996dffcfbf1ea351a7ed17f9b7b0a26fee547af0c33543c5f9bc25158",
+          "sha256": "ef166ab27d71ac950593d8ef51075e7f9ae7fbe8ad71d795f0e8cfba994421ef",
           "sections": [
             {
               "heading_path": [
@@ -1367,7 +1367,7 @@
         },
         {
           "path": "AGENTS.md",
-          "sha256": "8186bbfeffd3ee099b8ac2b412f739a87064d0e2204c8ffc4c39526940fa1da3",
+          "sha256": "8c1848a09a5df24e5dea5487f3be02155adeb83c34df108c6613eb4b306616b7",
           "sections": [
             {
               "heading_path": [
@@ -1436,7 +1436,7 @@
         },
         {
           "path": "docs/dev/policies/0052-session-and-worktree-admission.md",
-          "sha256": "005f558a9cfff75171639ee911238ce2468747f9f0e46b5b120d68b9b5838a35",
+          "sha256": "c7ff18f8898fd6b3b13746bd6255ba9bcc440ac08b31dc7c91fb86aa06077947",
           "sections": [
             {
               "heading_path": [
@@ -1447,7 +1447,7 @@
         },
         {
           "path": "docs/dev/policies/0054-browser-product-contract.md",
-          "sha256": "f398d4bc0c5bfd6be9d064a4e19b460ac9e3371bed8ceeb1a3d35cbb83c0a6a5",
+          "sha256": "7095435448cceb7d5878d442d6097af75d8d768b5598dc0b72def475fac52d1f",
           "sections": [
             {
               "heading_path": [

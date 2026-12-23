@@ -1,5 +1,7 @@
 # Installation
 
+Workstation candidates must include the built dashboard. `pnpm build:development-candidate` builds it before Cargo and stops if the frontend build fails. Installation and doctor reject missing or placeholder-only dashboard assets with `dashboard_build_incomplete`; rebuild the dashboard and then recompile the candidate. Rust-only compilation remains available for source development.
+
 Only an executing workstation writer delays a conflicting change. Renaming or
 unlinking its executable does not release that custody. Stale PID diagnostics
 do not establish writer custody or veto a valid request.
@@ -27,8 +29,8 @@ VERSION=v0.28.0
 curl -L -o ~/.local/bin/agent-browser \
   https://github.com/CochranResearchGroup/agent-browser/releases/download/$VERSION/agent-browser-linux-x64
 chmod +x ~/.local/bin/agent-browser
-agent-browser install  # Download Chrome from Chrome for Testing (first time)
-agent-browser install stealthcdp-chromium  # Optional preferred patched Chromium
+agent-browser install  # Check for installed Stock Chrome or configured Chromium StealthCDP
+agent-browser install chromiumQ  # Optional preferred patched Chromium
 agent-browser install doctor  # Check binary drift and launch readiness
 agent-browser install --with-deps --with-remote-view-privileges  # Linux RDP/Guacamole desktop setup
 agent-browser install workstation --dry-run --json  # Preview source-free workstation payload
@@ -384,6 +386,11 @@ Use an exact durable transaction ID to request resume or recovery. A committed
 ownership transfer remains forward-only; recovery reports actual effects and
 checks the selected payload and physical targets. Live-work observations are
 advisory, and historical receipts remain preserved.
+When a committed selected generation's dashboard remains staged,
+<code>install workstation recover --transaction-id &lt;id&gt;</code> can promote
+that exact healthy managed backend under its original active installation
+custody, then repeat physical selected-generation proof before acceptance.
+Missing authenticated presentation evidence stays absent.
 
 Install transaction discovery is read-only:
 
@@ -500,19 +507,19 @@ binary or maintains a second socket-only handoff algorithm.
 
 ## Stealth CDP Chromium
 
-Use <code>agent-browser install stealthcdp-chromium</code> to install the
+Use <code>agent-browser install chromiumQ</code> to install the
 preferred patched Chromium release when the public
 <code>CochranResearchGroup/chromium-stealthcdp</code> Windows asset is
 available. The installer verifies the release archive and
 <code>chrome.exe</code> hashes, places the artifact under
-<code>%LOCALAPPDATA%\chromium-stealthcdp</code> on Windows or the matching
+<code>%LOCALAPPDATA%\chromiumQ</code> on Windows or the matching
 WSL-mounted <code>AppData/Local</code> directory, and exposes
 <code>current/manifest.json</code> plus <code>current/chrome.exe</code>.
-Set <code>AGENT_BROWSER_STEALTHCDP_CHROMIUM_INSTALL_ROOT</code> only when that
+Set <code>AGENT_BROWSER_CHROMIUMQ_INSTALL_ROOT</code> only when that
 location must be overridden.
 
 agent-browser auto-discovers that stable manifest path when it exists, but it
-only prefers <code>stealthcdp_chromium</code> automatically after the manifest
+only prefers <code>chromiumQ</code> automatically after the manifest
 has live smoke evidence showing <code>navigator.webdriver</code> is false.
 Run <code>agent-browser install doctor</code> to inspect the no-launch
 readiness view. On Linux, its JSON also reports

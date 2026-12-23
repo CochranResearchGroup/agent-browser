@@ -1,5 +1,55 @@
 # Sessions
 
+#For an uncertain browser action, inspect its original with `agent-browser --json mcp task-operation TASK REQUEST`. After background reconciliation checks the available evidence, **Outcome unknown** includes the action and its original time. Agent Browser stops checking that action and the browser remains usable. New owner evidence or an operator's `reconcile` request checks the original again. A new attempt requires a fresh instruction and a new request ID.
+
+## Task operation capacity
+
+Inspect or update capacity through the existing task-operation interface:
+
+```json
+{"name":"browser_command","arguments":{"taskId":"session:report","action":"task_operation","params":{"operation":"capacity","scope":"task","policy":{"initialCapacity":256,"extensionIncrement":256,"maximumCapacity":4096}}}}
+```
+
+Omit `policy` to inspect usage and the effective policy. Use `scope:"defaults"`
+for default policy and `scope:"task"` for a retained task override. Updates do not
+restart or rename the task. The initial default is 256, the default increment
+is 256 and the default maximum is 4,096 active records.
+
+Admission archives acknowledged completed operations before extending active
+capacity. Original operation lookup and duplicate detection include archived
+records. Pending and uncertain operations remain active. Native episode and
+attempt checks include archived history. Archival retains evidence; it does not
+delete records or reset an attempt budget.
+
+Completed operations have a seven-day retry window by default. Set the optional
+positive `retryWindowMs` on the capacity policy to change the window for newly
+settled operations. Automatic cleanup uses qualified time and preserves Native
+attempt evidence while its task needs it. Within the window, retry the same
+request ID to recover the original result. An expired retry sends no input.
+Issue a fresh ID only for a new instruction.
+
+Ordinary addressed commands obtain versioned request IDs automatically. For a
+retry across a lost response, call `task_operation` with
+`{"operation":"new_request_id"}` before dispatch and supply the returned
+`requestId` on every attempt. Older client-supplied IDs keep compact duplicate
+markers. After upgrading every client for a task, use `migrate_request_ids`
+with that task's settled versioned `requestId` to retire its legacy namespace.
+Keep legacy compatibility for tasks used by Native Saved Login or Native
+challenge SDK helpers that require their caller's original ID format.
+Future unknown legacy IDs on that task receive the expired response. Saving a
+custom retry window or running the first background pass over a populated
+receipt store migrates it to runtime schema 9. Earlier runtimes cannot open
+the migrated store. Cleanup conservatively uses
+the first qualified time bound after settlement. The retained result remains
+available while that bound or the cleanup worker is delayed.
+
+If unsettled operations fill the configured maximum, inspect and reconcile the
+originals or increase the appropriate configured capacity through this interface.
+Changing a request ID does not make an uncertain effect safe to repeat.
+The first archive promotes the runtime database to schema 6; older binaries
+must not consume that database and silently forget archived duplicate protection.
+
+
 Run multiple isolated browser instances.
 
 Ordinary continuation reconnects to the current live profile browser and
@@ -35,6 +85,10 @@ agent-browser session list
 # Show current session
 agent-browser session
 ```
+
+## Choosing an authentication path
+
+Follow explicit user instructions and service-specific login guidance. Use an available authorized stored credential through its supported private channel, keeping its username and password paired. Auth Receipts is the generic discovery, approval and login workflow when a more specific authorized path is unavailable. Existing authenticated sessions, authorized credential files, saved logins and user-directed SSO/manual flows do not require migration into Auth. Preserve browser ownership, account/realm checks and secret-safe input on every path.
 
 ## Guarded runtime host
 
@@ -274,6 +328,8 @@ and existing launch flags.
 
 ## Persistent profiles
 
+Unrelated session metadata updates do not block ordinary activity on an unchanged browser; admission checks the current browser identity and conflicting close operations atomically.
+
 When a Remote View provider is configured, ordinary `open` and `remote-view open` both register a new explicit `--runtime-profile <name>` plus `--profile <absolute-directory>` binding. Create the directory first. Reusing the name with another directory, or the directory with another name, fails before browser allocation.
 
 For a custom profile directory that persists state across browser restarts, pass a path to <code>--profile</code>:
@@ -428,6 +484,8 @@ agent-browser state load ./backup.json
 ```
 
 ## Authenticated sessions
+
+The public Auth helper exposes `inspectLoginProgress({loginId})` or `inspectLoginProgress({requestId})` for read-only, evidence-backed progress. `summarizeLoginProgress` projects an existing public observation without effects. Selection, request submission, confirmed actionable delivery, expiry, denial and unknown input remain distinct; a review state or URL alone never means the operator received a request. Native operator ownership is metadata, not proof of human activity. Follow the returned read-only next operation; the summary grants no credential or Native input authority.
 
 Use `--headers` to set HTTP headers for a specific origin:
 
@@ -588,6 +646,11 @@ URLs, page bodies, artifact paths and credentials are omitted. Artifact referenc
 recorded by `browser_artifact` describe completed operations, not continuing file
 availability. Older artifacts without recorded references remain unknown.
 
+When available, the briefing also shows the effective tab inactivity policy,
+its source, and the qualified deadline. Current retention holds identify their
+scope, reason, available expiry, and recovery action. The last retention
+observation describes a previous owner maintenance pass.
+
 Software clients can use `getTaskBriefing({baseUrl, taskId, headers})` from
 `@agent-browser/client/task-briefing`. Its authenticated read endpoint is
 `GET /api/browser/tasks/{encoded-task-id}/briefing`; supply the existing dashboard
@@ -628,8 +691,10 @@ or repeat an action. `pending` and `uncertain` require inspection; they never
 permit an automatic retry. `owner_acknowledged` records the owner's successful
 reply and does not prove the site's business outcome. Receipts expose identifiers,
 status and selected evidence references, without raw fill values, scripts, page
-bodies or private command fingerprints. Each task retains at most 256 operations;
-capacity exhaustion preserves history and rejects further effects.
+bodies or private command fingerprints. Active history starts at 256 records by default. Completed operations archive
+before configured extension; archived originals preserve lookup and duplicate
+protection. Unsettled operations at the configured maximum return actionable
+capacity recourse while inspection remains available.
 
 Software can call `getTaskOperation({baseUrl, taskId, requestId, headers})` from
 `@agent-browser/client/task-briefing`, using the existing dashboard session cookie.
@@ -649,3 +714,33 @@ not recreate a lost draft by replaying navigation or previous input.
 
 Native input keeps its existing Native owner and cooperative journal; it does not
 obtain a CDP task-operation receipt or an invented provider receipt ID.
+
+
+`helper.loginRecovery.reconcile({requestId})` observes and reconciles the same original owner attempt without dispatching credentials. `recordFailure` forwards qualified caller observations to Auth completion and independently reads the settlement; it preserves unknown input history and never grants retry permission. `prepareFresh` may ask Auth to prepare a distinct challenge only after a settled business failure, with the same explicit account and receiving scope; Auth still owns current target readiness, permission and any subsequent private use. A running or changed original remains held. No clock is synthesized by this helper.
+
+
+`verifyLoginAccess` composes the existing independent application readback with original Auth request and completion reads. The intended account and any required organization must match the exact addressed browser binding. Receiving-provider origin and application origin remain distinct. Auth completion is caller-observed bookkeeping, not independent identity proof; receiver settlement is reported separately. Closed source tickets, filled fields and provider sign-in cannot complete the workflow. No verification call writes credentials or completion.
+
+
+`discoverLoginReadiness` checks supported Auth capabilities and source metadata before manual unlock. A signed-out extension does not imply unavailable private-source recovery. Credential readiness means uniquely selected metadata, never private-use authority. A hidden owner permission view is visibility unavailable, not an absent grant. Trusted host compositions may use `createLoginDiscovery` with an already authorized scoped owner reader; this neither broadens access nor renews an expired request.
+
+
+`resumeLoginContinuation` extends only an existing private record’s `loginContinuation` namespace, through the existing store lock/load/save interface. Preserve its Native episode, exact caller and browser bindings, requested account/organization and unresolved attempts. Fresh Auth reads and independent verification decide the outcome; a stored success flag never does. Equivalent progress is coalesced across resumes. Notification intent is persisted before the optional callback, and callback acknowledgement is not human delivery; an unknown notification is not blindly resent. An injected trusted Wake reader normalizes its supported receipt: registered/held is not ready, readiness requires the exact armed intent and ready monitor, and cancellation remains a separate cleanup obligation.
+
+
+The local pre-push gate uses the existing validation selector to run the public login workflow checks for relevant committed changes. It requires clean current source and rejects unknown coverage or failed checks. Enable it for one checkout with `git config --local extensions.worktreeConfig true` and `git config --worktree core.hooksPath .husky`; peer checkout settings and hosted CI remain unchanged. This focused source check does not replace full required validation or grant merge/install authority.
+
+
+For a Native control observation, pass the addressed browser task ID rather than the Auth caller ID: the progress summary returns a read-only `browser_command` / `task_briefing` action. Missing binding is explicit as `addressed_browser_task_required`. Continuation preserves sanitized incomplete verifier categories, evidence, qualification and supported next reads. Broad executable, dependency and selector changes select the workflow and gate checks as well; the gate is not duplicated inside the tooling aggregate.
+
+## Continued login and override working sets
+
+Login input budgets use optional `maximumLoginSteps` in the existing task-operation capacity policy (default 32). Update it at runtime with the other three required capacity fields. Settled episodes can renew; unresolved input in any prior episode must be reconciled first. Native Saved Login `resolve({allowAcknowledgedResume:true,steps:[...]})` can extend a settled plan after fresh observation while preserving its acknowledged prefix. Supported control kinds, account/frame/process checks and no-replay rules remain enforced.
+
+`browser_policy` also supports `override_capacity` with current `expectedRevision`, `actor`, `reason`, `scope: "app" | "task"` and `capacity: {activeLimit:256}`. Task settings override app defaults. Old grants archive automatically and resolve under identical exact task/action/request/current-policy checks. This is a working-set bound, not a permission ceiling or policy-document size optimization. Capacity updates preserve grants; effective permission-policy changes revoke both active and archived grants. Read `overrideCapacity` in status, or use `override_lookup` with `overrideId` to inspect an original without mutation attribution. Neither operation expands permission.
+
+## Retained task transport recovery
+
+Ordinary managed tasks support `browser_reconnect` operations `status` and `reconnect` without a hosted attachment. Status distinguishes retained metadata, an ended task (including `terminalReason: explicit_close`) and unavailable metadata, and returns a concrete fresh-facade command. Reconnect freshly observes the same retained task/page; it never opens a replacement browser, reopens a closed task or replays an uncertain request. Transport failures retain the sanitized cause and original request for inspection/reconciliation. Hosted lifecycle operations below keep their existing revision requirements.
+
+Artifact reference admission uses optional `maximumArtifactReferences` in the same live task-operation capacity policy (default 256). Capacity status reports `artifactReferenceCount` and `artifactReferenceLimit`; raise the limit on the retained task before another capture. Existing originals remain available. Completed file effects always retain their completion metadata, including if another caller lowered the budget during capture. Updating this admission budget does not delete artifacts or expand destination permissions.

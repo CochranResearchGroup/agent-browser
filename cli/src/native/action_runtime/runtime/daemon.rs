@@ -826,6 +826,29 @@ pub(crate) fn apply_existing_session_profile_selection(
     {
         return Ok(None);
     }
+    let previous_boot_owner = state
+        .runtime_owner_registry
+        .lifecycle_records()
+        .get(&binding.claim.logical_browser_id)
+        .is_some_and(
+            crate::native::service_health::boot_reconciliation::is_reboot_terminal_lifecycle,
+        );
+    if previous_boot_owner {
+        if command
+            .pointer("/serviceProfileRouteAuthorization/kind")
+            .and_then(Value::as_str)
+            == Some("terminal_replacement")
+            && apply_authenticated_access_plan_profile_selection(
+                options,
+                command,
+                &session_id,
+                state,
+            )?
+        {
+            return Ok(Some(ProfileSelectionReason::ExplicitProfile));
+        }
+        return Err("existing_session_profile_reboot_reacquisition_blocked".into());
+    }
     if apply_authenticated_orphaned_owner_recourse(options, command, &session_id, state, &binding)?
     {
         return Ok(Some(ProfileSelectionReason::ExistingOwner));
@@ -1054,25 +1077,60 @@ pub(crate) fn apply_authenticated_access_plan_profile_selection(
     let Some(profile) = state.profiles.get(&profile_id) else {
         return Ok(false);
     };
-    // Access planning deliberately allocates a deterministic route before the
-    // first session record exists. If a prelaunch record is already present it
-    // must be the exact empty principal/profile placeholder; absence is the
-    // normal launch-new state, not an identity failure.
-    if state.sessions.get(session_id).is_some_and(|session| {
-        session.profile_id.as_deref() != Some(profile_id.as_str())
-            || session.principal_id.as_deref() != Some(principal_id)
-            || session.principal_provenance != Some(authority.provenance)
-            || !session.browser_ids.is_empty()
-            || !session.tab_ids.is_empty()
-            || !matches!(session.lease, LeaseState::Exclusive)
-    }) {
-        return Ok(false);
-    }
+    use crate::native::service_health::boot_reconciliation;
     let user_data_dir =
         resolved_service_profile_identity_path(profile.user_data_dir.as_deref(), &profile_id)?;
     let profile_digest =
         agent_browser_lease_authority::canonical_profile_identity_digest(&user_data_dir)?;
     let owner = state.runtime_owner_registry.owner(&profile_digest);
+    let lifecycle = owner.and_then(|owner| {
+        state
+            .runtime_owner_registry
+            .lifecycle_records()
+            .get(&owner.browser_id)
+    });
+    let reboot_owner = lifecycle.is_some_and(boot_reconciliation::is_reboot_terminal_lifecycle);
+    let reboot_replacement = route_kind == "terminal_replacement" && reboot_owner;
+    // A prelaunch placeholder must belong to this principal. An expired
+    // previous-boot attachment may instead retain its exact closed history.
+    if state.sessions.get(session_id).is_some_and(|session| {
+        let matches_principal = session.profile_id.as_deref() == Some(profile_id.as_str())
+            && session.principal_id.as_deref() == Some(principal_id)
+            && session.principal_provenance == Some(authority.provenance);
+        let placeholder = matches!(session.lease, LeaseState::Exclusive)
+            && session.browser_ids.is_empty()
+            && session.tab_ids.is_empty();
+        let reboot_history = reboot_replacement
+            && session.lease == LeaseState::Expired
+            && lifecycle.is_some_and(|row| {
+                session.boot_epoch.is_some()
+                    && session.boot_epoch == row.boot_epoch
+                    && session
+                        .browser_ids
+                        .iter()
+                        .all(|id| id == &row.logical_browser_id)
+                    && session.tab_ids.iter().all(|id| {
+                        state.tabs.get(id).is_some_and(|tab| {
+                            tab.browser_id == row.logical_browser_id
+                                && tab.lifecycle
+                                    == crate::native::service_model::TabLifecycle::Closed
+                        })
+                    })
+            });
+        !matches_principal || !(placeholder || reboot_history)
+    }) {
+        return Ok(false);
+    }
+    if reboot_owner
+        && !boot_reconciliation::reboot_relaunch_has_vacancy(
+            state,
+            &profile_id,
+            &user_data_dir,
+            lifecycle.and_then(|row| row.process_group_id),
+        )
+    {
+        return Ok(false);
+    }
     let exact_observed_owner = |owner: &crate::runtime_owner_transfer::ProfileOwner| {
         route_authorization
             .get("runtimeOwnerRegistryRevision")
@@ -1310,6 +1368,18 @@ fn exact_terminal_owner_allows_profile_relaunch(
     else {
         return Ok(false);
     };
+    use crate::native::service_health::boot_reconciliation;
+    let reboot_replacement = boot_reconciliation::is_reboot_terminal_lifecycle(lifecycle);
+    if reboot_replacement
+        && !boot_reconciliation::reboot_relaunch_has_vacancy(
+            state,
+            profile_id,
+            &user_data_dir,
+            lifecycle.process_group_id,
+        )
+    {
+        return Ok(false);
+    }
     let process_absence_proven = lifecycle.terminal_evidence.iter().any(|evidence| {
         evidence == "exact_process_exited"
             || evidence.starts_with("service_reconcile_process_group_absent:")
@@ -1335,7 +1405,8 @@ fn exact_terminal_owner_allows_profile_relaunch(
     let logical_browser_id = binding.claim.logical_browser_id.as_str();
     let inert_handle = |handle: &crate::native::service_model::ServiceTabHandle| {
         !handle.valid
-            && handle.lease_state == Some(LeaseState::Released)
+            && (handle.lease_state == Some(LeaseState::Released)
+                || (reboot_replacement && handle.lease_state == Some(LeaseState::Expired)))
             && handle.browser_id == logical_browser_id
             && handle.session_name.as_deref() == Some(session_id)
             && handle.owner_session_id.as_deref() == Some(session_id)
@@ -1345,14 +1416,26 @@ fn exact_terminal_owner_allows_profile_relaunch(
     let session_projection_inert = match state.sessions.get(session_id) {
         None => true,
         Some(session) => {
-            session.lease == LeaseState::Released
+            let reboot_history = reboot_replacement
+                && session.lease == LeaseState::Expired
+                && session.boot_epoch.is_some()
+                && session.boot_epoch == lifecycle.boot_epoch;
+            (session.lease == LeaseState::Released || reboot_history)
                 && session.profile_id.as_deref() == Some(profile_id)
                 && session.browser_ids.len() <= 1
                 && session
                     .browser_ids
                     .iter()
                     .all(|browser_id| browser_id == logical_browser_id)
-                && session.tab_ids.is_empty()
+                && (session.tab_ids.is_empty()
+                    || (reboot_history
+                        && session.tab_ids.iter().all(|id| {
+                            state.tabs.get(id).is_some_and(|tab| {
+                                tab.browser_id == logical_browser_id
+                                    && tab.lifecycle
+                                        == crate::native::service_model::TabLifecycle::Closed
+                            })
+                        })))
         }
     };
     let prepared_remote_display_matches = |display_allocation_id: &str| {

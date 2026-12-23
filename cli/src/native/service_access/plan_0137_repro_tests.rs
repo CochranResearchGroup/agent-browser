@@ -311,3 +311,64 @@ fn p137_terminal_replacement_accepts_reconciled_absent_process_and_stale_lock() 
         "terminal_cleanup_satisfied"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ownerless_stale_lock_routes_to_normal_acquisition() {
+    use crate::native::service_profile_acquisition::diagnose_service_profile;
+    use std::os::unix::fs::symlink;
+
+    let mut fixture = fixture();
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir(&root).unwrap();
+    fixture.profile_path = root.to_str().unwrap().to_owned();
+    let mut state = state_for_fixture(&fixture);
+    crate::runtime_owner_transfer::edit_registry_fixture(&mut state.runtime_owner_registry)
+        .owner_records
+        .clear();
+    let lock = root.join("SingletonLock");
+    let host = sysinfo::System::host_name().unwrap();
+    let target = format!("{host}-4294967294");
+    symlink(&target, &lock).unwrap();
+    let diagnose = || {
+        diagnose_service_profile(&state, &fixture.profile_id, "2026-12-21T00:00:00Z", "open")
+            .unwrap()
+    };
+    let diagnosis = diagnose();
+    assert_eq!(diagnosis.chrome_locks["verdict"], "proven_stale");
+    assert_eq!(diagnosis.decision["eligibleAction"], "normal_launch");
+    assert!(diagnosis.decision["dominantBlocker"].is_null());
+    let plan = service_access_plan_for_state(
+        &state,
+        ServiceAccessPlanRequest {
+            service_name: Some(fixture.service_name.clone()),
+            agent_name: Some(fixture.agent_name.clone()),
+            task_name: Some(fixture.task_name.clone()),
+            runtime_profile: Some(fixture.profile_id.clone()),
+            target_service_ids: vec![fixture.target_service_id.clone()],
+            ..ServiceAccessPlanRequest::default()
+        },
+    );
+    assert_eq!(plan["decision"]["serviceRequest"]["available"], true);
+    assert_eq!(
+        plan["decision"]["profileReuse"]["recommendedAction"],
+        "launch_new_browser"
+    );
+    assert!(
+        crate::native::browser_session_profile_reuse::current_profile_browser_identity(&root)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        std::fs::read_link(&lock).unwrap(),
+        std::path::Path::new(&target)
+    );
+    std::fs::remove_file(&lock).unwrap();
+    symlink(format!("other-{target}"), &lock).unwrap();
+    assert_eq!(diagnose().chrome_locks["verdict"], "occupied_unproven");
+    assert!(
+        crate::native::browser_session_profile_reuse::current_profile_browser_identity(&root)
+            .is_err()
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}

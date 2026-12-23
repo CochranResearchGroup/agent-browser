@@ -1,4 +1,4 @@
-import { requestServiceRemoteViewHandoff } from '@agent-browser/client/service-request';
+import { ServiceOperationError, ServiceRequestHttpError, postServiceRequest, requireServiceRequestSuccess, requestServiceRemoteViewHandoff } from '@agent-browser/client/service-request';
 import type { ServiceManagedWorkspace } from '@agent-browser/client/service-observability';
 import type { DashboardWorkspaceUrlSelection } from './workspace-url-selection';
 import { managedWorkspaceViewport } from './managed-workspace';
@@ -37,6 +37,33 @@ export function requestNativeTaskFocus(target: NativeTaskFocusTarget, signal?: A
     displayAllocationId: target.displayAllocationId, baseUrl: window.location.origin,
     serviceName: 'agent-browser-dashboard', agentName: 'operator',
     taskName: 'Select native browser task', jobTimeoutMs: 10000,
-    params: { targetId: target.targetId, maximize: true }, signal,
+    params: { targetId: target.targetId, maximize: true, operatorFocus: true, existingDesktopSelection: true }, signal,
   });
+}
+
+/** Focus the selected managed tab independently of connecting its known desktop. */
+export async function focusConnectedDesktopTab(target: NativeTaskFocusTarget, signal: AbortSignal, isCurrent: () => boolean) {
+  try {
+    await sendFocusRequest(target, signal);
+  } catch (error) {
+    // Expiry is reported before physical focus. Only renew this still-selected
+    // request. A network timeout gives no evidence that input was withheld.
+    const expired = (error instanceof ServiceOperationError || error instanceof ServiceRequestHttpError)
+      && error.response.error === 'operator_focus_authority_unproven: signed focus request expired';
+    if (!expired || signal.aborted) throw error;
+    if (isCurrent()) await sendFocusRequest(target, signal);
+  }
+}
+
+async function sendFocusRequest(target: NativeTaskFocusTarget, signal: AbortSignal) {
+  const response = await postServiceRequest({
+    baseUrl: window.location.origin, signal,
+    request: {
+      action: 'view_focus', browserId: target.browserId, sessionName: target.sessionName,
+      serviceName: 'agent-browser-dashboard', agentName: 'operator', taskName: 'Focus selected desktop tab',
+      params: { targetId: target.targetId, displayAllocationId: target.displayAllocationId,
+        maximize: true, operatorFocus: true, existingDesktopSelection: true },
+    },
+  });
+  requireServiceRequestSuccess(response);
 }

@@ -18,7 +18,7 @@ current implementation and acceptance gaps.
 
 ## Hosted reconnect, rules and artifacts
 
-The connected MCP catalog has 16 workflow tools. Discover actual schemas before
+The connected MCP catalog has 17 workflow tools. Discover actual schemas before
 use; the source guide does not prove installed support.
 
 `browser_reconnect` accepts taskId and operation status, disconnect, reconnect,
@@ -81,6 +81,9 @@ rather than substituting another profile or reopening it to simulate relocation.
 
 
 ## App-directed browser placement and handoff
+
+A compatible Remote View gateway can open an administrator handoff directly on its verified desktop generation. Browser focus and usage registration are unnecessary for this redirect. Opening the desktop alone does not record first human use.
+
 
 An app can pass `hostBinding` to `browser_open` while retaining Agent Browser's
 normal task and profile controls. Configure `AGENT_BROWSER_HOSTS_FILE` on both
@@ -172,16 +175,31 @@ not transfer termination or relocation authority. Metadata reports
 `custody: "app_borrowed"`; capability presence is not readiness or account proof.
 
 
+### Viewer activity and continued automation
+
+The eye controls the human viewer. The green arrow controls agent input for
+the current desktop generation. A person can click and type alongside an
+enabled agent. Disabling the arrow blocks fresh agent gestures and preserves
+human input and observation.
+
+Read the flag with `browser_control` operation `automation_status`. A human
+may instruct the agent to use `enable_automation` or `block_automation`.
+After a blocked click, a fresh click requires both an enabled arrow and the
+human's instruction. Opening a link, reading status and reconnecting preserve
+the flag.
+
+With automation blocked, use a structured selector, text, URL or load-state wait to observe progress. JavaScript wait predicates can change the page and require enabled automation. For example, call `browser_command` with the current `taskId`, `action: "wait"` and `params: { "selector": "#continue", "state": "visible" }` to wait for a button without changing the green arrow.
+
 ### Human takeover and return
 
 Viewing alone does not pause automation. Use `browser_control` with `taskId` and
-`operation: "status"` (or `view`) to read the current browser-scoped epoch.
+`operation: "status"` (or `view`) to read the current browser-scoped epoch. Ordinary managed tasks also support explicit `return` without an app-host attachment. Standalone return requires the current epoch, actor and reason, a verified original process and the same retained task/tab before and after fresh observation. Failed verification keeps human control and paused reads. `takeover` and `override` retain their hosted-app requirements. Passive `view` does not return an existing human handoff. Status is cooperative-control metadata; it does not grant authentication or prove physical browser ownership.
 Explicit `takeover` requires `expectedEpoch`, an attributable `actor` and a
 concrete `reason`. It blocks new mutations across supported MCP, CLI and Service
 routes; optional `pauseReads: true` also pauses page observation/capture. Status
 and return remain available. Control persists across disconnection and restart.
 
-An eligible human-held, flight-clear `return` observes the exact retained target while ordinary automation stays paused, then commits agent ownership once. A failed pre-commit observation leaves human ownership and the original epoch intact. Inspect status and use a fresh explicit return intent; never replay an uncertain request. Legacy journals, unresolved effects and existing awaiting-observation states keep their explicit reconciliation path.
+An eligible human-held, flight-clear `return` observes the exact retained target while ordinary automation stays paused, then commits agent ownership once. Remote View initializes only an exact observation scope for this signed read; it does not settle activities, advance pending mode changes, or admit other browser effects. A failed pre-commit observation leaves human ownership and the original epoch intact. Inspect status and use a fresh explicit return intent; never replay an uncertain request. Legacy journals, unresolved effects and existing awaiting-observation states keep their explicit reconciliation path.
 
 `return` and deliberate `override` use the current epoch and attribution, then
 freshly observe the same retained page before automation resumes. No automatic
@@ -195,7 +213,21 @@ must cooperate with the current state. See the [control contract](https://github
 agent-browser --json mcp host-control TASK status
 agent-browser --json mcp host-control TASK takeover 0 operator 'Assist with this task'
 agent-browser --json mcp host-control TASK return 1 operator 'Continue after assistance'
+agent-browser --json mcp host-control TASK reconcile 2 operator 'Observe terminal request' ORIGINAL
 ```
+
+A terminal uncertain request can be reconciled on its exact owned task without
+creating another human return. Supply its original request ID, current epoch,
+actor and reason. The server freshly observes the retained target and checks
+original browser/process custody plus positive dispatcher absence or PID reuse.
+For a completed ordinary click or evaluate request, an owner-terminal flight and matching existing producer
+completion record can instead establish dispatch completion while a shared
+supervisor stays alive. Pending requests, missing provenance and native/private
+input do not receive that exception. Human control and changed identities remain
+refused; fresh target/process/epoch checks still apply.
+The original row becomes `observed_uncertain_no_replay`; its history remains and
+it never grants retry authority. Other standalone control changes remain unsupported.
+
 
 
 ## Implementation reference
@@ -208,6 +240,8 @@ This guide shows agents and operators how to open a browser through RDP or
 Guacamole and preserve one durable link across route changes. The operator
 opens an authenticated `/remote-view/<handoff-id>` URL. Provider URLs remain
 diagnostic evidence and must not become handoff links.
+
+For Native Remote View, acceptance is recorded after the provider qualifies an authenticated viewer connection and delivered frame acknowledgement, and the browser owner confirms the current exact target. Workstation status exposes this as `operatorJourneyReady` and a `presentationReceipt` with schema `agent-browser.native-operator-journey.v1`. The receipt binds the full selected backend identity and Native lifecycle/viewing generations. Anonymous links, pending use and stale identities do not qualify. Recording acceptance does not select a staged backend or change fallback and rollback custody.
 
 Authenticated ready handoff resolution also records operator-journey acceptance for the already-selected dashboard generation after validating its live runtime manifest and current owner, route, display, target and provider evidence. This does not select a staged candidate or change fallback and rollback custody. Stale dashboard generations cannot refresh acceptance. An ordinary dashboard without an explicit deployment-generation setting identifies itself by matching its own executable-bound runtime manifest to the selected backend; it cannot borrow a newer backend identity.
 
@@ -375,7 +409,7 @@ Follow these steps to create one operator-visible browser handoff:
    agent-browser --json remote-view open https://example.com/secure \
      --service-name codex --agent-name Codex --task-name "Review secure page" --origin-kind agent \
      --runtime-profile operator-review \
-     --browser-build stealthcdp_chromium \
+     --browser-build chromiumQ \
      --view-stream-provider rdp_gateway
    ```
 
@@ -403,7 +437,7 @@ const handoff = await requestServiceRemoteViewHandoff({
   agentName: "codex",
   taskName: "review-secure-page",
   runtimeProfile: "operator-review",
-  browserBuild: "stealthcdp_chromium",
+  browserBuild: "chromiumQ",
   viewStreamProvider: "rdp_gateway",
   url: "https://example.com/secure",
 });
@@ -462,9 +496,10 @@ The derived intent excludes raw provider URLs and local profile paths.
 
 Open the same `handoffUrl` again. The authenticated dashboard resolves the
 handoff ID, requests adoption of the exact retained browser if its original
-daemon is gone, and reacquires compatible route, display, and viewer state. If
-the recorded CDP target ID expired, it may bind the current tab whose URL still
-matches the recorded intent. Normal resolution does not navigate, open a
+daemon is gone, and reacquires compatible route, display, and viewer state. For a
+route-bound handoff, require fresh `operatorVisible.state=ready` for the
+recorded target. A retained `presentationReceipt` records history. Another tab
+with the same URL cannot replace the original on passive reconnect. Normal resolution does not navigate, open a
 replacement target, relaunch the browser, change providers, or redirect to a
 raw provider URL.
 
@@ -505,7 +540,7 @@ Do not run another `remote-view open` only because:
 
 For a single-viewer disconnect, use **Take control** from the durable handoff
 surface. If the tab was deliberately closed, the handoff remains closed until
-the operator selects **Reopen tab**. That explicit action is the separate path
+the operator selects **Reopen task** on the retained-link page or **Reopen tab** in the native viewer. That explicit action is the separate path
 that may open and navigate a replacement target.
 
 Dashboard reconnect selects the browser's service-owned RDP stream for viewer
@@ -660,7 +695,7 @@ Use the returned state to choose the next action:
 - Dashboard login prompt: authenticate, then reopen the same handoff URL.
 - Provider route changed: reopen the same handoff URL and let the resolver
   reacquire it.
-- Explicitly closed tab: require the operator to select **Reopen tab**.
+- Explicitly closed tab: select **Reopen task** on the retained-link page or **Reopen tab** in the native viewer.
 - Repeated viewer disconnect: inspect viewer ownership and use **Take over**;
   do not launch a duplicate profile lane.
 
@@ -738,6 +773,12 @@ inspection recourse; it must not be treated as an automatic convergence retry.
 
 ## Remote View application runtime
 
+Inspect an unfinished initial launch with `browser_command` using `action: "launch_status"` and `params.launchId` from the Open failure. This read works before a task exists. If Chrome occupies the profile, keep it open or close that exact window. Launch status reports the original worker boot evidence. A distinct Open can settle a legacy claim with no worker record once it verifies that the exact profile is vacant. A verified owner-host reboot clears prior-boot workers. Recovery checks current vacancy in both cases.
+
+For MCP `browser_open`, supply an optional `requestId` when you need durable launch readback. Reuse the same arguments and request ID to check the original launch without dispatching another Open. Use a fresh request ID for a distinct Open.
+
+For Native application-pool `remote_view_open`, use the top-level `openRequestId` for an initial Open. An identical retry returns launch readback. Existing-target selection uses its existing continuation.
+
 Native cold launches require an absolute profile directory. Invalid relative catalog paths return `browser_session_profile_path_not_absolute`; select an existing managed profile or register the intended absolute directory instead of guessing a replacement. Local capacity failures return `browser_launch_resource_pressure:<reason>`. These preflight failures occur before durable launch custody and may be retried after correcting the cause. Failures after custody admission still require readback; an empty recorded PID does not prove process absence.
 
 With origin and pool configured, `remote-view open` uses the managed browser
@@ -785,6 +826,9 @@ An interrupted acquisition retains its original request across restart. The next
 placement request reconciles that same provider idempotency key and requires the
 assignment in current inventory before launch. Failed reconciliation returns
 `remote_view_pool_acquisition_readback_required`; it does not allocate using a new key.
+A terminal `remote_view_pool_provisioning_failed` means both provider reservations failed. After Remote View provisioning is available, submit a fresh browser open for the same task. If supplying a request ID, use a new one. A new open may acquire a fresh desktop while background maintenance preserves the failed request.
+
+If the open fails before creating a task, call `browser_command` with action `failure_log` and the returned `failure.occurrenceId` in `params.occurrenceId`. The matching record contains `details.providerCause` and `details.executableNextAction`.
 If the same-key replay returns a released assignment, reconciliation records that
 exact terminal outcome only when current inventory contains the identical record.
 It never makes released capacity active. The next demand can then use a fresh
@@ -795,6 +839,10 @@ Browser placement reads current public inventory and windows, then refreshes
 exact desktop identity before launch. Occupied healthy desktops retain their
 assignments and become eligible for wrap-around only at the growth limit. Unknown
 window observations cannot qualify a desktop as free or eligible for wrap-around.
+When existing assignments have no observable viewing target, a fresh browser open requests another desktop until it finds a usable one or reaches the pool limit, provided the previous acquisition is confirmed. A confirmed replacement remains eligible if another desktop leaves the pool. Before reporting that no target is usable, a fresh open rechecks transient observation failures once. At the limit, restore a viewing target or make capacity available before opening again.
+Replacement browsers follow the same vacancy preference and persisted wrap-around
+order after the original process is proven absent. Live profile reuse stays on
+its existing desktop, and explicit desktop placement remains binding.
 An unrelated unavailable destination does not veto a separately proven usable
 one. If no eligible destination is proven, placement returns an actionable error. Managed commands address the session's current
 tab through its managed owner, without a second legacy tab-catalog lookup.
@@ -886,6 +934,8 @@ Existing-tab operator selection talks directly to its browser owner without
 creating an HTTP launch lane or scheduler job. Signed focus, display ordering
 and current Native readiness are still checked.
 An already verified desktop stays connected when census metadata expires.
+Switching tabs within the same browser and desktop preserves the connected
+viewer while the owner focuses the selected tab.
 Stale metadata cannot open a new selection; a changed binding or confirmed
 absence clears the viewer. Remote View continues to own connection authority.
 
@@ -925,14 +975,15 @@ An exact completed retry returns the retained result with the current transport
 request ID, without another tab or navigation. Changed input conflicts with the
 retained key. An unknown result returns
 `browser_session_tab_creation_readback_required`; it remains pending across
-restart and prevents another creation on that profile. Automatic reconciliation
-of these pending requests remains unfinished. Legacy service tab handles still
+restart and blocks another creation for the same named session. A distinct
+named session on the same profile can proceed under its own normal ownership
+checks. Automatic reconciliation of pending requests remains unfinished. Legacy service tab handles still
 require their explicit managed join; this path does not fabricate one.
 
 Successful navigations retain their URL in durable session history.
 
 On Linux, managed Remote View open honors explicit `stock_chrome` and
-`stealthcdp_chromium` selections. Chromium Stealth requires a ready configured
+`chromiumQ` selections. Chromium Stealth requires a ready configured
 build manifest. An incompatible executable already using the selected profile
 returns `browser_build_reuse_conflict` before navigation. Successful selection
 returns `browserBuildProof` from the actual process executable. This proof does
@@ -942,13 +993,30 @@ Opening a durable handoff restores an idle-cleaned retained browser before redir
 
 Recovery also rechecks interrupted launch custody after the host has started. Proven absence of the recorded process and its entire profile settles only that launch's occupancy, preserving its history. Other profiles' claims and unproven process outcomes remain protected; a host restart is not required for this readback.
 
-A still-valid handoff for an automatically expired task recreates its addressed tab from retained task intent. It reuses an eligible recorded profile and browser, or wakes a browser through the existing owner. A cleaned disposable allocation can be recreated through its recorded policy. The original handoff URL and link expiry remain unchanged; the resolver does not select an unrelated current tab. Page memory is not restored. If a tab-creation outcome is unknown, obtain readback instead of blindly retrying. Explicitly closed tasks and expired links follow their separate terminal behavior.
+A valid handoff whose task was deliberately closed keeps its original URL.
+Select **Reopen task** on that page to recreate the addressed task through its
+owner. Reading or reconnecting the page does not reopen a deliberately closed
+task. If its saved profile is missing, a disposable task offers **Reopen with a
+new profile** only after explaining that previous sign-ins and unsaved work will
+not be restored. Named profiles are never silently substituted. Reopening
+prepares interactive assistance; native Remote View continues to own viewer
+authentication and input. Deleted and expired links remain terminal.
+
+Software callers use `service_remote_view_handoff_resolve` with
+`params.handoffOperation="reopen"`. After explicit acceptance of missing disposable
+profile data, use `"reopen_with_new_profile"`. Both operations preserve the same
+handoff URL and retain one reconstruction request and profile choice across
+retries. A different choice cannot replace an already pending request.
+
+A still-valid handoff for an automatically expired task recreates its addressed tab from retained task intent. It reuses an eligible recorded profile and browser, or wakes a browser through the existing owner. A cleaned disposable allocation can be recreated through its recorded policy. The original handoff URL and link expiry remain unchanged; the resolver does not select an unrelated current tab. Page memory is not restored. If a tab-creation outcome is unknown, obtain readback instead of blindly retrying. This automatic path leaves explicitly closed tasks awaiting an operator choice; expired links remain terminal.
 
 Software callers configure an addressed tab through `service_remote_view_handoff_resolve` with `params.handoffOperation="set_tab_lifetime"` and `params.tabInactivityMs`. A positive value expires the tab after that many milliseconds without tab activity; 0 makes its retention perpetual. The policy is persisted separately from link lifetime. `inspect` reports `tabLifetime` alongside link expiry. Configuration does not navigate, open a viewer or renew link validity. Reaping an expired tab preserves its peer tabs and link; active external custody and viewer protection still apply.
 
 Handoff properties: `inspect` on `service_remote_view_handoff_resolve` reports `taskMetadata` captured once on the actual tab. Managed commands can supply `serviceName`, `agentName`, `humanName`, `originKind`, `taskName`, `purpose`, `requestId` and `jobId` (or broker `serviceJobId`). These are descriptive fields marked `attribution="supplied"`, not authenticated identity. Missing attribution is `unknown`; absent fields remain null. `createdAtMs` identifies original tab creation. Later inspection does not replace original context. Context persists separately from link lifetime and accompanies automatic target recreation.
 
 `taskMetadata.firstHumanUseAtMs` records the first exact-target human-use acknowledgement after qualified native focus. It is absent before use and does not infer an originating person or authenticated creation identity. Agent readiness, rejected acknowledgements and duplicate use do not set or advance it. Public HTTP and MCP service requests reject caller-supplied human-use evidence and the internal acknowledgement operation; authenticated presentation navigation registers exact continuation context. Use is recorded only after the native provider qualifies an authenticated connection, a delivered display frame and its matching acknowledgement, and the browser owner rejoins the current target. The value persists through restart and automatic target expiry.
+
+The browser owner observes inactivity through StableTime. A legacy activity record starts its configured window at the first qualified observation. Once observed, the window survives the browser owner restarting. Successful activity refreshes the addressed task and tab. After expiry the owner closes eligible targets and reclaims unreferenced disposable data after its cleanup delay.
 
 Pressure retirement accepts `params.pressureInactivityMs` with `set_tab_lifetime`. A positive value opts the tab into retirement after that much inactivity when its disposable-profile count or byte quota requires space; 0 disables it, and omission preserves its setting. It is independent from ordinary tab inactivity and link expiry. Pending-human holds, ineligible peer work and active native viewers protect the target. Automatic retirement rechecks current Service State activity under a guard held through tab and browser close effects; newly admitted controller or operation activity defers close. Explicit close follows its separate user intent. Scheduled cleanup uses a separate profile-allocation guard and defers protected allocations. Quota cleanup qualifies every selected profile and browser together before any close or deletion, including profiles whose browsers already ended. Quota admission includes verified child processes of the selected browser; unrelated or unverified processes using the profile still defer retirement. The native candidate checks profile claims, profile operations, associated browser activity and process observations while retaining Service State exclusion through deletion. Controlled lifecycle and native activity checks qualify these protections. Workstation-wide pressure stress and the broader resource-history program remain separate.
 
@@ -957,7 +1025,7 @@ Closing the last live tab in an Agent Browser-owned browser also ends its empty 
 
 Automatic expiry of the last live tab also retires unprotected empty peer sessions in its owned browser, without creating replacement tabs. Active native viewers defer retirement, and shared browsers remain outside process custody.
 
-Software callers change an existing valid link through `service_remote_view_handoff_resolve` with `params.handoffOperation="set_link_lifetime"` and `params.ttlMs`. A positive duration replaces its expiry with the edit time plus that duration; 0 selects perpetual validity. This can shorten a finite link or make a perpetual link finite. It persists across restart and works after automatic target expiry without recreating the target, preparing presentation or changing tab retention. Invalid or overflowing durations leave the link unchanged. `extend` retains its existing behavior of preserving a longer expiry. An already-expired link remains rejected for lifetime edits; explicit deletion remains available.
+Software callers change an existing link through `service_remote_view_handoff_resolve` with `params.handoffOperation="set_link_lifetime"` and `params.ttlMs`. A positive duration replaces its expiry with the edit time plus that duration; 0 selects perpetual validity. This can shorten a finite link or make a perpetual link finite. It persists across restart and works after automatic target expiry without recreating the target, preparing presentation or changing tab retention. Invalid or overflowing durations leave the link unchanged. `extend` retains its existing behavior of preserving a longer expiry. An owner can explicitly renew an expired link or delete it.
 
 Software callers delete a link through `service_remote_view_handoff_resolve` with `params.handoffOperation="delete"`. The owner removes only that durable link record and returns `status="deleted"`. The URL becomes unusable across restart; the target tab, browser, session, tab lifetime and pending-human hold are preserved. Deletion also accepts an expired link and does not recreate a missing target or prepare presentation.
 
@@ -977,8 +1045,9 @@ Normal client `remote-view open` and `remote-view resolve` use the native Remote
 
 With the Remote View application provider, named-session batches keep their selected runtime profile and browser build. The shared browser owner launches or restores the browser when the navigation command runs.
 
-New durable-profile and disposable-profile handoffs default to perpetual
-link lifetime. Both are separate from browser idle cleanup and
+New disposable-profile handoffs expire seven days after creation by default.
+Durable-profile handoffs default to perpetual validity. Existing links keep
+the lifetime minted for them. Link lifetime is independent of browser idle cleanup and
 Remote View authentication or viewer lifetime. `remote-view open --handoff-ttl-ms
 <milliseconds>` selects a positive lifetime for a newly issued link. JSON exposes
 `handoffCreatedAtMs` and `handoffExpiresAtMs`. `remote-view inspect <handoff-id>`
@@ -991,6 +1060,10 @@ endpoint); opening or extending them cannot revive them. A subsequent normal
 open can issue a new opaque link to the same retained tab. An already-connected
 native viewer remains connected. Legacy links keep their recorded expiry, including no expiry, when the
 shared owner loads the upgraded state; restarts do not renew them.
+The dashboard Share dialog displays the lifetime returned with the link. Software
+that needs the same display can pass `includeExpiry: true` to
+`requestServiceRemoteViewHandoff()` to receive `handoffExpiresAtMs`. Null means
+perpetual. An omitted field means the owner did not report the lifetime.
 Service callers use `service_remote_view_handoff_resolve` with
 `params.handoffOperation` set to `inspect` or `extend`; extension also supplies
 positive `params.ttlMs`. New handoff requests can set `params.handoffTtlMs`.
@@ -1010,6 +1083,14 @@ Positive original-process exit permits resource recovery while preserving the
 unknown command record. Unavailable observation retains the veto; recovery does
 not replay the original command or adopt a replacement process as its evidence.
 
+Acknowledged command activity is removed only with an atomic publication receipt.
+The latest 4096 receipts allow bookkeeping retries after a lost reply without
+replaying browser actions. Unknown or expired IDs and changed physical browser
+identities remain rejected. Idle-publication errors distinguish `unavailable`,
+`invalid_record`, `activity_active` and `conflict` using the
+`browser_session_idle_publication_` prefix. Preserve the original action record;
+these errors do not authorize replay, profile reset or clearing activity state.
+
 The automatic-close candidate persists its exact operation before preparing
 native viewer exclusion, records each close attempt before the physical effect,
 and publishes session state with retirement custody before completing the fence.
@@ -1022,6 +1103,31 @@ projection inside SQLite publication and launch/recovery admission transactions.
 Unrelated profiles can continue. `browser_session_publication_idle_retirement_fenced`
 means that publication would overwrite an unresolved original operation; it does
 not authorize another close or replacement launch.
+
+An explicit human handoff can supersede idle cleanup after excluding its worker
+and freshly verifying the original browser is still alive. The owner preserves
+the attempted close and unsettled physical outcome, publishes unchanged task
+identity and completes the original Native reservation before restoring access.
+The same link, browser and tab continue; normal focus updates task activity.
+This retention decision requires Browser Runtime SQLite schema 5. Keep a
+compatible binary with the database and backups. CDP-free idle closure uses
+OS termination bound to original PID, start identity and executable, and confirms
+exit without a debugging connection or force-kill fallback.
+An acknowledged link deletion wins a concurrent lifetime edit; stale publication
+cannot restore the deleted link or change its browser and tab.
+
+After conclusive automatic closure, a valid retained CDP-free handoff can wake its
+logical browser through the existing Native owner. Matching completed retirement,
+unchanged task/tab scope and fresh original-process absence qualify recovery;
+unknown close outcomes remain refused. The same links and profile survive.
+Qualified CDP-free recovery requests Chrome's saved session instead of its initial
+startup URL; a fresh launch still uses the configured URL. CDP-free startup suppresses
+Chrome first-run onboarding and default-browser prompts so they do not replace
+the intended page. Mode replacement checks Native readiness against its exact
+observed launch assignment before publication, including a changed desktop.
+This window observation does not wait for input-policy readiness or grant control.
+Unsaved in-memory page
+state cannot be reconstructed, and website actions are not replayed.
 
 A physical close requires a fresh atomic attempt admission. A stale coordinator
 reads the original pending attempt instead of treating an idempotent record
@@ -1041,10 +1147,11 @@ tab acquisition, creation, navigation, focus or command execution. Process-liven
 observation remains available. Atomic admission against a retirement starting
 concurrently with a new command remains pending source qualification.
 
-Normal close confirmation requires positive OS process absence. An unavailable
-process observation returns `browser_session_process_observation_unavailable`
-and leaves the outcome unresolved, including after a lost close reply. This
-absence check alone does not prove original process identity across PID reuse.
+After sending a close to a reattached browser, Agent Browser checks for up to
+five seconds that the original process exited. A missing process or a different
+verified start identity at the same PID confirms exit, even if the reply was lost.
+If observation remains unavailable, the service returns
+`browser_session_process_observation_unavailable` with an unresolved outcome.
 
 The launch-custody candidate retains kernel start identity captured with the
 original launched child or verified profile attachment. Restart reads the stored
@@ -1064,7 +1171,8 @@ remain pending.
 
 `AGENT_BROWSER_DURABLE_HANDOFF_TTL_MS` selects durable link retention (0 means
 no time expiry); `AGENT_BROWSER_DISPOSABLE_HANDOFF_TTL_MS` selects disposable
-link retention (0 means no time expiry). Both link defaults are 0.
+link retention (0 means no time expiry). The durable default is 0 and the disposable
+default is 604800000 ms. An explicit zero overrides the disposable default across restarts.
 `AGENT_BROWSER_DISPOSABLE_INACTIVITY_MS` selects a positive disposable
 inactivity lifetime, defaulting to 86400000 ms. Existing persisted finite policy
 values remain configured until explicitly changed; set the matching link setting
@@ -1072,7 +1180,7 @@ to 0 to make newly issued links perpetual.
 Policy changes apply to newly issued links. Existing finite links keep their
 expiry, including already-expired links. Legacy links with no creation marker
 receive creation metadata once without adding or changing their expiry. Extending an unlimited
-link preserves its unlimited lifetime. Explicitly closed tasks remain closed.
+link preserves its unlimited lifetime. Explicitly closed tasks await an explicit same-link reopen choice.
 
 
 Explicit native Remote View build selections are retained per runtime profile.
@@ -1114,9 +1222,30 @@ retain HTTPS validation; callers do not construct provider URLs.
 
 ### Convert an existing task
 
-The browser mode menu offers **Relaunch with CDP** and **Relaunch without CDP** for managed tasks. A successful explicit replacement preserves the logical task, durable profile and original handoff; it changes the physical browser process. Review the affected tasks before selecting relaunch. Unsaved page state and downloads may be lost; unknown URLs and uncertain website submissions are never replayed.
+Right-click a managed browser heading or tab in the left rail to choose **Relaunch with CDP** or **Relaunch without CDP**. The tab actions button and browser mode menu offer the same controls. Review applies to the entire shared browser, including its other tasks. A successful explicit replacement preserves the logical task, durable profile and original handoff; it changes the physical browser process. Review the affected tasks before selecting relaunch. Unsaved page state and downloads may be lost; unknown URLs and uncertain website submissions are never replayed.
+
+A confirmed mode change restarts the same profile, retains its tabs and session names, and updates every attached task to the replacement process. After exit, the old PID and desktop assignment are historical records, not reasons to refuse the replacement. Use Stock Google Chrome or configured Chromium StealthCDP. If a retained executable points to Chrome for Testing, select an approved build before relaunch and check profile compatibility.
+
+The same durable handoff also survives several completed mode changes without being reopened between them. Rejoining requires a continuous recorded replacement chain and the exact current published process; missing or ambiguous history remains refused. An existing invitation keeps its control epoch and does not acquire human control merely by reconnecting.
+
+Fullscreen Native handoffs also show a **CDP on/off** control in the top row. Switching it opens the same whole-browser relaunch review; it does not immediately restart the browser. Unverified mode stays unavailable. An interrupted conversion resumes its original operation, and completion reconnects the original handoff. Retained mode targets refresh only activity and expiry timestamps; process, profile, task, tab, target, desktop and concurrent-state changes remain guarded. Native Remote View and Agent Browser must both include this integration.
+
+If the exact original browser exits during a pending graceful conversion, reopening the same handoff shows its existing recovery controls without connecting a desktop or taking input control. Choose **Reconcile operation** to continue the original approved conversion. Opening the link alone never launches its replacement.
+
+A valid retained CDP-free handoff also recovers an ordinary browser exit using the same profile and task without enabling debugging. Recovery does not reconstruct unsaved page state or replay CDP navigation.
+
+Conversion qualifies the replacement's exact process, requested mode and Native
+window without injecting input. Selective agent input remains independently
+governed and may be unavailable. Reopening the durable handoff reconciles an
+already-dispatched conversion through its original operation without relaunch.
 
 MCP uses `browser_command` with `taskId`, action `mode_convert`, and params containing `operationId`, `mode` (`cdp` or `cdp_free`) and `choice`. Start with `prepare`, then select an offered action. CLI accepts `agent-browser --json mcp mode-convert '{"taskId":"TASK","operationId":"mode-one","mode":"cdp_free","choice":"prepare"}'`. HTTP uses `POST /api/command` with action `browser_session_mode_convert`, the exact `sessionId` and owner `sessionName`, and the same operation fields.
+
+A mode change keeps the desktop and generation of an existing Native handoff. If that desktop is unavailable, inspect the original mode operation. Once the same assignment is available and the operation reports `launch_absent`, confirm `relaunch` on that operation.
+
+Mode-operation inspection and preparation do not read the page and remain available during an interactive human handoff. Confirmed lifecycle choices still verify the original process and affected tasks; unconfirmed relaunch does not release human control.
+
+An explicit operator request to close and reopen a signed-in profile uses whole-browser close with actor and reason, then opens the same existing profile with a new task key in automation mode. The close validates owned-process custody and peer isolation even during human handoff; it preserves the profile directory and old control history. It does not require another Return control click. CDP-free browser-scope closure terminates the verified original process and requires positive exit readback; on-disk profile data remains available for reopening.
 
 Keep the operation ID after an uncertain reply and select `reconcile`; do not issue another close/open sequence. Close prompts offer focus, graceful retry and consequentially confirmed force close. Native screenshots and input remain separate from authentication proof. Conversion and bounded recovery are qualified in isolated synthetic Native workflows. Installed Native qualification remains separate; source acceptance does not prove installed behavior.
 
@@ -1134,6 +1263,20 @@ final operation-journal write was lost. A restore request then seals the origina
 operation and reports `mode_operation_already_completed`, preserving the current
 browser. Start a new explicit conversion to select another configuration.
 
+
+Owned manual browsers close normally for copying even when desktop agent input
+is disabled. If the close result is uncertain, inspect and cancel the original
+operation before reviewing another attempt. A reboot does not substitute for
+a clean source close.
+Window readiness does not grant desktop input control.
+
+After verifying a copy, close its task normally. Use `profile_duplicate` choice
+`dispose_copy` with the original completed `operationId` and
+`ownerConfirmed: true`, omitting `taskId`. The owner derives the exact copy
+destination, refuses live or uncertain custody, and retains a durable disposal
+receipt. Inspect an interrupted disposal and continue its original operation;
+reusing its ID cannot create another copy. This choice preserves the source and
+other profiles. Cancellation does not remove a completed copy.
 
 To find retained work after reload, send `choice: "inspect"` through the same
 `mode_convert` or `profile_duplicate` route. Omit `operationId` to list matching
@@ -1154,8 +1297,50 @@ with the exact active operation and pending work first. `historyTruncated`
 reports omitted retained history. Supply a known `operationId` for exact older
 readback; inspection and selection still have no browser effects.
 
+### Deterministic saved-login controls
+
+The opt-in `native_capture` parameter `loginControls` accepts profile `english-chrome-v1` and optional `expectedAccount`. Supported flat rectangular fields and saved-entry candidates require same-frame Native pixels plus pinned English Tesseract evidence. It returns safe labels and opaque references without raw OCR, pixels, passwords or field values. Candidate pixels do not independently prove browser-native origin. Compact Chrome saved entries also require an aligned popup, an exact account row and same-frame mask dots. One bounded 2x OCR pass may refine that popup with the pinned local English engine; confidence, ambiguity and episode limits stay unchanged. A uniquely bounded dark submit button may use the same refinement only after an exact configured username and pixel-masked password are observed. Its caption must still match an allowed sign-in label at confidence 80 or higher; distinct buttons and conflicting account evidence remain refused.
+
+Native `native_capture` and `native_input` accept optional `ownerTimeoutMs` (100 through 300000; omitted keeps the existing 10000 ms owner RPC default). An explicit allowance is one shared deadline from original command admission, including queue time and all owner subrequests. Optional `ownerDeadlineAtMs` requires `ownerTimeoutMs` and caps that allowance at the caller’s wall-clock deadline. Pass the remaining invocation allowance and deadline; expiry refuses a new owner request. These options never extend frame freshness, renew an episode, or permit replay after uncertain input.
+
+Select a returned reference through `native_input` parameter `loginTarget` with `observationRequestId`, `targetRef` and original `episodeId`. Native ownership, frame hash, process/window, geometry and controller checks precede one derived OS click. No caller coordinates or mixed raw actions are allowed. The durable per-task episode admits only username focus, configured-account entry and verified filled-form submission, with at most three ordered inputs. Pending or unknown input stops progression and cannot renew the episode.
+
+Nested field outlines normalize only with bounded edge drift and either uninterrupted shared boundary ink or a compact connected flat interior corroborated by shared fill bands. Disconnected or distinct overlapping controls and conflicting kinds/accounts retain ambiguity. The detector retains an existing opaque target; conflicting value or mask evidence becomes unverified, never a masked-password assertion.
+
+The `@agent-browser/client/native-saved-login` client composes these operations. The receiving host supplies a serialized durable store and independent intended-account access verifier. Reuse original task/episode IDs across interruptions. Unsupported or uncertain conditions require assistance; no semantic worker is invoked by the ordinary routine. Source/image qualification and installed real saved-login acceptance remain separate. The SDK covers oversized windows with overlapping captures of at most one million pixels, deduplicates physical targets, and recaptures the selected tile before input. Coordinates remain absolute desktop pixels. Submit still requires the intended username and masked password in the same fresh frame; unsupported surfaces require assistance. The SDK timeoutMs option bounds each invocation and defaults to 300000 ms. Normal resolve preserves the recorded episode deadline. A qualified host may explicitly call `resolve({taskId, episodeId, allowAcknowledgedResume:true})` for one or two already acknowledged inputs. Public original acknowledgements, current ownership and positive next-input absence are checked before fresh capture and input. This mode preserves the original createdAtMs/deadlineAtMs and skips the verified prefix; pending or unknown input cannot be resumed this way. Native still admits at most three ordered inputs with fresh owner/frame/context proof and rejects clock rollback.
+
 Native capture returns PNG image content to MCP agents. Its default tile is bounded to one million pixels. Read `region`, `windowBounds` and `partialWindow`; request an explicit region for remaining pixels. A tile is not represented as a full-window screenshot.
 
+
+### Profile Lab independent copies
+
+Open **Profile Lab** from **Profiles and SiteGuides**. Select a source profile,
+review its configured browser/version, mode and current work, then choose an
+available target build and CDP-free or automation-connected mode. Give the copy
+its own name in **Review independent copy**. The existing duplication owner
+reviews affected tasks and offers the consistent-source action. Finish unsaved
+work and explicitly confirm source closure when offered; the UI never silently
+closes a running source. The destination gets an independent profile identity
+and data directory. Copying does not overwrite or restore the source.
+
+Source configured build/mode describe next-launch configuration, not the
+physical source process. Original source mode is unverified when the owner
+receipt does not retain it; observe it separately. Target build/version and
+requested mode come from the retained operation. Choosing an earlier executable
+does not undo data migration or restore profile bytes.
+
+The checkpoint disclosure separates copy completion, published profile identity,
+account identity, authentication usability and independent storage writes.
+Publication proves neither a usable login nor independent storage divergence.
+Account, authentication and storage checks remain unverified until independently
+observed for the exact source/copy/build/mode pair. Source and synthetic fixture
+checks are not real-account portability evidence.
+
+After a failed launch or interrupted reply, reopen the dialog and inspect the
+retained original operation. Reload and operation selection only read history.
+Continue the returned action with its original operation ID; reconcile uncertain
+results before any further effect. A failed operation stays visible. Do not
+prepare another copy or replay closure merely because a reply was lost.
 
 ### Browser build selection
 
@@ -1174,6 +1359,21 @@ same fields. Discovery returns opaque `selection` fields (`buildId`,
 `expectedSha256`); copy those fields into the consequential request. To review
 another installed build, include an absolute `executablePath` in inspection.
 Inspecting does not close a browser or modify its profile.
+
+On Linux, if a profile's selected executable has disappeared, launch preflight reports
+`browser_build_unavailable` before creating a new launch claim. Inspect
+`browser_build` for that exact profile. Its `recovery` object identifies
+`selected_executable_missing` and offers supported installed replacements in
+`options[].cli`, including ChromiumQ from its current ready manifest. The
+structured command contains an executable and an argument array; pass arguments
+separately rather than interpolating them into a shell command. A retained task
+uses the existing explicit `remote-view open` recovery route with
+`--runtime-profile`, `--browser-build` and `--session-name`, so retained metadata
+does not require the inactive-profile selector. Inspect the original outcome
+before executing a choice. Browser replacement remains explicit and preserves
+the profile and retained tasks through the normal ownership checks; it never
+replays uncertain website actions. Authentication and Native viewer readiness
+still require their own observations.
 
 For an inactive profile, use `choice: "select_for_next_launch"`, a stable
 `operationId`, selected build fields, `mode: "cdp"` or `"cdp_free"`, and
@@ -1222,6 +1422,134 @@ missing as closed without closing a physical target or erasing their history.
 The background owner writes its latest maintenance pass to the private file
 `~/.agent-browser/service/browser-session-reaper.json`. It records start/completion
 times, completed/deferred/failed outcome, cleanup counts and bounded error codes.
-Browser identifiers in deferrals are hashed; page URLs and titles are omitted.
+The receipt includes scoped retention reasons, available expiry, and recovery
+actions. Browser and evidence identifiers are hashed. Page URLs and titles
+are omitted.
 A running or old receipt is not proof of a completed pass. This diagnostic does
 not renew activity, change TTL defaults or authorize cleanup retries.
+
+Retained browser recovery can select a fresh Native assignment after proven
+profile-process absence and an exact owner `released` record. It preserves the
+original launch history and retains owner terminal evidence separately from local
+cleanup completion. Missing inventory, a denial alone, mismatched identity or an
+explicit fixed recovery target does not authorize relocation.
+
+## Teaching from the workspace
+
+Select a live tab and choose **Teach this site** in the browser rail. The
+dashboard keeps the selected desktop visible and prepares its native Remote
+View recorder. Narration uses the selected microphone or system default.
+Approve the microphone prompt on first use. If capture fails, choose **Retry
+microphone** or **Record screen only**. The dashboard remembers the choice.
+
+Demonstrate on that desktop, including its other tabs and popups. Use the rail
+to mute narration or stop. **Recording saved** confirms that Remote View
+finalized the media and Agent Browser attached its video and optional narration
+to the teaching draft. The draft retains its starting tab and site. Operators
+can teach a live browser even when inventory lacks a managed task label.
+
+SiteGuides shows the newest 50 teaching jobs. Choose **Older teaching jobs** to browse earlier demonstrations. While the library is open, only visible jobs still processing refresh automatically. Interpretation runs one job at a time per teaching store and resumes queued jobs after a restart. When a reteaching question identifies a disputed step, your answer applies to that part of the procedure. The other improvements are retained.
+
+Stopping a dashboard teaching recording automatically queues a background job.
+You can leave the dashboard. SiteGuides shows **Processing**, **Needs your
+answer**, **Ready for agents**, or **Failed** with **Retry**. If the agent
+asks which procedure to follow, answer the question in SiteGuides. Retry uses
+the same saved media. A completed guide becomes available to agents immediately.
+
+The authenticated dashboard route `POST /api/dashboard/siteguides` accepts
+`capture_status` with the original `draftId` to reopen a saved draft. It returns
+the task, starting tab, site, desktop slot and generation. After Stop, `media`
+also identifies the recording, the viewing desktop, duration, narration mode
+and the finalized media hashes. The response omits recording credentials.
+
+The local interpretation worker reads the saved draft and its recording-scoped
+grant together from the private `teaching_captures` row in
+`~/.agent-browser/service/teaching-captures/drafts.sqlite3`. The owner grants
+one hour to retrieve the artifacts. Use the stored bearer with the configured
+Remote View control origin's `POST /v1/recording-access`, specifying
+`recordingId`, `artifact` (`video.webm` or `audio.webm`), `offset` and
+`length` (up to 65,536 bytes). Advance to `nextOffset` until `eof` and verify
+the assembled bytes against the saved hash before interpretation. A successful attachment clears the temporary grant after retaining both tracks.
+
+The dashboard confirms **Recording saved** once it retains and verifies the original WebM files. The worker
+uses ffprobe and ffmpeg to sample the visual timeline, including the final tab state, and OpenAI Whisper's local
+`whisper` executable with the `turbo` model to transcribe optional narration.
+Install these programs on the backend and prepopulate the Whisper model for
+offline operation. Chronological image batches go to the configured
+vision-capable chat model. The final request combines the saved visual
+observations, actual transcript and any operator answers. A retry reuses the
+verified local artifacts and successful batches after the read grant expires.
+
+The separate installed teaching support for manually staged candidates uses Node 18 or later and ffmpeg to consume
+bounded visual samples from authorized finalized video. The configured chat
+gateway receives those images and all selected human transcript segments. Its
+teaching request has no browser tools and can only produce an inert draft.
+Missing gateway configuration leaves interpretation unavailable. The first
+useful draft precedes focused questions. Review exact content, retain its
+confirmation receipt, and run a distinct fresh repeat through the existing
+receiving verifier before accepting an immutable revision. Failed candidates
+preserve the previous accepted guide. Unknown operations retain their original
+references and must be inspected before another submission.
+
+Installed/source-free checks and synthetic fixtures establish implementation
+behavior. Real narrated teaching and authenticated profile-copy experiments
+remain separate acceptance work.
+
+### Private SiteGuides support configuration
+
+Set `AGENT_BROWSER_SITEGUIDES_CONFIG` on the backend to an absolute, owner-owned,
+non-symlink JSON file with mode0600. Its `schemaVersion` is
+`agent-browser.workspace-siteguides-host.v1`; `candidateDirectory` identifies
+the existing private candidate store. Optional `sources` maps descriptive keys
+to existing scoped Remote View recording-reader selections, URLs and private
+`tokenFile` references. Each selection binds the original task, finalized
+recording and selected narration. Optional `speech` configures the existing
+Speech adapter and its private token file. `freshRepeatReceipts` resolves exact
+receiving-verifier references to its immutable private receipts. These are
+server-owned settings; callers cannot supply paths, actor authority or tokens.
+
+Use the existing recording-access and Speech owner contracts when provisioning
+those bindings. An empty configuration does not make recordings or verification
+available. The `AI_GATEWAY_URL`, `AI_GATEWAY_API_KEY` and `AI_GATEWAY_MODEL`
+settings are shared with existing chat configuration; teaching uses a separate
+inert request with no browser tools. Keep configuration, tokens, transcripts,
+recordings and actual account evidence outside the source repository.
+
+If the original browser close settled before its state publication was interrupted, reopening the same retained handoff can finish that original retirement. Recovery requires unchanged original browser/tab identity, fresh process and profile absence, and the original Native fence. It atomically records the settled physical close, preserves the logical task and its control authority, then uses ordinary browser recovery. It does not repeat the close or replay website input. Unknown effects, changed identity and unavailable Native readback remain blocked.
+
+After a newly recorded retained-browser recovery, the original interactive handoff can keep its invitation and human control epoch. This requires the exact per-tab replacement mapping recorded with that recovery, completed original retirement and current launch custody. Missing legacy mapping, changed targets or ambiguous history remain refused; reopening a link does not turn a passive view into control or release the human hold.
+
+Convenience `mcp browser-native` loginControls/loginTarget calls are refused before transport. Use journaled public MCP `browser_command` and the retained saved-login SDK.
+
+A pending browser mode change does not block the same durable handoff while the
+exact original browser remains live. Reconnecting preserves the mode operation
+and does not close or replace that browser. An absent original still follows
+the existing recovery checks.
+
+A completed mode replacement keeps the same durable handoff. Rejoining verifies
+the frozen original handoff, completed owner operation and currently published
+replacement process before updating its invitation. A previously returned view
+remains passive. A confirmed graceful relaunch returns only the current viewer's
+own Native control lease, then closes with the fresh agent epoch. Generic input
+still requires its supplied epoch. A different controller or unresolved original
+return keeps the browser open and reports the precise control boundary.
+
+## Native input freshness time
+
+Native checkbox, login and image input uses owner-minted StableTime `serviceTime` evidence with service measurement bounds, epoch and counter continuity. Guest wall/boot clocks do not establish freshness. Existing age budgets remain 10 seconds for checkbox/login and 60 seconds for image input. Expired evidence, excessive uncertainty, changed time domain and helper/service failures have distinct recourse. Legacy unqualified evidence requires a fresh supported `native_capture`; original uncertain input is never replayed. A timing failure remains visible in `timeQualificationFailure` on a capture, while freshness-dependent input pauses. Ordinary CDP and read-only task inspection continue.
+
+`AGENT_BROWSER_STABLE_TIME_CLIENT` selects an absolute supported client configuration (default `~/.local/share/stable-time/client.json`); `AGENT_BROWSER_STABLE_TIME_BINARY` selects its executable (default `stable-time`). Credentials remain inside that private supported client. Each helper exchange is bounded to five seconds. Helper/configuration failure is not proof that the StableTime service is down. No local host-counter bridge or guest-clock extrapolation is used.
+
+
+Finite handoffs and new Auth/challenge deadlines retain a trusted service-time origin. Ordinary status and original completed-result replay remain available during time-client failure. Legacy finite handoffs require an explicit owner-reviewed `set_link_lifetime` on the same handoff; neither inspection nor an outage extends permission. A finite link whose deadline is not qualified reports `time_unqualified`, not expired. Explicit inspection returns `timeError` and typed `timeRecovery` without recording another refusal occurrence. Returning an existing authenticated viewer's own control remains available without renewing the link. First qualified handoff retention publishes runtime schema 8 atomically; older readers must refuse that database.
+
+Profile recovery/reset plans keep their sealed absolute deadline. New defaults use trusted service time; apply requires the entire current time interval before the deadline. An overlapping interval is uncertain; only a lower bound at or beyond the deadline proves expiry. Authenticated, sealed completed receipts replay before time-client or current-route availability checks. Repairing time qualification never renews the plan or permits replay of unknown input.
+
+Cold runtime startup uses a persistent kernel-owned admission lock. A healthy exact warm continuation bypasses unrelated cold admission. A legacy marker's age never proves its owner absent: preserve live or unqualified ownership and use the reported startup diagnosis/replacement plan rather than deleting markers or killing processes.
+
+
+For a configured CDP-free Auth Receipts route, `browser_command` with
+`action: "native_paste_target"` returns the current native window binding to
+the Auth owner. This is a read-only metadata action. Auth and Remote View
+deliver the approved password privately. Use native input for focus and
+submit only after acknowledged paste delivery.

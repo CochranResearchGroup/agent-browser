@@ -4,6 +4,8 @@ export interface TaskBriefing {
   taskId: string;
   profileId: string;
   browserId: string;
+  /** Retained process ID only; consumers must verify current physical ownership. */
+  processPid?: number | null;
   tabId: string | null;
   targetId: string | null;
   contextEvidence: 'retained_not_live';
@@ -12,13 +14,39 @@ export interface TaskBriefing {
   goal: { status: 'missing' | 'caller_supplied'; taskName?: string | null; purpose?: string | null; requestId?: string | null; jobId?: string | null; [key: string]: unknown };
   lastVerifiedOutcome: { status: 'missing' | 'historical_verified_navigation'; observedAtMs?: number; taskCompletion?: 'unverified'; [key: string]: unknown };
   artifacts: { status: 'not_recorded' | 'recorded_references_not_revalidated'; references: Array<{artifactId: string; kind: string; handle: string; observedAtMs: number} | {source: 'task_operation'; operationId: string; artifactId: string; kind: 'screenshot'; availability: 'not_revalidated'}> | null };
+  tabLifetime?: {
+    inactivityMs: number | null;
+    pressureInactivityMs: number | null;
+    policySource: string | null;
+    activityObservedAtMs: number | null;
+    deadlineAtMs: number | null;
+  } | null;
+  retentionHolds?: Array<RetentionReason & {
+    targetId: string;
+    browserId: string;
+    evidenceId: string | null;
+  }>;
+  /** Historical receipt, separate from current retention evidence. */
+  lastRetentionObservation?: {
+    receiptCompletedAtMs: number;
+    holds: Array<RetentionReason & {
+      targetIdSha256: string;
+      evidenceIdSha256: string | null;
+    }>;
+  } | null;
   assistance: { status: string; [key: string]: unknown };
   control: { epoch: number; owner: string; pauseReads: boolean; cooperativeOnly: true };
-  uncertainOperations: Array<{source: string; operationId: string; retryAllowed: false; scope?: string; state?: string}>;
+  uncertainOperations: Array<{source: string; operationId: string; action?: string; retryAllowed: boolean; scope?: string; state?: string}>;
   uncertaintyTruncated: boolean;
   legacyRequestAttribution: 'exact_retained_lane' | 'ambiguous_excluded';
   browserEffects: 'none';
   liveObservation: 'not_performed';
+}
+interface RetentionReason {
+  scope: string;
+  reasonCode: string;
+  expiresAtMs: number | null;
+  recovery: string;
 }
 export function getTaskBriefing(options: { baseUrl: string; taskId: string; headers?: Record<string,string>; signal?: AbortSignal; fetch?: typeof globalThis.fetch }): Promise<TaskBriefing>;
 
@@ -32,11 +60,14 @@ export interface TaskOperation {
   processPid: number;
   controlEpoch: number;
   action: string;
-  state: 'pending' | 'owner_acknowledged' | 'uncertain';
+  state: 'pending' | 'owner_acknowledged' | 'uncertain' | 'owner_refused_no_effect';
   createdAtMs: number;
   completedAtMs: number | null;
   evidenceReferences: Record<string, string>;
-  retryAllowed: false;
+  /** Only an explicit new download can be retried. The original ID always reads history. */
+  retryAllowed: boolean;
+  retryWithNewRequestId?: true;
+  warning?: string;
   siteOutcome: 'unverified';
 }
 export interface TaskOperationResponse {
@@ -44,6 +75,6 @@ export interface TaskOperationResponse {
   operation: TaskOperation;
   currentContext: 'retained_matches' | 'changed_or_missing';
   liveObservation: 'not_performed';
-  nextAction: 'inspect_current_task_do_not_replay_original';
+  nextAction: 'inspect_current_task_do_not_replay_original' | 'recover_or_retry_download';
 }
 export function getTaskOperation(options: {baseUrl: string; taskId: string; requestId: string; headers?: Record<string,string>; signal?: AbortSignal; fetch?: typeof globalThis.fetch}): Promise<TaskOperationResponse>;

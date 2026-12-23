@@ -3,10 +3,62 @@ import assert from 'node:assert/strict';
 import {
   VALIDATION_SELECTION_SCHEMA_VERSION,
   classifyValidationSelection,
+  isAuthCompositionSurface,
 } from './lib/validation-selection.js';
 
 function selection(files, options) {
   return classifyValidationSelection(files, options);
+}
+
+for (const [file, job] of [
+  ['scripts/test-native-checkbox-assistance.js', 'serviceClient'],
+  ['scripts/test-native-saved-login.js', 'serviceClient'],
+  ['scripts/test-authentication-skills.mjs', 'serviceClient'],
+  ['scripts/test-google-cli-read.mjs', 'serviceClient'],
+  ['scripts/test-canva-access.mjs', 'serviceClient'],
+  ['skills/agent-browser/scripts/canva-access.mjs', 'serviceClient'],
+  ['scripts/test-isu-illiad.mjs', 'serviceClient'],
+  ['scripts/verify-isu-illiad.mjs', 'serviceClient'],
+  ['scripts/smoke-service-incident-summary-http.js', 'serviceClient'],
+  ['scripts/measure-command-latency.mjs', 'repositoryTooling'],
+  ['scripts/lib/viewer-input-presentation.js', 'serviceClient'],
+  ['scripts/lib/p237_managed_operator_fixture.py', 'serviceClient'],
+  ['scripts/lib/p904_mode_relaunch_fixture.py', 'serviceClient'],
+  ['scripts/test-p237-compact-live.cjs', 'serviceClient'],
+  ['scripts/lib/fixture-admission-store.py', 'serviceClient'],
+  ['scripts/lib/fixture-handoff-admission.js', 'serviceClient'],
+  ['scripts/lib/fixture-reply-loss.js', 'serviceClient'],
+  ['scripts/smoke-task-operation-recovery.mjs', 'serviceClient'],
+  ['scripts/test-viewer-input-presentation.mjs', 'serviceClient'],
+  ['scripts/smoke-matched-viewer-input.js', 'serviceClient'],
+  ['scripts/viewer-x11-pixel-observer.py', 'serviceClient'],
+]) {
+  const classified = selection([file]);
+  assert.deepEqual(classified.unknownFiles, [], `${file}: publication has declared coverage`);
+  assert.equal(classified.jobs[job], true, `${file}: owning validation lane selected`);
+}
+
+for (const file of [
+  'scripts/ci/sqlite-maintenance.py',
+  'scripts/ci/sqlite-migration.py',
+  'scripts/ci/sqlite-qualification.sh',
+  'scripts/ci/sqlite-recovery.py',
+  'scripts/ci/sqlite-recovery.sh',
+  'scripts/smoke-service-collections-no-launch.js',
+  'scripts/smoke-utils.js',
+  'scripts/smoke-service-contracts-no-launch.js',
+  'scripts/smoke-mcp-read-no-launch.js',
+  'scripts/smoke-service-profile-sources.js',
+  'scripts/smoke-service-site-policy-sources.js',
+  'scripts/smoke-service-incident-summary-http.js',
+  'scripts/smoke-service-incident-summary-mcp.js',
+]) {
+  const selected = selection([file]);
+  assert.deepEqual(selected.unknownFiles, [], file);
+  assert.equal(selected.jobs.serviceClient, true, file);
+  assert.equal(selected.jobs.rust, true, file);
+  assert.equal(selected.serviceSmokes, true, file);
+  assert.ok(selected.rustCompartments.includes('cli-native'), file);
 }
 
 function expectSelection(name, files, expected) {
@@ -31,6 +83,7 @@ function expectSelection(name, files, expected) {
 }
 
 expectSelection('docs and governance only', [
+  'agent-surface.json',
   'docs/dev/policies/0042-code-testing-discipline.md',
   'docs/src/app/guides/validation/page.mdx',
   'ROADMAP.md',
@@ -179,3 +232,12 @@ expectSelection('local validation runner uses repository tooling lane', [
   tier: 'repository-tooling',
   jobs: { repositoryTooling: true, rust: false, dashboard: false, workstation: false },
 });
+
+for (const file of ['scripts/test-enrolled-auth-helper.js', 'scripts/enrolled-auth-helper-types.ts']) {
+  assert.equal(isAuthCompositionSurface(file), true, `${file}: enrolled helper coverage belongs to Auth composition`);
+  expectSelection(`enrolled Auth helper fixture ${file}`, [file], {
+    tier: 'service-client',
+    jobs: { serviceClient: true, rust: false, workstation: false },
+  });
+}
+assert.equal(isAuthCompositionSurface('scripts/test-enrolled-auth-helper-unrelated.js'), false);

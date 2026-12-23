@@ -4,9 +4,96 @@ Command help is local and read-only. Use `agent-browser service --help` or
 `agent-browser service -h` without starting a browser or changing Service State.
 Unsupported commands and subcommands return typed errors.
 
+Retention and popup admission use optional positive `maximumRetentionClaims`
+(default 4096) and `maximumPopupAdmissions` (default 64) in the same live policy.
+Retention admission counts all retained unreleased claims; released original
+history remains inspectable and does not consume admission. Guest expiry never
+releases a claim. Capacity status reports `retentionClaimActiveCount`,
+`retentionClaimReleasedHistoryCount`, `retentionClaimCountScope`,
+`retentionClaimLimit` and `popupAdmissionLimit` with the effective policy source.
+Popup refresh admits a bounded batch and reports `deferredEligibleTargetCount`
+instead of refusing the original task. Raise its live policy and refresh the same
+task to admit remaining eligible targets; no input replay or permission change.
+
+Reconnect receipts use optional positive `maximumReconnectRequests` (default 128).
+Runtime lanes use `maximumRuntimeLanes` (default 64) from system defaults only;
+task overrides do not change host-wide capacity. Update these fields through the
+existing `task_operation` capacity interface. Readback reports
+`reconnectRequestLimit`, `runtimeLaneLimit` and `runtimeLanePolicySource`.
+Increasing a limit admits new work without removing original reconnect receipts
+or existing lanes. Lowering a limit never evicts an existing lane. The runtime
+manifest reports its startup snapshot, not current policy.
+
+## Deferred legacy expiry
+
+Automatic task/tab expiry and disposable-profile deletion are deferred when their
+starting timestamps have only guest-clock evidence. A clock jump cannot authorize
+those destructive effects. `browser_session_reap` reports `maintenanceEvidence`
+with `unqualified_legacy_start`; this does not claim qualified automatic cleanup.
+Use retained task status/briefing for inspection and explicit scoped close under
+existing authority when work is finished. Browser work and explicit close remain
+independent of this maintenance timing qualification.
+
+## Continue after a refusal
+
+Use the existing `browser_command` action `failure_recovery` with
+`params:{"operation":"inspect","occurrenceId":"RETURNED-UUID"}` and the original
+`taskId` when available. `packet` returns sanitized escalation context; `history`
+reads retained attempts. These reads do not dispatch browser input.
+
+`run` accepts a stable UUID `attemptId` and optionally one declared `remedy`
+containing `tool` and `arguments`. It performs registered inspection, one supported
+remedy and verification. Supported remedies use existing task-bound observation,
+reconnect, capacity or owner-proof reconciliation interfaces. Original input and
+permission overrides are excluded. The same attempt and arguments return its
+retained result; changed arguments conflict. After interruption, `reconcile`
+verifies the retained attempt without repeating its remedy.
+
+Configure budgets live with `params:{"operation":"configure","scope":"task",
+"actor":"AGENT","reason":"REVIEWED REPAIR","policy":{"maxAttempts":5,
+"maxNoProgress":3}}`. Use `scope:"defaults"` for defaults. Defaults are three
+attempts and two consecutive checks without progress; zero `maxAttempts` disables
+automatic recovery. Optional positive `maxDurationMs` checks supported StableTime
+observation bounds before subsequent remedy and verification dispatch. It does not
+promise delivery or completion by a deadline. Without it, ordinary recovery reads
+add no timing gate. An unqualified client, service bound or elapsed interval pauses
+only these budgeted steps; inspect, history and escalation remain available.
+Inspection and history remain available after exhaustion.
+Updates preserve prior attempts and require no restart or recompile. Configuration
+and actor labels do not grant new permissions or authenticate the caller.
+
+CLI clients use `agent-browser --json mcp failure-recovery '<JSON request containing
+taskId and params>'`. `agent-browser --json mcp task-operation TASK REQUEST reconcile`
+settles an original failure only from verified owner evidence of no dispatched
+input. Its state is `owner_refused_no_effect`, never a successful acknowledgement.
+A new input intent still needs fresh observation and existing authority. First
+such settlement promotes runtime schema to 7; older readers must refuse it.
+
+After ordinary work resumes, `record_resume` accepts the recovery `attemptId`,
+original occurrence, acknowledged new `requestId` and `actor`. It verifies that
+exact task operation's owner acknowledgement. The association is caller supplied;
+it does not establish website success or task completion. Attempt and outcome
+journal records link the original occurrence without copying private input.
+
+Legacy helper callbacks without owner-qualified executable expiry now return
+`helper_grant_time_unqualified` before new private input. Original request
+inspection/reconciliation and independently verified prior completion remain
+available. Continue through the existing authenticated owner SDK
+(`createOwnerLoginPlaybook` / `connectHostedAuthHelper`) under its current grants;
+caller timestamps or assertions cannot qualify a new credential use. Teaching
+sources with finite, unqualified expiry similarly use current recording-owner
+pin/qualified-read recourse; owner revocation and deletion still apply.
+
+## Button activation
+
+`browser_click` delivers pointer input for ordinary buttons, including menus
+that open on pointer-down. Use the same owned task and verify the resulting
+page state. An acknowledged dispatch retains an unverified site outcome until
+that readback succeeds. Explicit link/new-tab handling remains separate.
+
 ## Hosted reconnect, rules and artifacts
 
-The connected MCP catalog has 16 workflow tools. Discover actual schemas before
+The connected MCP catalog has 17 workflow tools. Discover actual schemas before
 use; the source guide does not prove installed support.
 
 `browser_reconnect` accepts taskId and operation status, disconnect, reconnect,
@@ -447,6 +534,11 @@ agent-browser wait --download [path]  # Wait for any download to complete
 ```
 
 `download <selector> <path>` treats `<path>` as the delivery destination. It preserves the browser's existing download policy and peer destinations, and delivers only the completed download correlated to the requested target. Existing destination files are preserved. Artifact delivery checks the current local browser process; cancellation or missing identity fails explicitly. Existing-profile tasks do not require historical owner bindings or manual recovery before downloading. Qualified local attachments retain their original process/endpoint proof without acquiring child-process ownership; changed or unverified sources remain unavailable.
+
+If completion is uncertain, you can retry immediately. A second copy may result.
+To recover the first copy, check the browser's Downloads list and the destination.
+Use a free filename. For a new MCP attempt, omit `requestId` or supply a fresh one.
+The original ID retrieves the recorded outcome without clicking again.
 
 Use `--download-path <dir>` (or `AGENT_BROWSER_DOWNLOAD_PATH` env) to set a default download directory. Without it, newly launched Chrome uses `agent-browser-downloads` under its profile directory.
 
@@ -931,11 +1023,55 @@ agent-browser service events --kind browser_recovery_started
 agent-browser service events --kind browser_recovery_override
 agent-browser service events --kind profile_lease_wait_started
 agent-browser service events --kind tab_lifecycle_changed
-agent-browser --json remote-view open https://www.facebook.com/ --runtime-profile last30days-facebook --browser-build stealthcdp_chromium --view-stream-provider rdp_gateway --job-timeout-ms 120000
-agent-browser remote-view open https://www.linkedin.com/ --runtime-profile stealthcdp-default --browser-build stealthcdp_chromium --view-stream-provider rdp_gateway --job-timeout-ms 120000
+agent-browser --json remote-view open https://www.facebook.com/ --runtime-profile last30days-facebook --browser-build chromiumQ --view-stream-provider rdp_gateway --job-timeout-ms 120000
+agent-browser remote-view open https://www.linkedin.com/ --runtime-profile stealthcdp-default --browser-build chromiumQ --view-stream-provider rdp_gateway --job-timeout-ms 120000
 agent-browser remote-view open https://www.linkedin.com/ --runtime-profile stealthcdp-default --route-pool-entry-id guacamole-rdp-a --dry-run
 agent-browser remote-view open https://messages.google.com/web/conversations --runtime-profile google-messages --browser-build stock_chrome --view-stream-provider rdp_gateway --manual-login-launch
 ```
+
+On Linux, opening the normal Service repository upgrades legacy JSON automatically.
+The original file is retained at `~/.agent-browser/service/state.json.sqlite-cutover`.
+The former `state.json` path becomes a directory containing `service.sqlite3`.
+The filesystem must support atomic exchange of a file and a directory. If the
+upgrade stops after fencing old writers, keep both paths and the transaction
+journal intact. Correct the storage problem and reopen with the same or a
+newer compatible binary. Never replace the directory with the old file.
+
+A verified copy can recover individual tab and event records. Damage to
+registration, policy, or ownership evidence can still block requests. Other
+platforms retain the JSON store and cannot open an upgraded Linux installation.
+
+If a Service request fails before dispatch because Service State is unavailable,
+read the recovery details from the CLI, MCP or HTTP response. On the owning
+workstation run the following command under the same user account.
+
+```bash
+agent-browser service recover --json
+```
+
+Check `obstacle`, `backup`, `priorEffects` and `nextAction`. Historical profiles
+can help identify a registration. They cannot prove current access, occupancy
+or the outcome of an earlier request. If inspection recommends staging,
+run `agent-browser service recover --restore --json`. The copy must match independent
+commit evidence or a verified retained source. Check `candidate` and
+`restoreBlocked` before continuing. Staging preserves the damaged store and
+does not activate the candidate. Resolve ambiguous accounts and prior effects
+with their owners. Resume through the normal authorized profile workflow
+only after checking current authority and occupancy.
+
+A readable SQLite file can still contain damaged Service records. Check
+`backupCurrentness` separately from copy integrity. A verified copy with
+unknown currentness can omit later changes. When
+`configurationContinuation` reports `exact_committed_rows_reconstructible`,
+Service can reconstruct the missing configuration against the committed
+record digest. Check the profile and current lease before starting a new
+authorized request. If verification fails, keep the original evidence and
+follow `nextAction`. An unknown `backup.throughRevision` leaves the upper end of
+the uncertainty interval open.
+
+Startup and periodic reconciliation expire local process and viewer claims only with verified previous-boot evidence. A surviving browser or a new profile occupant requires current ownership checks. Profiles and durable links survive runtime reset. Unknown host evidence can keep a claim unresolved.
+
+For `service_job_lookup_interrupted`, resubmit the authorized profile lookup. For `service_job_outcome_unknown`, inspect the original job and request IDs with the owning service before retrying. An interrupted worker cannot establish the outcome of an external action.
 
 <code>service state validate --path &lt;absolute-path&gt; --json</code> is a
 read-only installed-candidate gate for exact Service State bytes. It uses the
@@ -946,6 +1082,20 @@ store and returns <code>stateSha256</code>,
 is the SHA-256 of the running <code>agent-browser</code> executable. The command
 does not start a service or browser and does not consult, lock, recover, or
 write the default Service State store.
+
+Service State save errors can report a transaction outcome. `outcome=aborted`
+means rollback succeeded. With `outcome=uncertain`, recovery may still publish
+the change. With `outcome=committed`, publication succeeded but journal cleanup
+failed. If recovery prevented a new save from starting, the outcome belongs
+to the prior transaction. These labels describe the state files only.
+A browser action may already have run even if rollback succeeded.
+
+Preserve the journal. Run the diagnostic command printed with the error,
+`agent-browser service state validate --path <absolute-path> --json`.
+It checks only the primary file and can report a missing or damaged file
+without replaying the journal. Resolve the storage failure before loading
+Service State again. Verify the original request and its effects before
+continuing. A successful validation alone cannot confirm the operation.
 
 For operator access, copy only the returned
 <code>/remote-view/&lt;handoff-id&gt;</code> value from <code>handoffUrl</code>.
@@ -980,9 +1130,11 @@ install issue and readiness-impacting resource candidates are zero. The
 embedded install warning remains visible, and <code>remote-view open</code> still
 rejects a same-profile retained browser or lease conflict.
 
-`service status` reports the service control-plane state, persisted service state from `~/.agent-browser/service/state.json`, and configured service-mode entities from `agent-browser.json` and `~/.agent-browser/config.json` without launching a browser. In text mode, it summarizes profiles, browsers, and sessions with service, agent, task, profile, lease, cleanup, browser linkage, health, and retained observation fields. Configured profiles, sessions, site policies, and providers override entries with the same IDs from persisted state. It refreshes the persisted control-plane snapshot in `state.json` and probes persisted browser records for dead PIDs and unreachable CDP endpoints. Dead local PIDs are marked `process_exited`, unreachable CDP endpoints with a live PID are marked `cdp_disconnected`, unreachable CDP endpoints without a PID are marked `unreachable`, and endpoints that answer health probes but fail target-list discovery are marked `degraded`. Reachable CDP endpoints are queried for live page and webview targets, updating `tabs` and known session/tab relationships in service state. Non-ready browsers close their known tabs during reconciliation so stale tab state does not look active. When reconciliation removes stale session/tab ownership links, it appends a <code>reconciliation</code> event with <code>details.action: "session_tab_ownership_repaired"</code> and the removed relationships. Browser launch, close, and command-time stale-browser detection update the active session's persisted browser health record. Browser records retain the latest non-ready health evidence in `lastHealthObservation`, so service status clients can inspect failure metadata without reconstructing events. Use `service profiles`, `service sessions`, `service browsers`, `service tabs`, `service monitors`, `service site-policies`, `service providers`, and `service challenges` for focused collection views without parsing the full status payload. Active monitor records are checked by the daemon scheduler when due; use <code>service monitors run-due</code>, HTTP <code>POST /api/service/monitors/run-due</code>, MCP <code>service_monitors_run_due</code>, or <code>runDueServiceMonitors()</code> to check due active monitors immediately. Unexpected process-exit health and recovery events include <code>details.processExitCause: "unexpected_process_exit"</code> and <code>details.failureClass: "browser_process_exited"</code>; active local Chrome exits also include <code>processExitDetection</code>, <code>processExitPid</code>, exit code or signal when available, and <code>browserStderrLogPath</code> when Chrome stderr was captured under <code>~/.agent-browser/tmp/chrome-launches/</code>. Browser launch events include <code>browserStderrLogPath</code> when Chrome stderr capture is available. CDP-disconnect health events also include <code>browserStderrLogPath</code> when agent-browser owns the local Chrome process. During close, agent-browser first tries a polite browser shutdown and then force kills owned browser processes if needed; close-generated health events include <code>details.shutdownReasonKind: "operator_requested_close"</code>, <code>details.processExitCause: "operator_requested_close"</code>, and shutdown outcome flags. Polite shutdown failure leaves the browser record <code>degraded</code>, and force-kill failure leaves it <code>faulted</code> with an OS-degraded warning. When a queued command finds the active browser process exited or the CDP connection disconnected, agent-browser records that failure before cleanup and relaunch. Runtime profile and custom profile launches also populate linked service profile and session records, including <code>serviceName</code>, <code>agentName</code>, and <code>taskName</code> when the caller provides them.
+`service status` reports the service control-plane state, persisted records from the selected Service repository, and configured service-mode entities from `agent-browser.json` and `~/.agent-browser/config.json` without launching a browser. In text mode, it summarizes profiles, browsers, and sessions with service, agent, task, profile, lease, cleanup, browser linkage, health, and retained observation fields. Configured profiles, sessions, site policies, and providers override entries with the same IDs from persisted state. It refreshes the control-plane snapshot in the selected Service repository and probes persisted browser records for dead PIDs and unreachable CDP endpoints. Dead local PIDs are marked `process_exited`, unreachable CDP endpoints with a live PID are marked `cdp_disconnected`, unreachable CDP endpoints without a PID are marked `unreachable`, and endpoints that answer health probes but fail target-list discovery are marked `degraded`. Reachable CDP endpoints are queried for live page and webview targets, updating `tabs` and known session/tab relationships in service state. Non-ready browsers close their known tabs during reconciliation so stale tab state does not look active. When reconciliation removes stale session/tab ownership links, it appends a <code>reconciliation</code> event with <code>details.action: "session_tab_ownership_repaired"</code> and the removed relationships. Browser launch, close, and command-time stale-browser detection update the active session's persisted browser health record. Browser records retain the latest non-ready health evidence in `lastHealthObservation`, so service status clients can inspect failure metadata without reconstructing events. Use `service profiles`, `service sessions`, `service browsers`, `service tabs`, `service monitors`, `service site-policies`, `service providers`, and `service challenges` for focused collection views without parsing the full status payload. Active monitor records are checked by the daemon scheduler when due; use <code>service monitors run-due</code>, HTTP <code>POST /api/service/monitors/run-due</code>, MCP <code>service_monitors_run_due</code>, or <code>runDueServiceMonitors()</code> to check due active monitors immediately. Unexpected process-exit health and recovery events include <code>details.processExitCause: "unexpected_process_exit"</code> and <code>details.failureClass: "browser_process_exited"</code>; active local Chrome exits also include <code>processExitDetection</code>, <code>processExitPid</code>, exit code or signal when available, and <code>browserStderrLogPath</code> when Chrome stderr was captured under <code>~/.agent-browser/tmp/chrome-launches/</code>. Browser launch events include <code>browserStderrLogPath</code> when Chrome stderr capture is available. CDP-disconnect health events also include <code>browserStderrLogPath</code> when agent-browser owns the local Chrome process. During close, agent-browser first tries a polite browser shutdown and then force kills owned browser processes if needed; close-generated health events include <code>details.shutdownReasonKind: "operator_requested_close"</code>, <code>details.processExitCause: "operator_requested_close"</code>, and shutdown outcome flags. Polite shutdown failure leaves the browser record <code>degraded</code>, and force-kill failure leaves it <code>faulted</code> with an OS-degraded warning. When a queued command finds the active browser process exited or the CDP connection disconnected, agent-browser records that failure before cleanup and relaunch. Runtime profile and custom profile launches also populate linked service profile and session records, including <code>serviceName</code>, <code>agentName</code>, and <code>taskName</code> when the caller provides them.
 
 `service leases` is the no-launch first-class lease view. The same collection is available from HTTP <code>GET /api/service/profile-leases</code>, MCP <code>agent-browser://profile-leases</code>, and generated helpers <code>getServiceProfileLeases()</code> and <code>findServiceProfileLease()</code>. Records report authenticated principal authority, exact owner generation, subordinate session and tab work, blocking identity axes, authorized actions, typed continuity recourse, and doctor findings. A current canonical profile claim is the sole operational projection for that profile. It reports <code>state=active</code> and <code>recourse=continue_with_active_claim</code>; retained session and owner rows remain context but cannot create doctor blockers. The claim is not proof that a browser process exists. Use <code>service leases doctor</code>, <code>service leases &lt;id&gt; inspect</code>, or <code>service leases &lt;id&gt; explain</code> for focused diagnosis. Registration writes a new capability only to the absolute private path supplied with <code>--capability-out</code> and can happen before or after first launch. Rejoin, renew, and release require the exact current <code>--revision</code> and read the capability from <code>--capability-file</code>. When a pre-registered capability later has one exact uncontested ready owner session, or a registered lease is blocked by <code>unproven_session_authority</code>, with or without <code>owner_generation_or_binding_mismatch</code>, and authorizes <code>rejoin</code>, supply <code>--expires-at &lt;rfc3339&gt;</code> with rejoin. The operation may establish the missing binding or compare-and-swap the same principal, profile, and capability binding to a newer current ready owner generation, then binds only the unique exact live session and its same-browser active tabs. After an unexpected browser exit, a non-expired registered session work lease preserves exact profile selection until replay establishes the next owner generation. Labels, expired work, and legacy observations remain insufficient. Ambiguous sessions, mismatched browsers, and foreign principals fail closed. The raw capability is never accepted on the command line or retained in Service State. HTTP mutations require an <code>Authorization: Bearer</code> header. MCP mutation tools accept <code>profileCapability</code> only as an ephemeral argument. Legacy retained evidence remains observation-only and cannot gain authority from service, agent, or task labels. Rows backed only by released or expired legacy sessions report <code>state=historical</code>, expose read actions only, have no blocking identity axes, and do not make lease doctor unhealthy. Current nonterminal legacy session or owner evidence requires identity reconciliation only when no canonical claim exists.
+
+A current registered capability with a resolved profile identity and no retained owner, browser, session or tab work is `registered_idle`, with `acquire_profile` recourse and no missing-owner-binding finding. This is an observation-only registration, not an active claim. Acquisition still authenticates the capability and checks current ownership. No owner binding, capability rotation or browser launch is performed by diagnostics.
 
 If the registered private capability file is lost, use <code>service leases capability-status --principal-id &lt;id&gt; --profile-id &lt;id&gt;</code> to inspect only public authority metadata. Rotation is available only with one active grant and no canonical claim or subordinate work. Supply the returned <code>capabilityId</code> and <code>registryRevision</code> to <code>service leases rotate-capability</code> together with a new absolute <code>--capability-out</code> path. The compare-and-swap operation revokes only that exact grant, writes one new user-private <code>0600</code> file, and rebinds only the same current owner identity when present. It never recovers or prints the old capability, accepts a raw secret on argv, or rotates through HTTP or MCP.
 
@@ -1089,7 +1241,7 @@ ambiguous resources remain protected from automatic cleanup.
 
 Resource policy reads bounded environment inputs. <code>AGENT_BROWSER_RESOURCE_INACTIVITY_MIN_SECONDS</code> defaults to 300 seconds with a 60 through 86400 range and controls abandoned-lane eligibility. The warning-only thresholds are <code>AGENT_BROWSER_RESOURCE_PER_BROWSER_MAX_RSS_BYTES</code> at 4294967296 with a 67108864 through 68719476736 range, <code>AGENT_BROWSER_RESOURCE_PER_BROWSER_MAX_DESCENDANTS</code> at 64 with a 1 through 4096 range, <code>AGENT_BROWSER_RESOURCE_PER_BROWSER_MAX_TABS</code> at 128 with a 1 through 16384 range, <code>AGENT_BROWSER_RESOURCE_WORKSTATION_MAX_LANES</code> at 16 with a 1 through 4096 range, <code>AGENT_BROWSER_RESOURCE_WORKSTATION_MAX_PROCESSES</code> at 256 with a 1 through 65536 range, and <code>AGENT_BROWSER_RESOURCE_WORKSTATION_MAX_RSS_BYTES</code> at 68719476736 with a 67108864 through 1099511627776 range. Threshold findings never establish cleanup authority.
 
-Use <code>agent-browser remote-view open &lt;url&gt; --runtime-profile &lt;id&gt; --browser-build stealthcdp_chromium --view-stream-provider rdp_gateway --job-timeout-ms 120000</code> when the operator or a downstream service needs one controllable Guacamole/RDP browser without manually repairing route URLs, desktop binding, Xauthority, or CDP fields. <code>--job-timeout-ms</code> sets a positive timeout for this queued open only, which allows a durable-profile launch to outlive the daemon default without changing <code>--service-job-timeout</code>. The legacy <code>--provider rdp_gateway</code> spelling remains a compatibility alias for this subcommand, but <code>--view-stream-provider</code> is canonical because <code>--provider</code> means cloud browser provider elsewhere. Global flags may appear before or after <code>remote-view open</code>; <code>--session</code> selects the agent-browser daemon session, while <code>--session-name</code> selects saved browser state and is copied into the remote-view request. The command selects a retained or inline route-pool entry, launches or reuses the remote-headed browser on the selected route display, opens or reuses one same-origin requested tab, focuses it, checks visible browser-window evidence on that route display, checks out the route, reruns final operator-visible proof from the post-checkout route state, and returns dashboard plus external operator URLs. When <code>AGENT_BROWSER_RDP_ROUTE_POOL_JSON</code> is present, the CLI copies that fresh route-pool array into the request unless the caller already supplied <code>--route-pool-entry-json</code>, so readiness output can override stale daemon-retained route records. Repeated opens on the same route return <code>tabAcquisitionDecision</code> and <code>duplicateTargetCleanup</code> evidence so clients can prove the one-liner converged to one intended target. Successful responses include final <code>operatorVisible</code>; clients should require <code>operatorVisible.state="ready"</code> before claiming the handoff is visible to the operator. <code>operatorVisible</code> also includes selected target evidence and route, display, browser, tab, stream, and Guacamole component states. A visible browser with the wrong selected URL reports <code>operatorVisible.state="wrong_tab"</code>. A ready display and tab with no ready Guacamole operator route reports <code>operatorVisible.state="guacamole_route_unavailable"</code>. A selected tab without a CDP target ID reports <code>operatorVisible.state="cdp_target_unavailable"</code>. Retained route-pool metadata that points at a stale route allocation reports <code>operatorVisible.state="stale_route_record"</code>. Responses include <code>browserBuildProof</code> with requested build, selected build, executable path when known, and mismatch state. Likely one-time operator handoffs that omit <code>runtimeProfile</code> use a deterministic <code>managed_one_time</code> task profile so retries reuse the same lane. If the caller passes an unknown runtime profile instead, responses include <code>oneTimeProfileWarning</code> with the requested profile as <code>operator_supplied</code> and a recommended <code>managed_one_time</code> profile id. Dry runs return <code>operatorVisible.state="not_checked"</code>. Add <code>--route-pool-entry-id</code> or <code>--route-pool-entry-json</code> when a caller already copied a specific route from doctor or route-pool readiness output, and use <code>--dry-run</code> to inspect the launch, tab, and checkout commands before starting Chrome. If post-launch setup or final route verification fails, a newly launched browser is closed before the typed error is returned; reused retained browsers keep the browser process and clean up only the opened tab when possible. Treat <code>agent-browser doctor remote-view --json</code> <code>remoteControl.status=ready</code> as the single-route gate, and require <code>manyToMany.status=ready</code> only when the claim is simultaneous multi-viewer operation.
+Use <code>agent-browser remote-view open &lt;url&gt; --runtime-profile &lt;id&gt; --browser-build chromiumQ --view-stream-provider rdp_gateway --job-timeout-ms 120000</code> when the operator or a downstream service needs one controllable Guacamole/RDP browser without manually repairing route URLs, desktop binding, Xauthority, or CDP fields. <code>--job-timeout-ms</code> sets a positive timeout for this queued open only, which allows a durable-profile launch to outlive the daemon default without changing <code>--service-job-timeout</code>. The legacy <code>--provider rdp_gateway</code> spelling remains a compatibility alias for this subcommand, but <code>--view-stream-provider</code> is canonical because <code>--provider</code> means cloud browser provider elsewhere. Global flags may appear before or after <code>remote-view open</code>; <code>--session</code> selects the agent-browser daemon session, while <code>--session-name</code> selects saved browser state and is copied into the remote-view request. The command selects a retained or inline route-pool entry, launches or reuses the remote-headed browser on the selected route display, opens or reuses one same-origin requested tab, focuses it, checks visible browser-window evidence on that route display, checks out the route, reruns final operator-visible proof from the post-checkout route state, and returns dashboard plus external operator URLs. When <code>AGENT_BROWSER_RDP_ROUTE_POOL_JSON</code> is present, the CLI copies that fresh route-pool array into the request unless the caller already supplied <code>--route-pool-entry-json</code>, so readiness output can override stale daemon-retained route records. Repeated opens on the same route return <code>tabAcquisitionDecision</code> and <code>duplicateTargetCleanup</code> evidence so clients can prove the one-liner converged to one intended target. Successful responses include final <code>operatorVisible</code>; clients should require <code>operatorVisible.state="ready"</code> before claiming the handoff is visible to the operator. <code>operatorVisible</code> also includes selected target evidence and route, display, browser, tab, stream, and Guacamole component states. A visible browser with the wrong selected URL reports <code>operatorVisible.state="wrong_tab"</code>. A ready display and tab with no ready Guacamole operator route reports <code>operatorVisible.state="guacamole_route_unavailable"</code>. A selected tab without a CDP target ID reports <code>operatorVisible.state="cdp_target_unavailable"</code>. Retained route-pool metadata that points at a stale route allocation reports <code>operatorVisible.state="stale_route_record"</code>. Responses include <code>browserBuildProof</code> with requested build, selected build, executable path when known, and mismatch state. Likely one-time operator handoffs that omit <code>runtimeProfile</code> use a deterministic <code>managed_one_time</code> task profile so retries reuse the same lane. If the caller passes an unknown runtime profile instead, responses include <code>oneTimeProfileWarning</code> with the requested profile as <code>operator_supplied</code> and a recommended <code>managed_one_time</code> profile id. Dry runs return <code>operatorVisible.state="not_checked"</code>. Add <code>--route-pool-entry-id</code> or <code>--route-pool-entry-json</code> when a caller already copied a specific route from doctor or route-pool readiness output, and use <code>--dry-run</code> to inspect the launch, tab, and checkout commands before starting Chrome. If post-launch setup or final route verification fails, a newly launched browser is closed before the typed error is returned; reused retained browsers keep the browser process and clean up only the opened tab when possible. Treat <code>agent-browser doctor remote-view --json</code> <code>remoteControl.status=ready</code> as the single-route gate, and require <code>manyToMany.status=ready</code> only when the claim is simultaneous multi-viewer operation.
 
 For a security-sensitive Google profile that was seeded in ordinary non-CDP Chrome and then closed normally, add <code>--manual-login-launch</code>. The Route B browser stays service-owned and CDP-ready, but Chrome uses the same minimal headed flag posture as <code>runtime login --attachable</code> and receives the requested URL as its initial destination. Agent-browser reuses that initial same-origin target instead of replacing a blank CDP-created tab. The flag does not perform authentication; use the exact seeded profile and browser build. Software clients send top-level <code>manualLoginLaunch: true</code> on <code>remote_view_open</code>. Headless combinations fail closed.
 
@@ -1099,7 +1251,7 @@ Run <code>pnpm status:rdp-guac-postgres</code> before schema or route repair. It
 
 Use <code>pnpm ensure:rdp-guac-postgres -- --apply</code> only when continuity is ready and route-pool readiness reports a never-initialized missing Guacamole schema. It starts the user-scoped Guacamole Postgres service when needed, imports the packaged schema, forces a checkpoint, and refuses automatic repair for a partial <code>guacamole_*</code> schema, a recorded cluster-identity change, or an absent schema for a recorded identity. The route-pool setup and route-specific user sync scripts run the same guard before they write Guacamole records.
 
-`service reconcile` runs the same persisted browser health and target probes intentionally without requesting a control-plane status snapshot. It updates `state.json`, refreshes live tab records for reachable browser CDP endpoints, refreshes the `reconciliation` snapshot, appends service events, and returns the reconciled service state plus counts for total and changed browser records. It completes an owned closing runtime lifecycle only when the exact owner generation still matches, the recorded process group is absent, the registered profile path matches the lifecycle identity, and the profile lock is absent. Live, locked, unmatched, and ambiguous lanes remain unchanged. A later managed launch may replace that exact `terminal/satisfied` owner under a new logical browser ID only by advancing one generation with no pending transfer or lifecycle-key collision; the lifecycle record moves to the new ID and retains one cleanup obligation. The response also includes `remoteViewRepair` and `routePoolRefresh`. Pass <code>--authoritative-route-pool-json &lt;json-array&gt;</code> only with a readiness-verified route pool to refresh retained Guacamole connection and display assignments. A conflicting active allocation is reported in <code>skippedActiveConflictEntryIds</code> and remains unchanged.
+`service reconcile` runs the same persisted browser health and target probes intentionally without requesting a control-plane status snapshot. It updates the selected Service repository, refreshes live tab records for reachable browser CDP endpoints, refreshes the `reconciliation` snapshot, appends service events, and returns the reconciled service state plus counts for total and changed browser records. It completes an owned closing runtime lifecycle only when the exact owner generation still matches, the recorded process group is absent, the registered profile path matches the lifecycle identity, and the profile lock is absent. Live, locked, unmatched, and ambiguous lanes remain unchanged. A later managed launch may replace that exact `terminal/satisfied` owner under a new logical browser ID only by advancing one generation with no pending transfer or lifecycle-key collision; the lifecycle record moves to the new ID and retains one cleanup obligation. The response also includes `remoteViewRepair` and `routePoolRefresh`. Pass <code>--authoritative-route-pool-json &lt;json-array&gt;</code> only with a readiness-verified route pool to refresh retained Guacamole connection and display assignments. A conflicting active allocation is reported in <code>skippedActiveConflictEntryIds</code> and remains unchanged.
 
 `service prune-retained` is dry-run by default for retained inventory cleanup. It previews closed tabs and inert <code>not_started</code> browser records that are safe to remove from service state, then applies the cleanup only when <code>--apply</code> is present. Add <code>--process-exited-browsers</code> only after reviewing failure evidence because those records may explain a crash or shutdown path. Add <code>--orphaned-profiles</code> for unreferenced ephemeral profile records and directories. Present managed one-time directories require 24 terminal hours; failed or quarantined directories require seven days and review; persistent profiles are never age-deleted. Filesystem apply uses exact-root quarantine manifests and removes the state record only after directory reclamation succeeds. Add <code>--display-allocations</code> to classify retained display allocation records and prune only apply-safe orphan, stale-route, or historical-placeholder allocations.
 
@@ -2211,7 +2363,7 @@ agent-browser reload                  # Reload page
 --screenshot-format <fmt> # Format: png (default), jpeg (or AGENT_BROWSER_SCREENSHOT_FORMAT)
 --headed                 # Show browser window (not headless); on Unix,
                          # falls back to DISPLAY=:0.0 if DISPLAY is unset
---browser-build <build>  # Browser build hint, including stealthcdp_chromium
+--browser-build <build>  # Browser build hint, including chromiumQ
 --browser-host <host>    # Fresh-launch host hint, including remote_headed
 --view-stream-provider <provider> # Remote view metadata such as rdp_gateway
 --control-input-provider <provider> # Remote input metadata

@@ -1,6 +1,9 @@
 "use client";
 
+import { dashboardLocalFailure, responseFailureMetadata } from "./response-failure.ts";
+
 export type DashboardReadPolicy = {
+  initialResponse?: Promise<Response | null>;
   cacheGroup?: string;
   freshForMs?: number;
   /** Revalidate an explicit operator read through both document and HTTP caches. */
@@ -40,6 +43,7 @@ export class DashboardReadPausedError extends Error {
   constructor() {
     super("Dashboard reads are paused while this document is hidden.");
     this.name = "DashboardReadPausedError";
+    dashboardLocalFailure(this,"dashboard_read_paused","packages/dashboard/src/lib/dashboard-read-coordinator.ts","DashboardReadPausedError");
   }
 }
 
@@ -108,7 +112,7 @@ export class DashboardReadCoordinator {
       flight = undefined;
     }
     if (!flight) {
-      const promise = this.environment.fetch(input, {
+      const fetchCurrent = () => this.environment.fetch(input, {
         method: "GET",
         cache: "no-store",
         credentials: "same-origin",
@@ -116,8 +120,17 @@ export class DashboardReadCoordinator {
         // Chromium also adds no-cache to ordinary no-store fetches. Keep
         // operator revalidation distinct from background transport behavior.
         headers: policy.revalidate ? { "X-Agent-Browser-Revalidate": "1" } : undefined,
-      }).then(async (response) => {
+      });
+      const request = !policy.revalidate && policy.initialResponse
+        ? policy.initialResponse.then(response => response ?? fetchCurrent())
+        : fetchCurrent();
+      const promise = request.then(async (response) => {
         const body = await response.blob();
+        let applicationFailure = false;
+        if (response.headers.get("content-type")?.includes("application/json")) {
+          try { applicationFailure = responseFailureMetadata(JSON.parse(await body.text())) !== null; }
+          catch { applicationFailure = true; }
+        }
         const snapshot: ResponseSnapshot = {
           body,
           byteCount: body.size,
@@ -130,6 +143,7 @@ export class DashboardReadCoordinator {
         };
         if (
           response.ok
+          && !applicationFailure
           && freshForMs > 0
           && this.cacheGroupRevision(policy.cacheGroup) === cacheGroupRevision
           && this.flights.get(key)?.promise === promise
@@ -230,26 +244,6 @@ function browserPollEnvironment(): DashboardPollEnvironment {
       document.addEventListener("visibilitychange", listener);
       return () => document.removeEventListener("visibilitychange", listener);
     },
-  };
-}
-
-type WorkspacePresenceRead = {
-  tabs?: Record<string, { presence?: { state?: string } | null }>;
-};
-
-/** Spread three startup retries over 1.75s so a cold native read can complete. */
-export function createWorkspacePollInterval() {
-  let remaining = 3;
-  return (workspace?: WorkspacePresenceRead | null): number => {
-    const tabs = Object.values(workspace?.tabs ?? {});
-    if (remaining > 0 && tabs.some(tab => tab.presence?.state === "unknown")
-        && !tabs.some(tab => tab.presence?.state === "live")) {
-      const delayMs = 250 * (2 ** (3 - remaining));
-      remaining -= 1;
-      return delayMs;
-    }
-    remaining = 0;
-    return 3000;
   };
 }
 

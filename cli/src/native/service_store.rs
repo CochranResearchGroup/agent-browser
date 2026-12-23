@@ -1,7 +1,9 @@
 //! Persistent service-state storage.
 //!
-//! The first service-mode store is JSON-backed and intentionally small. It gives
-//! later lifecycle work a durable contract without forcing a database choice yet.
+//! Linux installations select transactional records through the legacy cutover.
+//! The explicit JSON store remains available for migration and compatibility fixtures.
+#[cfg_attr(not(test), allow(dead_code))]
+mod sqlite;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
@@ -179,6 +181,12 @@ struct PersistedServiceStateRevision {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceStateTransaction {
+    // Avoid escaping the entire state a second time under the exclusive lock.
+    #[serde(skip)]
+    prepared_journal: Option<Arc<String>>,
+    #[cfg(target_os = "linux")]
+    #[serde(skip)]
+    sqlite: Option<Arc<sqlite::cutover::PreparedSqliteSave>>,
     state_payload: String,
     handoff_payload: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -263,6 +271,7 @@ pub trait ServiceStateRepository {
 pub struct JsonServiceStateStore {
     path: PathBuf,
     save_fault: Option<Arc<Mutex<Option<ServiceStateSaveBoundary>>>>,
+    sqlite: Option<sqlite::cutover::SqliteServiceStateStore>,
 }
 
 #[derive(Debug, Clone)]
@@ -276,6 +285,7 @@ impl JsonServiceStateStore {
         Self {
             path: path.into(),
             save_fault: None,
+            sqlite: None,
         }
     }
 
@@ -293,6 +303,7 @@ impl JsonServiceStateStore {
         Self {
             path: path.into(),
             save_fault: Some(Arc::new(Mutex::new(Some(boundary)))),
+            sqlite: None,
         }
     }
 
@@ -333,8 +344,85 @@ where
 }
 
 impl LockedServiceStateRepository<JsonServiceStateStore> {
+    /// Managed native focus gets browser and tab identity from the session
+    /// owner. Its only Service State dependency is current profile policy.
+    /// Full reads handle legacy policy migration, pending transaction recovery,
+    /// and controller routes whose authority also depends on viewer leases.
+    pub(crate) fn load_operator_focus_context(
+        &self,
+        command: &serde_json::Value,
+    ) -> Result<ServiceState, String> {
+        if self.store.sqlite.is_some()
+            || command["operatorFocus"] != true
+            || !command["browserId"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("browser:"))
+            || command.get("routeId").is_some()
+        {
+            return self.load_snapshot();
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ProfileContext {
+            #[serde(default)]
+            schema_version: String,
+            #[serde(default)]
+            profile_lease_schema_version: String,
+            #[serde(default)]
+            profiles: BTreeMap<String, super::service_model::BrowserProfile>,
+        }
+        let path = &self.store.path;
+        let guard = acquire_service_state_file_lock_until(
+            path,
+            ServiceStateFileLockMode::Shared,
+            Instant::now() + self.lock_timeout,
+            "operator_focus",
+        )?;
+        if self.store.recovery_required() {
+            drop(guard);
+            return self.load_snapshot();
+        }
+        let context = fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<ProfileContext>(&bytes).ok())
+            .filter(|context| {
+                context.schema_version == agent_browser_service_model::SERVICE_STATE_SCHEMA_VERSION
+                    && context.profile_lease_schema_version
+                        == agent_browser_service_model::PROFILE_LEASE_SCHEMA_VERSION
+                    && context
+                        .profiles
+                        .values()
+                        .all(|profile| profile.access_policy.is_some())
+            });
+        drop(guard);
+        if let Some(context) = context {
+            return Ok(ServiceState {
+                profiles: context.profiles,
+                ..Default::default()
+            });
+        }
+        self.load_snapshot()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn for_installation(path: PathBuf) -> Result<Self, String> {
+        let sqlite = sqlite::cutover::open_installation(&path)?;
+        let mut store = JsonServiceStateStore::new(path);
+        store.sqlite = Some(sqlite);
+        Ok(Self::new(store))
+    }
+
     pub fn default_json() -> Result<Self, String> {
-        let mut repository = Self::new(JsonServiceStateStore::new(default_service_state_path()?));
+        let path = default_service_state_path()?;
+        #[cfg(target_os = "linux")]
+        let mut repository =
+            if !cfg!(test) || path.is_dir() || service_state_transaction_path(&path).is_dir() {
+                Self::for_installation(path)?
+            } else {
+                Self::new(JsonServiceStateStore::new(path))
+            };
+        #[cfg(not(target_os = "linux"))]
+        let mut repository = Self::new(JsonServiceStateStore::new(path));
         let override_ms = SERVICE_STATE_COMMAND_LOCK_TIMEOUT_OVERRIDES
             .get_or_init(|| Mutex::new(BTreeMap::new()))
             .lock()
@@ -381,13 +469,40 @@ impl Drop for ServiceStateLockTimeoutOverride {
     }
 }
 
+// Both legacy load and staged import must use the model's same owner precedence.
+fn restore_owner_evidence(
+    state: &mut ServiceState,
+    owners: DurableRuntimeOwnerRegistry,
+    lifecycle: DurableRuntimeLifecycleRegistry,
+) {
+    state.restore_runtime_owner_persistence(RuntimeOwnerPersistenceRestore {
+        owner_registry: (!owners.schema_version.is_empty()).then_some(owners.registry),
+        lifecycle_records: (!lifecycle.schema_version.is_empty()).then_some(lifecycle.records),
+    });
+}
+
+fn strip_owner_lifecycle(state: &mut ServiceState) {
+    state.strip_runtime_lifecycle_for_persistence();
+}
+
+fn owner_evidence(state: &ServiceState) -> RuntimeOwnerPersistenceParts {
+    state.runtime_owner_persistence_parts()
+}
+
 impl ServiceStateStore for JsonServiceStateStore {
     fn load(&self) -> Result<ServiceState, String> {
-        recover_service_state_transaction(&self.path)?;
+        if let Some(store) = &self.sqlite {
+            return store.load();
+        }
+        recover_service_state_transaction(&self.path)
+            .map_err(|error| format!("recovering prior transaction: {error}"))?;
         self.load_without_recovery()
     }
 
     fn load_without_recovery(&self) -> Result<ServiceState, String> {
+        if let Some(store) = &self.sqlite {
+            return store.load_without_recovery();
+        }
         #[cfg(test)]
         wait_for_production_scale_full_load_delay()?;
         let mut state_file_missing = false;
@@ -427,12 +542,7 @@ impl ServiceStateStore for JsonServiceStateStore {
             },
         )
         .handoffs;
-        state.restore_runtime_owner_persistence(RuntimeOwnerPersistenceRestore {
-            owner_registry: (!owner_registry.schema_version.is_empty())
-                .then_some(owner_registry.registry),
-            lifecycle_records: (!lifecycle_registry.schema_version.is_empty())
-                .then_some(lifecycle_registry.records),
-        });
+        restore_owner_evidence(&mut state, owner_registry, lifecycle_registry);
         state.mark_persisted_entity_sources();
         if let Err(error) =
             super::presentation_inventory::overlay_provider_inventory_from_environment(&mut state)
@@ -452,6 +562,9 @@ impl ServiceStateStore for JsonServiceStateStore {
     }
 
     fn load_revision_without_recovery(&self) -> Result<u64, String> {
+        if let Some(store) = &self.sqlite {
+            return store.load_revision_without_recovery();
+        }
         let raw = match fs::read(&self.path) {
             Ok(raw) => raw,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
@@ -483,10 +596,16 @@ impl ServiceStateStore for JsonServiceStateStore {
     }
 
     fn recovery_required(&self) -> bool {
+        if let Some(store) = &self.sqlite {
+            return store.recovery_required();
+        }
         service_state_transaction_path(&self.path).exists()
     }
 
     fn save(&self, state: &ServiceState) -> Result<(), String> {
+        if let Some(store) = &self.sqlite {
+            return store.save(state);
+        }
         let transaction = prepare_service_state_transaction(state)?;
         commit_service_state_transaction(self, &transaction)
     }
@@ -501,7 +620,12 @@ impl ServiceStateStore for JsonServiceStateStore {
     ) -> Result<Option<ServiceStateTransaction>, String> {
         #[cfg(test)]
         wait_for_production_scale_prepare_barrier()?;
-        prepare_service_state_transaction(state).map(Some)
+        if let Some(store) = &self.sqlite {
+            return store.prepare_save(state);
+        }
+        let mut transaction = prepare_service_state_transaction(state)?;
+        transaction.prepared_journal = Some(serialize_journal(&transaction)?);
+        Ok(Some(transaction))
     }
 
     fn supports_prepared_save(&self) -> bool {
@@ -509,6 +633,9 @@ impl ServiceStateStore for JsonServiceStateStore {
     }
 
     fn save_prepared(&self, transaction: &ServiceStateTransaction) -> Result<(), String> {
+        if let Some(store) = &self.sqlite {
+            return store.save_prepared(transaction);
+        }
         commit_service_state_transaction(self, transaction)
     }
 }
@@ -643,16 +770,19 @@ fn prepare_service_state_transaction(
                 super::service_state_migration::prepare_service_state_for_persistence(&mut state)?;
                 state.refresh_derived_views();
                 state.remove_builtin_entity_defaults_for_persistence();
-                let runtime_owner_persistence = state.runtime_owner_persistence_parts();
+                let runtime_owner_persistence = owner_evidence(&state);
                 let lifecycle_registry_payload =
                     runtime_lifecycle_registry_payload(&runtime_owner_persistence)?;
-                state.strip_runtime_lifecycle_for_persistence();
+                strip_owner_lifecycle(&mut state);
                 let state_payload = String::from_utf8(
                     agent_browser_service_model::encode_prepared_service_state_pretty(&state)
                         .map_err(|err| format!("Failed to serialize service state: {err}"))?,
                 )
                 .map_err(|err| format!("Failed to encode service state as UTF-8: {err}"))?;
                 Ok(ServiceStateTransaction {
+                    prepared_journal: None,
+                    #[cfg(target_os = "linux")]
+                    sqlite: None,
                     state_payload,
                     handoff_payload: remote_view_handoff_registry_payload(
                         &state.remote_view_handoffs,
@@ -719,24 +849,29 @@ where
             .state_path()
             .ok_or("service_state_effect_guard_requires_durable_path")?;
         let deadline = Instant::now() + self.lock_timeout.max(Duration::from_millis(1));
-        let mut effect_fence = acquire_service_state_file_lock_until(
-            &service_state_retirement_fence_path(path),
-            ServiceStateFileLockMode::Exclusive,
-            deadline,
-            "retirement_effect",
-        )?;
+        use super::browser_session_reaper::timing::measure;
+        let mut effect_fence = measure("retirementFenceWait", || {
+            acquire_service_state_file_lock_until(
+                &service_state_retirement_fence_path(path),
+                ServiceStateFileLockMode::Exclusive,
+                deadline,
+                "retirement_effect",
+            )
+        })?;
         loop {
             if Instant::now() >= deadline {
                 return Err("service_state_lock_timeout: retirement snapshot recovery; recovery_command=agent-browser service jobs --json; recovery_action=inspect_before_retry".into());
             }
-            let guard = acquire_service_state_file_lock_until(
-                path,
-                ServiceStateFileLockMode::Shared,
-                deadline,
-                "retirement_effect_snapshot",
-            )?;
+            let guard = measure("retirementStateLockWait", || {
+                acquire_service_state_file_lock_until(
+                    path,
+                    ServiceStateFileLockMode::Shared,
+                    deadline,
+                    "retirement_effect_snapshot",
+                )
+            })?;
             if !self.store.recovery_required() {
-                let state = self.store.load_without_recovery()?;
+                let state = measure("retirementStateLoad", || self.store.load_without_recovery())?;
                 effect_fence.set_state_summary(&state, None);
                 effect_fence.set_phase("retirement_effect");
                 return Ok(ServiceStateEffectSnapshot {
@@ -1261,6 +1396,12 @@ pub(crate) fn service_state_lock_diagnostics() -> ServiceStateLockDiagnostics {
     })
 }
 
+/// Inspect recovery without opening the active store. Restore only stages a candidate.
+pub(crate) fn offline_recovery(restore: bool) -> Result<serde_json::Value, String> {
+    let legacy = default_service_state_path()?;
+    sqlite::remedy::run(&legacy.join("service.sqlite3"), &legacy, restore)
+}
+
 pub fn default_service_state_path() -> Result<PathBuf, String> {
     let Some(home) = dirs::home_dir() else {
         return Err("Could not determine home directory for service state".to_string());
@@ -1291,7 +1432,15 @@ pub fn default_service_state_path() -> Result<PathBuf, String> {
         .join(SERVICE_STATE_FILENAME))
 }
 
-/// Load a stable point-in-time snapshot of the default JSON service state.
+/// Read a selected SQLite snapshot without driving migration, taking a write
+/// lock, or replaying a hot journal. An incomplete cutover returns its error.
+pub(crate) fn selected_service_state(path: &Path) -> Result<Option<ServiceState>, String> {
+    sqlite::cutover::selected(path)?
+        .map(|store| store.load_without_recovery())
+        .transpose()
+}
+
+/// Load a stable point-in-time snapshot of the default Service State repository.
 ///
 /// Readers take a shared cross-process file lock and do not take the process
 /// mutation mutex. A snapshot therefore resolves to one complete durable
@@ -1302,12 +1451,7 @@ pub fn load_default_service_state_snapshot() -> Result<ServiceState, String> {
     LockedServiceStateRepository::default_json()?.load_snapshot()
 }
 
-/// Serialize read-modify-write operations against the default JSON service state.
-///
-/// The JSON store is intentionally simple, but callers that mutate state must
-/// not race independent load/save cycles. This helper provides the narrow
-/// service-state control point used by queued service mutations and job audit
-/// updates until a dedicated service database exists.
+/// Serialize read-modify-write operations against the default Service State repository.
 pub fn mutate_default_service_state<R>(
     mutator: impl FnMut(&mut ServiceState) -> Result<R, String>,
 ) -> Result<R, String> {
@@ -1439,12 +1583,16 @@ fn merge_current_remote_view_handoff_registry(
     let incoming: RemoteViewHandoffRegistry = serde_json::from_str(&transaction.handoff_payload)
         .map_err(|error| format!("Invalid prepared remote-view handoff registry JSON: {error}"))?;
     let merged = merge_remote_view_handoff_registries(current, incoming);
-    transaction.handoff_payload = format!(
+    let merged_payload = format!(
         "{}\n",
         serde_json::to_string_pretty(&merged).map_err(|error| {
             format!("Failed to serialize merged remote-view handoff registry: {error}")
         })?
     );
+    if merged_payload != transaction.handoff_payload {
+        transaction.prepared_journal = None;
+        transaction.handoff_payload = merged_payload;
+    }
     Ok(())
 }
 
@@ -1570,14 +1718,70 @@ fn service_state_transaction_path(state_path: &Path) -> PathBuf {
 }
 
 fn write_temporary(path: &Path, payload: &str, label: &str) -> Result<PathBuf, String> {
+    stage_bytes(path, payload.as_bytes(), label)
+}
+
+fn stage_bytes(path: &Path, payload: &[u8], label: &str) -> Result<PathBuf, String> {
     let temp_path = temp_state_path(path);
-    fs::write(&temp_path, payload).map_err(|error| {
-        format!(
-            "Failed to write temporary {label} {}: {error}",
+    let mut file = File::create(&temp_path)
+        .map_err(|error| format!("Failed to stage {label} {}: {error}", temp_path.display()))?;
+    if let Err(error) = file.write_all(payload).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&temp_path);
+        return Err(format!(
+            "Failed to persist temporary {label} {}: {error}",
             temp_path.display()
-        )
-    })?;
+        ));
+    }
     Ok(temp_path)
+}
+
+#[cfg(test)]
+thread_local! {
+    // Inject a single directory I/O error without disturbing concurrent stores.
+    static FAIL_DIRECTORY_SYNC: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// All members of the transaction share one directory. On Unix, syncing the
+// contents of a file does not persist its rename or unlink.
+fn sync_service_directory(path: &Path) -> Result<(), String> {
+    #[cfg(test)]
+    if FAIL_DIRECTORY_SYNC.with(|remaining| {
+        let count = remaining.get();
+        remaining.set(count.saturating_sub(1));
+        count == 1
+    }) {
+        return Err("Failed to sync service directory: injected I/O error".into());
+    }
+    #[cfg(unix)]
+    {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        File::open(parent)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|error| {
+                format!(
+                    "Failed to sync service directory {}: {error}",
+                    parent.display()
+                )
+            })?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+fn prior_registry(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!(
+            "Failed to read rollback source {}: {error}",
+            path.display()
+        )),
+    }
 }
 
 fn replace_from_temporary(temp_path: &Path, path: &Path, label: &str) -> Result<(), String> {
@@ -1587,8 +1791,10 @@ fn replace_from_temporary(temp_path: &Path, path: &Path, label: &str) -> Result<
 
 fn restore_file(path: &Path, prior: Option<&[u8]>) -> Result<(), String> {
     match prior {
-        Some(payload) => fs::write(path, payload)
-            .map_err(|error| format!("Failed to restore {}: {error}", path.display())),
+        Some(payload) => {
+            let temp = stage_bytes(path, payload, "registry rollback")?;
+            replace_from_temporary(&temp, path, "registry rollback")
+        }
         None => match fs::remove_file(path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1597,9 +1803,26 @@ fn restore_file(path: &Path, prior: Option<&[u8]>) -> Result<(), String> {
     }
 }
 
+/// Sync all published members before unlinking the journal. Once this
+/// succeeds, a cleanup failure cannot undo the published generation.
+fn finish_publication(
+    state_path: &Path,
+    transaction: &ServiceStateTransaction,
+) -> Result<(), String> {
+    // Publish the monotonic presentation registry only after the last rollback
+    // boundary. The journal holds the handoff payload needed to retry this step.
+    persist_durable_remote_view_presentations(state_path, transaction)
+        .map_err(|error| uncertain_transaction(state_path, error))?;
+    sync_service_directory(state_path).map_err(|error| uncertain_transaction(state_path, error))?;
+    clear_service_state_transaction(&service_state_transaction_path(state_path)).map_err(|cleanup| {
+        format!("service_state_transaction outcome=committed; journal cleanup failed: {cleanup}. The state change was published; do not retry the operation. {}", recovery_guidance(state_path))
+    })
+}
+
+/// Call only after syncing the published or restored directory entries.
 fn clear_service_state_transaction(transaction_path: &Path) -> Result<(), String> {
     match fs::remove_file(transaction_path) {
-        Ok(()) => Ok(()),
+        Ok(()) => sync_service_directory(transaction_path),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!(
             "Failed to clear service state transaction {}: {error}",
@@ -1614,18 +1837,35 @@ fn recover_service_state_transaction(state_path: &Path) -> Result<(), String> {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => {
-            return Err(format!(
-                "Failed to read service state transaction {}: {error}",
-                transaction_path.display()
+            return Err(uncertain_transaction(
+                state_path,
+                format!(
+                    "Failed to read service state transaction {}: {error}",
+                    transaction_path.display()
+                ),
             ))
         }
     };
-    let transaction: ServiceStateTransaction = serde_json::from_str(&raw).map_err(|error| {
+    let transaction = replay_members(state_path, &transaction_path, &raw)
+        .map_err(|error| uncertain_transaction(state_path, error))?;
+    finish_publication(state_path, &transaction)
+}
+
+// Every failure here leaves the prior journal available for another replay.
+// Journal retirement is separate because publication may already be durable.
+fn replay_members(
+    state_path: &Path,
+    transaction_path: &Path,
+    raw: &str,
+) -> Result<ServiceStateTransaction, String> {
+    let transaction: ServiceStateTransaction = serde_json::from_str(raw).map_err(|error| {
         format!(
             "Invalid service state transaction {}: {error}",
             transaction_path.display()
         )
     })?;
+    // A previous writer may have stopped just after renaming the journal.
+    sync_service_directory(transaction_path)?;
     let handoff_path = remote_view_handoff_registry_path(state_path);
     let handoff_temp = write_temporary(
         &handoff_path,
@@ -1697,7 +1937,50 @@ fn recover_service_state_transaction(state_path: &Path) -> Result<(), String> {
         )?;
     }
     replace_from_temporary(&state_temp, state_path, "service state")?;
-    clear_service_state_transaction(&transaction_path)
+    Ok(transaction)
+}
+
+fn serialize_journal(transaction: &ServiceStateTransaction) -> Result<Arc<String>, String> {
+    let mut payload = serde_json::to_string_pretty(transaction)
+        .map_err(|error| format!("Failed to serialize service state transaction: {error}"))?;
+    payload.push('\n');
+    Ok(Arc::new(payload))
+}
+
+fn recovery_guidance(state_path: &Path) -> String {
+    let path = std::path::absolute(state_path).unwrap_or_else(|_| state_path.to_owned());
+    let argument =
+        super::service_access::service_commands::shell_quote_command_arg(&path.to_string_lossy());
+    format!("Preserve the journal. Inspect the primary file without replay using agent-browser service state validate --path {argument} --json. Resolve the reported storage failure and verify the original request before continuing.")
+}
+
+fn uncertain_transaction(state_path: &Path, error: String) -> String {
+    format!("{error}; service_state_transaction_recovery_required: outcome=uncertain. A retained journal may publish this change on recovery; do not retry the operation. {}", recovery_guidance(state_path))
+}
+
+/// A failed rollback or journal retirement can leave the new generation
+/// replayable. Preserve the initiating failure even when cleanup also fails.
+fn rollback_failure(
+    state_path: &Path,
+    primary: String,
+    restores: impl IntoIterator<Item = Result<(), String>>,
+) -> String {
+    let failures: Vec<_> = restores.into_iter().filter_map(Result::err).collect();
+    if !failures.is_empty() {
+        return uncertain_transaction(
+            state_path,
+            format!("{primary}; rollback failed: {}", failures.join("; ")),
+        );
+    }
+    match sync_service_directory(state_path)
+        .and_then(|()| clear_service_state_transaction(&service_state_transaction_path(state_path)))
+    {
+        Ok(()) => format!("{primary}; service_state_transaction outcome=aborted"),
+        Err(cleanup) => uncertain_transaction(
+            state_path,
+            format!("{primary}; rollback journal cleanup failed: {cleanup}"),
+        ),
+    }
 }
 
 fn commit_service_state_transaction(
@@ -1712,19 +1995,19 @@ fn commit_service_state_transaction(
             )
         })?;
     }
-    recover_service_state_transaction(&store.path)?;
+    recover_service_state_transaction(&store.path)
+        .map_err(|error| format!("new save not started; recovering prior transaction: {error}"))?;
     let mut transaction = transaction.clone();
     merge_current_remote_view_handoff_registry(&store.path, &mut transaction)?;
     let handoff_path = remote_view_handoff_registry_path(&store.path);
     let owner_registry_path = runtime_owner_registry_path(&store.path);
     let lifecycle_registry_path = runtime_lifecycle_registry_path(&store.path);
     let transaction_path = service_state_transaction_path(&store.path);
-    let prior_handoff = fs::read(&handoff_path).ok();
-    let prior_owner_registry = fs::read(&owner_registry_path).ok();
-    let prior_lifecycle_registry = fs::read(&lifecycle_registry_path).ok();
+    let prior_handoff = prior_registry(&handoff_path)?;
+    let prior_owner_registry = prior_registry(&owner_registry_path)?;
+    let prior_lifecycle_registry = prior_registry(&lifecycle_registry_path)?;
 
     store.fail_at(ServiceStateSaveBoundary::HandoffWrite)?;
-    persist_durable_remote_view_presentations(&store.path, &transaction)?;
     let handoff_temp = write_temporary(
         &handoff_path,
         &transaction.handoff_payload,
@@ -1785,11 +2068,10 @@ fn commit_service_state_transaction(
         return Err(error);
     }
     let state_temp = write_temporary(&store.path, &transaction.state_payload, "service state")?;
-    let transaction_payload = format!(
-        "{}\n",
-        serde_json::to_string_pretty(&transaction)
-            .map_err(|error| format!("Failed to serialize service state transaction: {error}"))?
-    );
+    let transaction_payload = match transaction.prepared_journal.take() {
+        Some(payload) => payload,
+        None => serialize_journal(&transaction)?,
+    };
     let transaction_temp = write_temporary(
         &transaction_path,
         &transaction_payload,
@@ -1801,6 +2083,9 @@ fn commit_service_state_transaction(
         "service state transaction",
     )?;
 
+    // The redo record must survive before any member is replaced.
+    sync_service_directory(&transaction_path)
+        .map_err(|error| uncertain_transaction(&store.path, error))?;
     if let Err(error) = store.fail_at(ServiceStateSaveBoundary::HandoffRename) {
         let _ = fs::remove_file(&handoff_temp);
         if let Some(owner_registry_temp) = owner_registry_temp.as_ref() {
@@ -1810,8 +2095,7 @@ fn commit_service_state_transaction(
             let _ = fs::remove_file(lifecycle_registry_temp);
         }
         let _ = fs::remove_file(&state_temp);
-        let _ = fs::remove_file(&transaction_path);
-        return Err(error);
+        return Err(rollback_failure(&store.path, error, []));
     }
     if let Err(error) =
         replace_from_temporary(&handoff_temp, &handoff_path, "remote-view handoff registry")
@@ -1823,8 +2107,7 @@ fn commit_service_state_transaction(
             let _ = fs::remove_file(lifecycle_registry_temp);
         }
         let _ = fs::remove_file(&state_temp);
-        let _ = fs::remove_file(&transaction_path);
-        return Err(error);
+        return Err(rollback_failure(&store.path, error, []));
     }
 
     if let Some(owner_registry_temp) = owner_registry_temp.as_ref() {
@@ -1841,15 +2124,7 @@ fn commit_service_state_transaction(
             let restore_result = restore_file(&handoff_path, prior_handoff.as_deref());
             let _ = fs::remove_file(owner_registry_temp);
             let _ = fs::remove_file(&state_temp);
-            if restore_result.is_ok() {
-                let _ = fs::remove_file(&transaction_path);
-            }
-            return match restore_result {
-                Ok(()) => Err(error),
-                Err(restore_error) => Err(format!(
-                    "{error}; service_state_transaction_recovery_required: {restore_error}"
-                )),
-            };
+            return Err(rollback_failure(&store.path, error, [restore_result]));
         }
     }
 
@@ -1869,17 +2144,11 @@ fn commit_service_state_transaction(
             let handoff_restore_result = restore_file(&handoff_path, prior_handoff.as_deref());
             let _ = fs::remove_file(lifecycle_registry_temp);
             let _ = fs::remove_file(&state_temp);
-            if owner_restore_result.is_ok() && handoff_restore_result.is_ok() {
-                let _ = fs::remove_file(&transaction_path);
-            }
-            return match (owner_restore_result, handoff_restore_result) {
-                (Ok(()), Ok(())) => Err(error),
-                (owner_result, handoff_result) => Err(format!(
-                    "{error}; service_state_transaction_recovery_required: owner_registry={}, remote_view_handoffs={}",
-                    owner_result.err().unwrap_or_else(|| "restored".to_string()),
-                    handoff_result.err().unwrap_or_else(|| "restored".to_string())
-                )),
-            };
+            return Err(rollback_failure(
+                &store.path,
+                error,
+                [owner_restore_result, handoff_restore_result],
+            ));
         }
     }
 
@@ -1895,27 +2164,17 @@ fn commit_service_state_transaction(
         );
         let handoff_restore_result = restore_file(&handoff_path, prior_handoff.as_deref());
         let _ = fs::remove_file(&state_temp);
-        if owner_restore_result.is_ok()
-            && lifecycle_restore_result.is_ok()
-            && handoff_restore_result.is_ok()
-        {
-            let _ = fs::remove_file(&transaction_path);
-        }
-        return match (
-            owner_restore_result,
-            lifecycle_restore_result,
-            handoff_restore_result,
-        ) {
-            (Ok(()), Ok(()), Ok(())) => Err(error),
-            (owner_result, lifecycle_result, handoff_result) => Err(format!(
-                "{error}; service_state_transaction_recovery_required: owner_registry={}, runtime_lifecycle_registry={}, remote_view_handoffs={}",
-                owner_result.err().unwrap_or_else(|| "restored".to_string()),
-                lifecycle_result.err().unwrap_or_else(|| "restored".to_string()),
-                handoff_result.err().unwrap_or_else(|| "restored".to_string())
-            )),
-        };
+        return Err(rollback_failure(
+            &store.path,
+            error,
+            [
+                owner_restore_result,
+                lifecycle_restore_result,
+                handoff_restore_result,
+            ],
+        ));
     }
-    clear_service_state_transaction(&transaction_path)
+    finish_publication(&store.path, &transaction)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2003,6 +2262,94 @@ impl Drop for ServiceStateFileGuard {
         }
         record_service_state_lock_released(self.token);
     }
+}
+
+/// Refuse ingress when the existing exclusive writer lock proves an active
+/// SQLite cutover. This admission observation does not wait for in-flight work.
+pub(crate) fn sqlite_maintenance_refusal(
+    action: &str,
+    id: Option<&str>,
+    observed_at_ingress: bool,
+) -> Option<crate::connection::Response> {
+    if matches!(
+        action,
+        "worker_status"
+            | "service_status"
+            | "service_contracts"
+            | "service_state_validate"
+            | "browser_discover"
+            | "task_briefing"
+            | "task_operation_lookup"
+            | "failure_log"
+            | "launch_status"
+    ) {
+        return None;
+    }
+    if !observed_at_ingress && !sqlite_maintenance_active() {
+        return None;
+    }
+
+    use super::service_failure::{
+        ServiceEffectState, ServiceFailureAxis, ServiceFailurePhase, ServiceFailureRecourse,
+        ServiceRetryDisposition,
+    };
+    let failure = ServiceFailureRecourse {
+        schema_version: agent_browser_service_model::SERVICE_FAILURE_RECOURSE_SCHEMA_VERSION
+            .to_owned(),
+        code: "service_state_maintenance".to_owned(),
+        axis: ServiceFailureAxis::ServiceState,
+        phase: ServiceFailurePhase::IngressValidation,
+        effect_state: ServiceEffectState::NoEffect,
+        retry_disposition: ServiceRetryDisposition::RetrySameRequest,
+        recommended_action: "retry_after_maintenance".to_owned(),
+        reuse_allowed: true,
+        safe_next_actions: vec!["inspect_service_status".to_owned()],
+        ..Default::default()
+    };
+    Some(crate::connection::Response {
+        id: id.map(str::to_owned),
+        error: Some(
+            "Service State maintenance refused this delivery before dispatch. Retry after maintenance. Inspect any earlier uncertain delivery first."
+                .to_owned(),
+        ),
+        failure: Some(serde_json::json!(failure)),
+        ..Default::default()
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn sqlite_maintenance_active() -> bool {
+    default_service_state_path().is_ok_and(|state| sqlite_cutover_lock_is_active(&state))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn sqlite_maintenance_active() -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn sqlite_cutover_lock_is_active(state: &Path) -> bool {
+    let Ok(holder) = bound_service_state_lock_holder(state) else {
+        return false;
+    };
+    if holder.operation != "sqlite_cutover" || holder.mode != "exclusive" {
+        return false;
+    }
+    let Ok(guard) = File::open(service_state_lock_path(state)) else {
+        return false;
+    };
+    if !matches!(
+        guard.try_lock_shared(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ) {
+        return false;
+    }
+    matches!(
+        observe_process(holder.pid),
+        ProcessObservation::Observed(identity)
+            if holder.start_token.is_some() && holder.start_token == identity.start_token
+    ) && bound_service_state_lock_holder(state)
+        .is_ok_and(|current| current.holder_token == holder.holder_token)
 }
 
 fn service_state_lock_path(path: &Path) -> PathBuf {
@@ -2101,7 +2448,10 @@ fn persist_durable_service_state_lock_holder(
         serde_json::to_string_pretty(holder)
             .map_err(|error| format!("Failed to serialize Service State lock holder: {error}"))?
     );
-    let temp_path = write_temporary(path, &payload, "Service State lock holder")?;
+    // Lock diagnostics expire with the process and are outside the transaction.
+    let temp_path = temp_state_path(path);
+    fs::write(&temp_path, payload)
+        .map_err(|error| format!("Failed to stage Service State lock holder: {error}"))?;
     replace_from_temporary(&temp_path, path, "Service State lock holder")
 }
 
@@ -2128,28 +2478,38 @@ fn clear_durable_service_state_lock_holder(path: &Path, holder_token: &str) {
     }
 }
 
-fn durable_service_state_lock_holder_attribution(state_path: &Path) -> String {
+fn bound_service_state_lock_holder(
+    state_path: &Path,
+) -> Result<DurableServiceStateLockHolder, &'static str> {
     let path = service_state_lock_holder_path(state_path);
     let raw = match fs::read_to_string(&path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return "holder_status=unknown_missing".to_string()
+            return Err("holder_status=unknown_missing")
         }
-        Err(_) => return "holder_status=unknown_unreadable".to_string(),
+        Err(_) => return Err("holder_status=unknown_unreadable"),
     };
     let holder = match serde_json::from_str::<DurableServiceStateLockHolder>(&raw) {
         Ok(holder) if holder.schema_version == SERVICE_STATE_LOCK_HOLDER_SCHEMA_VERSION => holder,
-        Ok(_) => return "holder_status=unknown_schema".to_string(),
-        Err(_) => return "holder_status=unknown_corrupt".to_string(),
+        Ok(_) => return Err("holder_status=unknown_schema"),
+        Err(_) => return Err("holder_status=unknown_corrupt"),
     };
     let lock_token = match fs::read_to_string(service_state_lock_path(state_path)) {
         Ok(token) if !token.trim().is_empty() => token,
-        Ok(_) => return "holder_status=unknown_lock_token_missing".to_string(),
-        Err(_) => return "holder_status=unknown_lock_token_unreadable".to_string(),
+        Ok(_) => return Err("holder_status=unknown_lock_token_missing"),
+        Err(_) => return Err("holder_status=unknown_lock_token_unreadable"),
     };
     if lock_token.trim() != holder.holder_token {
-        return "holder_status=unknown_token_mismatch".to_string();
+        return Err("holder_status=unknown_token_mismatch");
     }
+    Ok(holder)
+}
+
+fn durable_service_state_lock_holder_attribution(state_path: &Path) -> String {
+    let holder = match bound_service_state_lock_holder(state_path) {
+        Ok(holder) => holder,
+        Err(reason) => return reason.to_string(),
+    };
     match observe_process(holder.pid) {
         ProcessObservation::Observed(identity)
             if holder.start_token.is_some() && holder.start_token == identity.start_token =>
@@ -2571,6 +2931,36 @@ mod tests {
                 },
             );
         registry
+    }
+
+    #[test]
+    fn managed_native_focus_retains_current_profile_policy_without_loading_jobs() {
+        let path = unique_state_path("native-focus-policy");
+        let repo = LockedServiceStateRepository::new(JsonServiceStateStore::new(&path));
+        let state = production_scale_state();
+        repo.store.save(&state).unwrap();
+        let command = serde_json::json!({"action":"view_focus","operatorFocus":true,"browserId":"browser:owned"});
+        let current = repo.load_snapshot().unwrap();
+        let selected = repo.load_operator_focus_context(&command).unwrap();
+        for (id, profile) in &current.profiles {
+            assert_eq!(selected.profiles[id].access_policy, profile.access_policy);
+        }
+        assert!(!current.jobs.is_empty());
+        assert!(selected.jobs.is_empty());
+        // Legacy policy derives from session ownership. An unversioned source
+        // must follow the canonical migration before authorization.
+        fs::write(
+            &path,
+            serde_json::json!({"profiles":{"legacy":{"id":"legacy"}}}).to_string(),
+        )
+        .unwrap();
+        let legacy = repo.load_operator_focus_context(&command).unwrap();
+        assert!(legacy.profiles["legacy"].access_policy.is_some());
+        assert_eq!(
+            legacy.profiles["legacy"].access_policy,
+            repo.load_snapshot().unwrap().profiles["legacy"].access_policy
+        );
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -3319,6 +3709,9 @@ mod tests {
                 state: &ServiceState,
             ) -> Result<Option<ServiceStateTransaction>, String> {
                 Ok(Some(ServiceStateTransaction {
+                    prepared_journal: None,
+                    #[cfg(target_os = "linux")]
+                    sqlite: None,
                     state_payload: serde_json::to_string(state).unwrap(),
                     handoff_payload: String::new(),
                     owner_registry_payload: None,
@@ -3426,6 +3819,9 @@ mod tests {
                     self.prepare_release.wait();
                 }
                 Ok(Some(ServiceStateTransaction {
+                    prepared_journal: None,
+                    #[cfg(target_os = "linux")]
+                    sqlite: None,
                     state_payload: serde_json::to_string(state).unwrap(),
                     handoff_payload: String::new(),
                     owner_registry_payload: None,
@@ -3663,6 +4059,17 @@ mod tests {
         state
     }
 
+    fn production_scale_repository(
+        path: PathBuf,
+    ) -> LockedServiceStateRepository<JsonServiceStateStore> {
+        #[cfg(target_os = "linux")]
+        if path.is_dir() {
+            return LockedServiceStateRepository::for_installation(path)
+                .expect("selected production-scale store should reopen");
+        }
+        LockedServiceStateRepository::new(JsonServiceStateStore::new(path))
+    }
+
     #[test]
     fn production_scale_mutation_helper() {
         let Some(state_path) = std::env::var_os("AGENT_BROWSER_TEST_PRODUCTION_SCALE_STATE_PATH")
@@ -3673,9 +4080,7 @@ mod tests {
             std::env::var_os("AGENT_BROWSER_TEST_PRODUCTION_SCALE_OUTCOME_PATH")
                 .expect("production-scale helper outcome path should be supplied"),
         );
-        let repository = LockedServiceStateRepository::new(JsonServiceStateStore::new(
-            PathBuf::from(state_path),
-        ));
+        let repository = production_scale_repository(PathBuf::from(state_path));
         let effect_id = std::env::var("AGENT_BROWSER_TEST_PRODUCTION_SCALE_EFFECT_ID")
             .unwrap_or_else(|_| "slow-preparation-effect".to_string());
         let mut mutator_invocations = 0_u64;
@@ -3941,9 +4346,7 @@ mod tests {
             std::env::var_os("AGENT_BROWSER_TEST_PRODUCTION_SCALE_READER_OUTCOME_PATH")
                 .expect("production-scale reader outcome path should be supplied"),
         );
-        let repository = LockedServiceStateRepository::new(JsonServiceStateStore::new(
-            PathBuf::from(state_path),
-        ));
+        let repository = production_scale_repository(PathBuf::from(state_path));
         let outcome = repository.load_snapshot().and_then(|state| {
             if state.jobs.len() < 200 || state.sessions.len() < 261 || state.profiles.len() < 91 {
                 return Err("production_scale_reader_observed_incomplete_state".to_string());
@@ -3959,17 +4362,41 @@ mod tests {
 
     #[test]
     fn production_scale_independent_mutations_do_not_timeout_behind_slow_preparation() {
+        exercise_production_scale_prepared_mutations(false);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sqlite_production_scale_independent_mutations_do_not_timeout_behind_slow_preparation() {
+        exercise_production_scale_prepared_mutations(true);
+    }
+
+    fn exercise_production_scale_prepared_mutations(selected: bool) {
         const MINIMUM_FIXTURE_BYTES: u64 = 8 * 1024 * 1024;
 
         let path = unique_state_path("production-scale-cross-process-mutation");
         let ready_path = path.with_extension("helper-ready");
         let release_path = path.with_extension("helper-release");
         let outcome_path = path.with_extension("helper-outcome");
-        let store = JsonServiceStateStore::new(&path);
+        let mut state = production_scale_state();
+        state.state_revision = u64::from(selected);
+        let (store, fixture_path) = if selected {
+            #[cfg(target_os = "linux")]
+            {
+                let store = LockedServiceStateRepository::for_installation(path.clone())
+                    .expect("production-scale fixture should select SQLite")
+                    .store;
+                (store, path.join("service.sqlite3"))
+            }
+            #[cfg(not(target_os = "linux"))]
+            unreachable!("production-scale SQLite fixture requires Linux");
+        } else {
+            (JsonServiceStateStore::new(&path), path.clone())
+        };
         store
-            .save(&production_scale_state())
+            .save(&state)
             .expect("production-scale fixture should save");
-        let fixture_bytes = fs::metadata(&path)
+        let fixture_bytes = fs::metadata(&fixture_path)
             .expect("production-scale fixture should exist")
             .len();
         assert!(
@@ -4034,7 +4461,7 @@ mod tests {
             readers.push((child, reader_outcome_path));
         }
 
-        let repository = LockedServiceStateRepository::new(JsonServiceStateStore::new(&path));
+        let repository = LockedServiceStateRepository::new(store.clone());
         let started = Instant::now();
         let contender = repository.mutate(|state| {
             state.jobs.insert(
@@ -4093,7 +4520,7 @@ mod tests {
             helper_outcome, "ok:2",
             "the stale prepared candidate should replay exactly once"
         );
-        assert_eq!(final_state.state_revision, 2);
+        assert_eq!(final_state.state_revision, state.state_revision + 2);
         assert!(final_state.jobs.contains_key("contender-effect"));
         assert!(final_state.jobs.contains_key("slow-preparation-effect"));
         assert_eq!(
@@ -4686,6 +5113,45 @@ mod tests {
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn maintenance_admission_requires_a_live_cutover_lock_with_exact_custody() {
+        let path = unique_state_path("maintenance-cutover-admission");
+        assert!(!sqlite_cutover_lock_is_active(&path));
+
+        let ordinary = acquire_service_state_file_lock_until(
+            &path,
+            ServiceStateFileLockMode::Exclusive,
+            Instant::now(),
+            "prepared_commit",
+        )
+        .unwrap();
+        assert!(!sqlite_cutover_lock_is_active(&path));
+        drop(ordinary);
+
+        let cutover = acquire_service_state_file_lock_until(
+            &path,
+            ServiceStateFileLockMode::Exclusive,
+            Instant::now(),
+            "sqlite_cutover",
+        )
+        .unwrap();
+        assert!(sqlite_cutover_lock_is_active(&path));
+        let holder = bound_service_state_lock_holder(&path).unwrap();
+        assert_eq!(holder.pid, std::process::id());
+        let mut stale = holder.clone();
+        stale.start_token = Some("stale-owner".into());
+        persist_durable_service_state_lock_holder(&service_state_lock_holder_path(&path), &stale)
+            .unwrap();
+        assert!(!sqlite_cutover_lock_is_active(&path));
+
+        drop(cutover);
+        persist_durable_service_state_lock_holder(&service_state_lock_holder_path(&path), &holder)
+            .unwrap();
+        assert!(!sqlite_cutover_lock_is_active(&path));
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
     #[test]
     fn durable_remote_view_handoffs_survive_a_legacy_state_writer() {
         let path = unique_state_path("legacy-writer-remote-view-handoff");
@@ -4729,10 +5195,7 @@ mod tests {
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
-    #[test]
-    fn newer_handoff_presentation_generation_survives_a_stale_state_save() {
-        let path = unique_state_path("stale-writer-remote-view-presentation");
-        let store = JsonServiceStateStore::new(&path);
+    fn ready_handoff() -> RemoteViewHandoff {
         let mut current_handoff = RemoteViewHandoff {
             id: "handoff-a".to_string(),
             state: "ready".to_string(),
@@ -4759,6 +5222,49 @@ mod tests {
                 state: "ready".to_string(),
             },
         );
+        current_handoff
+    }
+
+    #[test]
+    fn aborted_save_preserves_the_previous_presentation_generation() {
+        let next = ready_handoff();
+        let mut prior = next.clone();
+        prior.target_id = Some("target-old".into());
+        let receipt = prior.presentation_receipt.as_mut().unwrap();
+        receipt.generation = 1;
+        receipt.target_id = "target-old".into();
+        let state = |handoff: &RemoteViewHandoff| ServiceState {
+            remote_view_handoffs: BTreeMap::from([(handoff.id.clone(), handoff.clone())]),
+            ..ServiceState::default()
+        };
+        for boundary in [
+            ServiceStateSaveBoundary::OwnerRegistryRename,
+            ServiceStateSaveBoundary::LifecycleRegistryRename,
+            ServiceStateSaveBoundary::StateRename,
+            ServiceStateSaveBoundary::HandoffRename,
+        ] {
+            let path = unique_state_path("aborted-presentation");
+            JsonServiceStateStore::new(&path)
+                .save(&state(&prior))
+                .unwrap();
+            let error = JsonServiceStateStore::with_save_fault(&path, boundary)
+                .save(&state(&next))
+                .unwrap_err();
+            assert!(error.contains("outcome=aborted"), "{error}");
+            let loaded = JsonServiceStateStore::new(&path).load().unwrap();
+            assert_eq!(
+                loaded.remote_view_handoffs["handoff-a"], prior,
+                "{boundary:?}"
+            );
+            fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn newer_handoff_presentation_generation_survives_a_stale_state_save() {
+        let path = unique_state_path("stale-writer-remote-view-presentation");
+        let store = JsonServiceStateStore::new(&path);
+        let current_handoff = ready_handoff();
         store
             .save(&ServiceState {
                 remote_view_handoffs: BTreeMap::from([(
@@ -4776,11 +5282,23 @@ mod tests {
             target_id: Some("target-old".to_string()),
             ..RemoteViewHandoff::default()
         };
-        let stale_transaction = prepare_service_state_transaction(&ServiceState {
-            remote_view_handoffs: BTreeMap::from([(stale_handoff.id.clone(), stale_handoff)]),
-            ..ServiceState::default()
-        })
-        .expect("stale legacy payload should prepare");
+        let stale_transaction = store
+            .prepare_save(&ServiceState {
+                remote_view_handoffs: BTreeMap::from([(stale_handoff.id.clone(), stale_handoff)]),
+                ..ServiceState::default()
+            })
+            .unwrap()
+            .expect("stale legacy payload should prepare");
+        let mut merged = stale_transaction.clone();
+        assert!(merged.prepared_journal.is_some());
+        merge_current_remote_view_handoff_registry(&path, &mut merged).unwrap();
+        assert!(merged.prepared_journal.is_none());
+        let journal = serialize_journal(&merged).unwrap();
+        let replay: ServiceStateTransaction = serde_json::from_str(&journal).unwrap();
+        let registry: RemoteViewHandoffRegistry =
+            serde_json::from_str(&replay.handoff_payload).unwrap();
+        assert_eq!(registry.handoffs["handoff-a"], current_handoff);
+
         fs::write(&path, stale_transaction.state_payload)
             .expect("legacy writer should replace primary state");
         fs::write(
@@ -4912,6 +5430,173 @@ mod tests {
             owner_sidecar.persistence_projection_without_lifecycle_records()
         );
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn interrupted_prepared_save_reports_outcome_and_recovers_concurrent_handoff() {
+        for (sync, expected) in [
+            (1, "outcome=uncertain"),
+            (2, "outcome=uncertain"),
+            (3, "outcome=committed"),
+        ] {
+            let path = unique_state_path("prepared-save-sync");
+            let store = JsonServiceStateStore::new(&path);
+            let prepared = store
+                .prepare_save(&ServiceState {
+                    runtime_owner_registry: runtime_registry("after"),
+                    ..ServiceState::default()
+                })
+                .unwrap()
+                .unwrap();
+            // A peer added this handoff after preparation. It has no separate
+            // presentation receipt that could hide replay of a stale journal.
+            let handoff = RemoteViewHandoff {
+                id: "peer".into(),
+                state: "resolving".into(),
+                ..RemoteViewHandoff::default()
+            };
+            store
+                .save(&ServiceState {
+                    remote_view_handoffs: BTreeMap::from([(handoff.id.clone(), handoff.clone())]),
+                    ..ServiceState::default()
+                })
+                .unwrap();
+            FAIL_DIRECTORY_SYNC.set(sync);
+            let error = store.save_prepared(&prepared).unwrap_err();
+            assert!(error.contains(expected), "sync {sync}: {error}");
+            assert!(error.contains("do not retry"), "{error}");
+            for _ in 0..2 {
+                let loaded = JsonServiceStateStore::new(&path).load().unwrap();
+                assert_eq!(loaded.remote_view_handoffs["peer"], handoff);
+                assert!(loaded
+                    .runtime_owner_registry
+                    .lifecycle_records()
+                    .contains_key("browser-after"));
+            }
+            fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn interrupted_prior_recovery_does_not_claim_the_new_save_committed() {
+        let path = unique_state_path("prior-recovery");
+        let store = JsonServiceStateStore::new(&path);
+        let state = |label| ServiceState {
+            runtime_owner_registry: runtime_registry(label),
+            ..ServiceState::default()
+        };
+        FAIL_DIRECTORY_SYNC.set(1);
+        store.save(&state("first")).unwrap_err();
+
+        // The prior publication succeeds but its final directory sync fails.
+        FAIL_DIRECTORY_SYNC.set(3);
+        let error = store.save(&state("second")).unwrap_err();
+        assert!(error.contains("new save not started"), "{error}");
+        assert!(error.contains("prior transaction"), "{error}");
+        assert!(error.contains("outcome=committed"), "{error}");
+        let loaded = JsonServiceStateStore::new(&path).load().unwrap();
+        let records = loaded.runtime_owner_registry.lifecycle_records();
+        assert!(records.contains_key("browser-first"));
+        assert!(!records.contains_key("browser-second"));
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn failed_rollback_retirement_reports_both_errors_and_possible_replay() {
+        let path = unique_state_path("rollback-retirement");
+        let store = JsonServiceStateStore::with_save_fault(
+            &path,
+            ServiceStateSaveBoundary::OwnerRegistryRename,
+        );
+        FAIL_DIRECTORY_SYNC.set(2);
+        let error = store
+            .save(&ServiceState {
+                runtime_owner_registry: runtime_registry("after"),
+                ..ServiceState::default()
+            })
+            .unwrap_err();
+        assert!(error.contains("OwnerRegistryRename"), "{error}");
+        assert!(error.contains("injected I/O error"), "{error}");
+        assert!(error.contains("outcome=uncertain"), "{error}");
+        assert!(error.contains("do not retry"), "{error}");
+        for _ in 0..2 {
+            let loaded = JsonServiceStateStore::new(&path).load().unwrap();
+            assert!(loaded
+                .runtime_owner_registry
+                .lifecycle_records()
+                .contains_key("browser-after"));
+        }
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn interrupted_replay_keeps_journal_until_all_registries_are_published() {
+        let path = unique_state_path("partial-replay");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let transaction = prepare_service_state_transaction(&ServiceState {
+            runtime_owner_registry: runtime_registry("after"),
+            ..ServiceState::default()
+        })
+        .unwrap();
+        let journal = service_state_transaction_path(&path);
+        fs::write(&journal, serde_json::to_vec(&transaction).unwrap()).unwrap();
+        fs::write(&path, b"truncated").unwrap();
+        let lifecycle = runtime_lifecycle_registry_path(&path);
+        fs::create_dir(&lifecycle).unwrap();
+        let error = JsonServiceStateStore::new(&path).load().unwrap_err();
+        assert!(error.contains("runtime-lifecycle registry"), "{error}");
+        assert!(error.contains("outcome=uncertain"), "{error}");
+        assert!(error.contains("do not retry"), "{error}");
+        assert!(
+            error.contains("agent-browser service state validate --path"),
+            "{error}"
+        );
+        assert!(error.contains(path.to_str().unwrap()), "{error}");
+        assert!(!error.contains("service status"), "{error}");
+        assert!(journal.exists());
+        assert_eq!(fs::read(&path).unwrap(), b"truncated");
+        fs::remove_dir(&lifecycle).unwrap();
+        for _ in 0..2 {
+            let loaded = JsonServiceStateStore::new(&path).load().unwrap();
+            assert!(loaded
+                .runtime_owner_registry
+                .lifecycle_records()
+                .contains_key("browser-after"));
+            assert!(!journal.exists());
+            for (target, expected) in [
+                (path.clone(), &transaction.state_payload),
+                (
+                    remote_view_handoff_registry_path(&path),
+                    &transaction.handoff_payload,
+                ),
+                (
+                    runtime_owner_registry_path(&path),
+                    transaction.owner_registry_payload.as_ref().unwrap(),
+                ),
+                (
+                    lifecycle.clone(),
+                    transaction.lifecycle_registry_payload.as_ref().unwrap(),
+                ),
+            ] {
+                assert_eq!(fs::read_to_string(target).unwrap(), *expected);
+            }
+        }
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn interrupted_rollback_preserves_published_bytes_until_replacement() {
+        let path = unique_state_path("interrupted-rollback");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"published").unwrap();
+        // Block staging before the previous generation can be fully written.
+        fs::create_dir(temp_state_path(&path)).unwrap();
+        assert!(restore_file(&path, Some(b"previous")).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"published");
+        fs::remove_dir(temp_state_path(&path)).unwrap();
+        restore_file(&path, Some(b"previous")).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"previous");
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

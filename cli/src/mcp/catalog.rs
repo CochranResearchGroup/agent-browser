@@ -52,22 +52,22 @@ pub(super) fn tools() -> Vec<Value> {
     }
     tools.extend([
         json!({"name":"browser_tab","title":"Manage task tabs",
-            "description":"List, open, select or close only this task's tabs. Reuse tabKey when opening to avoid duplicate tabs.",
+            "description":"Manage only task tabs: list/new/select/close. Reuse tabKey to avoid duplicates.",
             "inputSchema":{"type":"object","additionalProperties":false,
                 "properties":{"taskId":{"type":"string"},
                     "operation":{"enum":["list","new","select","close"]},
                     "tabId":{"type":"string"},"tabKey":{"type":"string"},"url":{"type":"string"}},
                 "required":["taskId","operation"]}}),
         json!({"name":"browser_command","title":"Run an advanced browser command",
-            "description":"Run a supported advanced operation in this task. Use browser_discover for operation names and arguments. Retired authority operations are unavailable.",
+            "description":"Run supported task operation. Discover names/arguments with browser_discover. Retired authority is unavailable.",
             "inputSchema":{"type":"object","additionalProperties":false,
                 "properties":{"taskId":{"type":"string"},"action":{"type":"string"},
-                    "params":{"type":"object"},"policyOverrideId":{"type":"string"},"requestId":{"type":"string"}},"required":["action"],"anyOf":[{"required":["taskId"]},{"properties":{"action":{"enum":["profile_duplicate","browser_build"]}},"required":["params"]}]}}),
+                    "params":{"type":"object"},"policyOverrideId":{"type":"string"},"requestId":{"type":"string"}},"required":["action"],"anyOf":[{"required":["taskId"]},{"properties":{"action":{"enum":["profile_duplicate","browser_build","failure_recovery","launch_status"]}},"required":["params"]},{"properties":{"action":{"const":"failure_log"},"params":{"required":["occurrenceId"]}},"required":["params"]}]}}),
         json!({"name":"browser_discover","title":"Discover advanced operations",
-            "description":"Read supported browser, diagnostic or administrative operation metadata on demand. Select an operation for its argument schema and CLI/API guidance.",
+            "description":"Find learned procedures by site URL and task, or discover browser operation schemas.",
             "inputSchema":{"type":"object","additionalProperties":false,
                 "properties":{"category":{"enum":["browser","diagnostics","administration","playbooks"]},
-                    "operation":{"type":"string"}},"required":["category"]}}),
+                    "operation":{"type":"string"},"site":{"type":"string","description":"Site URL for playbook discovery"},"task":{"type":"string","description":"Describe the work to do on that site"}},"required":["category"]}}),
     ]);
     for tool in &mut tools {
         if matches!(
@@ -107,7 +107,7 @@ pub(super) fn discover(arguments: &Value, session: &str) -> Result<Value, super:
         let schema = operation_schema(category, operation)?;
         json!({"category":category,"operation":operation,"inputSchema":schema,
             "execution":if category == "browser" {json!({"tool":"browser_command","action":operation,
-                "arguments":if operation=="browser_build" {"Supply params.profileId or taskId. inspect needs no operationId; open_selected continues a confirmed selection and requires serviceName, agentName and taskName."} else if operation == "profile_duplicate" {"Supply params.sourceProfileId, or taskId to bind the source profile. Supply params.operationId except for choice inspect, which lists matching operations."} else {"Place these page arguments in params and supply taskId."}})}
+                "arguments":if operation=="browser_build" {"Supply params.profileId or taskId. inspect needs no operationId; open_selected continues a confirmed selection and requires serviceName, agentName and taskName."} else if operation == "profile_duplicate" {"Supply params.sourceProfileId, or taskId to bind the source profile. Supply params.operationId except for choice inspect, which lists matching operations. For dispose_copy, omit taskId and use only the original completed operationId with ownerConfirmed; the owner derives its destination."} else if operation == "launch_status" {"Supply the original params.launchId. A task ID is optional."} else {"Place these page arguments in params and supply taskId."}})}
                 else {service_execution(operation)}})
     } else {
         json!({"category":category,"operations":names,"next":"Request one operation for its argument schema."})
@@ -201,9 +201,30 @@ fn operation_schema(category: &str, operation: &str) -> Result<Value, super::Jso
         .find(|tool| tool["name"] == tool_name)
         .map(|tool| tool["inputSchema"].clone())
         .or_else(|| match operation {
+            "task_retirement" => Some(json!({"type":"object","additionalProperties":false,
+                "properties":{"choice":{"enum":["inspect","retire","status"]},"operationId":{"type":"string","minLength":1,"maxLength":160},"expectedBindingRef":{"type":"string","pattern":"^[a-fA-F0-9]{64}$"}},"required":["choice"],
+                "oneOf":[{"properties":{"choice":{"const":"inspect"}},"not":{"anyOf":[{"required":["operationId"]},{"required":["expectedBindingRef"]}]}},{"properties":{"choice":{"const":"status"}},"required":["operationId"],"not":{"required":["expectedBindingRef"]}},{"properties":{"choice":{"const":"retire"}},"required":["operationId","expectedBindingRef"]}]})),
+            "failure_recovery" => Some(super::failure_recovery::parameters_schema()),
+            "launch_status" => Some(json!({"type":"object","additionalProperties":false,
+                "properties":{"launchId":{"type":"string","minLength":1}},"required":["launchId"]})),
+            "failure_log" => Some(json!({"type":"object","additionalProperties":false,
+                "properties":{"occurrenceId":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":1000}}})),
             "task_operation" => Some(json!({"type":"object","additionalProperties":false,
-                "properties":{"requestId":{"type":"string","minLength":1}},"required":["requestId"]})),
-            "task_briefing" | "mode" | "back" | "forward" | "reload" | "service_resources" => {
+                "properties":{"requestId":{"type":"string","minLength":1},
+                    "operation":{"enum":["capacity","reconcile","new_request_id","migrate_request_ids"]},"scope":{"enum":["task","defaults"]},
+                    "policy":{"type":"object","additionalProperties":false,"properties":{
+                        "initialCapacity":{"type":"integer","minimum":1},
+                        "extensionIncrement":{"type":"integer","minimum":1},
+                        "maximumCapacity":{"type":"integer","minimum":1},
+                        "retryWindowMs":{"type":"integer","minimum":1},"maximumLoginSteps":{"type":"integer","minimum":1},
+                        "maximumArtifactReferences":{"type":"integer","minimum":1},
+                        "maximumRetentionClaims":{"type":"integer","minimum":1},
+                        "maximumPopupAdmissions":{"type":"integer","minimum":1},
+                        "maximumReconnectRequests":{"type":"integer","minimum":1},
+                        "maximumRuntimeLanes":{"type":"integer","minimum":1}},
+                        "required":["initialCapacity","extensionIncrement","maximumCapacity"]}},
+                "anyOf":[{"required":["requestId"]},{"properties":{"operation":{"enum":["capacity","new_request_id"]}},"required":["operation"]}]})),
+            "task_briefing" | "mode" | "native_paste_target" | "back" | "forward" | "reload" | "service_resources" => {
                 Some(json!({"type":"object",
                 "additionalProperties":false,"properties":{},"required":[]}))
             }
@@ -216,10 +237,10 @@ fn operation_schema(category: &str, operation: &str) -> Result<Value, super::Jso
             },"allOf":[{"if":{"properties":{"choice":{"const":"inspect"}},"required":["choice"]},"then":{},"else":{"required":["operationId","mode"]}}]})),
             "profile_duplicate" => Some(json!({"type":"object","additionalProperties":false,"properties":{
                 "operationId":{"type":"string","minLength":1},"sourceProfileId":{"type":"string","minLength":1},"destinationName":{"type":"string","minLength":1},
-                "choice":{"enum":["inspect","prepare","reconcile","retry_launch","finish_without_opening","open_source","focus_source","close_and_duplicate","cancel"]},"ownerConfirmed":{"type":"boolean"},"launch":{"type":"boolean"},"buildId":{"type":"string"},"executablePath":{"type":"string"},"expectedSha256":{"type":"string"},"mode":{"enum":["cdp","cdp_free"]}
+                "choice":{"enum":["inspect","prepare","reconcile","retry_launch","finish_without_opening","open_source","focus_source","close_and_duplicate","cancel","dispose_copy"]},"ownerConfirmed":{"type":"boolean"},"launch":{"type":"boolean"},"buildId":{"type":"string"},"executablePath":{"type":"string"},"expectedSha256":{"type":"string"},"mode":{"enum":["cdp","cdp_free"]}
             },"allOf":[{"if":{"properties":{"choice":{"const":"inspect"}},"required":["choice"]},"then":{},"else":{"required":["operationId"]}}]})),
-            "native_capture" => Some(json!({"type":"object","additionalProperties":false,"properties":{"classifyChallenges":{"type":"boolean","default":false,"description":"Classify this bounded Native OCR frame through the declared corpus; no solving or site-admission proof."},"region":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1}},"required":["x","y","width","height"],"additionalProperties":false},"registeredActionId":{"type":"string","minLength":1,"maxLength":128,"description":"Opt in to one owner-retained registered challenge observation; requires outer taskId/requestId and classifyChallenges=true."},"imageCaptureScope":{"enum":["complete_puzzle_region"],"description":"Explicitly request fresh complete static-puzzle evidence inside the declared Native region. Requires the registered image profile, region, taskId and requestId; never claims whole-window completeness."}},"required":[],"allOf":[{"if":{"required":["registeredActionId"]},"then":{"properties":{"classifyChallenges":{"const":true}},"required":["classifyChallenges"]}},{"if":{"required":["imageCaptureScope"]},"then":{"properties":{"classifyChallenges":{"const":true},"registeredActionId":{"enum":["hcaptcha-image-grid-3x3-v1","hcaptcha-image-grid-3x3-two-round-v1"]}},"required":["classifyChallenges","registeredActionId","region"]}}]})),
-            "native_input" => Some(json!({"type":"object","additionalProperties":false,"properties":{"actions":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object"}},"controlEpoch":{"type":"integer","minimum":0},"nativeAttempt":{"type":"object","additionalProperties":false,"properties":{"observationRequestId":{"type":"string","minLength":1,"maxLength":128},"registeredActionId":{"type":"string","minLength":1,"maxLength":128}},"required":["observationRequestId","registeredActionId"],"description":"Opt in to an original retained challenge attempt. The owner derives its click from the observation; caller points grant no authority. Requires outer taskId/requestId."},"imageAttempt":{"type":"object","additionalProperties":false,"properties":{"originalRequestId":{"type":"string","minLength":1,"maxLength":128,"description":"Required only for the separately authorized two-round profile: first input uses its own requestId; later input retains that original. Never renews the task budget or deadline."},"observationRequestId":{"type":"string","minLength":1,"maxLength":128},"selectedCandidateIds":{"type":"array","minItems":1,"maxItems":4,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":128}}},"required":["observationRequestId","selectedCandidateIds"],"description":"Select returned candidate IDs for a separately authorized static 3x3 image profile. Single-round uses exactly observationRequestId and selectedCandidateIds; two-round also requires originalRequestId. The owner derives tile and Verify input under current evidence and the original cumulative budget/deadline. Requires outer taskId/requestId; no caller coordinates."}},"anyOf":[{"required":["actions"]},{"required":["nativeAttempt"]},{"required":["imageAttempt"]}],"allOf":[{"if":{"required":["imageAttempt"]},"then":{"not":{"anyOf":[{"required":["actions"]},{"required":["nativeAttempt"]},{"required":["controlEpoch"]}]}}}]})),
+            "native_capture" => Some(json!({"type":"object","additionalProperties":false,"properties":{"ownerDeadlineAtMs":{"type":"integer","minimum":1,"maximum":9007199254740991u64,"description":"Optional caller wall-clock deadline; requires ownerTimeoutMs. The earlier caller deadline and command allowance wins, including time queued. Never extends image freshness."},"ownerTimeoutMs":{"type":"integer","minimum":100,"maximum":300000,"default":10000,"description":"Owner RPC allowance in milliseconds. Explicit allowance shares one deadline across queued dispatch and all owner subrequests; no input retry or freshness extension."},"loginControls":{"type":"object","additionalProperties":false,"properties":{"profile":{"const":"english-chrome-v1"},"expectedAccount":{"type":"string","maxLength":254}},"required":["profile"],"description":"Read-only English flat rectangular login control perception. Omits raw pixels/OCR; opaque refs grant no input authority. Full saved-login routine and installed OCR qualification are separate."},"classifyChallenges":{"type":"boolean","default":false,"description":"Classify this bounded Native OCR frame through the declared corpus; no solving or site-admission proof."},"region":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1}},"required":["x","y","width","height"],"additionalProperties":false},"registeredActionId":{"type":"string","minLength":1,"maxLength":128,"description":"Opt in to one owner-retained registered challenge observation; requires outer taskId/requestId and classifyChallenges=true."},"imageCaptureScope":{"enum":["complete_puzzle_region"],"description":"Explicitly request fresh complete static-puzzle evidence inside the declared Native region. Requires the registered image profile, region, taskId and requestId; never claims whole-window completeness."}},"required":[],"allOf":[{"if":{"required":["registeredActionId"]},"then":{"properties":{"classifyChallenges":{"const":true}},"required":["classifyChallenges"]}},{"if":{"required":["imageCaptureScope"]},"then":{"properties":{"classifyChallenges":{"const":true},"registeredActionId":{"enum":["hcaptcha-image-grid-3x3-v1","hcaptcha-image-grid-3x3-two-round-v1"]}},"required":["classifyChallenges","registeredActionId","region"]}}]})),
+            "native_input" => Some(json!({"type":"object","additionalProperties":false,"properties":{"ownerDeadlineAtMs":{"type":"integer","minimum":1,"maximum":9007199254740991u64,"description":"Optional caller wall-clock deadline; requires ownerTimeoutMs. The earlier caller deadline and command allowance wins, including time queued. Never extends image freshness."},"ownerTimeoutMs":{"type":"integer","minimum":100,"maximum":300000,"default":10000,"description":"Owner RPC allowance in milliseconds. Explicit allowance shares one deadline across queued dispatch and all owner subrequests; no input retry or freshness extension."},"loginTarget":{"type":"object","additionalProperties":false,"properties":{"observationRequestId":{"type":"string","minLength":1,"maxLength":128},"targetRef":{"type":"string","pattern":"^login:[a-f0-9]{64}$"},"episodeId":{"type":"string","minLength":1,"maxLength":128}},"required":["observationRequestId","targetRef","episodeId"],"description":"Select an opaque owner-retained login target; exact original episode,3-input budget and current Native pixels/control are required. No caller coordinates."},"actions":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object"}},"controlEpoch":{"type":"integer","minimum":0},"nativeAttempt":{"type":"object","additionalProperties":false,"properties":{"observationRequestId":{"type":"string","minLength":1,"maxLength":128},"registeredActionId":{"type":"string","minLength":1,"maxLength":128}},"required":["observationRequestId","registeredActionId"],"description":"Opt in to an original retained challenge attempt. The owner derives its click from the observation; caller points grant no authority. Requires outer taskId/requestId."},"imageAttempt":{"type":"object","additionalProperties":false,"properties":{"originalRequestId":{"type":"string","minLength":1,"maxLength":128,"description":"Required only for the separately authorized two-round profile: first input uses its own requestId; later input retains that original. Never renews the task budget or deadline."},"observationRequestId":{"type":"string","minLength":1,"maxLength":128},"selectedCandidateIds":{"type":"array","minItems":1,"maxItems":4,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":128}}},"required":["observationRequestId","selectedCandidateIds"],"description":"Select returned candidate IDs for a separately authorized static 3x3 image profile. Single-round uses exactly observationRequestId and selectedCandidateIds; two-round also requires originalRequestId. The owner derives tile and Verify input under current evidence and the original cumulative budget/deadline. Requires outer taskId/requestId; no caller coordinates."}},"anyOf":[{"required":["actions"]},{"required":["nativeAttempt"]},{"required":["imageAttempt"]},{"required":["loginTarget"]}],"allOf":[{"if":{"required":["imageAttempt"]},"then":{"not":{"anyOf":[{"required":["actions"]},{"required":["nativeAttempt"]},{"required":["controlEpoch"]}]}}}]})),
             "evaluate" => Some(json!({"type":"object","additionalProperties":false,
                 "properties":{"script":{"type":"string"}},"required":["script"]})),
             _ => None,
@@ -335,4 +356,20 @@ fn service_execution(operation: &str) -> Value {
     };
     json!({"cli":cli,"api":{"method":method,"route":route},
         "guidance":"Supply the selected arguments through the documented CLI/API. Discovery performs no effects."})
+}
+
+#[cfg(test)]
+mod lost_task_retirement_tests {
+    #[test]
+    fn lost_task_retirement_public_contract_is_fixed_and_contains_no_caller_proofs() {
+        let schema = super::operation_schema("browser", "task_retirement").unwrap();
+        assert_eq!(schema["additionalProperties"], false);
+        let properties = schema["properties"].as_object().unwrap();
+        assert!(properties.contains_key("choice"));
+        assert!(properties.contains_key("operationId"));
+        assert!(properties.contains_key("expectedBindingRef"));
+        assert!(!properties.contains_key("originalPidAbsent"));
+        assert!(!properties.contains_key("profilePath"));
+        assert!(!properties.contains_key("currentBootId"));
+    }
 }

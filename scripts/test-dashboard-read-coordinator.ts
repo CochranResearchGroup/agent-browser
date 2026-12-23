@@ -3,12 +3,28 @@
 import assert from "node:assert/strict";
 
 import {
-  createWorkspacePollInterval,
   DashboardReadCoordinator,
   DashboardReadPausedError,
   createSessionTabPollPlanner,
   startCompletionDrivenDashboardPoll,
 } from "../packages/dashboard/src/lib/dashboard-read-coordinator.ts";
+
+{
+  let reads = 0;
+  const rail = new DashboardReadCoordinator({
+    fetch: async () => new Response(String(++reads)),
+  });
+  const path = "/api/service/status?projection=rail";
+  const prefetched = Promise.resolve(new Response("initial"));
+  const first = rail.read(path, { initialResponse: prefetched, freshForMs: 1000 });
+  const second = rail.read(path, { freshForMs: 1000 });
+  assert.deepEqual(await Promise.all([first, second].map(async r => (await r).text())), ["initial", "initial"]);
+  assert.equal(reads, 0);
+  const refreshed = await rail.read(path, { initialResponse: prefetched, revalidate: true });
+  assert.equal(await refreshed.text(), "1");
+  const fallback = await rail.read(path, { initialResponse: Promise.resolve(null) });
+  assert.equal(await fallback.text(), "2");
+}
 
 let now = 1_000;
 let visible = true;
@@ -305,73 +321,10 @@ await assert.rejects(timed.read('/held'));
 clearTimeout(keepAlive);
 assert.equal(await (await timed.read('/held')).text(), 'recovered', 'a timed-out flight cannot pin all later reads');
 
-// Cold owner observations can finish between the first response and normal poll.
-// Exercise the interval policy used by the actual completion-driven scheduler.
-const unknownWorkspace = { tabs: { candidate: { presence: { state: "unknown" } } } };
-const liveWorkspace = { tabs: { candidate: { presence: { state: "live" } } } };
-const startupInterval = createWorkspacePollInterval();
-assert.equal(startupInterval(unknownWorkspace), 250);
-assert.equal(startupInterval(unknownWorkspace), 500);
-assert.equal(startupInterval(liveWorkspace), 3000);
-assert.equal(startupInterval(unknownWorkspace), 3000, "settled startup must never restart rapid polling");
-const exhaustedInterval = createWorkspacePollInterval();
-assert.deepEqual(Array.from({ length: 6 }, () => exhaustedInterval(unknownWorkspace)), [250, 500, 1000, 3000, 3000, 3000]);
-for (const settled of [undefined, { tabs: {} }, { tabs: { candidate: { presence: { state: "absent" } } } }]) {
-  const interval = createWorkspacePollInterval();
-  assert.equal(interval(settled), 3000);
-  assert.equal(interval(unknownWorkspace), 3000, "empty, failed and absent reads end startup catch-up");
-}
-let coldRead = 0;
-let scheduledDelay = 3000;
-const coldTimers: Timer[] = [];
-const coldInterval = createWorkspacePollInterval();
-const stopCold = startCompletionDrivenDashboardPoll(async () => {
-  coldRead += 1;
-  scheduledDelay = coldInterval(coldRead === 1 ? unknownWorkspace : liveWorkspace);
-}, () => scheduledDelay, {
-  isVisible: () => true,
-  setTimeout: (callback, delay) => { coldTimers.push({ callback, delay }); return coldTimers.length; },
-  clearTimeout: () => { coldTimers.length = 0; },
-  subscribeVisibility: () => () => undefined,
-});
-await new Promise(resolve => setImmediate(resolve));
-assert.equal(coldTimers[0].delay, 250, "unknown first response must not wait three seconds");
-coldTimers.shift()!.callback();
-await new Promise(resolve => setImmediate(resolve));
-assert.equal(coldRead, 2);
-assert.equal(coldTimers[0].delay, 3000, "live follow-up restores ordinary cadence immediately");
-stopCold();
-assert.equal(coldTimers.length, 0, "unmount cancels the startup follow-up");
-
-// Replay measured Native readiness beyond the original 750ms startup window.
-let coldNow = 0;
-let firstLiveReadAt: number | null = null;
-let delayedIntervalMs = 0;
-const delayedTimers: Timer[] = [];
-const delayedInterval = createWorkspacePollInterval();
-const delayedReadTimes: number[] = [];
-const stopDelayed = startCompletionDrivenDashboardPoll(async () => {
-  delayedReadTimes.push(coldNow);
-  const live = coldNow >= 1449;
-  if (live && firstLiveReadAt === null) firstLiveReadAt = coldNow;
-  delayedIntervalMs = delayedInterval(live ? liveWorkspace : unknownWorkspace);
-}, () => delayedIntervalMs, {
-  isVisible: () => true,
-  setTimeout: (callback, delay) => { delayedTimers.push({ callback, delay }); return delayedTimers.length; },
-  clearTimeout: () => { delayedTimers.length = 0; },
-  subscribeVisibility: () => () => undefined,
-});
-await new Promise(resolve => setImmediate(resolve));
-for (let i = 0; i < 5 && firstLiveReadAt === null; i++) {
-  const timer = delayedTimers.shift()!;
-  coldNow += timer.delay;
-  timer.callback();
-  await new Promise(resolve => setImmediate(resolve));
-}
-stopDelayed();
-assert.ok(firstLiveReadAt !== null && firstLiveReadAt <= 2000,
-  `Native evidence ready at1449ms waited until${firstLiveReadAt}ms; reads:${delayedReadTimes}`);
-assert.ok(delayedReadTimes.length <= 4, "cold catch-up must not increase the three-follow-up request budget");
-assert.equal(delayedTimers.length, 0, "unmount cancels the delayed startup timer");
-
 console.log("dashboard read coordinator tests passed");
+
+let innerRefusalReads760=0;
+const innerRefusalCoordinator760=new DashboardReadCoordinator({fetch:async()=>{innerRefusalReads760++;return Response.json({success:true,data:{ok:false,failure:{code:'browser_task_operation_outcome_uncertain'}}});},isVisible:()=>true,monotonicNow:()=>1000});
+await innerRefusalCoordinator760.read('/api/service/status',{freshForMs:10000});
+await innerRefusalCoordinator760.read('/api/service/status',{freshForMs:10000});
+assert.equal(innerRefusalReads760,2,'an HTTP-success application refusal must never become a fresh success cache entry');

@@ -6,7 +6,10 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::{optional_string_argument, required_string_argument, JsonRpcError};
-use crate::connection::{ensure_daemon, send_command, DaemonOptions};
+use crate::connection::{ensure_daemon_with_latency, send_command, DaemonOptions};
+use crate::native::browser_launch_custody_store::{
+    initial_open_readback, pending_initial_open_outcome, InitialOpenAdmission, InitialOpenOutcome,
+};
 use crate::native::browser_session_store::BrowserSessionSqliteStore;
 use crate::native::service_model::ServiceState;
 use crate::native::service_store::load_default_service_state_snapshot;
@@ -26,27 +29,28 @@ pub(super) fn tools() -> Vec<Value> {
     vec![
         json!({
             "name": "browser_open", "title": "Open a browser task",
-            "description": "Create or reuse a persistent, existing or disposable profile and open one task tab. Reuse taskKey to replay without another tab. Supply serviceName, agentName and a concrete taskName; origin is recorded as agent. Use the returned taskId for subsequent page actions and scoped close.",
+            "description": "Open one persistent/existing/disposable task tab. Reuse taskKey without new tab. Supply serviceName, agentName, concrete taskName (agent origin); use returned taskId.",
             "inputSchema": {"type":"object", "additionalProperties":false,
                 "properties": {
-                    "profile":{"type":"string","description":"Named profile for persistent or existing mode."},
+                    "profile":{"type":"string","description":"Persistent/existing profile name."},
                     "profileMode":{"type":"string","enum":["persistent","existing","disposable"],"default":"persistent"},
-                    "mode":{"type":"string","enum":["automation","manual_login"],"description":"Omit to retain profile mode; new profiles use automation. manual_login has no CDP: use native_capture/native_input; DOM needs automation."},
-                    "buildSelectionOperationId":{"type":"string","description":"Bind an earlier build selection."},
-                    "taskKey":{"type":"string","description":"Stable task key. Distinct keys receive independent tabs; reuse the key to continue this task."},
-                "url":{"type":"string","description":"Initial URL for a new task. Replaying a task returns its current page without navigating again."},
+                    "mode":{"type":"string","enum":["automation","manual_login"],"description":"Omit to retain mode (new: automation). manual_login: native_capture/native_input, no CDP. DOM requires automation."},
+                    "buildSelectionOperationId":{"type":"string","description":"Retained build selection."},
+                    "taskKey":{"type":"string","description":"Reuse to continue; distinct keys get separate tabs."},
+                    "requestId":{"type":"string","minLength":1,"maxLength":128,"description":"Optional Open request identity for launch outcome readback without redispatch. Reuse the same arguments. Separate from taskKey."},
+                "url":{"type":"string","description":"Initial URL; replay preserves the current page."},
                     "serviceName":{"type":"string"},"agentName":{"type":"string"},"taskName":{"type":"string"},
                     "taskPolicy":{"type":"object","additionalProperties":false,"properties":{"version":{"const":1},"deniedActions":{"type":"array","items":{"type":"string"}},"artifactDestinations":{"type":"object","additionalProperties":{"type":"string"}}},"required":["version"]},
-                    "attachment":{"type":"object","additionalProperties":false,"description":"Borrow an exact existing app browser, with no launch or initial navigation. Requires hostBinding and existing profile; omit url.","properties":{
+                    "attachment":{"type":"object","additionalProperties":false,"description":"Borrow exact app browser without launch/navigation. Requires hostBinding, existing profile; omit url.","properties":{
                         "version":{"const":1},"process":{"type":"object","properties":{"pid":{"type":"integer","minimum":1},"startToken":{"type":"string"},"executablePath":{"type":"string"},"browserFamily":{"type":"string"}},"required":["pid","startToken","executablePath"]},
                         "profilePath":{"type":"string"},"cdpEndpoint":{"type":"string"},"targetId":{"type":"string"},
                         "sharedWith":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"hostId":{"type":"string"},"participantId":{"type":"string"},"sessionId":{"type":"string"}},"required":["hostId","participantId","sessionId"]}}},"required":["version","process","profilePath","cdpEndpoint","targetId"]},
-                    "hostBinding":{"type":"object","additionalProperties":false,"description":"Configured app context and exact required/preferred placement; never a viewer URL.","properties":{"version":{"const":1},"hostId":{"type":"string"},"participantId":{"type":"string"},"sessionId":{"type":"string"},"placement":placement},"required":["version","hostId","participantId","sessionId","placement"]}
+                    "hostBinding":{"type":"object","additionalProperties":false,"description":"App context and exact required/preferred desktop; never viewer URL.","properties":{"version":{"const":1},"hostId":{"type":"string"},"participantId":{"type":"string"},"sessionId":{"type":"string"},"placement":placement},"required":["version","hostId","participantId","sessionId","placement"]}
                 }, "required":["taskKey","serviceName","agentName","taskName"],"oneOf":[{"required":["url"],"not":{"required":["attachment"]}},{"required":["attachment","hostBinding","profile"],"properties":{"mode":{"enum":["automation"]}},"not":{"required":["url"]}}]}
         }),
         json!({
             "name":"browser_retention", "title":"Retain a browser task for an owner service",
-            "description":"Acquire, renew or release a bounded owner-scoped context hold. Prevents idle cleanup only; does not navigate, take control, extend authentication permission or change explicit leave-open. Renew using the original generation receipt. Released claims cannot be reacquired.",
+            "description":"Owner idle hold only; no navigation/control/auth extension/leave-open change. Renew original generation. Released claims cannot be reacquired.",
             "inputSchema":{"type":"object","additionalProperties":false,"properties":{
                 "taskId":{"type":"string"},"browserId":{"type":"string"},"browserPid":{"type":"integer","minimum":1},
                 "claimId":{"type":"string"},"ownerId":{"type":"string"},"operation":{"enum":["acquire","renew","release"]},
@@ -55,19 +59,19 @@ pub(super) fn tools() -> Vec<Value> {
         }),
         json!({
             "name":"browser_close", "title":"Close a browser task",
-            "description":"End only the addressed task and its tabs. Preserve peers, borrowed browsers and persistent profile data.",
+            "description":"Close addressed task/tabs; preserve peers, borrowed browsers and persistent data.",
             "inputSchema":{"type":"object","additionalProperties":false,
                 "properties":{"taskId":{"type":"string"},"scope":{"enum":["task","browser"],"default":"task"},"actor":{"type":"string"},"reason":{"type":"string"}},"required":["taskId"]}
         }),
         json!({
             "name":"browser_handoff", "title":"Hand a browser task to a person",
-            "description":"Focus this task's current page and return its durable authenticated HTTPS Remote View link. Preserve the task, profile and page for later automation.",
+            "description":"Hand the current task to a person for interactive assistance. The viewer eye controls human input and the green arrow controls agent input. Use interaction=view for passive viewing. Preserve task/profile/page.",
             "inputSchema":{"type":"object","additionalProperties":false,
-                "properties":{"taskId":{"type":"string"}},"required":["taskId"]}
+                "properties":{"taskId":{"type":"string"},"interaction":{"enum":["interactive","view"],"default":"interactive"}},"required":["taskId"]}
         }),
         json!({
             "name":"browser_continue", "title":"Continue a browser task",
-            "description":"Read this task's current identity and URL without navigation or another task. After explicit human takeover, use browser_control return before mutating automation; continuation never implicitly returns control.",
+            "description":"Read task identity/URL without navigation. Observation preserves both viewer controls.",
             "inputSchema":{"type":"object","additionalProperties":false,
                 "properties":{"taskId":{"type":"string"}},"required":["taskId"]}
         }),
@@ -98,7 +102,7 @@ fn cli(args: &[&str]) -> Result<Value, JsonRpcError> {
     Ok(value)
 }
 
-fn ensure_transport(session: &str) -> Result<(), JsonRpcError> {
+pub(super) fn ensure_transport(session: &str, samples: &mut Vec<Value>) -> Result<(), String> {
     let flags = crate::flags::parse_flags(&["--session".to_string(), session.to_string()]);
     let proxy = flags.proxy.as_deref().map(crate::parse_proxy);
     let keychain_password = std::env::var("AGENT_BROWSER_KEYCHAIN_PASSWORD").ok();
@@ -116,8 +120,9 @@ fn ensure_transport(session: &str) -> Result<(), JsonRpcError> {
         use_real_keychain,
         ..DaemonOptions::from_flags(&flags)
     };
-    ensure_daemon(session, &options)
-        .map_err(|error| issue(format!("workflow_transport_start_failed:{error}")))?;
+    let (result, readiness) = ensure_daemon_with_latency(session, &options);
+    samples.extend(readiness);
+    result.map_err(|error| format!("workflow_transport_start_failed:{error}"))?;
     Ok(())
 }
 
@@ -129,25 +134,85 @@ pub(super) fn execute(command: Value, session: &str) -> Result<Value, JsonRpcErr
         .and_then(Value::as_str)
         .unwrap_or(session)
         .to_string();
-    let response = super::task_operations::transport(command, |command| {
-        ensure_transport(&session).map_err(|_| "workflow_transport_start_failed".to_string())?;
-        send_command(command, &session)
-    })
-    .map_err(|error| issue(format!("workflow_transport_failed:{error}")))?;
+    let mut readiness = Vec::new();
+    let (result, mut samples) =
+        super::task_operations::transport_with_latency(command, |command| {
+            ensure_transport(&session, &mut readiness)?;
+            send_command(command, &session)
+        });
+    samples.extend(readiness);
+    let mut response = result.map_err(|error| {
+        let mut error = issue(format!("workflow_transport_failed:{error}"));
+        crate::connection::latency::append_response(&mut error.data, samples.clone());
+        error
+    })?;
+    crate::connection::latency::append_response(&mut response.data, samples);
     if !response.success {
-        return Err(issue(
-            response
-                .error
-                .unwrap_or_else(|| "workflow_operation_failed".into()),
-        ));
+        return Err(super::JsonRpcError {
+            code: -32603,
+            message: super::profile_duplicate::failure_message(response.failure.as_ref()),
+            data: Some(
+                json!({"message":response.error.unwrap_or_else(|| "workflow_operation_failed".into()),
+                "requestId":response.id,"failure":response.failure,
+                "terminalOutcome":response.terminal_outcome,"operation":response.data}),
+            ),
+        });
     }
     Ok(response.data.unwrap_or(Value::Null))
+}
+
+/// Workflow projections retain already sampled response diagnostics without
+/// adding readiness checks or changing the browser operation itself.
+fn retain_phase_diagnostics(mut output: Value, sources: &[(&str, &Value)]) -> Value {
+    let phases: Vec<Value> = sources
+        .iter()
+        .filter_map(|(stage, source)| {
+            source["latencyPhases"]
+                .as_array()
+                .map(|samples| (stage, samples))
+        })
+        .flat_map(|(stage, samples)| {
+            samples.iter().cloned().map(move |mut sample| {
+                sample["workflowStage"] = json!(stage);
+                sample
+            })
+        })
+        .collect();
+    crate::connection::latency::append(&mut output, phases);
+    output
 }
 
 /// Read the existing owner store and OS only; do not create a transport or attach CDP.
 pub(super) fn inspect_mode(task_id: &str) -> Result<Value, String> {
     let path = BrowserSessionSqliteStore::default_sqlite_path()?;
     BrowserSessionSqliteStore::open_read_only(&path)?.inspect_task_mode(task_id)
+}
+
+/// Find the original handoff for the current tab without creating a link or
+/// making viewer availability a prerequisite for private input.
+pub(super) fn retained_task_handoff_url(task_id: &str) -> Option<String> {
+    let path = BrowserSessionSqliteStore::default_sqlite_path().ok()?;
+    let state = BrowserSessionSqliteStore::open_read_only(&path)
+        .ok()?
+        .load_session_state()
+        .ok()?;
+    let tab_id = state.sessions.get(task_id)?.current_tab_id.as_ref()?;
+    let mut matches = state.remote_view_tab_handoffs.values().filter(|link| {
+        link.session_id == task_id && &link.tab_id == tab_id && !link.target_expired
+    });
+    let link = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    if let Some(binding) = state.host_bindings.get(task_id) {
+        return crate::native::browser_host_context::handoff_url(&binding.request, &link.id).ok();
+    }
+    let origin = std::env::var("AGENT_BROWSER_PUBLIC_ORIGIN").ok()?;
+    crate::native::browser_session_remote_view::public_origin(&origin)
+        .ok()?
+        .join(&format!("/remote-view/{}", link.id))
+        .ok()
+        .map(|url| url.to_string())
 }
 
 /// Read a compact briefing from the existing owner stores. No transport, live
@@ -241,13 +306,11 @@ pub(super) fn inspect_briefing(task_id: &str) -> Result<Value, String> {
         uncertain.extend(
             operations
                 .values()
-                .filter(|operation| {
-                    operation.state
-                        != agent_browser_service_model::BrowserTaskOperationState::OwnerAcknowledged
-                })
+                .filter(|operation| !operation.state.is_terminal())
                 .map(|operation| {
                     json!({"source":"task_operation","operationId":operation.request_id,
-                "state":operation.state,"retryAllowed":false})
+                "state":operation.state,"action":operation.action,"occurredAtMs":operation.created_at_ms,
+                "investigation":super::task_operations::investigation_summary(operation),"retryAllowed":super::task_operations::can_retry_download(operation)})
                 }),
         );
     }
@@ -294,18 +357,35 @@ pub(super) fn inspect_briefing(task_id: &str) -> Result<Value, String> {
             "humanUse":"unverified"})
         })
         .unwrap_or(json!({"status":"none_recorded"}));
-    let after = store.load_session_state()?;
-    if after != state {
-        return Err("browser_task_briefing_changed_retry_read".into());
-    }
+    let tab_lifetime = tab.and_then(|tab| {
+        let handoff = state
+            .remote_view_tab_handoffs
+            .values()
+            .find(|link| link.session_id == task_id && link.tab_id == tab.id);
+        BrowserSessionSqliteStore::describe_tab_lifetime(&state, &tab.id, handoff)
+    });
+    let retention_holds = tab
+        .map(|tab| {
+            let current = crate::connection::stable_time::authority_now()
+                .and_then(|time| time.service_origin())
+                .ok();
+            BrowserSessionSqliteStore::inspect_tab_retention(&state, tab, current.as_ref())
+        })
+        .unwrap_or_default();
+    // This is a retained snapshot, not an input-admission decision. Peer or
+    // activity publications after the read cannot invalidate its historical
+    // context. Physical actions independently revalidate their exact binding.
     Ok(
         json!({"schemaVersion":"agent-browser.task-briefing.v1","taskId":task_id,
         "profileId":task.profile_id,"browserId":task.browser_id,
+        "processPid":state.browsers.get(&task.browser_id).filter(|browser| browser.id==task.browser_id && browser.profile_id==task.profile_id).map(|browser|browser.pid),
         "tabId":tab.map(|tab| &tab.id),"targetId":tab.map(|tab| &tab.target_id),
         "contextEvidence":"retained_not_live","currentTargetState":if tab.is_some(){"retained_not_live"}else{"missing_or_conflicting"},
         "lastActivityAtMs":task.last_activity_at_ms,"goal":goal,"lastVerifiedOutcome":outcome,
         "artifacts":{"status":if !artifact_references.is_empty(){"recorded_references_not_revalidated"}else{"not_recorded"},
             "references":artifact_references},
+        "tabLifetime":tab_lifetime,"retentionHolds":retention_holds,
+        "lastRetentionObservation":BrowserSessionSqliteStore::last_retention_observation(&task.browser_id, &task.id, tab.map(|tab| tab.id.as_str())),
         "assistance":assistance,"control":{"epoch":control["epoch"],"owner":if control_recorded {control["owner"].clone()} else {json!("unverified")},
             "pauseReads":control["pauseReads"],"cooperativeOnly":true},
         "uncertainOperations":uncertain,"uncertaintyTruncated":uncertainty_truncated,
@@ -326,11 +406,62 @@ pub(super) fn task_session(task_id: &str) -> Result<String, JsonRpcError> {
         .ok_or_else(|| issue(format!("browser_task_not_found:{task_id}")))
 }
 
+/// Only inert SiteGuide metadata may resolve an exact terminal task. Its source
+/// identity is retained knowledge, never authority to reopen or route input.
+pub(super) fn procedure_metadata_session(task_id: &str) -> Result<String, JsonRpcError> {
+    let path = BrowserSessionSqliteStore::default_sqlite_path().map_err(issue)?;
+    let state = BrowserSessionSqliteStore::open_read_only(&path)
+        .map_err(issue)?
+        .load_session_state()
+        .map_err(issue)?;
+    state
+        .sessions
+        .get(task_id)
+        .map(|task| task.name.clone())
+        .or_else(|| {
+            state
+                .session_history
+                .iter()
+                .rev()
+                .find(|task| task.id == task_id)
+                .map(|task| task.name.clone())
+        })
+        .ok_or_else(|| issue(format!("browser_task_not_found:{task_id}")))
+}
+
 /// Join opaque task identity to its transport lane without name-based selection.
 pub(super) fn address_task_command(command: &mut Value, task_id: &str) -> Result<String, String> {
-    let path = BrowserSessionSqliteStore::default_sqlite_path()?;
-    let store = BrowserSessionSqliteStore::open_read_only(&path)?;
-    let state = store.load_session_state()?;
+    address_task_command_impl(command, task_id, None)
+}
+
+pub(super) fn address_task_command_with_latency(
+    command: &mut Value,
+    task_id: &str,
+    samples: &mut Vec<Value>,
+) -> Result<String, String> {
+    address_task_command_impl(command, task_id, Some(samples))
+}
+
+fn address_task_command_impl(
+    command: &mut Value,
+    task_id: &str,
+    samples: Option<&mut Vec<Value>>,
+) -> Result<String, String> {
+    let capture = samples
+        .as_ref()
+        .map(|_| crate::connection::latency::PhaseCapture::start("state_read"));
+    let state = (|| {
+        let path = BrowserSessionSqliteStore::default_sqlite_path()?;
+        BrowserSessionSqliteStore::open_read_only(&path)?.load_session_state()
+    })();
+    if let (Some(capture), Some(samples)) = (capture, samples) {
+        crate::connection::latency::finish(
+            capture,
+            "addressed task session snapshot read",
+            samples,
+        );
+    }
+    let state = state?;
     let task = state
         .sessions
         .get(task_id)
@@ -374,7 +505,16 @@ pub(super) fn open(
     transport_session: &str,
     configured: &ServiceState,
 ) -> Result<Value, JsonRpcError> {
+    let request_id = optional_string_argument(arguments, "requestId")?;
+    if request_id.is_some_and(|id| id.len() > 128 || id.chars().any(char::is_control)) {
+        return Err(issue(
+            "Open requestId must have at most 128 bytes without control characters",
+        ));
+    }
     if arguments.get("attachment").is_some() {
+        if request_id.is_some() {
+            return Err(issue("Open requestId is available for browser launches. Attachment uses the existing taskKey."));
+        }
         if optional_string_argument(arguments, "mode")?.unwrap_or("automation") != "automation" {
             return Err(issue("manual_login_requires_owned_browser: attachment cannot remove an existing CDP listener"));
         }
@@ -457,12 +597,61 @@ pub(super) fn open(
     }
     .expect("string tuple serializes");
     let session_name = format!("workflow-{}", hex::encode(Sha256::digest(identity)));
+    let receipt = if let Some(request_id) = request_id {
+        let mut store = BrowserSessionSqliteStore::default_sqlite().map_err(issue)?;
+        if let Some(binding) = &hosted {
+            // A saved launch receipt does not bypass current app policy.
+            let host =
+                crate::native::browser_host_context::configured_host(binding).map_err(issue)?;
+            let mut request = arguments.clone();
+            request["sessionName"] = json!(session_name);
+            request["action"] = json!("browser_session_open");
+            crate::native::browser_host_policy::check_open(
+                &store.load_session_state().map_err(issue)?,
+                binding,
+                host.policy_defaults.as_ref(),
+                &request,
+            )
+            .map_err(issue)?;
+        }
+        // Standalone Open uses the existing single-user runtime and its scoped
+        // workflow identity. Hosted Open also includes the validated app binding.
+        let scope = session_name.clone();
+        let mut canonical = arguments.clone();
+        canonical.sort_all_objects();
+        let fingerprint = format!("{:x}", Sha256::digest(canonical.to_string().as_bytes()));
+        match store
+            .admit_initial_open_request(&scope, request_id, &fingerprint, None)
+            .map_err(issue)?
+        {
+            InitialOpenAdmission::New(owner_request_id) => {
+                Some((store, scope, fingerprint, request_id, owner_request_id))
+            }
+            InitialOpenAdmission::Existing {
+                owner_request_id,
+                outcome,
+            } => {
+                return Ok(super::tool_response_from_payload(
+                    "browser_open",
+                    transport_session,
+                    json!({}),
+                    initial_open_readback(request_id, &owner_request_id, outcome),
+                    false,
+                ));
+            }
+        }
+    } else {
+        None
+    };
     if mode == "persistent" && copied_profile.is_none() {
         cli(&["runtime", "create", profile.expect("profile validated")])?;
     }
     let mut command = json!({"id":uuid::Uuid::new_v4().to_string(),
         "action":"browser_session_open","sessionName":session_name,
         "url":url,"serviceName":service,"agentName":agent,"taskName":task,"originKind":"agent"});
+    if let Some((_, _, _, _, owner_request_id)) = &receipt {
+        command["id"] = json!(owner_request_id);
+    }
     command["manualLogin"] = json!(manual);
     if let Some(receipt) = optional_string_argument(arguments, "buildSelectionOperationId")? {
         command["buildSelectionOperationId"] = json!(receipt);
@@ -516,7 +705,45 @@ pub(super) fn open(
     }
     // Opening verifies/reuses the existing managed browser before reading its task.
     // A retained current tab is live task state; navigation history is not a replay gate.
-    let opened = execute(command.clone(), transport_session)?;
+    let opened = execute(command.clone(), transport_session);
+    if let Some((mut store, scope, fingerprint, request_id, owner_request_id)) = receipt {
+        let outcome = match &opened {
+            Ok(result) => Some(InitialOpenOutcome::Opened {
+                task_id: required_string_argument(result, "sessionId")?.into(),
+                profile_id: required_string_argument(result, "profileId")?.into(),
+                browser_id: required_string_argument(result, "browserId")?.into(),
+            }),
+            Err(error) => error.data.as_ref().and_then(|data| {
+                // A lost transport reply leaves the original claim pending.
+                data["requestId"]
+                    .as_str()
+                    .filter(|id| *id == owner_request_id)?;
+                if data["failure"]["effectState"] == "no_effect" {
+                    let code = data["failure"]["code"]
+                        .as_str()
+                        .filter(|code| {
+                            code.len() <= 128
+                                && code.bytes().all(|b| {
+                                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'
+                                })
+                        })
+                        .map(str::to_owned);
+                    return Some(InitialOpenOutcome::Refused { code });
+                }
+                data["message"]
+                    .as_str()
+                    .and_then(pending_initial_open_outcome)
+            }),
+        };
+        if let Some(outcome) = outcome {
+            store
+                .record_initial_open_outcome(&scope, request_id, &fingerprint, outcome)
+                .map_err(issue)?;
+        }
+        // Initial navigation has separate effects and uses a separate identity.
+        command["id"] = json!(uuid::Uuid::new_v4().to_string());
+    }
+    let opened = opened?;
     let session_id = opened["sessionId"]
         .as_str()
         .ok_or_else(|| issue("browser_task_identity_missing"))?;
@@ -541,13 +768,17 @@ pub(super) fn open(
         let current_url = observed["url"]
             .as_str()
             .ok_or_else(|| issue("browser_task_current_url_missing"))?;
-        json!({"sessionId":session_id,"profileId":current.profile_id,
-            "browserId":current.browser_id,"tabId":tab_id,"url":current_url})
+        retain_phase_diagnostics(
+            json!({"sessionId":session_id,"profileId":current.profile_id,
+            "browserId":current.browser_id,"tabId":tab_id,"url":current_url}),
+            &[("open_current_url", &observed)],
+        )
     } else {
         command["action"] = json!("browser_session_navigate");
         command["sessionId"] = json!(session_id);
         execute(command, transport_session)?
     };
+    data = retain_phase_diagnostics(data, &[("browser_session_open", &opened)]);
     if hosted.is_some() {
         // The read-only projection separates recorded inventory from Native readiness.
         // Initial navigation may have created the first tab since the open read.
@@ -644,8 +875,14 @@ fn open_attachment(arguments: &Value, transport_session: &str) -> Result<Value, 
         "browser_open",
         transport_session,
         json!({}),
-        json!({"taskId":task_id,
+        retain_phase_diagnostics(
+            json!({"taskId":task_id,
         "profileId":profile,"browserId":host["browserId"],"tabId":host["tabId"],"url":observed["url"],"host":host}),
+            &[
+                ("open_attachment", &opened),
+                ("attachment_current_url", &observed),
+            ],
+        ),
         false,
     ))
 }
@@ -728,7 +965,11 @@ pub(super) fn continue_task(
             json!({}),
             json!({"taskId":task_id,"status":"intervention_required","reason":reason,
             "transientPageState":"unavailable_not_reconstructed","briefing":briefing,
-            "nextAction":"inspect_original_operations_and_choose_explicit_recovery_without_replay"}),
+            "nextAction":"inspect_original_operations_and_choose_explicit_recovery_without_replay",
+            "modeEvidence":mode,
+            "recovery":{"tool":"browser_reconnect","arguments":{"taskId":task_id,"operation":"status"},
+                "freshFacadeCommand":{"executable":"agent-browser","args":["--json","mcp","host-reconnect",task_id,"status"]},
+                "resumeCondition":"fresh original process/target proof; original uncertain operations remain non-replayable"}}),
             false,
         )
     };
@@ -745,7 +986,20 @@ pub(super) fn continue_task(
         transport_session,
     ) {
         Ok(observed) => observed,
-        Err(_) => return Ok(intervention("current_target_observation_failed")),
+        Err(mut error) => {
+            // Keep the original failure, operation references and optional phase
+            // timings. A successful wrapper must not hide lost acknowledgement.
+            let data = error.data.get_or_insert_with(|| json!({}));
+            if let Some(data) = data.as_object_mut() {
+                data.insert("taskId".into(), json!(task_id));
+                data.insert("retainedContext".into(), context.clone());
+                data.insert("recovery".into(), json!({"tool":"browser_reconnect",
+                    "arguments":{"taskId":task_id,"operation":"status"},
+                    "freshFacadeCommand":{"executable":"agent-browser","args":["--json","mcp","host-reconnect",task_id,"status"]},
+                    "resume":"reconnect exact task only after inspecting original operations; do not replay uncertain effects"}));
+            }
+            return Err(error);
+        }
     };
     if crate::native::browser_task_operations::retained_context(task_id).map_err(issue)? != context
     {
@@ -760,12 +1014,15 @@ pub(super) fn continue_task(
         "browser_continue",
         transport_session,
         json!({}),
-        json!({"taskId":task_id,"profileId":context["profileId"],"browserId":context["browserId"],
+        retain_phase_diagnostics(
+            json!({"taskId":task_id,"profileId":context["profileId"],"browserId":context["browserId"],
             "tabId":context["tabId"],"targetId":context["targetId"],"url":current_url,"urlObserved":url_observed,
             "mode":observed.get("mode").cloned().unwrap_or(json!("automation")),
             "status":if url_observed==true {"observed"}else{"retained_context"},
             "transientPageState":if url_observed==true {"existing_target_observed_not_reconstructed"}else{"unverified"},
             "briefing":current_briefing}),
+            &[("continue_current_url", &observed)],
+        ),
         false,
     ))
 }
@@ -774,6 +1031,11 @@ pub(super) fn continue_task(
 /// provider route or a caller-supplied URL. Remote View retains viewer ownership.
 pub(super) fn handoff(arguments: &Value, transport_session: &str) -> Result<Value, JsonRpcError> {
     let task_id = required_string_argument(arguments, "taskId")?;
+    let interaction = optional_string_argument(arguments, "interaction")?.unwrap_or("interactive");
+    if !matches!(interaction, "interactive" | "view") {
+        return Err(issue("browser_handoff_interaction_invalid"));
+    }
+    use crate::native::browser_host_control as control;
     let path = BrowserSessionSqliteStore::default_sqlite_path().map_err(issue)?;
     let store = BrowserSessionSqliteStore::open_read_only(&path).map_err(issue)?;
     let before = store.load_session_state().map_err(issue)?;
@@ -791,37 +1053,78 @@ pub(super) fn handoff(arguments: &Value, transport_session: &str) -> Result<Valu
         )
     };
     let session_name = task_session(task_id)?;
+    if hosted.is_none() {
+        use agent_browser_service_model::BrowserIdleRetirementCustodyStore;
+        let mut custody = BrowserSessionSqliteStore::open_read_only(&path).map_err(issue)?;
+        let records = custody
+            .idle_retirement_records()
+            .map_err(|_| issue("browser_session_idle_custody_unavailable"))?;
+        if let Some(task) = before.sessions.get(task_id).filter(|task| {
+            records.iter().any(|record| {
+                !record.is_terminal()
+                    && record
+                        .intent
+                        .scopes
+                        .iter()
+                        .any(|scope| scope.browser.id == task.browser_id)
+            })
+        }) {
+            if let Some(link) = task
+                .current_tab_id
+                .as_ref()
+                .map(|tab| {
+                    crate::native::browser_session_remote_view::reusable_tab_handoff(
+                        &before, &task.id, tab,
+                    )
+                })
+                .transpose()
+                .map_err(issue)?
+                .flatten()
+            {
+                // Rejoin the original handoff owner before the ordinary URL
+                // read. That read remains blocked until idle custody clears.
+                execute(
+                    json!({"id":uuid::Uuid::new_v4().to_string(),
+                    "action":"service_remote_view_handoff_resolve","handoffId":link.id}),
+                    transport_session,
+                )?;
+            }
+        }
+    }
     // A harmless current-URL read retains the task's handoff through its existing
     // owner. It neither navigates the page nor issues a temporary viewer grant.
-    execute(
-        json!({"id":uuid::Uuid::new_v4().to_string(),"action":"url",
+    if !before.sessions.get(task_id).is_some_and(|task| {
+        control::metadata(&task.browser_id).is_ok_and(|value| value["owner"] == "human")
+    }) {
+        execute(
+            json!({"id":uuid::Uuid::new_v4().to_string(),"action":"url",
         "sessionName":session_name,"sessionId":task_id}),
-        transport_session,
-    )?;
+            transport_session,
+        )?;
+    }
     let path = BrowserSessionSqliteStore::default_sqlite_path().map_err(issue)?;
     let store = BrowserSessionSqliteStore::open_read_only(&path).map_err(issue)?;
     let state = store.load_session_state().map_err(issue)?;
-    let task = state
-        .sessions
-        .get(task_id)
-        .ok_or_else(|| issue("browser_task_not_found_after_handoff"))?;
-    let tab_id = task
-        .current_tab_id
-        .as_deref()
-        .ok_or_else(|| issue("browser_task_current_tab_missing"))?;
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| issue("remote_view_clock_invalid"))?
         .as_millis() as u64;
-    let retained = state
-        .remote_view_tab_handoffs
-        .values()
-        .find(|link| {
-            link.session_id == task_id
-                && link.tab_id == tab_id
-                && link.check_link_at(now_ms).is_ok()
-        })
-        .ok_or_else(|| issue("remote_view_tab_handoff_missing"))?;
+    let retained = control::prepare_handoff(&state, task_id, interaction, now_ms).map_err(issue)?;
+    let current = BrowserSessionSqliteStore::open_read_only(&path)
+        .and_then(|store| store.load_session_state());
+    if interaction == "interactive" {
+        let current = current.as_ref().map_err(issue)?;
+        let target =
+            agent_browser_service_model::resolve_remote_view_tab_handoff(current, &retained.id)
+                .map_err(issue)?;
+        execute(
+            json!({"id":uuid::Uuid::new_v4().to_string(),
+            "action":"service_remote_view_handoff_resolve", "handoffId":retained.id,
+            "handoffOperation":"prepare_native_use", "expectedTabId":target.tab.id,
+            "expectedTargetId":target.tab.target_id}),
+            transport_session,
+        )?;
+    }
     let presentation = execute(
         json!({"id":uuid::Uuid::new_v4().to_string(),
         "action":"service_remote_view_handoff_resolve","handoffId":retained.id,
@@ -830,6 +1133,30 @@ pub(super) fn handoff(arguments: &Value, transport_session: &str) -> Result<Valu
     )?;
     if presentation["operatorVisible"]["state"] != "ready" {
         return Err(issue("browser_handoff_presentation_pending"));
+    }
+    if interaction == "interactive" {
+        let current = BrowserSessionSqliteStore::open_read_only(&path)
+            .map_err(issue)?
+            .load_session_state()
+            .map_err(issue)?;
+        let target =
+            agent_browser_service_model::resolve_remote_view_tab_handoff(&current, &retained.id)
+                .map_err(issue)?;
+        let digest =
+            agent_browser_service_model::remote_view_native_target_digest(&retained.id, &target)
+                .map_err(issue)?;
+        if current.host_bindings.get(task_id) != hosted.as_ref()
+            || !current
+                .remote_view_tab_handoffs
+                .get(&retained.id)
+                .and_then(|link| link.native_observation.as_ref())
+                .is_some_and(|binding| {
+                    binding.target_digest == digest && binding.observation.is_some()
+                })
+        {
+            return Err(issue("browser_handoff_target_changed_before_invitation"));
+        }
+        control::begin_handoff(&target.browser.id, &retained.id, &digest).map_err(issue)?;
     }
     let handoff_url = if let Some(binding) = &hosted {
         if state.host_bindings.get(task_id) != Some(binding) {
@@ -844,12 +1171,37 @@ pub(super) fn handoff(arguments: &Value, transport_session: &str) -> Result<Valu
             .map_err(|_| issue("remote_view_handoff_url_invalid"))?
             .to_string()
     };
+    let browser_id = &state
+        .sessions
+        .get(task_id)
+        .ok_or_else(|| issue("browser_task_not_found_after_handoff"))?
+        .browser_id;
+    let controller = control::metadata(browser_id).map_err(issue)?;
+    // The handoff stays usable when agent admission cannot be observed.
+    let admission = current.and_then(|current| {
+        crate::native::browser_session_remote_view::desktop_automation_input(
+            &current,
+            browser_id,
+            "automation_status",
+        )
+    });
+    let enabled = admission
+        .as_ref()
+        .ok()
+        .and_then(Option::as_ref)
+        .map(|input| input.enabled());
+    let paused = if controller["owner"] != "agent" {
+        Some(true)
+    } else {
+        enabled.map(|value| !value)
+    };
     Ok(super::tool_response_from_payload(
         "browser_handoff",
         transport_session,
         json!({}),
         json!({"taskId":task_id,"handoffId":retained.id,"handoffUrl":handoff_url.as_str(),
-            "operatorVisible":presentation["operatorVisible"]}),
+            "handoffExpiresAtMs":retained.expires_at_ms,
+            "operatorVisible":presentation["operatorVisible"],"interaction":{"intent":interaction,"automationInputEnabled":enabled,"automationPaused":paused,"automationStatusError":admission.err(),"cooperativeOnly":true,"state":if interaction=="interactive" {"awaiting_recipient"} else {"view"}}}),
         false,
     ))
 }
@@ -945,6 +1297,45 @@ pub(super) fn tab(arguments: &Value, transport_session: &str) -> Result<Value, J
 #[cfg(test)]
 mod context_tests {
     use super::*;
+
+    #[test]
+    fn workflow_projection_retains_actual_phase_sources_without_creating_samples() {
+        let identity = json!({"taskId":"same-task","url":"about:blank"});
+        assert_eq!(
+            retain_phase_diagnostics(identity.clone(), &[("empty", &json!({}))]),
+            identity
+        );
+        let opened = json!({"latencyPhases":[{"phase":"readiness","scope":"cold-open","status":"measured"}]});
+        let observed = json!({"latencyPhases":[{"phase":"readiness","scope":"retained-url","status":"unavailable"}]});
+        let result =
+            retain_phase_diagnostics(identity, &[("open", &opened), ("observe", &observed)]);
+        assert_eq!(result["taskId"], "same-task");
+        assert_eq!(result["latencyPhases"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            result["latencyPhases"][0]["scope"],
+            opened["latencyPhases"][0]["scope"]
+        );
+        assert_eq!(result["latencyPhases"][1]["status"], "unavailable");
+        assert_eq!(result["latencyPhases"][0]["workflowStage"], "open");
+        assert_eq!(result["latencyPhases"][1]["workflowStage"], "observe");
+    }
+
+    #[test]
+    fn handoff_interaction_is_explicit_and_defaults_to_human_assistance() {
+        let tool = tools()
+            .into_iter()
+            .find(|tool| tool["name"] == "browser_handoff")
+            .unwrap();
+        assert_eq!(
+            tool["inputSchema"]["properties"]["interaction"]["default"],
+            "interactive"
+        );
+        assert_eq!(
+            tool["inputSchema"]["properties"]["interaction"]["enum"],
+            json!(["interactive", "view"])
+        );
+        assert!(handoff(&json!({"taskId":"task", "interaction":"unknown"}), "unused").is_err());
+    }
 
     #[test]
     fn manual_login_rejects_cdp_attachment_before_profile_or_transport_effects() {

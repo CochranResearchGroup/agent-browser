@@ -11,6 +11,22 @@ pub enum BrowserIdleRetirementStoreError {
     InvalidRecord,
     Conflict,
     ActivityActive,
+    /// Current activity admission rejected a specific observed fact.
+    ActivityAdmission(BrowserActivityAdmissionConflict),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BrowserActivityAdmissionConflict {
+    ExpectedIdentityChanged,
+    CurrentIdentityChanged,
+    CurrentBrowserMissing,
+    CurrentProcessChanged,
+    CurrentEndpointChanged,
+    CurrentProfileChanged,
+    CurrentDesktopChanged,
+    BrowserRetired,
+    RequestAlreadyRecorded,
+    RetirementActive,
 }
 type Result<T> = std::result::Result<T, BrowserIdleRetirementStoreError>;
 
@@ -185,6 +201,14 @@ impl BrowserIdleRetirementEffect {
 struct Attempt {
     effect: BrowserIdleRetirementEffect,
     settled: bool,
+    #[serde(default, skip_serializing_if = "zero_browser_close_deferrals")]
+    browser_close_deferrals: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    retryable: bool,
+}
+
+fn zero_browser_close_deferrals(value: &u64) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -204,6 +228,10 @@ pub struct BrowserIdleRetirementRecord {
     effects: Vec<Attempt>,
     pub published_state_digest: Option<String>,
     pub completed: Option<RemoteViewIdleRetirementReceipt>,
+    /// Explicit human handoff superseded idle closure while the original lived.
+    /// Physical attempt outcomes remain unchanged and must never be replayed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retained_live: bool,
 }
 impl BrowserIdleRetirementRecord {
     pub fn new(intent: BrowserIdleRetirementIntent) -> Result<Self> {
@@ -216,13 +244,35 @@ impl BrowserIdleRetirementRecord {
             effects: vec![],
             published_state_digest: None,
             completed: None,
+            retained_live: false,
         })
     }
-    /// Any admitted attempt, including an unknown one, prevents no-effect
-    /// reconciliation from completing native exclusion on its own.
+    /// An admitted dispatch with an unknown or confirmed result prevents
+    /// reconciliation as a no-effect preparation.
     pub fn has_effect_attempts(&self) -> bool {
-        !self.effects.is_empty()
+        self.effects.iter().any(|attempt| !attempt.retryable)
     }
+    /// An admitted effect can race exact expiry only when it affects that
+    /// target or its containing browser. A prepared assignment alone cannot.
+    pub(crate) fn has_conflicting_tab_effect(&self, browser_id: &str, tab_id: &str) -> bool {
+        !self.is_terminal()
+            && !self.retained_live
+            && self
+                .effects
+                .iter()
+                .filter(|attempt| !attempt.retryable)
+                .any(|attempt| match &attempt.effect {
+                    BrowserIdleRetirementEffect::CloseBrowser { browser_id: id } => {
+                        id == browser_id
+                    }
+                    BrowserIdleRetirementEffect::CloseTab {
+                        browser_id: id,
+                        tab_id: target,
+                        ..
+                    } => id == browser_id && target == tab_id,
+                })
+    }
+
     pub fn preparation_started(&self) -> bool {
         self.preparation_started
     }
@@ -237,9 +287,80 @@ impl BrowserIdleRetirementRecord {
     pub fn is_terminal(&self) -> bool {
         self.deferred || self.completed.is_some()
     }
+
+    /// Native completion acknowledges the owner's resolved retirement intent.
+    /// Explicit live retention resolves that intent without acknowledging the
+    /// original physical close. Its unconfirmed attempt remains immutable.
+    pub fn has_owner_resolution(&self) -> bool {
+        self.validate().is_ok()
+            && self.published_state_digest.is_some()
+            && (self.retained_live
+                || self
+                    .effects
+                    .iter()
+                    .all(|attempt| attempt.settled || attempt.retryable))
+    }
+
+    pub fn live_handoff_scope(&self) -> Option<&BrowserIdleRetirementScope> {
+        let [scope] = self.intent.scopes.as_slice() else {
+            return None;
+        };
+        let [attempt] = self.effects.as_slice() else {
+            return None;
+        };
+        (scope.browser.cdp_endpoint.is_empty() && scope.process_identity.is_some()
+            && matches!(&attempt.effect, BrowserIdleRetirementEffect::CloseBrowser { browser_id } if *browser_id == scope.browser.id)
+            && !attempt.settled && !self.is_terminal()
+            && !self.retained_live && self.published_state_digest.is_none())
+            .then_some(scope)
+    }
+
+    /// Caller holds automatic-effect exclusion and has freshly verified the
+    /// original alive. This preserves, rather than settles, its close attempt.
+    pub fn retain_live_for_handoff(&mut self) -> Result<()> {
+        self.validate()?;
+        if self.live_handoff_scope().is_none() {
+            return Err(BrowserIdleRetirementStoreError::Conflict);
+        }
+        self.retained_live = true;
+        Ok(())
+    }
+
+    /// Publication and exact native completion may acknowledge this cached
+    /// record, but cannot change its intent, preparation or effect settlement.
+    pub(crate) fn acknowledges_completed_publication(&self, completed: &Self) -> bool {
+        if completed.completed.is_none()
+            || completed.published_state_digest.is_none()
+            || completed.validate().is_err()
+            || self
+                .published_state_digest
+                .as_ref()
+                .is_some_and(|digest| completed.published_state_digest.as_ref() != Some(digest))
+            || self
+                .completed
+                .as_ref()
+                .is_some_and(|receipt| completed.completed.as_ref() != Some(receipt))
+        {
+            return false;
+        }
+        let mut published = self.clone();
+        published.published_state_digest = completed.published_state_digest.clone();
+        published.completed = completed.completed.clone();
+        published == *completed
+    }
+
     pub fn validate(&self) -> Result<()> {
         self.intent.validate()?;
         let invalid = BrowserIdleRetirementStoreError::InvalidRecord;
+        if self.retained_live {
+            let mut before = self.clone();
+            before.retained_live = false;
+            before.published_state_digest = None;
+            before.completed = None;
+            if before.live_handoff_scope().is_none() || self.prepared.is_none() {
+                return Err(invalid);
+            }
+        }
         if self.deferred
             && (!self.preparation_started
                 || self.prepared.is_some()
@@ -268,6 +389,15 @@ impl BrowserIdleRetirementRecord {
         let mut keys = BTreeSet::new();
         for attempt in &self.effects {
             self.validate_effect(&attempt.effect)?;
+            if (attempt.retryable && (attempt.settled || attempt.browser_close_deferrals == 0))
+                || (attempt.browser_close_deferrals > 0
+                    && !matches!(
+                        attempt.effect,
+                        BrowserIdleRetirementEffect::CloseBrowser { .. }
+                    ))
+            {
+                return Err(invalid);
+            }
             if !keys.insert(attempt.effect.key()) {
                 return Err(invalid);
             }
@@ -277,7 +407,11 @@ impl BrowserIdleRetirementRecord {
             .as_ref()
             .is_some_and(|value| !digest(value))
             || (self.published_state_digest.is_some()
-                && self.effects.iter().any(|effect| !effect.settled))
+                && !self.retained_live
+                && self
+                    .effects
+                    .iter()
+                    .any(|effect| !effect.settled && !effect.retryable))
         {
             return Err(invalid);
         }
@@ -357,16 +491,24 @@ impl BrowserIdleRetirementRecord {
     ) -> Result<BrowserIdleRetirementEffectAdmission> {
         self.validate()?;
         self.validate_effect(&effect)?;
-        if self.prepared.is_none() || self.published_state_digest.is_some() || self.is_terminal() {
+        if self.prepared.is_none()
+            || self.published_state_digest.is_some()
+            || self.is_terminal()
+            || self.retained_live
+        {
             return Err(BrowserIdleRetirementStoreError::Conflict);
         }
         if let Some(old) = self
             .effects
-            .iter()
+            .iter_mut()
             .find(|old| old.effect.key() == effect.key())
         {
             if old.effect != effect {
                 return Err(BrowserIdleRetirementStoreError::Conflict);
+            }
+            if old.retryable {
+                old.retryable = false;
+                return Ok(BrowserIdleRetirementEffectAdmission::New);
             }
             return Ok(if old.settled {
                 BrowserIdleRetirementEffectAdmission::AlreadySettled
@@ -377,12 +519,41 @@ impl BrowserIdleRetirementRecord {
         self.effects.push(Attempt {
             effect,
             settled: false,
+            browser_close_deferrals: 0,
+            retryable: false,
         });
         Ok(BrowserIdleRetirementEffectAdmission::New)
     }
+    /// The original owner rejected the occupancy preflight before sending
+    /// Browser.close. Retain the admission history and permit a qualified retry.
+    pub(crate) fn defer_unattempted_browser_close(
+        &mut self,
+        effect: &BrowserIdleRetirementEffect,
+    ) -> Result<()> {
+        self.validate()?;
+        if !matches!(effect, BrowserIdleRetirementEffect::CloseBrowser { .. })
+            || self.is_terminal()
+            || self.published_state_digest.is_some()
+            || self.retained_live
+        {
+            return Err(BrowserIdleRetirementStoreError::Conflict);
+        }
+        let attempt = self
+            .effects
+            .iter_mut()
+            .find(|attempt| &attempt.effect == effect && !attempt.settled && !attempt.retryable)
+            .ok_or(BrowserIdleRetirementStoreError::Conflict)?;
+        attempt.browser_close_deferrals = attempt
+            .browser_close_deferrals
+            .checked_add(1)
+            .ok_or(BrowserIdleRetirementStoreError::Conflict)?;
+        attempt.retryable = true;
+        Ok(())
+    }
+
     pub fn settle_effect(&mut self, effect: &BrowserIdleRetirementEffect) -> Result<()> {
         self.validate()?;
-        if self.published_state_digest.is_some() {
+        if self.published_state_digest.is_some() || self.retained_live {
             return Err(BrowserIdleRetirementStoreError::Conflict);
         }
         let attempt = self
@@ -390,6 +561,9 @@ impl BrowserIdleRetirementRecord {
             .iter_mut()
             .find(|old| old.effect == *effect)
             .ok_or(BrowserIdleRetirementStoreError::Conflict)?;
+        if attempt.retryable {
+            return Err(BrowserIdleRetirementStoreError::Conflict);
+        }
         attempt.settled = true;
         Ok(())
     }
@@ -399,11 +573,21 @@ impl BrowserIdleRetirementRecord {
         self.validate()?;
         if self.prepared.is_none()
             || self.is_terminal()
-            || self.effects.iter().any(|effect| !effect.settled)
+            || (!self.retained_live
+                && self
+                    .effects
+                    .iter()
+                    .any(|effect| !effect.settled && !effect.retryable))
         {
             return Err(BrowserIdleRetirementStoreError::Conflict);
         }
         for scope in &self.intent.scopes {
+            if self.retained_live
+                && (state.idle_closed_browsers.contains_key(&scope.browser.id)
+                    || state.browsers.get(&scope.browser.id) != Some(&scope.browser))
+            {
+                return Err(BrowserIdleRetirementStoreError::Conflict);
+            }
             let browser_closed = self.has_settled_browser_close(&scope.browser.id);
             match state.browsers.get(&scope.browser.id) {
                 Some(browser)
@@ -431,7 +615,16 @@ impl BrowserIdleRetirementRecord {
                 }
             }
         }
-        for attempt in &self.effects {
+        for attempt in self.effects.iter().filter(|_| !self.retained_live) {
+            if attempt.retryable {
+                if state
+                    .idle_closed_browsers
+                    .contains_key(attempt.effect.browser_id())
+                {
+                    return Err(BrowserIdleRetirementStoreError::Conflict);
+                }
+                continue;
+            }
             if match &attempt.effect {
                 BrowserIdleRetirementEffect::CloseTab { tab_id, .. } => {
                     state.tabs.contains_key(tab_id)
@@ -489,7 +682,9 @@ impl BrowserIdleRetirementRecord {
             return Ok(());
         }
         let mut candidate = self.clone();
-        if !self.preparation_started && next.preparation_started {
+        if !self.retained_live && next.retained_live {
+            candidate.retain_live_for_handoff()?;
+        } else if !self.preparation_started && next.preparation_started {
             candidate.begin_preparation()?;
         } else if !self.deferred && next.deferred {
             candidate.defer_preparation()?;
@@ -505,8 +700,14 @@ impl BrowserIdleRetirementRecord {
                 .filter(|(a, b)| a != b)
                 .collect::<Vec<_>>();
             if let [(old, new)] = changed.as_slice() {
-                if old.effect == new.effect && !old.settled && new.settled {
-                    candidate.settle_effect(&old.effect)?;
+                if old.effect == new.effect && !old.settled {
+                    if new.settled && !old.retryable {
+                        candidate.settle_effect(&old.effect)?;
+                    } else if new.retryable && !old.retryable {
+                        candidate.defer_unattempted_browser_close(&old.effect)?;
+                    } else if old.retryable && !new.retryable {
+                        candidate.begin_effect(old.effect.clone())?;
+                    }
                 }
             } else if self.completed.is_none() && next.completed.is_some() {
                 candidate.record_completed(next.completed.clone().unwrap())?;
@@ -539,7 +740,26 @@ pub struct BrowserActivityRecord {
     pub original_ended: bool,
 }
 
+pub struct BrowserOperationCustody {
+    pub activities: Vec<BrowserActivityRecord>,
+    pub retirements: Vec<BrowserIdleRetirementRecord>,
+}
+
 pub trait BrowserIdleRetirementCustodyStore {
+    /// Read both collections from the same snapshot when the backend stores them together.
+    fn browser_operation_custody(
+        &mut self,
+    ) -> std::result::Result<BrowserOperationCustody, &'static str> {
+        Ok(BrowserOperationCustody {
+            activities: self
+                .browser_activity_records()
+                .map_err(|_| "browser_session_activity_readback_unavailable")?,
+            retirements: self
+                .idle_retirement_records()
+                .map_err(|_| "browser_session_idle_custody_unavailable")?,
+        })
+    }
+
     /// Stores without activity admission cannot have activity obligations.
     fn browser_activity_records(&mut self) -> Result<Vec<BrowserActivityRecord>> {
         Ok(Vec::new())

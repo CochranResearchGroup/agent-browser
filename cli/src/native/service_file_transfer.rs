@@ -461,7 +461,7 @@ pub(crate) async fn run_service_download_capture(
     .map_err(|_| "download_subscription_failed: setup deadline elapsed")??;
     super::service_download_artifact::verify_process(&owner)?;
     let mut rx = observer.subscribe();
-    tokio::time::timeout(
+    let click = tokio::time::timeout(
         tokio::time::Duration::from_millis(timeout_ms.min(1000)),
         interaction::click(
             &mgr.client,
@@ -473,22 +473,18 @@ pub(crate) async fn run_service_download_capture(
             &state.iframe_sessions,
         ),
     )
-    .await
-    .map_err(|_| "download_click_uncertain: click deadline elapsed".to_string())??;
-    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_millis(timeout_ms);
-    loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        match tokio::time::timeout(remaining, rx.recv()).await {
-            Ok(Ok(event)) => {
-                if observation.observe(&event.method, &event.params)? { break; }
-            }
-            Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
-                return Err("download_event_unproven: download observation lost events".into());
-            }
-            Ok(Err(_)) => return Err("download_event_unproven: event stream closed".into()),
-            Err(_) => return Err("download_events_unavailable: no exact completion observed; inspect existing context policy and trace before retry".into()),
+    .await;
+    let click_timed_out = match click {
+        Ok(result) => {
+            result?;
+            false
         }
-    }
+        Err(_) => true,
+    };
+    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_millis(timeout_ms);
+    observation
+        .complete(&mut rx, deadline, click_timed_out)
+        .await?;
     let file_name = download
         .get("expectedFileName")
         .or_else(|| download.get("expectedFilename"))

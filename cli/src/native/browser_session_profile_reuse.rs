@@ -30,16 +30,7 @@ pub(crate) fn current_profile_browser_identity(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err("browser_session_profile_lock_unavailable".into()),
     };
-    let lock = lock.to_string_lossy();
-    let (host, pid) = lock
-        .rsplit_once('-')
-        .ok_or("browser_session_profile_lock_invalid")?;
-    if sysinfo::System::host_name().as_deref() != Some(host) {
-        return Err("browser_session_profile_locked_on_another_host".into());
-    }
-    let pid: u32 = pid
-        .parse()
-        .map_err(|_| "browser_session_profile_lock_invalid")?;
+    let pid = crate::runtime_profile::local_singleton_pid(&lock)?;
     let before = match observe_process(pid) {
         ProcessObservation::Missing => return Ok(None),
         ProcessObservation::Observed(identity)

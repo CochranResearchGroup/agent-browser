@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { getServiceSitePolicies } from '../packages/client/src/service-observability.js';
@@ -8,14 +8,15 @@ import { getServiceSitePolicies } from '../packages/client/src/service-observabi
 import {
   assert,
   closeSession,
-  createSmokeContext,
+  createNoLaunchSmokeContext,
+  readLaunchRecords,
   httpJson,
   parseJsonOutput,
   readResourceContents,
   runCli,
 } from './smoke-utils.js';
 
-const context = createSmokeContext({
+const context = createNoLaunchSmokeContext({
   prefix: 'ab-site-policy-sources-',
   sessionPrefix: 'site-policy-sources',
 });
@@ -165,7 +166,7 @@ function assertNoBrowserLaunchState() {
     return;
   }
 
-  const state = JSON.parse(readFileSync(statePath, 'utf8'));
+  const state = readLaunchRecords(statePath);
   const jobs = Object.values(state.jobs ?? {});
   assert(
     jobs.every((job) => !['launch', 'navigate', 'tab_new'].includes(job.action)),

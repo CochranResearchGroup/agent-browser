@@ -1,6 +1,18 @@
 # Agent Browser Notes Index
 
-[Native inventory access guidance](2026-10-31-native-inventory-access.md), #506: explicit sign-in and denial messages, collapsed-rail visibility and recovery; source-only repair with the unrelated baseline mode-fixture failure retained.
+[Native inventory access guidance](2026-10-31-native-inventory-access.md), #506: explicit sign-in and denial messages, collapsed-rail visibility and recovery. The December integration passes both the native inventory and compact-workspace fixtures.
+
+[Runtime reset installed](2026-11-07-runtime-reset-installed.json): PL-PLATFORM / #565; PR566 and sealed production 94ec05f29f12 accepted with exact-binary fixture, doctor, read-only preview and fresh MCP proof; profiles and existing process identities preserved.
+
+[P300 copy disposal census repair](2026-11-04-profile-copy-disposal-census.md): #530 first actual row passes usability and storage checks; repair installed, original cleanup complete, three actual portability rows pass; fourth awaits human readiness.
+
+[Registered idle lease repair](2026-10-31-registered-idle-lease.md): #515 separates pre-launch capability registration from runtime ownership without identity mutation.
+
+[Native operator-journey recording](2026-10-31-native-journey-receipt.md): #512 repairs acceptance recording after provider-qualified Native viewer use, fenced to the selected backend.
+
+[P299 final review](0299-2026-10-31-final-review.md): one Standards/Spec review, two Spec blockers and one duplicate-selection finding resolved in a bounded TDD pass.
+
+[P299 local validation delivery](0299-2026-10-31-local-validation-delivery.md): PR509 merged, source tickets closed, initial actual13/13 readiness/reuse pass; subsequent final review and remediation complete through PR510.
 
 [P295 final ticket reconciliation review](0295-2026-10-30-ticket-reconciliation-review.md): one Standards/Spec review and a bounded fixed-clock fixture repair; existing installed acceptance remains distinct.
 
@@ -109,6 +121,15 @@ An `active-input` note must be adopted by one bounded plan or explicitly marked
 integration by itself.
 
 ## PL-BUGFIX | Current Defect Evidence
+
+- [Retained handoff after an unacknowledged input](0310-2026-12-08-retained-handoff-admission.md) verifies exact-task refusal, recovery and native viewer acceptance for #684.
+
+- [Visible browser input under load](0310-2026-12-07-viewer-input-paint.md) traces the displayed receiver pixel, screenshot delay and first frame for #848.
+
+- [Browser handoff input and reconnect acceptance](0310-2026-12-06-paired-handoff-acceptance.md) records native and visible delivery over WebSocket and HTTP for #838.
+- [Managed desktop input, viewer controls and transport](0310-2026-12-06-viewer-input.md) records matched native input, the authenticated handoff, isolated status and transport failures, and the historical toolbar replay for #835.
+
+- [Desktop 28 input delay after a human handoff](0301-2026-12-05-desktop-28-handoff-input.md) records the gateway reproduction, Agent Browser boundary, and cross-repository acceptance criteria.
 
 - [Ordinary task recovery after a peer session update](0249-2026-10-19-stale-session-host.md)
 

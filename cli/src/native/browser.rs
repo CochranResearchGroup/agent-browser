@@ -190,19 +190,50 @@ fn runtime_handoff_candidate_indices(
 /// Converts common error messages into AI-friendly, actionable descriptions.
 pub fn to_ai_friendly_error(error: &str) -> String {
     let lower = error.to_lowercase();
-    // Contract validation can name timeoutMs without timing out. Preserve the
-    // cause before applying browser-error heuristics or failure classification.
-    if lower.starts_with("evaluate requires ") {
+    // Preserve owner provenance before applying legacy presentation heuristics.
+    // Page exceptions and typed transport causes can contain selector/timeout
+    // words without being selector, job or no-effect evidence.
+    if lower.starts_with("evaluate requires ")
+        || error.starts_with("Evaluation error: ")
+        || [
+            "CDP error (",
+            "CDP command timed out: ",
+            "Failed to serialize CDP command: ",
+            "Failed to send CDP command: ",
+            "Failed to deserialize CDP response for ",
+            "CDP WebSocket connect failed: ",
+            "Navigation failed: ",
+            "Timeout waiting for Page.",
+            "Timeout waiting for load state: ",
+            "Timeout waiting for networkidle",
+            "Auto-launch failed: ",
+            "Failed to connect: ",
+            "Failed to send: ",
+            "Failed to read: ",
+            "Invalid response: ",
+            "Failed to start daemon: ",
+            "Daemon process exited during startup",
+            "Daemon failed to start (",
+        ]
+        .iter()
+        .any(|prefix| error.starts_with(prefix))
+        || error.split_once(':').is_some_and(|(code, _)| {
+            !code.is_empty()
+                && code
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        })
+    {
         return error.to_string();
     }
-    if lower.contains("strict mode violation") {
+    if lower.starts_with("strict mode violation") {
         return "Element matched multiple results. Use a more specific selector.".to_string();
     }
-    if lower.contains("element is not visible") {
+    if lower.starts_with("element is not visible") {
         return "Element exists but is not visible. Wait for it to become visible or scroll it into view."
             .to_string();
     }
-    if lower.contains("intercept") {
+    if lower.starts_with("element intercepted") {
         return "Another element is covering the target element. Try scrolling or closing overlays."
             .to_string();
     }
@@ -218,11 +249,14 @@ pub fn to_ai_friendly_error(error: &str) -> String {
     {
         return error.to_string();
     }
-    if lower.contains("timeout") {
+    if lower.starts_with("timeout waiting for ") {
         return "Operation timed out. The page may still be loading or the element may not exist."
             .to_string();
     }
-    if lower.contains("element not found") || lower.contains("no element") {
+    if lower == "element not found"
+        || lower.starts_with("element not found: ")
+        || lower.starts_with("no element found for ")
+    {
         return "Element not found. Verify the selector is correct and the element exists in the DOM."
             .to_string();
     }
@@ -565,7 +599,8 @@ impl BrowserManager {
         let headed = !options.headless;
         let private_launch = options.private_launch_environment.is_some();
         let phase = std::sync::Mutex::new("validation");
-        let result = Self::launch_inner(options, engine, &phase)
+        let mut cause = None;
+        let result = Self::launch_inner(options, engine, &phase, &mut cause)
             .await
             .map_err(|error| {
                 if private_launch {
@@ -586,6 +621,7 @@ impl BrowserManager {
             .with_details(json!({
                 "engine": engine_name,
                 "phase": *phase.lock().expect("launch phase lock poisoned"),
+                "causeCode": cause,
                 "profileConfigured": profile_configured,
                 "headed": headed,
             }));
@@ -598,6 +634,7 @@ impl BrowserManager {
         options: LaunchOptions,
         engine: Option<&str>,
         phase: &std::sync::Mutex<&'static str>,
+        cause: &mut Option<&'static str>,
     ) -> Result<Self, String> {
         let engine = engine.unwrap_or("chrome");
         let bootstrap_mode = if engine == "chrome" {
@@ -646,9 +683,15 @@ impl BrowserManager {
                 (url, BrowserProcess::Lightpanda(lp))
             }
             _ => {
-                let chrome = tokio::task::spawn_blocking(move || launch_chrome(&options))
-                    .await
-                    .map_err(|e| format!("Chrome launch task failed: {}", e))??;
+                let (launch, launch_cause) = tokio::task::spawn_blocking(move || {
+                    let mut launch_cause = None;
+                    let launch = launch_chrome(&options, &mut launch_cause);
+                    (launch, launch_cause)
+                })
+                .await
+                .map_err(|e| format!("Chrome launch task failed: {}", e))?;
+                *cause = launch_cause;
+                let chrome = launch?;
                 let url = chrome.ws_url.clone();
                 (url, BrowserProcess::Chrome(chrome))
             }
@@ -1398,9 +1441,30 @@ impl BrowserManager {
         script: &str,
         timeout_ms: u64,
     ) -> Result<Value, String> {
+        self.evaluate_impl(script, timeout_ms, None).await
+    }
+
+    /// Sample only the Runtime.evaluate transport round trip when selected.
+    pub(crate) async fn evaluate_with_latency(
+        &self,
+        script: &str,
+        timeout_ms: u64,
+        samples: &mut Vec<Value>,
+    ) -> Result<Value, String> {
+        self.evaluate_impl(script, timeout_ms, Some(samples)).await
+    }
+
+    async fn evaluate_impl(
+        &self,
+        script: &str,
+        timeout_ms: u64,
+        samples: Option<&mut Vec<Value>>,
+    ) -> Result<Value, String> {
         let session_id = self.active_session_id()?.to_string();
         let request = bounded_evaluation_request(script, timeout_ms);
-
+        let capture = samples
+            .as_ref()
+            .map(|_| crate::connection::latency::PhaseCapture::start("cdp"));
         let result = self
             .client
             .send_command_with_timeout(
@@ -1409,8 +1473,15 @@ impl BrowserManager {
                 Some(&session_id),
                 request.transport_timeout,
             )
-            .await
-            .map_err(|error| error.to_string())?;
+            .await;
+        if let (Some(capture), Some(samples)) = (capture, samples) {
+            crate::connection::latency::finish(
+                capture,
+                "Runtime.evaluate CDP command round trip",
+                samples,
+            );
+        }
+        let result = result.map_err(|error| error.to_string())?;
         let result: EvaluateResult = serde_json::from_value(result).map_err(|error| {
             format!("Failed to deserialize CDP response for Runtime.evaluate: {error}")
         })?;
@@ -1900,6 +1971,20 @@ impl BrowserManager {
         Ok(json!({ "index": index, "url": url, "title": title }))
     }
 
+    /// The manager's selected page can differ from Chrome's foreground tab after
+    /// a human switch. Always activate this exact target, even at the same index.
+    pub(crate) async fn activate_attached_view_target(
+        &mut self,
+        target_id: &str,
+    ) -> Result<(), String> {
+        let index = page_index_for_target_id(&self.pages, target_id).ok_or_else(|| {
+            format!("Target ID {target_id} was not found in the attached tab list")
+        })?;
+        self.activate_page(index).await?;
+        self.active_page_index = index;
+        Ok(())
+    }
+
     pub async fn tab_switch_target_id(&mut self, target_id: &str) -> Result<Value, String> {
         let index = page_index_for_target_id(&self.pages, target_id).ok_or_else(|| {
             format!("Target ID {target_id} was not found in the attached tab list")
@@ -1990,9 +2075,33 @@ impl BrowserManager {
         &mut self,
         target_id: &str,
     ) -> Result<Value, String> {
-        let target_index = page_index_for_target_id(&self.pages, target_id).ok_or_else(|| {
-            format!("Target ID {target_id} was not found in the attached tab list")
-        })?;
+        self.close_target_with_readback(target_id, false).await
+    }
+
+    pub(super) async fn close_operator_owned_target(
+        &mut self,
+        target_id: &str,
+    ) -> Result<Value, String> {
+        self.close_target_with_readback(target_id, true).await
+    }
+
+    pub(super) async fn expire_owned_target(&mut self, target_id: &str) -> Result<(), String> {
+        self.close_target_with_readback(target_id, true)
+            .await
+            .map(|_| ())
+    }
+
+    async fn close_target_with_readback(
+        &mut self,
+        target_id: &str,
+        allow_last_owned_target: bool,
+    ) -> Result<Value, String> {
+        let target_index = page_index_for_target_id(&self.pages, target_id);
+        if target_index.is_none() && !allow_last_owned_target {
+            return Err(format!(
+                "Target ID {target_id} was not found in the attached tab list"
+            ));
+        }
         let before = self
             .physical_page_target_ids()
             .await
@@ -2002,7 +2111,7 @@ impl BrowserManager {
                 "tab_close_target_missing: requested target is absent; no close sent".to_string(),
             );
         }
-        if before.len() <= 1 {
+        if before.len() <= 1 && !allow_last_owned_target {
             return Err("Cannot close the last tab".to_string());
         }
         let acknowledgement: Value = tokio::time::timeout(
@@ -2055,13 +2164,15 @@ impl BrowserManager {
             // observe here: never resend the close command or select a peer.
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        self.pages.remove(target_index);
-        if target_index < self.active_page_index {
-            self.active_page_index -= 1;
+        if let Some(index) = target_index {
+            self.pages.remove(index);
+            if index < self.active_page_index {
+                self.active_page_index -= 1;
+            }
+            self.active_page_index = self
+                .active_page_index
+                .min(self.pages.len().saturating_sub(1));
         }
-        self.active_page_index = self
-            .active_page_index
-            .min(self.pages.len().saturating_sub(1));
         Ok(json!({
             "targetId": target_id,
             "closed": target_index,
@@ -2212,86 +2323,72 @@ impl BrowserManager {
         maximize: bool,
         allow_bring_to_front_failure: bool,
     ) -> Result<Value, String> {
+        let started = std::time::Instant::now();
         let bring_to_front_error = match self.bring_to_front().await {
             Ok(()) => None,
             Err(error) if allow_bring_to_front_failure => Some(error),
             Err(error) => return Err(error),
         };
+        let brought = started.elapsed();
         let native_window_focus = self.focus_native_window_for_view();
-
-        if !maximize {
-            let mut result = json!({
-                "broughtToFront": bring_to_front_error.is_none(),
-                "maximizeRequested": false,
-                "maximized": false,
+        let native = started.elapsed();
+        let mut result = json!({
+            "broughtToFront": bring_to_front_error.is_none(),
+            "maximizeRequested": maximize,
+            "maximized": false,
+        });
+        if let Some(focus) = native_window_focus {
+            result["nativeWindowFocus"] = focus;
+        }
+        if let Some(error) = bring_to_front_error {
+            result["bringToFrontError"] = json!(error);
+        }
+        let mut read_bounds = std::time::Duration::ZERO;
+        let mut set_bounds = std::time::Duration::ZERO;
+        let mut already_maximized = None;
+        if maximize {
+            let target_id = self.active_target_id()?;
+            let window_info = self
+                .client
+                .send_command(
+                    "Browser.getWindowForTarget",
+                    Some(json!({ "targetId": target_id })),
+                    None,
+                )
+                .await?;
+            let window_id = window_info
+                .get("windowId")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| "Browser.getWindowForTarget did not return windowId".to_string())?;
+            let read = started.elapsed();
+            read_bounds = read - native;
+            result["windowId"] = json!(window_id);
+            result["maximized"] = json!(true);
+            let was_maximized = window_info["bounds"]["windowState"] == "maximized";
+            already_maximized = Some(was_maximized);
+            if !was_maximized {
+                let reply = self.client.send_command(
+                    "Browser.setWindowBounds",
+                    Some(json!({ "windowId": window_id, "bounds": { "windowState": "maximized" } })),
+                    None,
+                ).await;
+                set_bounds = started.elapsed() - read;
+                if let Err(error) = reply {
+                    result["maximized"] = json!(false);
+                    result["maximizeError"] = json!(error);
+                }
+            }
+        }
+        if std::env::var_os("AGENT_BROWSER_DEBUG").is_some() {
+            result["windowFocusUs"] = json!({
+                "bringToFront": brought.as_micros(),
+                "nativeWindow": (native - brought).as_micros(),
+                "readBounds": read_bounds.as_micros(),
+                "setBounds": set_bounds.as_micros(),
+                "alreadyMaximized": already_maximized,
             });
-            if let Some(native_window_focus) = native_window_focus {
-                result["nativeWindowFocus"] = native_window_focus;
-            }
-            if let Some(error) = bring_to_front_error {
-                result["bringToFrontError"] = json!(error);
-            }
-            return Ok(result);
         }
-
-        let target_id = self.active_target_id()?;
-        let window_info = self
-            .client
-            .send_command(
-                "Browser.getWindowForTarget",
-                Some(json!({ "targetId": target_id })),
-                None,
-            )
-            .await?;
-        let window_id = window_info
-            .get("windowId")
-            .and_then(|v| v.as_i64())
-            .ok_or_else(|| "Browser.getWindowForTarget did not return windowId".to_string())?;
-
-        match self
-            .client
-            .send_command(
-                "Browser.setWindowBounds",
-                Some(json!({
-                    "windowId": window_id,
-                    "bounds": { "windowState": "maximized" },
-                })),
-                None,
-            )
-            .await
-        {
-            Ok(_) => {
-                let mut result = json!({
-                "broughtToFront": bring_to_front_error.is_none(),
-                "maximizeRequested": true,
-                "maximized": true,
-                "windowId": window_id,
-                });
-                if let Some(native_window_focus) = native_window_focus {
-                    result["nativeWindowFocus"] = native_window_focus;
-                }
-                if let Some(error) = bring_to_front_error {
-                    result["bringToFrontError"] = json!(error);
-                }
-                Ok(result)
-            }
-            Err(err) => {
-                let mut result = json!({
-                "broughtToFront": bring_to_front_error.is_none(),
-                "maximizeRequested": true,
-                "maximized": false,
-                "windowId": window_id,
-                "maximizeError": err,
-                });
-                if let Some(native_window_focus) = native_window_focus {
-                    result["nativeWindowFocus"] = native_window_focus;
-                }
-                if let Some(error) = bring_to_front_error {
-                    result["bringToFrontError"] = json!(error);
-                }
-                Ok(result)
-            }
-        }
+        Ok(result)
     }
 
     fn focus_native_window_for_view(&self) -> Option<Value> {
@@ -2848,20 +2945,25 @@ pub(crate) async fn resolve_cdp_url(input: &str) -> Result<String, String> {
 
 #[cfg(target_os = "linux")]
 fn focus_x11_browser_window(pid: u32, display_name: &str) -> Result<Value, String> {
-    x11_focus::focus_window_for_pid(pid, display_name, false)
+    x11_focus::focus_window_for_pid(pid, display_name, false, None)
 }
 
 #[cfg(target_os = "linux")]
 pub(crate) fn focus_viewable_x11_browser_window(
     pid: u32,
     display_name: &str,
+    authority: &std::path::Path,
 ) -> Result<Value, String> {
-    x11_focus::focus_window_for_pid(pid, display_name, true)
+    x11_focus::focus_window_for_pid(pid, display_name, true, Some(authority))
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn close_x11_browser_windows(pid: u32, display_name: &str) -> Result<(), String> {
-    x11_focus::close_windows_for_pid(pid, display_name)
+pub(crate) fn close_x11_browser_windows(
+    pid: u32,
+    display_name: &str,
+    authority: &std::path::Path,
+) -> Result<(), String> {
+    x11_focus::close_windows_for_pid(pid, display_name, Some(authority))
 }
 
 #[cfg(target_os = "linux")]
@@ -2878,11 +2980,102 @@ mod x11_focus {
 
     // Every request is bound to this connection. A vanished XID returns checked
     // protocol readback instead of invoking Xlib's process-wide fatal handler.
-    fn connect(display: &str) -> Result<(RustConnection, Window), String> {
-        let (connection, screen) = x11rb::connect(Some(display))
-            .map_err(|_| "X11 browser display unavailable".to_string())?;
-        let root = connection.setup().roots[screen].root;
-        Ok((connection, root))
+    fn connect(
+        display: &str,
+        authority: Option<&std::path::Path>,
+    ) -> Result<(RustConnection, Window), String> {
+        let unavailable = || "X11 browser display unavailable".to_string();
+        let Some(authority) = authority else {
+            let (connection, screen) = x11rb::connect(Some(display)).map_err(|_| unavailable())?;
+            let root = connection.setup().roots[screen].root;
+            return Ok((connection, root));
+        };
+        // Explicit provider context never falls back to this process's HOME or
+        // XAUTHORITY. The same private file is read afresh for each connection.
+        let parsed = x11rb::reexports::x11rb_protocol::parse_display::parse_display(Some(display))
+            .map_err(|_| unavailable())?;
+        let screen = usize::from(parsed.screen);
+        for address in parsed.connect_instruction() {
+            if let Ok((stream, (family, peer))) =
+                x11rb::rust_connection::DefaultStream::connect(&address)
+            {
+                let (name, data) = authority_for_peer(authority, family, &peer, parsed.display)
+                    .map_err(|_| unavailable())?;
+                let connection =
+                    RustConnection::connect_to_stream_with_auth_info(stream, screen, name, data)
+                        .map_err(|_| unavailable())?;
+                let root = connection.setup().roots[screen].root;
+                return Ok((connection, root));
+            }
+        }
+        Err(unavailable())
+    }
+
+    /// Bounded, read-only Xauthority selection. These bytes are connection-local
+    /// credentials: never format, serialize or include them in an error.
+    fn authority_for_peer(
+        path: &std::path::Path,
+        peer_family: x11rb::reexports::x11rb_protocol::xauth::Family,
+        peer: &[u8],
+        display: u16,
+    ) -> Result<(Vec<u8>, Vec<u8>), ()> {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        use x11rb::reexports::x11rb_protocol::xauth::Family;
+        if !path.is_absolute() {
+            return Err(());
+        }
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(path)
+            .map_err(|_| ())?;
+        if !file.metadata().map_err(|_| ())?.is_file() {
+            return Err(());
+        }
+        let mut bytes = Vec::new();
+        file.take(65537).read_to_end(&mut bytes).map_err(|_| ())?;
+        if bytes.len() > 65536 {
+            return Err(());
+        }
+        fn number(bytes: &mut &[u8]) -> Result<u16, ()> {
+            let value = bytes.get(..2).ok_or(())?;
+            let result = u16::from_be_bytes([value[0], value[1]]);
+            *bytes = &bytes[2..];
+            Ok(result)
+        }
+        fn field<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8], ()> {
+            let length = usize::from(number(bytes)?);
+            let value = bytes.get(..length).ok_or(())?;
+            *bytes = &bytes[length..];
+            Ok(value)
+        }
+        let display = display.to_string();
+        let mut remaining = bytes.as_slice();
+        let mut selected: Option<(Vec<u8>, Vec<u8>)> = None;
+        while !remaining.is_empty() {
+            let family = Family::from(number(&mut remaining)?);
+            let address = field(&mut remaining)?;
+            let number = field(&mut remaining)?;
+            let name = field(&mut remaining)?;
+            let data = field(&mut remaining)?;
+            if (family == Family::WILD || (family == peer_family && address == peer))
+                && (number.is_empty() || number == display.as_bytes())
+                && name == b"MIT-MAGIC-COOKIE-1"
+            {
+                if data.len() != 16 {
+                    return Err(());
+                }
+                if selected
+                    .as_ref()
+                    .is_some_and(|(_, previous)| previous != data)
+                {
+                    return Err(());
+                }
+                selected = Some((name.to_vec(), data.to_vec()));
+            }
+        }
+        selected.ok_or(())
     }
 
     fn atom(connection: &RustConnection, name: &[u8]) -> Result<Atom, String> {
@@ -2935,8 +3128,12 @@ mod x11_focus {
 
     /// Request normal application closure, allowing Chrome's cookie store to
     /// flush. Only this process's WM-managed top-level windows receive it.
-    pub(super) fn close_windows_for_pid(pid: u32, display: &str) -> Result<(), String> {
-        let (connection, root) = connect(display)?;
+    pub(super) fn close_windows_for_pid(
+        pid: u32,
+        display: &str,
+        authority: Option<&std::path::Path>,
+    ) -> Result<(), String> {
+        let (connection, root) = connect(display, authority)?;
         let pid_atom = atom(&connection, b"_NET_WM_PID")?;
         let protocols = atom(&connection, b"WM_PROTOCOLS")?;
         let delete = atom(&connection, b"WM_DELETE_WINDOW")?;
@@ -2967,8 +3164,9 @@ mod x11_focus {
         pid: u32,
         display: &str,
         viewable_only: bool,
+        authority: Option<&std::path::Path>,
     ) -> Result<Value, String> {
-        let (connection, root) = connect(display)?;
+        let (connection, root) = connect(display, authority)?;
         let unavailable =
             || format!("No X11 window found for browser PID {pid}: read current window state");
         let pid_atom = atom(&connection, b"_NET_WM_PID")?;
@@ -3072,7 +3270,165 @@ mod x11_focus {
         fn vanished_window_does_not_terminate_browser_owner() {
             const CHILD: &str = "AGENT_BROWSER_X11_RACE_FIXTURE_DISPLAY";
             if let Ok(display) = std::env::var(CHILD) {
-                let (connection, screen) = x11rb::connect(Some(&display)).unwrap();
+                let authority = std::path::PathBuf::from(
+                    std::env::var_os("AGENT_BROWSER_X11_FIXTURE_AUTHORITY").unwrap(),
+                );
+                let data = std::fs::read(&authority).unwrap();
+                let parsed =
+                    x11rb::reexports::x11rb_protocol::parse_display::parse_display(Some(&display))
+                        .unwrap();
+                let (stream, _) = x11rb::rust_connection::DefaultStream::connect(
+                    &parsed.connect_instruction().next().unwrap(),
+                )
+                .unwrap();
+                let screen = usize::from(parsed.screen);
+                let connection = RustConnection::connect_to_stream_with_auth_info(
+                    stream,
+                    screen,
+                    b"MIT-MAGIC-COOKIE-1".to_vec(),
+                    data[data.len() - 16..].to_vec(),
+                )
+                .unwrap();
+                let parent_env = [std::env::var_os("DISPLAY"), std::env::var_os("XAUTHORITY")];
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&authority, std::fs::Permissions::from_mode(0o400))
+                    .unwrap();
+                // A second server in the same private namespaces has an
+                // independent cookie. Neither context can authenticate to its peer.
+                let second_authority = authority.with_file_name("second-authority");
+                let mut second_data = data.clone();
+                let tail = second_data.len() - 16;
+                getrandom::getrandom(&mut second_data[tail..]).unwrap();
+                std::fs::write(&second_authority, &second_data).unwrap();
+                std::fs::set_permissions(&second_authority, std::fs::Permissions::from_mode(0o400))
+                    .unwrap();
+                struct Server(std::process::Child);
+                impl Drop for Server {
+                    fn drop(&mut self) {
+                        let _ = self.0.kill();
+                        let _ = self.0.wait();
+                    }
+                }
+                let mut second_server = Server(
+                    Command::new("Xvfb")
+                        .args([
+                            "-displayfd",
+                            "1",
+                            "-screen",
+                            "0",
+                            "320x240x24",
+                            "-nolisten",
+                            "tcp",
+                            "-auth",
+                        ])
+                        .arg(&second_authority)
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .unwrap(),
+                );
+                let stdout = second_server.0.stdout.take().unwrap();
+                let (sender, receiver) = std::sync::mpsc::channel();
+                let reader = std::thread::spawn(move || {
+                    let mut line = String::new();
+                    BufReader::new(stdout).read_line(&mut line).unwrap();
+                    let _ = sender.send(line);
+                });
+                let second_display = format!(
+                    ":{}",
+                    receiver
+                        .recv_timeout(std::time::Duration::from_secs(10))
+                        .unwrap()
+                        .trim()
+                );
+                reader.join().unwrap();
+                let parsed = x11rb::reexports::x11rb_protocol::parse_display::parse_display(Some(
+                    &second_display,
+                ))
+                .unwrap();
+                let (stream, _) = x11rb::rust_connection::DefaultStream::connect(
+                    &parsed.connect_instruction().next().unwrap(),
+                )
+                .unwrap();
+                let second = RustConnection::connect_to_stream_with_auth_info(
+                    stream,
+                    usize::from(parsed.screen),
+                    b"MIT-MAGIC-COOKIE-1".to_vec(),
+                    second_data[tail..].to_vec(),
+                )
+                .unwrap();
+                let second_root = second.setup().roots[usize::from(parsed.screen)].root;
+                let peer_window = second.generate_id().unwrap();
+                second
+                    .create_window(
+                        0,
+                        peer_window,
+                        second_root,
+                        0,
+                        0,
+                        100,
+                        100,
+                        0,
+                        WindowClass::INPUT_OUTPUT,
+                        0,
+                        &CreateWindowAux::new(),
+                    )
+                    .unwrap()
+                    .check()
+                    .unwrap();
+                let second_atom = |name: &[u8]| {
+                    second
+                        .intern_atom(false, name)
+                        .unwrap()
+                        .reply()
+                        .unwrap()
+                        .atom
+                };
+                second
+                    .change_property32(
+                        PropMode::REPLACE,
+                        peer_window,
+                        second_atom(b"_NET_WM_PID"),
+                        AtomEnum::CARDINAL,
+                        &[std::process::id()],
+                    )
+                    .unwrap()
+                    .check()
+                    .unwrap();
+                second
+                    .change_property32(
+                        PropMode::REPLACE,
+                        second_root,
+                        second_atom(b"_NET_CLIENT_LIST_STACKING"),
+                        AtomEnum::WINDOW,
+                        &[peer_window],
+                    )
+                    .unwrap()
+                    .check()
+                    .unwrap();
+                second.map_window(peer_window).unwrap().check().unwrap();
+                assert!(focus_window_for_pid(
+                    std::process::id(),
+                    &display,
+                    true,
+                    Some(&authority.with_file_name("missing-authority"))
+                )
+                .is_err());
+                assert!(focus_window_for_pid(
+                    std::process::id(),
+                    &display,
+                    true,
+                    Some(&second_authority)
+                )
+                .is_err());
+                assert!(focus_window_for_pid(
+                    std::process::id(),
+                    &second_display,
+                    true,
+                    Some(&authority)
+                )
+                .is_err());
+
                 let root = connection.setup().roots[screen].root;
                 let atom = |name: &[u8]| {
                     connection
@@ -3116,7 +3472,10 @@ mod x11_focus {
                 // The WM list is a snapshot: the selected window may disappear
                 // before its PID/geometry read. X protocol errors are readback,
                 // never permission to terminate the owner or claim focus.
-                assert!(focus_window_for_pid(std::process::id(), &display, true).is_err());
+                assert!(
+                    focus_window_for_pid(std::process::id(), &display, true, Some(&authority))
+                        .is_err()
+                );
                 // The same owner must remain usable for a subsequent live target.
                 let live = connection.generate_id().unwrap();
                 connection
@@ -3154,10 +3513,15 @@ mod x11_focus {
                     .check()
                     .unwrap();
                 assert_eq!(
-                    focus_window_for_pid(std::process::id(), &display, true).unwrap()["focused"],
+                    focus_window_for_pid(std::process::id(), &display, true, Some(&authority))
+                        .unwrap()["focused"],
                     true
                 );
-                close_windows_for_pid(std::process::id(), &display).unwrap();
+                close_windows_for_pid(std::process::id(), &display, Some(&authority)).unwrap();
+                assert_eq!(
+                    parent_env,
+                    [std::env::var_os("DISPLAY"), std::env::var_os("XAUTHORITY")]
+                );
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
                 loop {
                     if let Some(x11rb::protocol::Event::ClientMessage(event)) =
@@ -3174,6 +3538,52 @@ mod x11_focus {
                     );
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
+                assert_eq!(
+                    focus_window_for_pid(
+                        std::process::id(),
+                        &second_display,
+                        true,
+                        Some(&second_authority)
+                    )
+                    .unwrap()["focused"],
+                    true
+                );
+                close_windows_for_pid(std::process::id(), &second_display, Some(&second_authority))
+                    .unwrap();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                loop {
+                    if let Some(x11rb::protocol::Event::ClientMessage(event)) =
+                        second.poll_for_event().unwrap()
+                    {
+                        assert_eq!(event.window, peer_window);
+                        assert_eq!(event.type_, second_atom(b"WM_PROTOCOLS"));
+                        assert_eq!(event.data.as_data32()[0], second_atom(b"WM_DELETE_WINDOW"));
+                        break;
+                    }
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "peer polite close not delivered"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert_eq!(std::fs::read(&authority).unwrap(), data);
+                assert_eq!(std::fs::read(&second_authority).unwrap(), second_data);
+                assert_eq!(
+                    std::fs::metadata(&authority).unwrap().permissions().mode() & 0o777,
+                    0o400
+                );
+                assert_eq!(
+                    std::fs::metadata(&second_authority)
+                        .unwrap()
+                        .permissions()
+                        .mode()
+                        & 0o777,
+                    0o400
+                );
+                assert_eq!(
+                    parent_env,
+                    [std::env::var_os("DISPLAY"), std::env::var_os("XAUTHORITY")]
+                );
                 return;
             }
             const PRIVATE: &str = "AGENT_BROWSER_X11_RACE_FIXTURE_NAMESPACES";
@@ -3217,6 +3627,17 @@ mod x11_focus {
                 .status()
                 .unwrap()
                 .success());
+            let authority = fixture.join("authority");
+            let mut cookie = [0u8; 16];
+            getrandom::getrandom(&mut cookie).unwrap();
+            let mut bytes = 65535u16.to_be_bytes().to_vec();
+            for value in [&b""[..], &b""[..], &b"MIT-MAGIC-COOKIE-1"[..], &cookie[..]] {
+                bytes.extend_from_slice(&(value.len() as u16).to_be_bytes());
+                bytes.extend_from_slice(value);
+            }
+            std::fs::write(&authority, bytes).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&authority, std::fs::Permissions::from_mode(0o600)).unwrap();
             let diagnostics = std::fs::File::create(fixture.join("xvfb.log")).unwrap();
             let mut server = Command::new("Xvfb")
                 .args([
@@ -3227,8 +3648,9 @@ mod x11_focus {
                     "320x240x24",
                     "-nolisten",
                     "tcp",
-                    "-ac",
+                    "-auth",
                 ])
+                .arg(&authority)
                 .stdout(Stdio::piped())
                 .stderr(diagnostics)
                 .env_remove("XAUTHORITY")
@@ -3248,7 +3670,7 @@ mod x11_focus {
                 Command::new(std::env::current_exe().unwrap()).args([
                     "--exact", "native::browser::x11_focus::protocol_tests::vanished_window_does_not_terminate_browser_owner",
                     "--ignored", "--nocapture", "--test-threads=1"])
-                    .env(CHILD, format!(":{}", number.trim())).env("HOME", &fixture).env_remove("XAUTHORITY").status()
+                    .env(CHILD, format!(":{}", number.trim())).env("AGENT_BROWSER_X11_FIXTURE_AUTHORITY", &authority).env("HOME", &fixture).env_remove("DISPLAY").env_remove("XAUTHORITY").status()
             } else {
                 Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
@@ -3364,6 +3786,10 @@ mod tests {
             record.details.as_ref().unwrap()["phase"],
             "process_endpoint"
         );
+        assert_eq!(
+            record.details.as_ref().unwrap()["causeCode"],
+            "chrome_exited_before_devtools"
+        );
         let serialized = serde_json::to_string(&record).unwrap();
         assert!(!serialized.contains("synthetic-secret-value"));
         assert!(!serialized.contains("/synthetic/private-authority"));
@@ -3448,6 +3874,68 @@ mod tests {
             .contains("synthetic-private-remote-error"));
     }
 
+    #[tokio::test]
+    async fn focusing_a_maximized_window_preserves_foreground_without_reapplying_bounds() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("ws://{}", listener.local_addr().unwrap());
+        let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let calls = recorded.clone();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let mut window_state = "normal";
+            while let Some(Ok(Message::Text(text))) = socket.next().await {
+                let request: Value = serde_json::from_str(&text).unwrap();
+                let method = request["method"].as_str().unwrap();
+                let result = match method {
+                    "Browser.getWindowForTarget" => {
+                        json!({"windowId": 7, "bounds": {"windowState": window_state}})
+                    }
+                    "Browser.setWindowBounds" => {
+                        assert_eq!(request["params"]["windowId"], 7);
+                        window_state = "maximized";
+                        json!({})
+                    }
+                    _ => json!({}),
+                };
+                if matches!(
+                    method,
+                    "Browser.getWindowForTarget" | "Browser.setWindowBounds" | "Page.bringToFront"
+                ) {
+                    calls.lock().unwrap().push(method.to_owned());
+                }
+                socket
+                    .send(Message::Text(
+                        json!({"id":request["id"],"result":result})
+                            .to_string()
+                            .into(),
+                    ))
+                    .await
+                    .unwrap();
+            }
+        });
+        let manager = BrowserManager::connect_cdp_direct(&endpoint).await.unwrap();
+        for _ in 0..2 {
+            let result = manager.focus_for_view(true).await.unwrap();
+            assert_eq!(result["broughtToFront"], true);
+            assert_eq!(result["maximized"], true);
+        }
+        server.abort();
+        assert_eq!(
+            *recorded.lock().unwrap(),
+            [
+                "Page.bringToFront",
+                "Browser.getWindowForTarget",
+                "Browser.setWindowBounds",
+                "Page.bringToFront",
+                "Browser.getWindowForTarget"
+            ]
+        );
+    }
+
     /// Opt-in physical oracle on a fresh task-owned Xvfb/Openbox desktop.
     /// The private namespace driver owns the display and process cleanup.
     #[cfg(target_os = "linux")]
@@ -3497,7 +3985,7 @@ mod tests {
                 manager.client.send_command("Runtime.evaluate",Some(json!({"expression":expression,"returnByValue":true})),Some(&session)).await.map_err(|e|format!("set synthetic title for {target}: {e}"))?;
             }
             for (target, title) in [(&alice,"P237 Alice physical"),(&bob,"P237 Bob physical"),(&alice,"P237 Alice physical")] {
-                manager.tab_switch_target_id(target).await.map_err(|e|format!("switch exact physical target {target}: {e}"))?;
+                manager.activate_attached_view_target(target).await.map_err(|e|format!("activate exact physical target {target}: {e}"))?;
                 let focused = manager.focus_for_view(true).await.map_err(|e|format!("focus exact physical target {target}: {e}"))?;
                 let window = manager.client.send_command("Browser.getWindowForTarget",Some(json!({"targetId":target})),None).await?;
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
@@ -3543,7 +4031,7 @@ mod tests {
             println!("physical-background-observation: {}",json!({"targetId":bob,"title":observed_title,"url":observed_url,"beforeWindow":foreground,"afterWindow":after,"inputWindow":input}));
             // Logical observation binding must not suppress explicit native
             // activation of that now-already-bound target.
-            manager.tab_switch_target_id(&bob).await?;
+            manager.activate_attached_view_target(&bob).await?;
             manager.focus_for_view(true).await?;
             let active = std::process::Command::new("xdotool").args(["getactivewindow"]).output().map_err(|e|e.to_string())?;
             let active = String::from_utf8_lossy(&active.stdout).trim().to_owned();
@@ -3580,13 +4068,65 @@ mod tests {
     async fn exact_tab_close_requires_acknowledged_target_removal_and_preserves_peers() {
         // Exercise real CDP transport with only the owned target attached, as
         // happens after retained-handle recovery. Physical peers stay unattached.
-        for (close_ok, delayed, after_ids, expected_ok) in [
-            (true, false, vec!["peer-a", "peer-b"], true),
-            (true, true, vec!["peer-a", "peer-b"], true),
-            (false, false, vec!["peer-a", "owned", "peer-b"], false),
-            (true, false, vec!["peer-a", "owned", "peer-b"], false),
-            (true, false, vec!["peer-b"], false),
+        let peers = ["peer-a", "owned", "peer-b"];
+        for (expiry, attached, before_ids, close_ok, delayed, after_ids, expected_ok) in [
+            (
+                false,
+                true,
+                peers.as_slice(),
+                true,
+                false,
+                vec!["peer-a", "peer-b"],
+                true,
+            ),
+            (
+                false,
+                true,
+                peers.as_slice(),
+                true,
+                true,
+                vec!["peer-a", "peer-b"],
+                true,
+            ),
+            (
+                false,
+                true,
+                peers.as_slice(),
+                false,
+                false,
+                peers.to_vec(),
+                false,
+            ),
+            (
+                false,
+                true,
+                peers.as_slice(),
+                true,
+                false,
+                peers.to_vec(),
+                false,
+            ),
+            (
+                false,
+                true,
+                peers.as_slice(),
+                true,
+                false,
+                vec!["peer-b"],
+                false,
+            ),
+            (true, false, ["owned"].as_slice(), true, false, vec![], true),
+            (
+                true,
+                false,
+                peers.as_slice(),
+                true,
+                false,
+                vec!["peer-a", "peer-b"],
+                true,
+            ),
         ] {
+            let before_ids = before_ids.to_vec();
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let commands = StdArc::new(StdMutex::new(Vec::<Value>::new()));
@@ -3605,13 +4145,13 @@ mod tests {
                         "Target.getTargets" => {
                             inventories += 1;
                             let ids = if inventories == 1 || (delayed && inventories == 2) {
-                                vec!["peer-a", "owned", "peer-b"]
+                                before_ids.clone()
                             } else {
                                 after_ids.clone()
                             };
                             json!({"targetInfos": ids.iter().map(|id| json!({
                                 "targetId":id,"type":"page","title":"","url":"about:blank",
-                                "attached": *id == "owned"
+                                "attached": attached && *id == "owned"
                             })).collect::<Vec<_>>()})
                         }
                         "Target.closeTarget" => {
@@ -3637,13 +4177,16 @@ mod tests {
                 retained_profile: None,
                 verified_local_download_source: None,
                 ws_url: format!("ws://{address}"),
-                pages: vec![PageInfo {
-                    target_id: "owned".into(),
-                    session_id: "owned-session".into(),
-                    url: "about:blank".into(),
-                    title: String::new(),
-                    target_type: "page".into(),
-                }],
+                pages: attached
+                    .then(|| PageInfo {
+                        target_id: "owned".into(),
+                        session_id: "owned-session".into(),
+                        url: "about:blank".into(),
+                        title: String::new(),
+                        target_type: "page".into(),
+                    })
+                    .into_iter()
+                    .collect(),
                 active_page_index: 0,
                 default_timeout_ms: 1000,
                 download_path: None,
@@ -3652,9 +4195,9 @@ mod tests {
                 bootstrap_mode: CdpBootstrapMode::Eager,
                 eager_session_ids: HashSet::new(),
             };
-            let result = manager.tab_close_target_id_for_release("owned").await;
+            let result = manager.close_target_with_readback("owned", expiry).await;
             assert_eq!(result.is_ok(), expected_ok, "{result:?}");
-            assert_eq!(manager.pages.is_empty(), expected_ok);
+            assert_eq!(manager.pages.is_empty(), expected_ok || !attached);
             assert_eq!(
                 commands
                     .lock()
@@ -4150,6 +4693,31 @@ mod tests {
         assert_eq!(
             to_ai_friendly_error("Element not found"),
             "Element not found. Verify the selector is correct and the element exists in the DOM."
+        );
+    }
+
+    #[test]
+    fn test_to_ai_friendly_error_preserves_owner_and_page_provenance() {
+        for error in [
+            "Evaluation error: Error: element not found timeout cancelled before dispatch",
+            "CDP error (Runtime.evaluate): page reported element is not visible",
+            "CDP command timed out: Page.navigate",
+            "Navigation failed: net::ERR_CONNECTION_TIMED_OUT",
+            "Timeout waiting for Page.loadEventFired",
+            "Failed to read: timeout on original response",
+            "browser_control_human_active: wait timeout metadata",
+            "arbitrary provider prose contains timeout and element not found",
+            "custom intercept message from unrelated service",
+        ] {
+            assert_eq!(to_ai_friendly_error(error), error, "{error}");
+        }
+        let error = "Evaluation error: Error: Service job was cancelled before dispatch";
+        let failure =
+            crate::native::service_failure::classify_service_failure(&to_ai_friendly_error(error));
+        assert_eq!(failure.code, "browser_action_evaluation_exception");
+        assert_eq!(
+            failure.effect_state,
+            crate::native::service_failure::ServiceEffectState::EffectUncertain
         );
     }
 

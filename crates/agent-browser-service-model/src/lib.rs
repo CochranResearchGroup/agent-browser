@@ -17,6 +17,7 @@ mod browser_launch_custody;
 pub use browser_launch_custody::{
     BrowserLaunchCustodyError, BrowserLaunchCustodyRecord, BrowserLaunchCustodyStore,
     BrowserLaunchIntent, LaunchCustodyAdmission, LaunchCustodyStoreError,
+    PublishedBrowserLaunchCustody,
 };
 mod abandoned_browser_retirement;
 mod browser_capability_registry;
@@ -63,14 +64,17 @@ mod remote_view_native_handoff;
 mod remote_view_retention;
 mod remote_view_tab_handoff;
 pub use remote_view_tab_handoff::{
-    remote_view_handoff_resume_intent, remote_view_native_target_digest,
-    resolve_remote_view_tab_handoff, retain_remote_view_tab_handoff,
-    retain_remote_view_tab_handoff_at, BrowserRetentionPolicy, RemoteViewTabHandoff,
-    RemoteViewTabHandoffRecreation, RemoteViewTabHandoffResumeIntent, RemoteViewTabHandoffTarget,
-    RemoteViewTabNativeObservation, RemoteViewTabView, DEFAULT_REMOTE_VIEW_HANDOFF_TTL_MS,
+    remote_view_handoff_reopen_intent, remote_view_handoff_resume_intent,
+    remote_view_native_target_digest, resolve_remote_view_tab_handoff,
+    retain_remote_view_tab_handoff, retain_remote_view_tab_handoff_at, BrowserRetentionPolicy,
+    RemoteViewTabHandoff, RemoteViewTabHandoffRecreation, RemoteViewTabHandoffReopen,
+    RemoteViewTabHandoffResumeIntent, RemoteViewTabHandoffTarget, RemoteViewTabNativeObservation,
+    RemoteViewTabView, DEFAULT_REMOTE_VIEW_HANDOFF_TTL_MS,
 };
 mod request_provenance;
 mod runtime_owner_projection;
+mod service_time_origin;
+pub use service_time_origin::{ServiceTimeOrigin, SERVICE_TIME_ORIGIN_SCHEMA_V1};
 mod service_authentication_run;
 mod service_challenge_task;
 mod service_state;
@@ -85,16 +89,18 @@ pub use abandoned_browser_retirement::{
     ABANDONED_BROWSER_RETIREMENT_PLAN_SCHEMA_V1,
 };
 pub use browser_capability_registry::{
-    browser_profile_compatibility_matches, BrowserCapabilityRegistry,
+    browser_profile_compatibility_matches, normalize_browser_build_record,
+    BrowserCapabilityRegistry,
 };
 pub use browser_desktop_selector::{
     select_least_crowded_remote_view_desktop, RemoteViewDesktopCandidate,
     RemoteViewDesktopSelection,
 };
 pub use browser_idle_retirement::{
-    BrowserActivityRecord, BrowserIdleRetirementAdmission, BrowserIdleRetirementCustodyStore,
-    BrowserIdleRetirementEffect, BrowserIdleRetirementEffectAdmission, BrowserIdleRetirementIntent,
-    BrowserIdleRetirementRecord, BrowserIdleRetirementScope, BrowserIdleRetirementStoreError,
+    BrowserActivityAdmissionConflict, BrowserActivityRecord, BrowserIdleRetirementAdmission,
+    BrowserIdleRetirementCustodyStore, BrowserIdleRetirementEffect,
+    BrowserIdleRetirementEffectAdmission, BrowserIdleRetirementIntent, BrowserIdleRetirementRecord,
+    BrowserIdleRetirementScope, BrowserIdleRetirementStoreError, BrowserOperationCustody,
 };
 pub use browser_process::{
     BrowserHealth, BrowserHealthObservation, BrowserProcess, BrowserRecordAuthoritySource,
@@ -127,17 +133,17 @@ pub use browser_session_manager::{
     BrowserAdoptedProcessIdentity, BrowserDesktopBinding, BrowserHistoryCompactionEvent,
     BrowserIdleRetirementGuard, BrowserLaunch, BrowserNavigationDailySummary,
     BrowserNavigationRecord, BrowserPlacement, BrowserProfileIntent, BrowserRecovery,
-    BrowserSessionEffects, BrowserSessionManager, BrowserSessionManagerConfig,
-    BrowserSessionRetentionClaim, BrowserSessionRetentionRequest, BrowserSessionState,
-    BrowserTabAcquisition, BrowserTabEndReason, BrowserTabLifetime, BrowserTabSource,
-    BrowserTaskArtifactReference, BrowserTaskMetadata, BrowserTaskOperation,
-    BrowserTaskOperationState, CloseBrowserSessionResult, CloseBrowserTabResult,
-    FocusBrowserResult, ManagedBrowserCommandEffects, ManagedBrowserInstance,
-    ManagedBrowserSession, ManagedBrowserTab, ManagedBrowserTabRequest, ManagedDisposableProfile,
-    OpenBrowserSession, OpenBrowserSessionResult, PendingHumanTabRetention,
-    ReapBrowserSessionsResult, SessionBrowserDisposition, SessionCloseDisposition,
-    SessionEndReason, SessionRecordDisposition, TerminalBrowserSession, TerminalBrowserTab,
-    BROWSER_SESSION_STATE_SCHEMA_V1,
+    BrowserRetentionHold, BrowserSessionEffects, BrowserSessionManager,
+    BrowserSessionManagerConfig, BrowserSessionRetentionClaim, BrowserSessionRetentionRequest,
+    BrowserSessionState, BrowserTabAcquisition, BrowserTabEndReason, BrowserTabExpiryError,
+    BrowserTabLifetime, BrowserTabSource, BrowserTaskArtifactReference, BrowserTaskMetadata,
+    BrowserTaskOperation, BrowserTaskOperationState, CloseBrowserSessionResult,
+    CloseBrowserTabResult, FocusBrowserResult, ManagedBrowserCommandEffects,
+    ManagedBrowserInstance, ManagedBrowserSession, ManagedBrowserTab, ManagedBrowserTabRequest,
+    ManagedDisposableProfile, OpenBrowserSession, OpenBrowserSessionResult,
+    PendingHumanTabRetention, ReapBrowserSessionsResult, SessionBrowserDisposition,
+    SessionCloseDisposition, SessionEndReason, SessionRecordDisposition, TerminalBrowserSession,
+    TerminalBrowserTab, BROWSER_SESSION_STATE_SCHEMA_V1,
 };
 pub use crash_regeneration::{
     apply_phase_receipt, begin_or_resume, crash_regeneration_statuses, finish_ready, interrupt,
@@ -150,7 +156,8 @@ pub use entity_source::{ServiceEntitySource, ServiceEntitySources};
 pub use failure_recourse::{
     child_access_failure_evidence, classify_service_failure, operator_focus_failure_code,
     profile_child_denial_error, ServiceEffectState, ServiceFailureAxis, ServiceFailurePhase,
-    ServiceFailureRecourse, ServiceRetryDisposition, SERVICE_FAILURE_RECOURSE_SCHEMA_VERSION,
+    ServiceFailureRecourse, ServiceRetryDisposition, DOWNLOAD_RETRY_WARNING,
+    SERVICE_FAILURE_RECOURSE_SCHEMA_VERSION,
 };
 pub use incident::{
     ServiceIncident, ServiceIncidentEscalation, ServiceIncidentSeverity, ServiceIncidentState,
@@ -159,7 +166,7 @@ pub use incident::{
 };
 pub use job_event::{
     JobControlPlaneMode, JobPriority, JobState, JobTarget, ServiceEvent, ServiceEventKind,
-    ServiceJob, SERVICE_EVENT_KIND_VALUES, SERVICE_JOB_CONTROL_PLANE_MODE_VALUES,
+    ServiceJob, ServiceJobWorker, SERVICE_EVENT_KIND_VALUES, SERVICE_JOB_CONTROL_PLANE_MODE_VALUES,
     SERVICE_JOB_NAMING_WARNING_MISSING_AGENT_NAME, SERVICE_JOB_NAMING_WARNING_MISSING_SERVICE_NAME,
     SERVICE_JOB_NAMING_WARNING_MISSING_TASK_NAME, SERVICE_JOB_NAMING_WARNING_VALUES,
     SERVICE_JOB_PRIORITY_VALUES, SERVICE_JOB_STATE_VALUES,
@@ -216,8 +223,8 @@ pub use profile_policy_migration::{
     PROFILE_POLICY_MIGRATION_SCHEMA_VERSION,
 };
 pub use profile_readiness::{
-    BrowserBuild, BrowserProfileCompatibilityEvidence, ProfileAllocationPolicy,
-    ProfileKeyringPolicy, ProfileReadinessState, ProfileTargetReadiness,
+    deserialize_browser_build_label, BrowserBuild, BrowserProfileCompatibilityEvidence,
+    ProfileAllocationPolicy, ProfileKeyringPolicy, ProfileReadinessState, ProfileTargetReadiness,
     SERVICE_BROWSER_BUILD_VALUES, SERVICE_PROFILE_ALLOCATION_VALUES,
     SERVICE_PROFILE_KEYRING_VALUES, SERVICE_PROFILE_READINESS_VALUES,
 };
@@ -315,12 +322,12 @@ pub use service_authentication_run::{
     complete_challenge_authentication_action, complete_credential_delivery_action,
     complete_service_authentication_run_start, complete_site_authentication_action,
     prepare_service_authentication_run_start, project_service_authentication_run,
-    require_live_authentication_run, reserve_authentication_effect, PendingAuthenticationEffect,
-    PreparedServiceAuthenticationRunStart, ServiceAuthenticationRunCompletion,
-    ServiceAuthenticationRunError, ServiceAuthenticationRunProjection,
-    ServiceAuthenticationRunRecord, ServiceAuthenticationRunStartDecision,
-    ServiceAuthenticationRunStartInput, ServiceAuthenticationRunStateError,
-    SERVICE_AUTHENTICATION_RUN_SCHEMA_VERSION,
+    require_live_authentication_run, reserve_authentication_effect, AuthenticationJourneyRole,
+    PendingAuthenticationEffect, PreparedServiceAuthenticationRunStart,
+    ServiceAuthenticationRunCompletion, ServiceAuthenticationRunError,
+    ServiceAuthenticationRunProjection, ServiceAuthenticationRunRecord,
+    ServiceAuthenticationRunStartDecision, ServiceAuthenticationRunStartInput,
+    ServiceAuthenticationRunStateError, SERVICE_AUTHENTICATION_RUN_SCHEMA_VERSION,
 };
 pub use service_challenge_task::{
     admit_challenge_consumer_from_receipt, cancel_service_challenge_task,
@@ -375,4 +382,14 @@ mod remote_view_session_pool;
 pub use remote_view_session_pool::{
     prepare_remote_view_session_pool, replenish_remote_view_session_pool,
     RemoteViewPoolRequestStore, RemoteViewPreparedSessionPool, RemoteViewSessionPool,
+    POOL_PROVISIONING_FAILURE,
+};
+
+mod workspace_profile_library;
+pub use workspace_profile_library::*;
+
+mod lost_task_retirement;
+pub use lost_task_retirement::{
+    freeze_task_retirement, retire_lost_task, LostTaskRetirementObservation,
+    LostTaskRetirementRequest,
 };

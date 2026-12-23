@@ -5,11 +5,13 @@ mod cdp_loop;
 pub(crate) mod chat;
 mod dashboard;
 mod dashboard_auth;
+mod native_browser_mode;
 mod remote_view_presentation;
 pub(crate) use dashboard_auth::{
     verify_operator_focus, verify_operator_focus_scope, verify_operator_tab_close,
-    OperatorFocusScope,
+    verify_session_close, OperatorFocusScope,
 };
+pub(crate) use remote_view_presentation::IM_RECEIPTS_OPEN_APP_TIMEOUT;
 mod discovery;
 mod foreign_cdp_control;
 mod guacamole_primary_binding;
@@ -23,14 +25,12 @@ mod websocket;
 pub use cdp_loop::{ack_screencast_frame, start_screencast, stop_screencast};
 pub(crate) use dashboard::ensure_dashboard_service_backend;
 pub use dashboard::run_dashboard_server;
+#[cfg(all(test, unix))]
+pub(crate) use dashboard::run_native_handoff_http_fixture;
 #[cfg(test)]
 pub(crate) use dashboard::{
     dashboard_service_status_with_transports, service_status_dashboard_cli_fallback_fixture,
     service_status_handler_fixture, service_status_http_body_fixture,
-};
-#[cfg(all(test, unix))]
-pub(crate) use dashboard::{
-    native_handoff_http_fixture_credentials, run_native_handoff_http_fixture,
 };
 #[cfg(test)]
 pub(crate) use http::runtime_manifest_json_for_executable;
@@ -570,3 +570,6 @@ mod tests {
         assert_eq!(meta.page_scale_factor, 1.0);
     }
 }
+
+#[cfg(test)]
+pub(crate) use dashboard_auth::test_ingress::TestIngress as NativeHandoffTestIngress;

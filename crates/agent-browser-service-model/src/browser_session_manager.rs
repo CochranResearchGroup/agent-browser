@@ -57,6 +57,24 @@ pub trait BrowserIdleRetirementGuard {}
 impl BrowserIdleRetirementGuard for () {}
 
 pub trait BrowserSessionEffects {
+    /// An explicit handoff can retain an exact live browser after idle cleanup.
+    /// This is not proof that an attempted close had no effect or completed.
+    fn retain_live_browser_for_handoff(
+        &mut self,
+        _expected: &BrowserSessionState,
+        _browser: &ManagedBrowserInstance,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Exclude active automatic-close workers while retaining a live original.
+    /// Production owners must use the same fence held through close dispatch.
+    fn acquire_handoff_retention_guard(
+        &mut self,
+    ) -> Result<Option<Box<dyn BrowserIdleRetirementGuard>>, String> {
+        Ok(None)
+    }
+
     /// Borrow an exact app browser using current local and Native observations.
     /// Unsupported adapters refuse before any launch or target effect.
     fn attach_app_browser(
@@ -76,6 +94,15 @@ pub trait BrowserSessionEffects {
     ) -> Result<crate::RemoteViewApplicationTarget, String> {
         Err("remote_view_native_observation_unsupported".into())
     }
+    /// Locate Native readiness for one observed replacement before publication.
+    /// This is observation only; the caller separately proves its process identity.
+    fn native_replacement_assignment_target(
+        &mut self,
+        target: &crate::RemoteViewTabHandoffTarget,
+        _recovery: &BrowserRecovery,
+    ) -> Result<crate::RemoteViewApplicationTarget, String> {
+        self.native_handoff_assignment_target(target)
+    }
     /// Register continuity with the native provider owner without a viewer
     /// grant or use assertion, after publication of the registration intent.
     fn register_native_handoff_observation(
@@ -90,6 +117,16 @@ pub trait BrowserSessionEffects {
 
     /// Read private provider evidence joined to published launch custody.
     /// Public command evidence must never substitute this owner read.
+    fn read_retained_native_handoff_use(
+        &mut self,
+        expected: &BrowserSessionState,
+        target: &crate::RemoteViewTabHandoffTarget,
+        registered: &crate::RemoteViewNativeHandoffObservation,
+    ) -> Result<crate::RemoteViewNativeHandoffUseRead, String> {
+        self.begin_browser_operation(expected, &target.browser)?;
+        self.observe_native_handoff_use(target, registered)
+    }
+
     fn observe_native_handoff_use(
         &mut self,
         _target: &crate::RemoteViewTabHandoffTarget,
@@ -198,6 +235,40 @@ pub trait BrowserSessionEffects {
         Ok(())
     }
 
+    /// Start an addressed operation without depending on unrelated profiles'
+    /// maintenance providers. The complete snapshot and target's own fences
+    /// remain authoritative; adapters without scoped work retain their behavior.
+    fn begin_browser_operation(
+        &mut self,
+        expected: &BrowserSessionState,
+        _browser: &ManagedBrowserInstance,
+    ) -> Result<(), String> {
+        self.begin_operation(expected)
+    }
+
+    /// Initialize only an exact retained browser observation. Implementations
+    /// must not reconcile, settle activity, launch, close or contact a provider.
+    fn begin_retained_observation(
+        &mut self,
+        _expected: &BrowserSessionState,
+        _browser: &ManagedBrowserInstance,
+    ) -> Result<(), String> {
+        Err("browser_session_retained_observation_unavailable".into())
+    }
+
+    /// Finish only an already-settled original close before retained recovery.
+    /// Returning a state means it was atomically published against `expected`;
+    /// the host must adopt that exact baseline before attempting a new launch.
+    fn reconcile_retained_browser_close(
+        &mut self,
+        _expected: &BrowserSessionState,
+        _browser: &ManagedBrowserInstance,
+        _profile: &BrowserProfileCatalogEntry,
+        _ended_at_ms: u64,
+    ) -> Result<Option<BrowserSessionState>, String> {
+        Ok(None)
+    }
+
     /// Initialize the borrowed task-expiry phase without allowing unrelated
     /// Native preparation recovery to precede its durable publication.
     fn begin_borrowed_retirement_operation(
@@ -213,6 +284,12 @@ pub trait BrowserSessionEffects {
     }
     fn pending_idle_retirement_ids(&self) -> Vec<String> {
         Vec::new()
+    }
+
+    /// Acknowledge only exact durable completed retirement receipts. This must
+    /// not observe a process, call a provider, publish state or replay effects.
+    fn acknowledge_completed_idle_retirements(&mut self) -> Result<(), String> {
+        Ok(())
     }
 
     /// Called after atomic publication, never from guard destruction. Unknown
@@ -249,6 +326,11 @@ pub trait BrowserSessionEffects {
         Err("browser_session_idle_effect_readback_unavailable".into())
     }
 
+    /// Positive exit evidence for settling an interrupted activity during startup of an operation.
+    fn activity_original_ended(&mut self, scope: &crate::BrowserIdleRetirementScope) -> bool {
+        self.observe_idle_retirement_effect(scope, None) == Ok(true)
+    }
+
     fn browser_is_live(&mut self, browser: &ManagedBrowserInstance) -> Result<bool, String>;
 
     fn launch_browser(
@@ -266,6 +348,35 @@ pub trait BrowserSessionEffects {
         Ok(true)
     }
 
+    /// Explain the same read-only permission check used by the reaper.
+    fn idle_browser_close_holds(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+    ) -> Result<Vec<BrowserRetentionHold>, String> {
+        Ok(if self.permits_idle_browser_close(browser)? {
+            Vec::new()
+        } else {
+            vec![BrowserRetentionHold::browser(
+                browser,
+                "browser_session_idle_retirement_held",
+                "Inspect current task ownership and connected viewers before retrying.",
+            )]
+        })
+    }
+
+    /// Read physical page occupancy independently of the tracked tab registry.
+    fn idle_browser_is_empty(&mut self, _browser: &ManagedBrowserInstance) -> Result<bool, String> {
+        Ok(true)
+    }
+
+    /// Recheck physical occupancy within the close effect.
+    fn close_empty_browser(&mut self, browser: &ManagedBrowserInstance) -> Result<(), String> {
+        if !self.idle_browser_is_empty(browser)? {
+            return Err("browser_session_idle_live_targets".into());
+        }
+        self.close_browser(browser)
+    }
+
     /// Revalidate current activity and retain adapter admission exclusion until
     /// the caller finishes automatic close effects. None defers without effects.
     /// Provider-free adapters have no concurrent authority and use the fallback;
@@ -280,6 +391,11 @@ pub trait BrowserSessionEffects {
             }
         }
         Ok(Some(Box::new(())))
+    }
+
+    /// Take evidence captured by the most recent retirement admission.
+    fn take_idle_retirement_holds(&mut self) -> Vec<BrowserRetentionHold> {
+        Vec::new()
     }
 
     /// Qualify this exact orphan allocation and retain activity admission through
@@ -319,12 +435,44 @@ pub trait BrowserSessionEffects {
     }
 
     fn close_browser(&mut self, browser: &ManagedBrowserInstance) -> Result<(), String>;
+    /// Explicit whole-browser closure after attribution/custody admission. The
+    /// ordinary task close path keeps its normal graceful-window semantics.
+    fn close_browser_for_operator(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+    ) -> Result<(), String> {
+        self.close_browser(browser)
+    }
+    /// Dispatch a normal close for an exactly verified owned manual browser.
+    /// Ok means positive dispatch acknowledgement, not process exit. Errors may
+    /// have uncertain effects and must never be automatically replayed.
+    fn dispatch_graceful_browser_close(
+        &mut self,
+        _browser: &ManagedBrowserInstance,
+    ) -> Result<(), String> {
+        Err("browser_graceful_close_dispatch_unsupported".into())
+    }
 
     fn acquire_initial_tab(
         &mut self,
         browser: &ManagedBrowserInstance,
         attributed_target_ids: &[String],
     ) -> Result<BrowserTabAcquisition, String>;
+
+    /// Reuse one restored page, preferring its recorded URL, before creating a tab.
+    /// Existing restored pages retain their current document and form state.
+    fn acquire_recovery_tab(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+        attributed_target_ids: &[String],
+        _url: Option<&str>,
+    ) -> Result<BrowserTabAcquisition, String> {
+        if attributed_target_ids.is_empty() {
+            self.acquire_initial_tab(browser, attributed_target_ids)
+        } else {
+            self.create_tab(browser)
+        }
+    }
 
     /// Acquire this named task's first tab without replaying an observed effect
     /// when session publication fails. Profile and task context are authoritative
@@ -349,6 +497,19 @@ pub trait BrowserSessionEffects {
         browser: &ManagedBrowserInstance,
         tab: &ManagedBrowserTab,
     ) -> Result<(), String>;
+
+    /// Returns whether this operation closed the target. A false result
+    /// requires a verified absent target.
+    fn expire_tab(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+        tab: &ManagedBrowserTab,
+        _now_ms: u64,
+    ) -> Result<bool, BrowserTabExpiryError> {
+        self.close_tab(browser, tab)
+            .map(|()| true)
+            .map_err(Into::into)
+    }
 
     fn navigate(
         &mut self,
@@ -476,12 +637,29 @@ impl BrowserPlacement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenBrowserSession {
     pub placement: Option<BrowserPlacement>,
+    /// Initial Native URL for a CDP-free disposable allocation; retained with its data.
+    pub manual_login_url: Option<String>,
+    /// Verified executable for a newly allocated disposable profile.
+    pub disposable_executable: Option<String>,
     pub session_name: String,
     pub profile_intent: BrowserProfileIntent,
     pub activity_at_ms: u64,
 }
 
 impl OpenBrowserSession {
+    /// Pin a verified executable before the first disposable browser effect.
+    pub fn with_disposable_executable(mut self, path: impl Into<String>) -> Self {
+        self.disposable_executable = Some(path.into());
+        self
+    }
+
+    /// Request a CDP-free disposable browser through the existing Native launch path.
+    /// The caller validates provider readiness and URL before admission.
+    pub fn with_manual_login_url(mut self, url: impl Into<String>) -> Self {
+        self.manual_login_url = Some(url.into());
+        self
+    }
+
     /// Constrain this open without changing ordinary default placement.
     pub fn with_placement(mut self, placement: BrowserPlacement) -> Self {
         self.placement = Some(placement);
@@ -497,6 +675,8 @@ impl OpenBrowserSession {
     ) -> Self {
         Self {
             placement: None,
+            manual_login_url: None,
+            disposable_executable: None,
             session_name: session_name.into(),
             profile_intent: BrowserProfileIntent::ExistingDisposable {
                 profile_id: profile_id.into(),
@@ -511,6 +691,8 @@ impl OpenBrowserSession {
     ) -> Self {
         Self {
             placement: None,
+            manual_login_url: None,
+            disposable_executable: None,
             session_name: session_name.into(),
             profile_intent: BrowserProfileIntent::Exact {
                 profile_id: profile_id.into(),
@@ -526,6 +708,8 @@ impl OpenBrowserSession {
     ) -> Self {
         Self {
             placement: None,
+            manual_login_url: None,
+            disposable_executable: None,
             session_name: session_name.into(),
             profile_intent: BrowserProfileIntent::Disposable {
                 policy_id: policy_id.into(),
@@ -570,6 +754,50 @@ pub struct CloseBrowserSessionResult {
     pub disposition: SessionCloseDisposition,
 }
 
+/// Evidence from an automatic tab close that did not reach a terminal outcome.
+#[derive(Debug)]
+pub enum BrowserTabExpiryError {
+    Retained(Box<BrowserRetentionHold>),
+    Readback(String),
+}
+
+impl From<String> for BrowserTabExpiryError {
+    fn from(error: String) -> Self {
+        Self::Readback(error)
+    }
+}
+
+/// Current reason an automatic retirement cannot proceed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserRetentionHold {
+    pub scope: String,
+    pub target_id: String,
+    pub browser_id: String,
+    pub reason_code: String,
+    pub evidence_id: Option<String>,
+    pub expires_at_ms: Option<u64>,
+    pub recovery: String,
+}
+
+impl BrowserRetentionHold {
+    pub fn browser(
+        browser: &ManagedBrowserInstance,
+        reason_code: impl Into<String>,
+        recovery: &str,
+    ) -> Self {
+        Self {
+            scope: "browser".into(),
+            target_id: browser.id.clone(),
+            browser_id: browser.id.clone(),
+            reason_code: reason_code.into(),
+            evidence_id: None,
+            expires_at_ms: None,
+            recovery: recovery.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReapBrowserSessionsResult {
     pub expired_tab_ids: Vec<String>,
@@ -578,6 +806,7 @@ pub struct ReapBrowserSessionsResult {
     pub closed_browser_ids: Vec<String>,
     pub deleted_disposable_profile_ids: Vec<String>,
     pub deferred_browser_errors: BTreeMap<String, String>,
+    pub retention_holds: Vec<BrowserRetentionHold>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -655,6 +884,8 @@ pub struct BrowserTabLifetime {
 pub enum BrowserTabEndReason {
     ExplicitClose,
     InactivityExpired,
+    TargetAlreadyAbsent,
+    BorrowedTargetReleased,
     SessionEnded,
     BrowserEnded,
 }
@@ -833,6 +1064,15 @@ pub enum BrowserTaskOperationState {
     Pending,
     OwnerAcknowledged,
     Uncertain,
+    /// Owner-signed proof that this refused original attempted no physical input.
+    /// Replaying this ID returns its original failed outcome, never input success.
+    OwnerRefusedNoEffect,
+}
+
+impl BrowserTaskOperationState {
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::OwnerAcknowledged | Self::OwnerRefusedNoEffect)
+    }
 }
 
 /// A completed local artifact operation, without its path or private contents.
@@ -870,6 +1110,15 @@ pub struct BrowserSessionRetentionClaim {
     pub expires_at_ms: u64,
     pub released: bool,
 }
+/// A service observation of an unchanged inactivity source. Legacy timestamps
+/// identify changes to the source but are never compared with service UTC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserExpiryObservation {
+    activity_token: u64,
+    observed_latest_utc_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct BrowserSessionState {
@@ -898,6 +1147,8 @@ pub struct BrowserSessionState {
     /// App context retained under the logical task session identifier.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub host_bindings: BTreeMap<String, crate::BrowserHostTaskBinding>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub expiry_observations: BTreeMap<String, BrowserExpiryObservation>,
     pub schema_version: String,
     pub retention_policy: crate::BrowserRetentionPolicy,
     /// Last native placement, advanced only by a successful independent launch.
@@ -926,12 +1177,17 @@ pub struct BrowserSessionState {
     /// until an explicit close clears the preference, including across restart.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub leave_open_session_ids: BTreeSet<String>,
+    /// Tabs individually restored to normal expiry within an otherwise held session.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub normal_expiry_tab_ids: BTreeSet<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub retention_claims: BTreeMap<String, BrowserSessionRetentionClaim>,
     pub disposable_profiles: BTreeMap<String, ManagedDisposableProfile>,
     pub tabs: BTreeMap<String, ManagedBrowserTab>,
     #[serde(default)]
     pub tab_lifetimes: BTreeMap<String, BrowserTabLifetime>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tab_lifetime_policy_sources: BTreeMap<String, String>,
     /// Original supplied context belongs to the tab, independently of its links.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tab_metadata: BTreeMap<String, BrowserTaskMetadata>,
@@ -952,6 +1208,7 @@ impl Default for BrowserSessionState {
             profile_operation_ids: BTreeMap::new(),
             hosted_continuity: BTreeMap::new(),
             host_policies: crate::BrowserHostPolicies::default(),
+            expiry_observations: BTreeMap::new(),
             schema_version: BROWSER_SESSION_STATE_SCHEMA_V1.to_string(),
             retention_policy: crate::BrowserRetentionPolicy::default(),
             last_remote_view_desktop_id: None,
@@ -970,10 +1227,12 @@ impl Default for BrowserSessionState {
             managed_tab_requests: BTreeMap::new(),
             sessions: BTreeMap::new(),
             leave_open_session_ids: BTreeSet::new(),
+            normal_expiry_tab_ids: BTreeSet::new(),
             retention_claims: BTreeMap::new(),
             disposable_profiles: BTreeMap::new(),
             tabs: BTreeMap::new(),
             tab_lifetimes: BTreeMap::new(),
+            tab_lifetime_policy_sources: BTreeMap::new(),
             tab_metadata: BTreeMap::new(),
             pending_human_tabs: BTreeMap::new(),
             tab_history: Vec::new(),
@@ -986,6 +1245,332 @@ impl Default for BrowserSessionState {
 }
 
 impl BrowserSessionState {
+    /// A per-tab operator restore takes precedence over the legacy session hold.
+    pub fn tab_is_kept_open(&self, tab: &ManagedBrowserTab) -> bool {
+        self.leave_open_session_ids.contains(&tab.session_id)
+            && !self.normal_expiry_tab_ids.contains(&tab.id)
+    }
+
+    /// Restore only selected tab policies. Keep the recorded activity generation.
+    pub fn restore_normal_tab_expiry(
+        &mut self,
+        ids: &BTreeSet<String>,
+        duration_ms: u64,
+    ) -> Result<(), String> {
+        if duration_ms == 0 || ids.is_empty() || ids.iter().any(|id| !self.tabs.contains_key(id)) {
+            return Err("Select existing tabs to use normal expiry.".into());
+        }
+        let mut sessions = BTreeSet::new();
+        for id in ids {
+            let tab = &self.tabs[id];
+            if self.leave_open_session_ids.contains(&tab.session_id) {
+                self.normal_expiry_tab_ids.insert(id.clone());
+                sessions.insert(tab.session_id.clone());
+            }
+            let lifetime = self
+                .tab_lifetimes
+                .entry(id.clone())
+                .or_insert(BrowserTabLifetime {
+                    inactivity_ms: None,
+                    pressure_inactivity_ms: None,
+                });
+            lifetime.inactivity_ms = Some(duration_ms);
+            for link in self
+                .remote_view_tab_handoffs
+                .values_mut()
+                .filter(|link| link.tab_id == *id && link.session_id == tab.session_id)
+            {
+                if let Some(resume) = link.resume.as_mut() {
+                    resume.tab_lifetime = Some(lifetime.clone());
+                }
+                self.tab_lifetime_policy_sources
+                    .insert(link.id.clone(), "operator_normal_expiry".into());
+            }
+        }
+        for session in sessions {
+            self.release_restored_session_hold(&session);
+        }
+        Ok(())
+    }
+
+    fn release_restored_session_hold(&mut self, session: &str) {
+        if self.leave_open_session_ids.contains(session)
+            && self
+                .normal_expiry_tab_ids
+                .iter()
+                .any(|id| self.tabs.get(id).is_some_and(|t| t.session_id == session))
+            && self
+                .tabs
+                .values()
+                .filter(|tab| tab.session_id == session)
+                .all(|tab| self.normal_expiry_tab_ids.contains(&tab.id))
+        {
+            self.leave_open_session_ids.remove(session);
+            self.normal_expiry_tab_ids.retain(|id| {
+                self.tabs
+                    .get(id)
+                    .is_some_and(|tab| tab.session_id != session)
+            });
+        }
+    }
+
+    /// Report only current-generation claim deadlines for live rail rows.
+    pub fn current_claim_deadlines(&self) -> BTreeMap<&str, Option<u64>> {
+        let mut result = BTreeMap::new();
+        for claim in self.retention_claims.values().filter(|claim| {
+            !claim.released
+                && retention_generation(self, &claim.session_id).as_deref()
+                    == Some(claim.generation.as_str())
+        }) {
+            let deadline =
+                self.retention_deadline("claim", &claim.claim_id, claim.expires_at_ms, 300_000);
+            result
+                .entry(claim.session_id.as_str())
+                .and_modify(|existing: &mut Option<u64>| {
+                    *existing = existing.zip(deadline).map(|(a, b)| a.max(b));
+                })
+                .or_insert(deadline);
+        }
+        result
+    }
+
+    pub fn pending_human_deadline(
+        &self,
+        tab_id: &str,
+        hold: &PendingHumanTabRetention,
+    ) -> Option<u64> {
+        self.retention_deadline(
+            "hold",
+            tab_id,
+            hold.requested_at_ms,
+            hold.expires_at_ms?.saturating_sub(hold.requested_at_ms),
+        )
+    }
+
+    /// Inspect the exact target's recorded holds using the reaper's time basis.
+    /// A missing time observation is reported independently from a current hold.
+    pub fn tab_retention_holds(
+        &self,
+        tab: &ManagedBrowserTab,
+        now_ms: Option<u64>,
+        qualified: bool,
+    ) -> Vec<BrowserRetentionHold> {
+        let mut holds = Vec::new();
+        let mut add = |scope: &str,
+                       target: &str,
+                       reason: &str,
+                       evidence: Option<&str>,
+                       expiry,
+                       recovery: &str| {
+            holds.push(BrowserRetentionHold {
+                scope: scope.into(),
+                target_id: target.into(),
+                browser_id: tab.browser_id.clone(),
+                reason_code: reason.into(),
+                evidence_id: evidence.map(str::to_owned),
+                expires_at_ms: expiry,
+                recovery: recovery.into(),
+            });
+        };
+        if self.tab_is_kept_open(tab) {
+            add(
+                "session",
+                &tab.session_id,
+                "leave_open",
+                None,
+                None,
+                "Close the task explicitly when its work is finished.",
+            );
+        }
+        if let Some(operation) = self
+            .sessions
+            .get(&tab.session_id)
+            .and_then(|session| self.profile_operation_ids.get(&session.profile_id))
+        {
+            add(
+                "session",
+                &tab.session_id,
+                "profile_operation",
+                Some(operation),
+                None,
+                "Inspect and finish the original profile operation.",
+            );
+        }
+        for claim in self.retention_claims.values().filter(|claim| {
+            claim.session_id == tab.session_id
+                && !claim.released
+                && retention_generation(self, &claim.session_id).as_deref()
+                    == Some(claim.generation.as_str())
+        }) {
+            let deadline = if qualified {
+                self.retention_deadline("claim", &claim.claim_id, claim.expires_at_ms, 300_000)
+            } else {
+                Some(claim.expires_at_ms)
+            };
+            if deadline
+                .zip(now_ms)
+                .is_none_or(|(deadline, now)| now < deadline)
+            {
+                let reason = if deadline.is_some() && now_ms.is_some() {
+                    "active_retention_claim"
+                } else {
+                    "retention_claim_time_unavailable"
+                };
+                add(
+                    "session",
+                    &tab.session_id,
+                    reason,
+                    Some(&claim.claim_id),
+                    deadline,
+                    "Wait for claim expiry or release the original claim through its owner.",
+                );
+            }
+        }
+        if let Some(hold) = self.pending_human_tabs.get(&tab.id) {
+            let deadline = hold.expires_at_ms.and_then(|deadline| {
+                if qualified {
+                    self.pending_human_deadline(&tab.id, hold)
+                } else {
+                    Some(deadline)
+                }
+            });
+            if deadline
+                .zip(now_ms)
+                .is_none_or(|(deadline, now)| now < deadline)
+            {
+                let reason =
+                    if hold.expires_at_ms.is_some() && (deadline.is_none() || now_ms.is_none()) {
+                        "pending_human_time_unavailable"
+                    } else {
+                        "pending_human_use"
+                    };
+                add(
+                    "tab",
+                    &tab.id,
+                    reason,
+                    Some(&hold.handoff_id),
+                    deadline,
+                    "Open the handoff to complete human use or close the task explicitly.",
+                );
+            }
+        }
+        if let Some(ttl) = self
+            .tab_lifetimes
+            .get(&tab.id)
+            .and_then(|lifetime| lifetime.inactivity_ms)
+        {
+            let deadline = if qualified {
+                self.retention_deadline("tab", &tab.id, tab.last_activity_at_ms, ttl)
+            } else {
+                tab.last_activity_at_ms.checked_add(ttl)
+            };
+            if deadline.is_none() || now_ms.is_none() {
+                add(
+                    "tab",
+                    &tab.id,
+                    "tab_inactivity_time_unavailable",
+                    None,
+                    deadline,
+                    "Check StableTime and allow the owner to observe the tab activity.",
+                );
+            }
+        } else {
+            for link in self.remote_view_tab_handoffs.values().filter(|link| {
+                link.session_id == tab.session_id
+                    && !self.handoff_definitely_expired(link, now_ms, qualified)
+                    && crate::resolve_remote_view_tab_handoff(self, &link.id).is_ok()
+            }) {
+                add("session", &tab.session_id, "legacy_handoff_target_retention", Some(&link.id),
+                    link.expires_at_ms, "Set a finite tab inactivity lifetime to retire the target independently of its handoff.");
+            }
+        }
+        holds
+    }
+
+    fn retention_deadline(&self, scope: &str, id: &str, token: u64, duration: u64) -> Option<u64> {
+        self.expiry_observations
+            .get(&format!("{scope}:{id}"))
+            .filter(|observation| observation.activity_token == token)?
+            .observed_latest_utc_ms
+            .checked_add(duration)
+    }
+
+    fn handoff_definitely_expired(
+        &self,
+        link: &crate::RemoteViewTabHandoff,
+        now_ms: Option<u64>,
+        qualified: bool,
+    ) -> bool {
+        let Some((deadline, now)) = link.expires_at_ms.zip(now_ms) else {
+            return false;
+        };
+        if !qualified {
+            return false;
+        }
+        link.retention_time.as_ref().is_some_and(|retention| {
+            retention.origin.deadline_ms(retention.lifetime_ms).ok() == Some(deadline)
+                && now >= deadline
+        })
+    }
+
+    pub fn tab_inactivity_window_ms(&self, tab_id: &str, duration_ms: u64) -> Option<(u64, u64)> {
+        let tab = self.tabs.get(tab_id)?;
+        let observation = self.expiry_observations.get(&format!("tab:{tab_id}"))?;
+        if observation.activity_token != tab.last_activity_at_ms {
+            return None;
+        }
+        let observed = observation.observed_latest_utc_ms;
+        Some((observed, observed.checked_add(duration_ms)?))
+    }
+
+    /// Bind current activity generations to a trusted observation. Retaining
+    /// the first observation keeps the grace window intact across restarts.
+    pub fn observe_expiry_sources(&mut self, current: &crate::ServiceTimeOrigin) {
+        let mut previous = std::mem::take(&mut self.expiry_observations);
+        let sources = self
+            .sessions
+            .iter()
+            .map(|(id, session)| ("session", id, session.last_activity_at_ms))
+            .chain(
+                self.tabs
+                    .iter()
+                    .map(|(id, tab)| ("tab", id, tab.last_activity_at_ms)),
+            )
+            .chain(
+                self.pending_human_tabs
+                    .iter()
+                    .map(|(id, hold)| ("hold", id, hold.requested_at_ms)),
+            )
+            .chain(
+                self.retention_claims
+                    .iter()
+                    .filter(|(_, claim)| !claim.released)
+                    .map(|(id, claim)| ("claim", id, claim.expires_at_ms)),
+            )
+            .chain(
+                self.disposable_profiles
+                    .iter()
+                    .filter_map(|(id, allocation)| {
+                        allocation
+                            .cleanup_eligible_at_ms
+                            .map(|token| ("profile", id, token))
+                    }),
+            );
+        self.expiry_observations = sources
+            .map(|(scope, id, activity_token)| {
+                let key = format!("{scope}:{id}");
+                let observation = previous
+                    .remove(&key)
+                    .filter(|observation| observation.activity_token == activity_token)
+                    .unwrap_or(BrowserExpiryObservation {
+                        activity_token,
+                        observed_latest_utc_ms: current.latest_utc_ms,
+                    });
+                (key, observation)
+            })
+            .collect();
+    }
+
     /// Keep exact navigation rows within the configured serialized-byte budget
     /// while preserving deterministic daily identity summaries.
     pub fn compact_navigation_history(
@@ -1169,6 +1754,11 @@ pub struct BrowserSessionManager<'a, E> {
     config: BrowserSessionManagerConfig,
     protected_session_ids: BTreeSet<String>,
     externally_protected_session_ids: BTreeSet<String>,
+    qualified_reap: bool,
+    maximum_retention_claims: usize,
+    maximum_popup_admissions: usize,
+    admission_policy_source: String,
+    deferred_child_tab_count: usize,
 }
 
 impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
@@ -1187,28 +1777,50 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             .filter_map(|id| crate::resolve_remote_view_tab_handoff(state, id).ok())
             .map(|target| target.session.id)
             .collect();
-        let mut leave_open_session_ids = state
-            .leave_open_session_ids
-            .iter()
-            .filter(|id| state.sessions.contains_key(*id))
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        leave_open_session_ids.extend(
-            state
-                .sessions
-                .values()
-                .filter(|task| state.profile_operation_ids.contains_key(&task.profile_id))
-                .map(|task| task.id.clone()),
-        );
-        protected_session_ids.extend(leave_open_session_ids.iter().cloned());
+        let operation_sessions: BTreeSet<String> = state
+            .sessions
+            .values()
+            .filter(|task| state.profile_operation_ids.contains_key(&task.profile_id))
+            .map(|task| task.id.clone())
+            .collect();
+        protected_session_ids.extend(state.leave_open_session_ids.iter().cloned());
+        protected_session_ids.extend(operation_sessions.iter().cloned());
         Self {
             state,
             catalog,
             effects,
             config,
             protected_session_ids,
-            externally_protected_session_ids: leave_open_session_ids,
+            externally_protected_session_ids: operation_sessions,
+            qualified_reap: false,
+            maximum_retention_claims: 4096,
+            maximum_popup_admissions: 64,
+            admission_policy_source: "model_default".into(),
+            deferred_child_tab_count: 0,
         }
+    }
+
+    /// Apply owner-observed live operational limits without changing custody or
+    /// deleting historical claim identities. No clock observation is inferred.
+    pub fn with_admission_limits(
+        mut self,
+        retention: usize,
+        popups: usize,
+        source: &str,
+    ) -> Result<Self, String> {
+        if retention == 0 || popups == 0 {
+            return Err("browser_session_admission_limits_invalid".into());
+        }
+        self.maximum_retention_claims = retention;
+        self.maximum_popup_admissions = popups;
+        self.admission_policy_source = source.to_owned();
+        Ok(self)
+    }
+
+    /// Eligible direct children still deferred by this observation's bounded
+    /// admission. Unknown/peer targets are not attributed by this count.
+    pub fn deferred_child_tab_count(&self) -> usize {
+        self.deferred_child_tab_count
     }
 
     /// Add sessions referenced by current external authority or a pending
@@ -1328,8 +1940,14 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                 .ok_or_else(fail)?
                 .max(prior.as_ref().map_or(0, |old| old.expires_at_ms))
         };
-        if prior.is_none() && self.state.retention_claims.len() >= 4096 {
-            return Err("browser_retention_claim_capacity".into());
+        let active_claims = self
+            .state
+            .retention_claims
+            .values()
+            .filter(|claim| !claim.released)
+            .count();
+        if prior.is_none() && !released && active_claims >= self.maximum_retention_claims {
+            return Err(format!("browser_retention_claim_capacity: activeCount={active_claims};limit={};policySource={}; released claim identities retained; inspect or increase maximumRetentionClaims through task_operation capacity", self.maximum_retention_claims, self.admission_policy_source));
         }
         let claim = BrowserSessionRetentionClaim {
             claim_id: request.claim_id.clone(),
@@ -1399,6 +2017,24 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             .checked_add(self.config.session_idle_timeout_ms)
             .ok_or_else(|| "browser_session_expiry_exhausted".to_string())?;
         let profile = self.resolve_profile_for_open(&request)?;
+        if let Some(path) = &request.disposable_executable {
+            if profile.kind != BrowserProfileKind::Disposable
+                || !std::path::Path::new(path).is_absolute()
+            {
+                return Err("browser_disposable_build_selection_invalid".into());
+            }
+            if self
+                .state
+                .profile_executables
+                .get(&profile.id)
+                .is_some_and(|current| current != path)
+            {
+                return Err("browser_disposable_build_conflict".into());
+            }
+            self.state
+                .profile_executables
+                .insert(profile.id.clone(), path.clone());
+        }
         if let Some(operation) = self.state.profile_operation_ids.get(&profile.id) {
             return Err(format!("browser_profile_operation_pending:{operation}:inspect or resume the owner operation"));
         }
@@ -1760,18 +2396,55 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             self.effects
                 .select_profile_browser_executable(profile.id.clone(), path.clone())?;
         }
-        let recovered = self.effects.recover_browser(
-            &browser,
-            &profile,
-            &tabs,
-            &self.state.navigation_history,
-        )?;
+        let recovered = if let Some(placement) = placement {
+            if let Some(candidates) = self.effects.remote_view_placement_candidates(placement)? {
+                let desktop = placement.select(&candidates)?;
+                self.effects.recover_browser_at(
+                    &browser,
+                    &profile,
+                    &tabs,
+                    &self.state.navigation_history,
+                    &desktop,
+                )?
+            } else {
+                self.effects.recover_browser(
+                    &browser,
+                    &profile,
+                    &tabs,
+                    &self.state.navigation_history,
+                )?
+            }
+        } else {
+            self.effects.recover_browser(
+                &browser,
+                &profile,
+                &tabs,
+                &self.state.navigation_history,
+            )?
+        };
         if placement.is_some_and(|placement| !placement.accepts(recovered.launch.desktop.as_ref()))
         {
             return Err("browser_placement_conflict:recovery selected another desktop; explicitly relocate/rebind".into());
         }
         let browser_id = browser.id.clone();
-        self.publish_recovery(browser, tabs, recovered, false, false)?;
+        let desktop_id = recovered
+            .launch
+            .desktop
+            .as_ref()
+            .map(|desktop| desktop.desktop_id.clone());
+        // The adapter has proved profile absence and retained fresh replacement
+        // custody. Only that exact admitted assignment may change desktop here.
+        let admitted_placement = self.effects.pending_launch_intent().is_some_and(|intent| {
+            intent.profile_id == browser.profile_id
+                && recovered.launch.desktop.as_ref().is_some_and(|desktop| {
+                    desktop.desktop_id == intent.assignment.desktop_id
+                        && desktop.generation == intent.assignment.generation
+                })
+        });
+        self.publish_recovery(browser, tabs, recovered, admitted_placement, false)?;
+        if placement.is_none() && desktop_id.is_some() {
+            self.state.last_remote_view_desktop_id = desktop_id;
+        }
         // A positively absent replacement has fresh launch custody; prior shared attachment does not transfer.
         self.state.shared_browser_ids.remove(&browser_id);
         self.state
@@ -1892,7 +2565,18 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             .filter(|tab| tab.browser_id == browser.id)
             .cloned()
             .collect();
-        self.publish_recovery(browser, tabs, recovered, false, true)?;
+        // A mode replacement may move only to its observed pending assignment.
+        // The lifecycle adapter qualifies the process and provider observation;
+        // a changed desktop without this exact custody remains a conflict.
+        let pending_desktop_rebind = self.effects.pending_launch_intent().is_some_and(|intent| {
+            intent.validate().is_ok()
+                && intent.profile_id == browser.profile_id
+                && recovered.launch.desktop.as_ref().is_some_and(|desktop| {
+                    desktop.desktop_id == intent.assignment.desktop_id
+                        && desktop.generation == intent.assignment.generation
+                })
+        });
+        self.publish_recovery(browser, tabs, recovered, pending_desktop_rebind, true)?;
         self.state.app_browser_attachments.remove(browser_id);
         self.state.shared_browser_ids.remove(browser_id);
         self.state
@@ -1910,13 +2594,56 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
         owner_replacement: bool,
     ) -> Result<(), String> {
         let targets = recovered.target_ids.values().collect::<BTreeSet<_>>();
+        // An owned Native browser can retain its task after settled idle close
+        // or ordinary exit with a retained handoff. Its runtime/coordinator must
+        // still qualify original and whole-profile absence before admitted launch.
+        // Require the existing Native intent and complete new process identity;
+        // neither a handoff locator nor a caller flag grants launch authority.
+        let native_retained_recovery = (self.state.idle_closed_browsers.contains_key(&browser.id)
+            || self.state.remote_view_tab_handoffs.values().any(|link| {
+                crate::resolve_remote_view_tab_handoff(self.state, &link.id)
+                    .is_ok_and(|target| target.browser == browser)
+            }))
+            && browser.cdp_endpoint.is_empty()
+            && !self.state.shared_browser_ids.contains(&browser.id)
+            && !self.state.app_browser_attachments.contains_key(&browser.id)
+            && recovered.launch.pid != browser.pid
+            && self.effects.pending_launch_intent().is_some_and(|intent| {
+                intent.profile_id == browser.profile_id
+                    && recovered.launch.desktop.as_ref().is_some_and(|desktop| {
+                        desktop.desktop_id == intent.assignment.desktop_id
+                            && desktop.generation == intent.assignment.generation
+                    })
+            })
+            && recovered
+                .launch
+                .process_identity
+                .as_ref()
+                .is_some_and(|identity| {
+                    identity.pid == recovered.launch.pid
+                        && !identity.start_token.trim().is_empty()
+                        && identity
+                            .executable_path
+                            .as_deref()
+                            .is_some_and(|path| !path.trim().is_empty())
+                });
         if recovered.launch.browser_id != browser.id
             || recovered.launch.pid == 0
-            || (recovered.launch.cdp_endpoint.is_empty() && !owner_replacement)
+            || (recovered.launch.cdp_endpoint.is_empty()
+                && !owner_replacement
+                && !native_retained_recovery)
             || (!current_desktop_rebind
                 && !self.state.shared_browser_ids.contains(&browser.id)
                 && browser.desktop.is_some()
-                && recovered.launch.desktop != browser.desktop
+                && recovered
+                    .launch
+                    .desktop
+                    .as_ref()
+                    .zip(browser.desktop.as_ref())
+                    .is_none_or(|(current, original)| {
+                        current.desktop_id != original.desktop_id
+                            || current.generation != original.generation
+                    })
                 && !self.state.idle_closed_browsers.contains_key(&browser.id))
             || recovered.target_ids.len() != tabs.len()
             || targets.len() != tabs.len()
@@ -2093,7 +2820,22 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                             .position(|candidate| &candidate.desktop.desktop_id == last)
                     })
                     .map_or(0, |index| (index + 1) % ready.len());
-                Some(ready[index].desktop.clone())
+                // A provider fallback can return ready desktops with existing
+                // windows. Prefer vacant capacity before wrapping onto a peer.
+                let available = ready[index..]
+                    .iter()
+                    .chain(&ready[..index])
+                    .find(|candidate| {
+                        !self.state.browsers.values().any(|browser| {
+                            browser.desktop.as_ref().is_some_and(|desktop| {
+                                desktop.desktop_id == candidate.desktop.desktop_id
+                                    && desktop.generation == candidate.desktop.generation
+                            })
+                        })
+                    })
+                    .copied()
+                    .unwrap_or(ready[index]);
+                Some(available.desktop.clone())
             } else {
                 Some(
                     select_least_crowded_remote_view_desktop(candidates, &live_desktop_ids)?
@@ -2173,11 +2915,14 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                     .activity_at_ms
                     .checked_add(policy.cleanup_delay_ms)
                     .ok_or_else(|| "browser_disposable_cleanup_expiry_exhausted".to_string())?;
-                let profile = self.effects.allocate_disposable_profile(
+                let mut profile = self.effects.allocate_disposable_profile(
                     &policy,
                     &allocation_id,
                     &request.session_name,
                 )?;
+                if let Some(url) = &request.manual_login_url {
+                    profile.manual_login_url = Some(url.clone());
+                }
                 if profile.id != allocation_id || profile.kind != BrowserProfileKind::Disposable {
                     return Err("browser_disposable_allocation_identity_invalid".to_string());
                 }
@@ -2226,6 +2971,12 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
         {
             return Err("browser_session_preserve_requires_live_browser".into());
         }
+        self.state.normal_expiry_tab_ids.retain(|id| {
+            self.state
+                .tabs
+                .get(id)
+                .is_some_and(|tab| tab.session_id != session.id)
+        });
         self.state.leave_open_session_ids.insert(session.id.clone());
         Ok(CloseBrowserSessionResult {
             session_id: session.id,
@@ -2239,6 +2990,57 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
         session_id: &str,
         reason: SessionEndReason,
         ended_at_ms: u64,
+    ) -> Result<CloseBrowserSessionResult, String> {
+        self.close_session_with(session_id, reason, ended_at_ms, |effects, browser| {
+            effects.close_browser(browser)
+        })
+    }
+
+    /// The owner has validated actor/reason and process custody. Revalidate the
+    /// exact refreshed browser and exclusive task scope before the process effect.
+    pub fn close_browser_scope(
+        &mut self,
+        session_id: &str,
+        expected: &ManagedBrowserInstance,
+        ended_at_ms: u64,
+    ) -> Result<CloseBrowserSessionResult, String> {
+        if self.state.browsers.get(&expected.id) != Some(expected)
+            || self
+                .state
+                .sessions
+                .get(session_id)
+                .is_none_or(|session| session.browser_id != expected.id)
+        {
+            return Err("browser_lifecycle_target_changed".into());
+        }
+        if self.state.shared_browser_ids.contains(&expected.id)
+            || self
+                .state
+                .app_browser_attachments
+                .contains_key(&expected.id)
+            || expected.active_session_ids.as_slice() != [session_id]
+            || self
+                .state
+                .sessions
+                .values()
+                .any(|session| session.browser_id == expected.id && session.id != session_id)
+        {
+            return Err("browser_lifecycle_peer_scope_conflict".into());
+        }
+        self.close_session_with(
+            session_id,
+            SessionEndReason::ExplicitClose,
+            ended_at_ms,
+            |effects, browser| effects.close_browser_for_operator(browser),
+        )
+    }
+
+    fn close_session_with(
+        &mut self,
+        session_id: &str,
+        reason: SessionEndReason,
+        ended_at_ms: u64,
+        close_browser: impl FnOnce(&mut E, &ManagedBrowserInstance) -> Result<(), String>,
     ) -> Result<CloseBrowserSessionResult, String> {
         let session = self
             .state
@@ -2324,7 +3126,7 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             }
         }
         if !idle_closed && final_session && !self.state.shared_browser_ids.contains(&browser.id) {
-            self.effects.close_browser(&browser)?;
+            close_browser(self.effects, &browser)?;
         } else if !idle_closed {
             for tab in &tabs {
                 if !self
@@ -2353,6 +3155,7 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             .retain(|_, claim| claim.session_id != session_id);
         for tab in tabs {
             self.state.tab_lifetimes.remove(&tab.id);
+            self.state.normal_expiry_tab_ids.remove(&tab.id);
             self.state.tab_metadata.remove(&tab.id);
             self.state.pending_human_tabs.remove(&tab.id);
             self.state.tabs.remove(&tab.id);
@@ -2428,10 +3231,11 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             .map(|tab| tab.target_id.clone())
             .collect::<BTreeSet<_>>();
         let mut admitted = Vec::new();
+        self.deferred_child_tab_count = 0;
         // Bounded transitive opener chains allow a login popup to open its
         // receiving destination. An unattached extension tab needs a separate
         // producer attribution contract and is never guessed from its URL.
-        for _ in 0..64 {
+        for _ in 0..self.maximum_popup_admissions {
             let mut changed = false;
             for (target, opener) in observations {
                 if target.is_empty()
@@ -2454,8 +3258,8 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                 {
                     continue;
                 }
-                if admitted.len() >= 64 {
-                    return Err("browser_session_popup_limit_exceeded".into());
+                if admitted.len() >= self.maximum_popup_admissions {
+                    continue;
                 }
                 owned.insert(target.clone());
                 admitted.push(target.clone());
@@ -2465,6 +3269,23 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                 break;
             }
         }
+        self.deferred_child_tab_count = observations
+            .iter()
+            .filter(|(target, opener)| {
+                !target.is_empty()
+                    && target != opener
+                    && owned.contains(opener)
+                    && !owned.contains(target)
+                    && !self.state.tabs.values().any(|tab| tab.target_id == *target)
+                    && !self
+                        .state
+                        .app_browser_attachments
+                        .get(&session.browser_id)
+                        .is_some_and(|row| row.borrowed_tab_ids.contains(target))
+            })
+            .map(|(target, _)| target)
+            .collect::<BTreeSet<_>>()
+            .len();
         for target in &admitted {
             self.state.tabs.insert(
                 target.clone(),
@@ -2687,7 +3508,7 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             tab_id,
             BrowserTabEndReason::ExplicitClose,
             activity_at_ms,
-            close_target,
+            |effects, browser, tab| close_target(effects, browser, tab).map(|()| true),
         )?;
         if !self
             .state
@@ -2710,23 +3531,22 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
         Ok(closed)
     }
 
-    fn close_named_tab(
+    fn expire_named_tab(
         &mut self,
         session_id: &str,
         tab_id: &str,
-        reason: BrowserTabEndReason,
         activity_at_ms: u64,
-    ) -> Result<CloseBrowserTabResult, String> {
+    ) -> Result<CloseBrowserTabResult, BrowserTabExpiryError> {
         self.close_named_tab_with(
             session_id,
             tab_id,
-            reason,
+            BrowserTabEndReason::InactivityExpired,
             activity_at_ms,
-            |effects, browser, tab| effects.close_tab(browser, tab),
+            |effects, browser, tab| effects.expire_tab(browser, tab, activity_at_ms),
         )
     }
 
-    fn close_named_tab_with(
+    fn close_named_tab_with<F: From<String>>(
         &mut self,
         session_id: &str,
         tab_id: &str,
@@ -2736,8 +3556,8 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             &mut E,
             &ManagedBrowserInstance,
             &ManagedBrowserTab,
-        ) -> Result<(), String>,
-    ) -> Result<CloseBrowserTabResult, String> {
+        ) -> Result<bool, F>,
+    ) -> Result<CloseBrowserTabResult, F> {
         let session = self
             .state
             .sessions
@@ -2751,7 +3571,9 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             .cloned()
             .ok_or_else(|| "browser_session_current_tab_missing".to_string())?;
         if tab.session_id != session.id {
-            return Err("browser_tab_session_attribution_mismatch".to_string());
+            return Err("browser_tab_session_attribution_mismatch"
+                .to_string()
+                .into());
         }
         let browser = self
             .state
@@ -2773,14 +3595,24 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             .is_some_and(|row| row.borrowed_tab_ids.contains(&tab.target_id));
         if borrowed && reason == BrowserTabEndReason::ExplicitClose {
             return Err(
-                "browser_attachment_borrowed_tab_close_forbidden: detach the task instead".into(),
+                "browser_attachment_borrowed_tab_close_forbidden: detach the task instead"
+                    .to_string()
+                    .into(),
             );
         }
-        if !borrowed {
-            close_target(self.effects, &browser, &tab)?;
-        }
+        let reason = if borrowed {
+            BrowserTabEndReason::BorrowedTargetReleased
+        } else if !close_target(self.effects, &browser, &tab)?
+            && reason == BrowserTabEndReason::InactivityExpired
+        {
+            BrowserTabEndReason::TargetAlreadyAbsent
+        } else {
+            reason
+        };
         self.state.tabs.remove(&tab.id);
         self.state.tab_lifetimes.remove(&tab.id);
+        self.state.normal_expiry_tab_ids.remove(&tab.id);
+        self.state.release_restored_session_hold(session_id);
         self.state.tab_metadata.remove(&tab.id);
         self.state.pending_human_tabs.remove(&tab.id);
         for link in self
@@ -2789,7 +3621,7 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             .values_mut()
             .filter(|link| link.tab_id == tab.id)
         {
-            link.target_expired = reason == BrowserTabEndReason::InactivityExpired;
+            link.target_expired = reason != BrowserTabEndReason::ExplicitClose;
         }
         self.state.tab_history.push(TerminalBrowserTab {
             id: tab.id.clone(),
@@ -2979,11 +3811,93 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
         self.reap_with_protected_sessions(now_ms, &BTreeSet::new())
     }
 
+    /// Production maintenance compares qualified UTC bounds only.
+    pub fn use_qualified_expiry(&mut self) {
+        self.qualified_reap = true;
+    }
+
+    fn inactivity_elapsed(
+        &self,
+        scope: &str,
+        id: &str,
+        activity_token: u64,
+        duration_ms: u64,
+        now_ms: u64,
+    ) -> bool {
+        if !self.qualified_reap {
+            return now_ms.saturating_sub(activity_token) >= duration_ms;
+        }
+        self.state
+            .expiry_observations
+            .get(&format!("{scope}:{id}"))
+            .filter(|observation| observation.activity_token == activity_token)
+            .and_then(|observation| observation.observed_latest_utc_ms.checked_add(duration_ms))
+            .is_some_and(|deadline| now_ms >= deadline)
+    }
+
+    fn session_inactive(
+        &self,
+        session: &ManagedBrowserSession,
+        duration_ms: u64,
+        now_ms: u64,
+    ) -> bool {
+        self.inactivity_elapsed(
+            "session",
+            &session.id,
+            session.last_activity_at_ms,
+            duration_ms,
+            now_ms,
+        )
+    }
+
+    fn session_idle(&self, session: &ManagedBrowserSession, now_ms: u64) -> bool {
+        if !self.qualified_reap {
+            return session.expires_at_ms <= now_ms;
+        }
+        self.session_inactive(session, self.config.session_idle_timeout_ms, now_ms)
+    }
+
+    fn retention_sessions(&self, now_ms: u64) -> BTreeSet<String> {
+        if !self.qualified_reap {
+            return active_retention_sessions(self.state, now_ms);
+        }
+        self.state
+            .retention_claims
+            .values()
+            .filter(|claim| {
+                !claim.released
+                    && !self.inactivity_elapsed(
+                        "claim",
+                        &claim.claim_id,
+                        claim.expires_at_ms,
+                        300_000,
+                        now_ms,
+                    )
+                    && retention_generation(self.state, &claim.session_id).as_deref()
+                        == Some(claim.generation.as_str())
+            })
+            .map(|claim| claim.session_id.clone())
+            .collect()
+    }
+
     fn tab_awaits_human_use(&self, tab_id: &str, now_ms: u64) -> bool {
         self.state
             .pending_human_tabs
             .get(tab_id)
-            .is_some_and(|hold| hold.expires_at_ms.is_none_or(|deadline| now_ms < deadline))
+            .is_some_and(|hold| {
+                hold.expires_at_ms.is_none_or(|deadline| {
+                    if !self.qualified_reap {
+                        return now_ms < deadline;
+                    }
+                    !self.inactivity_elapsed(
+                        "hold",
+                        tab_id,
+                        hold.requested_at_ms,
+                        deadline.saturating_sub(hold.requested_at_ms),
+                        now_ms,
+                    )
+                })
+            })
     }
 
     fn tab_lifetime_expired(&self, tab: &ManagedBrowserTab, now_ms: u64) -> bool {
@@ -2994,7 +3908,9 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             .tab_lifetimes
             .get(&tab.id)
             .and_then(|lifetime| lifetime.inactivity_ms)
-            .is_some_and(|ttl| now_ms.saturating_sub(tab.last_activity_at_ms) >= ttl)
+            .is_some_and(|ttl| {
+                self.inactivity_elapsed("tab", &tab.id, tab.last_activity_at_ms, ttl, now_ms)
+            })
     }
 
     fn session_has_retained_tab_lifetime(&self, session_id: &str, now_ms: u64) -> bool {
@@ -3006,7 +3922,7 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
         })
     }
 
-    fn defer_borrowed_retirement_error(
+    fn defer_retirement_error(
         &mut self,
         browser: &ManagedBrowserInstance,
         failed_session_id: &str,
@@ -3015,9 +3931,16 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
         protected: &mut BTreeSet<String>,
         externally_protected: &mut BTreeSet<String>,
     ) -> Result<(), String> {
+        // Native janitor effects are journaled. Its transaction must leave
+        // unsettled operations for the existing exact-scope recovery path.
         if !self.state.shared_browser_ids.contains(&browser.id) || browser.desktop.is_some() {
             return Err(error);
         }
+        result.retention_holds.push(BrowserRetentionHold::browser(
+            browser,
+            "browser_session_idle_effect_unverified",
+            "Inspect the original close operation and read back the target before retrying.",
+        ));
         result
             .deferred_browser_errors
             .entry(browser.id.clone())
@@ -3029,23 +3952,84 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
         Ok(())
     }
 
+    fn browser_inventory_hold(
+        browser: &ManagedBrowserInstance,
+        code: String,
+    ) -> BrowserRetentionHold {
+        let recovery = if code == "browser_session_idle_live_targets" {
+            "Wait for the remaining live tabs to close."
+        } else {
+            "Read the original browser's physical target inventory and retry."
+        };
+        BrowserRetentionHold::browser(browser, code, recovery)
+    }
+
+    fn reaper_browser_empty(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+        result: &mut ReapBrowserSessionsResult,
+    ) -> bool {
+        let code = match self.effects.idle_browser_is_empty(browser) {
+            Ok(true) => return true,
+            Ok(false) => "browser_session_idle_live_targets".to_owned(),
+            Err(error) => {
+                result
+                    .deferred_browser_errors
+                    .insert(browser.id.clone(), error.clone());
+                error
+            }
+        };
+        result
+            .retention_holds
+            .push(Self::browser_inventory_hold(browser, code));
+        false
+    }
+
     fn reaper_retirement_guard(
         &mut self,
         browser: &ManagedBrowserInstance,
+        needs_empty_inventory: bool,
         result: &mut ReapBrowserSessionsResult,
         protected: &mut BTreeSet<String>,
         externally_protected: &mut BTreeSet<String>,
     ) -> Option<Box<dyn BrowserIdleRetirementGuard>> {
+        if needs_empty_inventory && !self.reaper_browser_empty(browser, result) {
+            protected.extend(browser.active_session_ids.iter().cloned());
+            externally_protected.extend(browser.active_session_ids.iter().cloned());
+            return None;
+        }
         match self
             .effects
             .acquire_idle_retirement_guard(std::slice::from_ref(browser))
         {
             Ok(Some(guard)) => Some(guard),
             outcome => {
-                if let Err(error) = outcome {
-                    result
-                        .deferred_browser_errors
-                        .insert(browser.id.clone(), error);
+                match outcome {
+                    Err(error) => {
+                        result
+                            .deferred_browser_errors
+                            .insert(browser.id.clone(), error.clone());
+                        result.retention_holds.push(BrowserRetentionHold::browser(
+                            browser, error,
+                            "Inspect the task and retry after current custody or viewer evidence is available.",
+                        ));
+                    }
+                    _ => {
+                        let mut holds = self.effects.take_idle_retirement_holds();
+                        if holds.is_empty() {
+                            holds = self
+                                .effects
+                                .idle_browser_close_holds(browser)
+                                .unwrap_or_default();
+                        }
+                        if holds.is_empty() {
+                            holds.push(BrowserRetentionHold::browser(
+                                browser, "browser_session_idle_authority_changed",
+                                "Inspect the task and retry after current custody or viewer activity settles.",
+                            ));
+                        }
+                        result.retention_holds.extend(holds);
+                    }
                 }
                 protected.extend(browser.active_session_ids.iter().cloned());
                 externally_protected.extend(browser.active_session_ids.iter().cloned());
@@ -3077,7 +4061,8 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             })
             .map(|session| session.id.clone())
             .collect();
-        self.reap_task_scopes(now_ms, &protected, false)
+        let exact = self.reap_exact_task_tabs(now_ms, &protected);
+        self.reap_task_scopes(now_ms, &protected, false, exact)
     }
 
     pub fn reap_with_protected_sessions(
@@ -3085,7 +4070,66 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
         now_ms: u64,
         protected_session_ids: &BTreeSet<String>,
     ) -> Result<ReapBrowserSessionsResult, String> {
-        self.reap_task_scopes(now_ms, protected_session_ids, true)
+        let exact = self.reap_exact_task_tabs(now_ms, protected_session_ids);
+        self.reap_browser_maintenance(now_ms, protected_session_ids, exact)
+    }
+
+    /// Publish exact tab expiry before attempting browser or desktop cleanup.
+    pub fn reap_exact_task_tabs(
+        &mut self,
+        now_ms: u64,
+        protected_session_ids: &BTreeSet<String>,
+    ) -> ReapBrowserSessionsResult {
+        let mut result = ReapBrowserSessionsResult::default();
+        let retention_sessions = self.retention_sessions(now_ms);
+        let tab_protected_session_ids = self
+            .externally_protected_session_ids
+            .iter()
+            .chain(protected_session_ids)
+            .chain(&retention_sessions)
+            .collect::<BTreeSet<_>>();
+        let expired_tabs = self
+            .state
+            .tabs
+            .values()
+            .filter(|tab| {
+                self.tab_lifetime_expired(tab, now_ms)
+                    && !self.state.tab_is_kept_open(tab)
+                    && !tab_protected_session_ids.contains(&tab.session_id)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for tab in expired_tabs {
+            if let Err(error) = self.expire_named_tab(&tab.session_id, &tab.id, now_ms) {
+                // Preserve the failed tab for exact readback. A broader
+                // retirement must not bypass its unsettled close.
+                let hold = match error {
+                    BrowserTabExpiryError::Retained(hold) => *hold,
+                    BrowserTabExpiryError::Readback(error) => BrowserRetentionHold {
+                        scope: "tab".into(),
+                        target_id: tab.id,
+                        browser_id: tab.browser_id,
+                        reason_code: error.split(':').next().unwrap_or_default().into(),
+                        evidence_id: Some(tab.target_id),
+                        expires_at_ms: None,
+                        recovery: "Read back the tracked target before retrying its close.".into(),
+                    },
+                };
+                result.retention_holds.push(hold);
+                continue;
+            }
+            result.expired_tab_ids.push(tab.id);
+        }
+        result
+    }
+
+    pub fn reap_browser_maintenance(
+        &mut self,
+        now_ms: u64,
+        protected_session_ids: &BTreeSet<String>,
+        exact: ReapBrowserSessionsResult,
+    ) -> Result<ReapBrowserSessionsResult, String> {
+        self.reap_task_scopes(now_ms, protected_session_ids, true, exact)
     }
 
     fn reap_task_scopes(
@@ -3093,9 +4137,33 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
         now_ms: u64,
         protected_session_ids: &BTreeSet<String>,
         disposable_maintenance: bool,
+        mut result: ReapBrowserSessionsResult,
     ) -> Result<ReapBrowserSessionsResult, String> {
-        let mut result = ReapBrowserSessionsResult::default();
-        let retention_sessions = active_retention_sessions(self.state, now_ms);
+        let expired_tab_ids = result
+            .expired_tab_ids
+            .iter()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>();
+        let empty_shared_session_ids = self
+            .state
+            .tab_history
+            .iter()
+            .filter(|tab| expired_tab_ids.contains(tab.id.as_str()))
+            .filter(|tab| self.state.shared_browser_ids.contains(&tab.browser_id))
+            .filter(|tab| {
+                !self
+                    .state
+                    .tabs
+                    .values()
+                    .any(|active| active.session_id == tab.session_id)
+            })
+            .map(|tab| tab.session_id.clone())
+            .collect::<BTreeSet<_>>();
+        for id in empty_shared_session_ids {
+            self.close_session(&id, SessionEndReason::HeartbeatExpired, now_ms)?;
+            result.expired_session_ids.push(id);
+        }
+        let retention_sessions = self.retention_sessions(now_ms);
         let protected_session_ids = protected_session_ids
             .union(&retention_sessions)
             .cloned()
@@ -3105,11 +4173,28 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             .union(&protected_session_ids)
             .cloned()
             .collect::<BTreeSet<_>>();
-        let mut protected_session_ids = self
-            .protected_session_ids
-            .union(&protected_session_ids)
-            .cloned()
-            .collect::<BTreeSet<_>>();
+        externally_protected_session_ids.extend(self.state.leave_open_session_ids.iter().cloned());
+        // A broader effect must not bypass an exact close deferred this pass.
+        externally_protected_session_ids.extend(result.retention_holds.iter().filter_map(|hold| {
+            self.state
+                .tabs
+                .get(&hold.target_id)
+                .map(|tab| tab.session_id.clone())
+        }));
+        let mut protected_session_ids = externally_protected_session_ids.clone();
+        protected_session_ids.extend(self.state.remote_view_tab_handoffs.values().filter_map(
+            |link| {
+                if self
+                    .state
+                    .handoff_definitely_expired(link, Some(now_ms), self.qualified_reap)
+                {
+                    return None;
+                }
+                crate::resolve_remote_view_tab_handoff(self.state, &link.id)
+                    .ok()
+                    .map(|target| target.session.id)
+            },
+        ));
         // Qualify viewer protection before either logical expiry or physical
         // idle close. It also protects disposable sessions from quota eviction.
         let candidates = self
@@ -3125,16 +4210,16 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                     && browser.active_session_ids.iter().any(|id| {
                         self.state.sessions.get(id).is_some_and(|session| {
                             (!self.state.shared_browser_ids.contains(&browser.id)
-                                && (session.expires_at_ms <= now_ms
+                                && (self.session_idle(session, now_ms)
                                     || (self
                                         .state
                                         .disposable_profiles
                                         .contains_key(&session.profile_id)
-                                        && now_ms.saturating_sub(session.last_activity_at_ms)
-                                            >= self
-                                                .state
-                                                .retention_policy
-                                                .disposable_inactivity_ms)))
+                                        && self.session_inactive(
+                                            session,
+                                            self.state.retention_policy.disposable_inactivity_ms,
+                                            now_ms,
+                                        ))))
                                 || self.state.tabs.values().any(|tab| {
                                     tab.session_id == session.id
                                         && self.tab_lifetime_expired(tab, now_ms)
@@ -3145,16 +4230,20 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             .cloned()
             .collect::<Vec<_>>();
         for browser in candidates {
-            let permitted = match self.effects.permits_idle_browser_close(&browser) {
-                Ok(permitted) => permitted,
+            let reasons = match self.effects.idle_browser_close_holds(&browser) {
+                Ok(reasons) => reasons,
                 Err(error) => {
                     result
                         .deferred_browser_errors
-                        .insert(browser.id.clone(), error);
-                    false
+                        .insert(browser.id.clone(), error.clone());
+                    vec![BrowserRetentionHold::browser(
+                        &browser, error,
+                        "Inspect the browser's current custody and viewer evidence before retrying.",
+                    )]
                 }
             };
-            if !permitted {
+            if !reasons.is_empty() {
+                result.retention_holds.extend(reasons);
                 externally_protected_session_ids.extend(browser.active_session_ids.iter().cloned());
                 protected_session_ids.extend(browser.active_session_ids.iter().cloned());
             }
@@ -3169,103 +4258,37 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                 .disposable_profiles
                 .contains_key(&session.profile_id)
             {
-                let expired = now_ms.saturating_sub(session.last_activity_at_ms)
-                    >= self.state.retention_policy.disposable_inactivity_ms;
+                let expired = self.session_inactive(
+                    session,
+                    self.state.retention_policy.disposable_inactivity_ms,
+                    now_ms,
+                );
                 if expired && !externally_protected_session_ids.contains(&session.id) {
                     protected_session_ids.remove(&session.id);
                 }
             }
         }
-        let expired_tabs = self
+        let expired_tab_browser_ids = self
             .state
-            .tabs
-            .values()
-            .filter(|tab| {
-                self.tab_lifetime_expired(tab, now_ms)
-                    && !externally_protected_session_ids.contains(&tab.session_id)
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        let expired_tab_browser_ids = expired_tabs
+            .tab_history
             .iter()
-            .map(|tab| tab.browser_id.clone())
+            .filter(|tab| {
+                matches!(
+                    tab.reason,
+                    BrowserTabEndReason::InactivityExpired
+                        | BrowserTabEndReason::TargetAlreadyAbsent
+                )
+            })
+            .map(|tab| tab.browser_id.as_str())
             .collect::<BTreeSet<_>>();
-        for tab in expired_tabs {
-            if externally_protected_session_ids.contains(&tab.session_id) {
-                continue;
-            }
-            let browser = self
-                .state
-                .browsers
-                .get(&tab.browser_id)
-                .cloned()
-                .ok_or("browser_session_browser_missing")?;
-            let Some(_retirement_guard) = self.reaper_retirement_guard(
-                &browser,
-                &mut result,
-                &mut protected_session_ids,
-                &mut externally_protected_session_ids,
-            ) else {
-                continue;
-            };
-            let last_session_tab = self
-                .state
-                .tabs
-                .values()
-                .filter(|candidate| candidate.session_id == tab.session_id)
-                .count()
-                == 1;
-            if last_session_tab {
-                let closed = match self.close_session(
-                    &tab.session_id,
-                    SessionEndReason::HeartbeatExpired,
-                    now_ms,
-                ) {
-                    Ok(closed) => closed,
-                    Err(error) => {
-                        self.defer_borrowed_retirement_error(
-                            &browser,
-                            &tab.session_id,
-                            error,
-                            &mut result,
-                            &mut protected_session_ids,
-                            &mut externally_protected_session_ids,
-                        )?;
-                        continue;
-                    }
-                };
-                result.expired_session_ids.push(tab.session_id.clone());
-                if closed.disposition == SessionCloseDisposition::BrowserClosed {
-                    result.closed_browser_ids.push(closed.browser_id);
-                }
-            } else {
-                if let Err(error) = self.close_named_tab(
-                    &tab.session_id,
-                    &tab.id,
-                    BrowserTabEndReason::InactivityExpired,
-                    now_ms,
-                ) {
-                    self.defer_borrowed_retirement_error(
-                        &browser,
-                        &tab.session_id,
-                        error,
-                        &mut result,
-                        &mut protected_session_ids,
-                        &mut externally_protected_session_ids,
-                    )?;
-                    continue;
-                }
-            }
-            result.expired_tab_ids.push(tab.id);
-        }
-        // A browser whose last tab expired has no remaining work merely
-        // because an empty peer session has a later heartbeat deadline.
+        // Revisit previously emptied browsers even after their expiry was
+        // published in an earlier pass with untracked physical tabs.
         let empty_peer_session_ids = self
             .state
             .sessions
             .values()
             .filter(|session| {
-                expired_tab_browser_ids.contains(&session.browser_id)
+                expired_tab_browser_ids.contains(session.browser_id.as_str())
                     && !self.state.shared_browser_ids.contains(&session.browser_id)
                     && !self
                         .state
@@ -3298,14 +4321,37 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                 .ok_or("browser_session_browser_missing")?;
             let Some(_retirement_guard) = self.reaper_retirement_guard(
                 &browser,
+                true,
                 &mut result,
                 &mut protected_session_ids,
                 &mut externally_protected_session_ids,
             ) else {
                 continue;
             };
-            let closed =
-                self.close_session(&session_id, SessionEndReason::HeartbeatExpired, now_ms)?;
+            let closed = match self.close_session_with(
+                &session_id,
+                SessionEndReason::HeartbeatExpired,
+                now_ms,
+                |effects, browser| effects.close_empty_browser(browser),
+            ) {
+                Ok(closed) => closed,
+                Err(error)
+                    if matches!(
+                        error.as_str(),
+                        "browser_session_idle_live_targets"
+                            | "browser_session_idle_inventory_unavailable"
+                    ) =>
+                {
+                    result
+                        .retention_holds
+                        .push(Self::browser_inventory_hold(&browser, error));
+                    externally_protected_session_ids
+                        .extend(browser.active_session_ids.iter().cloned());
+                    protected_session_ids.extend(browser.active_session_ids.iter().cloned());
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             result.expired_session_ids.push(session_id);
             if closed.disposition == SessionCloseDisposition::BrowserClosed {
                 result.closed_browser_ids.push(closed.browser_id);
@@ -3321,10 +4367,13 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                     .disposable_profiles
                     .contains_key(&session.profile_id)
                 {
-                    now_ms.saturating_sub(session.last_activity_at_ms)
-                        >= self.state.retention_policy.disposable_inactivity_ms
+                    self.session_inactive(
+                        session,
+                        self.state.retention_policy.disposable_inactivity_ms,
+                        now_ms,
+                    )
                 } else {
-                    session.expires_at_ms <= now_ms
+                    self.session_idle(session, now_ms)
                 };
                 expired && !protected_session_ids.contains(&session.id)
             })
@@ -3343,27 +4392,49 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                 .ok_or("browser_session_browser_missing")?;
             let Some(_retirement_guard) = self.reaper_retirement_guard(
                 &browser,
+                !self.state.shared_browser_ids.contains(&browser.id)
+                    && browser.active_session_ids.as_slice() == [session_id.as_str()]
+                    && !self.state.idle_closed_browsers.contains_key(&browser.id),
                 &mut result,
                 &mut protected_session_ids,
                 &mut externally_protected_session_ids,
             ) else {
                 continue;
             };
-            let closed =
-                match self.close_session(&session_id, SessionEndReason::HeartbeatExpired, now_ms) {
-                    Ok(closed) => closed,
-                    Err(error) => {
-                        self.defer_borrowed_retirement_error(
-                            &browser,
-                            &session_id,
-                            error,
-                            &mut result,
-                            &mut protected_session_ids,
-                            &mut externally_protected_session_ids,
-                        )?;
-                        continue;
-                    }
-                };
+            let closed = match self.close_session_with(
+                &session_id,
+                SessionEndReason::HeartbeatExpired,
+                now_ms,
+                |effects, browser| effects.close_empty_browser(browser),
+            ) {
+                Ok(closed) => closed,
+                Err(error)
+                    if matches!(
+                        error.as_str(),
+                        "browser_session_idle_live_targets"
+                            | "browser_session_idle_inventory_unavailable"
+                    ) =>
+                {
+                    result
+                        .retention_holds
+                        .push(Self::browser_inventory_hold(&browser, error));
+                    externally_protected_session_ids
+                        .extend(browser.active_session_ids.iter().cloned());
+                    protected_session_ids.extend(browser.active_session_ids.iter().cloned());
+                    continue;
+                }
+                Err(error) => {
+                    self.defer_retirement_error(
+                        &browser,
+                        &session_id,
+                        error,
+                        &mut result,
+                        &mut protected_session_ids,
+                        &mut externally_protected_session_ids,
+                    )?;
+                    continue;
+                }
+            };
             result.expired_session_ids.push(session_id);
             if closed.disposition == SessionCloseDisposition::BrowserClosed {
                 result.closed_browser_ids.push(closed.browser_id);
@@ -3385,7 +4456,7 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                         self.state
                             .sessions
                             .get(id)
-                            .is_some_and(|session| session.expires_at_ms <= now_ms)
+                            .is_some_and(|session| self.session_idle(session, now_ms))
                             && !self.session_has_retained_tab_lifetime(id, now_ms)
                             && !externally_protected_session_ids.contains(id)
                     })
@@ -3395,17 +4466,43 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
         for browser in idle_browsers {
             let Some(_retirement_guard) = self.reaper_retirement_guard(
                 &browser,
+                true,
                 &mut result,
                 &mut protected_session_ids,
                 &mut externally_protected_session_ids,
             ) else {
                 continue;
             };
-            self.effects.close_browser(&browser)?;
+            match self.effects.close_empty_browser(&browser) {
+                Ok(()) => (),
+                Err(error)
+                    if matches!(
+                        error.as_str(),
+                        "browser_session_idle_live_targets"
+                            | "browser_session_idle_inventory_unavailable"
+                    ) =>
+                {
+                    result
+                        .retention_holds
+                        .push(Self::browser_inventory_hold(&browser, error));
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
             self.state
                 .idle_closed_browsers
                 .insert(browser.id.clone(), now_ms);
             result.closed_browser_ids.push(browser.id);
+        }
+        if disposable_maintenance {
+            for hold in self.state.tabs.values().flat_map(|tab| {
+                self.state
+                    .tab_retention_holds(tab, Some(now_ms), self.qualified_reap)
+            }) {
+                if !result.retention_holds.contains(&hold) {
+                    result.retention_holds.push(hold);
+                }
+            }
         }
         if !disposable_maintenance {
             return Ok(result);
@@ -3417,7 +4514,18 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             .filter(|allocation| {
                 allocation
                     .cleanup_eligible_at_ms
-                    .is_some_and(|eligible_at_ms| eligible_at_ms <= now_ms)
+                    .is_some_and(|eligible_at_ms| {
+                        if !self.qualified_reap {
+                            return eligible_at_ms <= now_ms;
+                        }
+                        self.inactivity_elapsed(
+                            "profile",
+                            &allocation.profile.id,
+                            eligible_at_ms,
+                            allocation.cleanup_delay_ms,
+                            now_ms,
+                        )
+                    })
                     && !self
                         .state
                         .sessions
@@ -3445,6 +4553,9 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             self.effects.delete_disposable_profile(&allocation)?;
             self.state.disposable_profiles.remove(&profile_id);
             result.deleted_disposable_profile_ids.push(profile_id);
+        }
+        if self.qualified_reap {
+            return Ok(result);
         }
         let policy_ids = self
             .state
@@ -3476,14 +4587,7 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             .collect::<Vec<_>>();
         !tabs.is_empty()
             && tabs.iter().all(|tab| {
-                let held = self
-                    .state
-                    .pending_human_tabs
-                    .get(&tab.id)
-                    .is_some_and(|hold| {
-                        hold.expires_at_ms.is_none_or(|deadline| now_ms < deadline)
-                    });
-                !held
+                !self.tab_awaits_human_use(&tab.id, now_ms)
                     && self
                         .state
                         .tab_lifetimes
@@ -3491,7 +4595,13 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                         .and_then(|lifetime| lifetime.pressure_inactivity_ms)
                         .is_some_and(|duration| {
                             duration > 0
-                                && now_ms.saturating_sub(tab.last_activity_at_ms) >= duration
+                                && self.inactivity_elapsed(
+                                    "tab",
+                                    &tab.id,
+                                    tab.last_activity_at_ms,
+                                    duration,
+                                    now_ms,
+                                )
                         })
             })
     }
@@ -3513,7 +4623,7 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             .get(policy_id)
             .cloned()
             .ok_or_else(|| format!("browser_disposable_policy_not_found:{policy_id}"))?;
-        let retention_sessions = active_retention_sessions(self.state, now_ms);
+        let retention_sessions = self.retention_sessions(now_ms);
         let mut retained_count = 0_u32;
         let mut retained_bytes = 0_u64;
         let mut candidates = Vec::new();
@@ -3543,6 +4653,7 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                     .all(|session| self.session_pressure_retirement_eligible(&session.id, now_ms));
             let externally_protected = sessions.iter().any(|session| {
                 self.externally_protected_session_ids.contains(&session.id)
+                    || self.state.leave_open_session_ids.contains(&session.id)
                     || retention_sessions.contains(&session.id)
             });
             let has_live_tabs = self
@@ -3593,6 +4704,7 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
         let mut projected_count = target_count;
         let mut projected_bytes = target_bytes;
         let mut selected = Vec::new();
+        let mut observation_error = None;
         for (_, _, profile_id, bytes, protected) in candidates {
             if projected_count <= policy.maximum_retained_profiles
                 && projected_bytes <= policy.maximum_total_bytes
@@ -3613,12 +4725,21 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                 .collect::<Vec<_>>();
             let mut permitted = true;
             for browser in browsers {
-                if self.state.shared_browser_ids.contains(&browser.id)
-                    || !self.effects.permits_idle_browser_close(&browser)?
-                {
+                if self.state.shared_browser_ids.contains(&browser.id) {
                     permitted = false;
                     break;
                 }
+                match self.effects.permits_idle_browser_close(&browser) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(error) => {
+                        // Missing custody disqualifies this candidate. Preserve the
+                        // cause if other eligible profiles cannot satisfy the quota.
+                        observation_error.get_or_insert(error);
+                    }
+                }
+                permitted = false;
+                break;
             }
             if !permitted {
                 continue;
@@ -3628,10 +4749,12 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             selected.push(profile_id);
         }
         if projected_count > policy.maximum_retained_profiles {
-            return Err("browser_disposable_profile_count_quota_protected".to_string());
+            return Err(observation_error
+                .unwrap_or_else(|| "browser_disposable_profile_count_quota_protected".into()));
         }
         if projected_bytes > policy.maximum_total_bytes {
-            return Err("browser_disposable_profile_bytes_quota_protected".to_string());
+            return Err(observation_error
+                .unwrap_or_else(|| "browser_disposable_profile_bytes_quota_protected".into()));
         }
 
         // Qualify the complete pressure effect group before retiring any candidate.
@@ -3653,6 +4776,11 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                     .ok_or("browser_disposable_profile_missing_during_quota")
             })
             .collect::<Result<Vec<_>, _>>()?;
+        for browser in &browsers {
+            if !self.effects.idle_browser_is_empty(browser)? {
+                return Err("browser_session_idle_live_targets".into());
+            }
+        }
         let retirement_guard = self
             .effects
             .acquire_disposable_retirement_guard(&allocations, &browsers)?
@@ -3667,8 +4795,12 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                 .map(|session| session.id.clone())
                 .collect::<Vec<_>>();
             for session_id in session_ids {
-                let closed =
-                    self.close_session(&session_id, SessionEndReason::QuotaEvicted, now_ms)?;
+                let closed = self.close_session_with(
+                    &session_id,
+                    SessionEndReason::QuotaEvicted,
+                    now_ms,
+                    |effects, browser| effects.close_empty_browser(browser),
+                )?;
                 result.quota_evicted_session_ids.push(session_id);
                 if closed.disposition == SessionCloseDisposition::BrowserClosed {
                     result.closed_browser_ids.push(closed.browser_id);
@@ -3754,6 +4886,7 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
                     .collect::<Vec<_>>();
                 for tab in tabs {
                     self.state.tab_lifetimes.remove(&tab.id);
+                    self.state.normal_expiry_tab_ids.remove(&tab.id);
                     self.state.tab_metadata.remove(&tab.id);
                     self.state.pending_human_tabs.remove(&tab.id);
                     self.state.tabs.remove(&tab.id);

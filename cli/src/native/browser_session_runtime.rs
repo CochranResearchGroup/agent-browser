@@ -18,10 +18,25 @@ use agent_browser_service_model::{
 use serde_json::Value;
 
 mod manual;
+mod native_tab;
 
 use super::action_runtime::runtime::DaemonState;
 use super::browser::{BrowserManager, WaitUntil};
 use super::cdp::chrome::LaunchOptions;
+
+fn profile_startup_args(profile: &BrowserProfileCatalogEntry, recovering: bool) -> Vec<String> {
+    // Give an owned Chrome process a trackable first page. Without a URL,
+    // Chrome can create an internal New Tab page alongside the task tab.
+    if recovering {
+        vec!["--restore-last-session".into()]
+    } else {
+        vec![profile
+            .manual_login_url
+            .as_deref()
+            .unwrap_or("about:blank")
+            .to_owned()]
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct BrowserManagerRuntimeConfig {
@@ -38,6 +53,12 @@ pub(crate) struct BrowserManagerRuntimeConfig {
 }
 
 pub(crate) trait BrowserRuntimeDriver {
+    fn acquire_handoff_retention_guard(
+        &mut self,
+    ) -> Result<Option<Box<dyn agent_browser_service_model::BrowserIdleRetirementGuard>>, String>
+    {
+        Ok(None)
+    }
     fn attach_app_browser(
         &mut self,
         _request: &BrowserAttachmentRequest,
@@ -77,6 +98,13 @@ pub(crate) trait BrowserRuntimeDriver {
     ) -> Result<(), String> {
         Ok(())
     }
+    fn begin_retained_observation(
+        &mut self,
+        _expected: &agent_browser_service_model::BrowserSessionState,
+        _browser: &ManagedBrowserInstance,
+    ) -> Result<(), String> {
+        Err("browser_session_retained_observation_unavailable".into())
+    }
     fn begin_borrowed_retirement_operation(
         &mut self,
         expected: &agent_browser_service_model::BrowserSessionState,
@@ -93,6 +121,29 @@ pub(crate) trait BrowserRuntimeDriver {
         _browser: &ManagedBrowserInstance,
     ) -> Result<bool, String> {
         Ok(true)
+    }
+    fn idle_browser_close_holds(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+    ) -> Result<Vec<agent_browser_service_model::BrowserRetentionHold>, String> {
+        Ok(if self.permits_idle_browser_close(browser)? {
+            Vec::new()
+        } else {
+            vec![agent_browser_service_model::BrowserRetentionHold::browser(
+                browser,
+                "browser_session_idle_retirement_held",
+                "Inspect current task ownership and connected viewers before retrying.",
+            )]
+        })
+    }
+    fn idle_browser_is_empty(&mut self, _browser: &ManagedBrowserInstance) -> Result<bool, String> {
+        Ok(true)
+    }
+    fn close_empty_browser(&mut self, browser: &ManagedBrowserInstance) -> Result<(), String> {
+        if !self.idle_browser_is_empty(browser)? {
+            return Err("browser_session_idle_live_targets".into());
+        }
+        self.close_browser(browser)
     }
     fn acquire_profile_cleanup_guard(
         &mut self,
@@ -136,6 +187,12 @@ pub(crate) trait BrowserRuntimeDriver {
     ) -> Result<bool, String> {
         Err("browser_session_idle_effect_readback_unavailable".into())
     }
+    fn activity_original_ended(
+        &mut self,
+        scope: &agent_browser_service_model::BrowserIdleRetirementScope,
+    ) -> bool {
+        self.observe_idle_retirement_effect(scope, None) == Ok(true)
+    }
     fn browser_is_live(&mut self, browser: &ManagedBrowserInstance) -> Result<bool, String>;
     fn launch_browser(
         &mut self,
@@ -143,11 +200,36 @@ pub(crate) trait BrowserRuntimeDriver {
         desktop: Option<&RemoteViewFixedDesktop>,
     ) -> Result<BrowserLaunch, String>;
     fn close_browser(&mut self, browser: &ManagedBrowserInstance) -> Result<(), String>;
+    /// Dispatch a normal close for an exactly verified owned manual browser.
+    /// Ok means positive dispatch acknowledgement, not process exit. Errors may
+    /// have uncertain effects and must never be automatically replayed.
+    fn dispatch_graceful_browser_close(
+        &mut self,
+        _browser: &ManagedBrowserInstance,
+    ) -> Result<(), String> {
+        Err("browser_graceful_close_dispatch_unsupported".into())
+    }
+
     fn acquire_initial_tab(
         &mut self,
         browser: &ManagedBrowserInstance,
         attributed_target_ids: &[String],
     ) -> Result<BrowserTabAcquisition, String>;
+    /// Reuse one restored page, preferring its recorded URL, before creating a tab.
+    /// Existing restored pages retain their current document and form state.
+    fn acquire_recovery_tab(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+        attributed_target_ids: &[String],
+        _url: Option<&str>,
+    ) -> Result<BrowserTabAcquisition, String> {
+        if attributed_target_ids.is_empty() {
+            self.acquire_initial_tab(browser, attributed_target_ids)
+        } else {
+            self.create_tab(browser)
+        }
+    }
+
     fn acquire_session_initial_tab(
         &mut self,
         browser: &ManagedBrowserInstance,
@@ -166,6 +248,16 @@ pub(crate) trait BrowserRuntimeDriver {
         browser: &ManagedBrowserInstance,
         tab: &ManagedBrowserTab,
     ) -> Result<(), String>;
+    fn expire_tab(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+        tab: &ManagedBrowserTab,
+        _now_ms: u64,
+    ) -> Result<bool, agent_browser_service_model::BrowserTabExpiryError> {
+        self.close_tab(browser, tab)
+            .map(|()| true)
+            .map_err(Into::into)
+    }
     fn navigate(
         &mut self,
         browser: &ManagedBrowserInstance,
@@ -243,6 +335,17 @@ impl<D: RemoteViewBrowserProcessEffects> RemoteViewBrowserProcessEffects
             .recover_launch(browser, profile, intent, environment, observation)
     }
 
+    fn refresh_native_environment(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+        assignment: &agent_browser_service_model::RemoteViewAssignmentRecord,
+        environment: RemoteViewPrivateLaunchEnvironment,
+        observation: &RemoteViewAssignmentObservation,
+    ) -> Result<(), RemoteViewBrowserProcessError> {
+        self.runtime
+            .refresh_native_environment(browser, assignment, environment, observation)
+    }
+
     fn launch(
         &mut self,
         profile: &BrowserProfileCatalogEntry,
@@ -305,6 +408,13 @@ impl<D: BrowserRuntimeDriver> BrowserSessionEffects for BrowserSessionEffectAdap
     ) -> Result<(), String> {
         self.runtime.begin_operation(expected)
     }
+    fn begin_retained_observation(
+        &mut self,
+        expected: &agent_browser_service_model::BrowserSessionState,
+        browser: &ManagedBrowserInstance,
+    ) -> Result<(), String> {
+        self.runtime.begin_retained_observation(expected, browser)
+    }
     fn begin_borrowed_retirement_operation(
         &mut self,
         expected: &agent_browser_service_model::BrowserSessionState,
@@ -324,6 +434,12 @@ impl<D: BrowserRuntimeDriver> BrowserSessionEffects for BrowserSessionEffectAdap
     {
         self.runtime.acquire_profile_cleanup_guard(allocation)
     }
+    fn activity_original_ended(
+        &mut self,
+        scope: &agent_browser_service_model::BrowserIdleRetirementScope,
+    ) -> bool {
+        self.runtime.activity_original_ended(scope)
+    }
     fn browser_is_live(&mut self, browser: &ManagedBrowserInstance) -> Result<bool, String> {
         self.runtime.browser_is_live(browser)
     }
@@ -342,12 +458,30 @@ impl<D: BrowserRuntimeDriver> BrowserSessionEffects for BrowserSessionEffectAdap
     ) -> Result<bool, String> {
         self.runtime.permits_idle_browser_close(browser)
     }
+    fn idle_browser_close_holds(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+    ) -> Result<Vec<agent_browser_service_model::BrowserRetentionHold>, String> {
+        self.runtime.idle_browser_close_holds(browser)
+    }
+    fn idle_browser_is_empty(&mut self, browser: &ManagedBrowserInstance) -> Result<bool, String> {
+        self.runtime.idle_browser_is_empty(browser)
+    }
+    fn close_empty_browser(&mut self, browser: &ManagedBrowserInstance) -> Result<(), String> {
+        self.runtime.close_empty_browser(browser)
+    }
     fn acquire_idle_retirement_guard(
         &mut self,
         browsers: &[ManagedBrowserInstance],
     ) -> Result<Option<Box<dyn agent_browser_service_model::BrowserIdleRetirementGuard>>, String>
     {
         self.runtime.acquire_idle_retirement_guard(browsers)
+    }
+    fn acquire_handoff_retention_guard(
+        &mut self,
+    ) -> Result<Option<Box<dyn agent_browser_service_model::BrowserIdleRetirementGuard>>, String>
+    {
+        self.runtime.acquire_handoff_retention_guard()
     }
     fn acquire_disposable_retirement_guard(
         &mut self,
@@ -375,6 +509,12 @@ impl<D: BrowserRuntimeDriver> BrowserSessionEffects for BrowserSessionEffectAdap
     fn close_browser(&mut self, browser: &ManagedBrowserInstance) -> Result<(), String> {
         self.runtime.close_browser(browser)
     }
+    fn dispatch_graceful_browser_close(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+    ) -> Result<(), String> {
+        self.runtime.dispatch_graceful_browser_close(browser)
+    }
 
     fn acquire_initial_tab(
         &mut self,
@@ -383,6 +523,16 @@ impl<D: BrowserRuntimeDriver> BrowserSessionEffects for BrowserSessionEffectAdap
     ) -> Result<BrowserTabAcquisition, String> {
         self.runtime
             .acquire_initial_tab(browser, attributed_target_ids)
+    }
+
+    fn acquire_recovery_tab(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+        attributed_target_ids: &[String],
+        url: Option<&str>,
+    ) -> Result<BrowserTabAcquisition, String> {
+        self.runtime
+            .acquire_recovery_tab(browser, attributed_target_ids, url)
     }
 
     fn create_tab(
@@ -398,6 +548,15 @@ impl<D: BrowserRuntimeDriver> BrowserSessionEffects for BrowserSessionEffectAdap
         tab: &ManagedBrowserTab,
     ) -> Result<(), String> {
         self.runtime.close_tab(browser, tab)
+    }
+
+    fn expire_tab(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+        tab: &ManagedBrowserTab,
+        now_ms: u64,
+    ) -> Result<bool, agent_browser_service_model::BrowserTabExpiryError> {
+        self.runtime.expire_tab(browser, tab, now_ms)
     }
 
     fn navigate(
@@ -528,12 +687,28 @@ fn create_private_directory(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct BorrowedAppBrowser {
     profile_id: String,
     process: agent_browser_service_model::RecordedProcessIdentity,
     endpoint: String,
     targets: BTreeSet<String>,
+}
+
+fn merge_observation_binding(
+    bindings: &mut HashMap<String, BorrowedAppBrowser>,
+    browser_id: &str,
+    incoming: Option<BorrowedAppBrowser>,
+) -> Result<(), String> {
+    if let Some(current) = bindings.get(browser_id) {
+        if incoming.as_ref() != Some(current) {
+            return Err("browser_session_observation_binding_changed".into());
+        }
+    }
+    if let Some(binding) = incoming {
+        bindings.insert(browser_id.to_string(), binding);
+    }
+    Ok(())
 }
 
 /// Forget a stale CDP connection only after proving it owns no launched process.
@@ -582,6 +757,11 @@ enum BrowserRuntimeCommand {
         navigation: Vec<agent_browser_service_model::BrowserNavigationRecord>,
         reply: mpsc::Sender<Result<Option<agent_browser_service_model::BrowserRecovery>, String>>,
     },
+    ObservationBaseline {
+        browser_id: String,
+        borrowed: Option<BorrowedAppBrowser>,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
     OperationBaseline {
         shared_browser_ids: BTreeSet<String>,
         borrowed_app_browsers: HashMap<String, BorrowedAppBrowser>,
@@ -601,6 +781,7 @@ enum BrowserRuntimeCommand {
         reply: mpsc::Sender<Result<(), String>>,
     },
     IsLive {
+        submitted: Option<Instant>,
         browser: ManagedBrowserInstance,
         reply: mpsc::Sender<Result<bool, String>>,
     },
@@ -611,7 +792,17 @@ enum BrowserRuntimeCommand {
         recovery_browser: Option<ManagedBrowserInstance>,
         reply: mpsc::Sender<Result<BrowserLaunch, String>>,
     },
+    RefreshNativeContext {
+        browser: ManagedBrowserInstance,
+        desktop: RemoteViewFixedDesktop,
+        environment: std::collections::BTreeMap<String, String>,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
     Close {
+        browser: ManagedBrowserInstance,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    DispatchGracefulClose {
         browser: ManagedBrowserInstance,
         reply: mpsc::Sender<Result<(), String>>,
     },
@@ -622,6 +813,7 @@ enum BrowserRuntimeCommand {
             agent_browser_service_model::ManagedBrowserSession,
         )>,
         attributed_target_ids: Vec<String>,
+        preferred_url: Option<String>,
         reply: mpsc::Sender<Result<BrowserTabAcquisition, String>>,
     },
     CreateTab {
@@ -631,7 +823,8 @@ enum BrowserRuntimeCommand {
     CloseTab {
         browser: ManagedBrowserInstance,
         tab: ManagedBrowserTab,
-        reply: mpsc::Sender<Result<(), String>>,
+        owned_expiry: bool,
+        reply: mpsc::Sender<Result<bool, String>>,
     },
     Navigate {
         browser: ManagedBrowserInstance,
@@ -652,6 +845,10 @@ enum BrowserRuntimeCommand {
         command: Value,
         reply: mpsc::Sender<Result<Value, String>>,
     },
+    IdleInventory {
+        scope: agent_browser_service_model::BrowserIdleRetirementScope,
+        reply: mpsc::Sender<Result<bool, String>>,
+    },
     IdleRetirement {
         scope: agent_browser_service_model::BrowserIdleRetirementScope,
         tab: Option<ManagedBrowserTab>,
@@ -662,6 +859,7 @@ enum BrowserRuntimeCommand {
 }
 
 pub(crate) struct BrowserManagerRuntime {
+    native_context: Option<native_tab::Context>,
     commands: mpsc::Sender<BrowserRuntimeCommand>,
     worker: Option<thread::JoinHandle<()>>,
     #[cfg(test)]
@@ -686,6 +884,7 @@ impl BrowserManagerRuntime {
             .map_err(|error| format!("browser_session_runtime_thread_failed:{error}"))?;
         match startup_receiver.recv() {
             Ok(Ok(())) => Ok(Self {
+                native_context: None,
                 commands,
                 worker: Some(worker),
                 #[cfg(test)]
@@ -775,6 +974,47 @@ impl RemoteViewBrowserProcessEffects for BrowserManagerRuntime {
         .map_err(|_| RemoteViewBrowserProcessError::OutcomeUnknown)
     }
 
+    fn refresh_native_environment(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+        assignment: &agent_browser_service_model::RemoteViewAssignmentRecord,
+        environment: RemoteViewPrivateLaunchEnvironment,
+        observation: &RemoteViewAssignmentObservation,
+    ) -> Result<(), RemoteViewBrowserProcessError> {
+        self.native_context = None;
+        let desktop = browser
+            .desktop
+            .as_ref()
+            .ok_or(RemoteViewBrowserProcessError::Rejected)?;
+        if !manual::is_manual(browser)
+            || desktop.desktop_id != assignment.desktop_id
+            || desktop.generation != assignment.generation
+        {
+            return Err(RemoteViewBrowserProcessError::Rejected);
+        }
+        let environment = environment
+            .into_environment(observation, assignment)
+            .map_err(|_| RemoteViewBrowserProcessError::Rejected)?;
+        let context = native_tab::Context {
+            browser_id: browser.id.clone(),
+            target: observation.target.clone(),
+            environment: native_tab::private_inputs(&environment),
+        };
+        let (reply, receiver) = mpsc::channel();
+        self.request(
+            receiver,
+            BrowserRuntimeCommand::RefreshNativeContext {
+                browser: browser.clone(),
+                desktop: desktop.clone(),
+                environment,
+                reply,
+            },
+        )
+        .map_err(|_| RemoteViewBrowserProcessError::Rejected)?;
+        self.native_context = Some(context);
+        Ok(())
+    }
+
     fn launch(
         &mut self,
         profile: &BrowserProfileCatalogEntry,
@@ -805,6 +1045,26 @@ impl RemoteViewBrowserProcessEffects for BrowserManagerRuntime {
             },
         )
         .map_err(|_| RemoteViewBrowserProcessError::OutcomeUnknown)
+    }
+}
+
+impl BrowserManagerRuntime {
+    fn request_tab_close(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+        tab: &ManagedBrowserTab,
+        owned_expiry: bool,
+    ) -> Result<bool, String> {
+        let (reply, receiver) = mpsc::channel();
+        self.request(
+            receiver,
+            BrowserRuntimeCommand::CloseTab {
+                browser: browser.clone(),
+                tab: tab.clone(),
+                owned_expiry,
+                reply,
+            },
+        )
     }
 }
 
@@ -841,6 +1101,7 @@ impl BrowserRuntimeDriver for BrowserManagerRuntime {
                 browser: browser.clone(),
                 session_context: Some((profile.clone(), session.clone())),
                 attributed_target_ids: attributed_target_ids.to_vec(),
+                preferred_url: None,
                 reply,
             },
         )
@@ -868,19 +1129,26 @@ impl BrowserRuntimeDriver for BrowserManagerRuntime {
         &mut self,
         browser: &ManagedBrowserInstance,
     ) -> Result<bool, String> {
-        let state = super::service_store::load_default_service_state_snapshot()?;
-        let permitted = super::service_resources::permits_managed_browser_idle_retirement(
+        Ok(self.idle_browser_close_holds(browser)?.is_empty())
+    }
+
+    fn idle_browser_close_holds(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+    ) -> Result<Vec<agent_browser_service_model::BrowserRetentionHold>, String> {
+        let state = super::browser_session_reaper::idle_candidate_snapshot()?;
+        let holds = super::service_resources::managed_browser_idle_retention_holds(
             &state,
             browser,
             &chrono::Utc::now().to_rfc3339(),
         )?;
         #[cfg(test)]
-        if permitted {
+        if holds.is_empty() {
             if let Some(after_check) = self.idle_retirement_after_check {
                 after_check(browser)?;
             }
         }
-        Ok(permitted)
+        Ok(holds)
     }
 
     fn acquire_profile_cleanup_guard(
@@ -889,7 +1157,10 @@ impl BrowserRuntimeDriver for BrowserManagerRuntime {
     ) -> Result<Option<Box<dyn agent_browser_service_model::BrowserIdleRetirementGuard>>, String>
     {
         let repository = super::service_store::LockedServiceStateRepository::default_json()?;
-        let guarded = repository.hold_snapshot_for_effect()?;
+        let guarded =
+            super::browser_session_reaper::timing::measure("profileCleanupSnapshot", || {
+                repository.hold_snapshot_for_effect()
+            })?;
         if !super::browser_session_store::BrowserSessionSqliteStore::default_session_state_read_only()?
             .is_some_and(|state| state.disposable_profiles.get(&allocation.profile.id) == Some(allocation)) {
             return Ok(None);
@@ -903,13 +1174,27 @@ impl BrowserRuntimeDriver for BrowserManagerRuntime {
         }
         Ok(Some(Box::new(guarded)))
     }
+    fn acquire_handoff_retention_guard(
+        &mut self,
+    ) -> Result<Option<Box<dyn agent_browser_service_model::BrowserIdleRetirementGuard>>, String>
+    {
+        let repository = super::service_store::LockedServiceStateRepository::default_json()?;
+        Ok(Some(Box::new(
+            super::browser_session_reaper::timing::measure("handoffRetentionSnapshot", || {
+                repository.hold_snapshot_for_effect()
+            })?,
+        )))
+    }
     fn acquire_idle_retirement_guard(
         &mut self,
         browsers: &[ManagedBrowserInstance],
     ) -> Result<Option<Box<dyn agent_browser_service_model::BrowserIdleRetirementGuard>>, String>
     {
         let repository = super::service_store::LockedServiceStateRepository::default_json()?;
-        let guarded = repository.hold_snapshot_for_effect()?;
+        let guarded =
+            super::browser_session_reaper::timing::measure("idleRetirementSnapshot", || {
+                repository.hold_snapshot_for_effect()
+            })?;
         let now = chrono::Utc::now().to_rfc3339();
         for browser in browsers {
             if !super::service_resources::permits_managed_browser_idle_retirement(
@@ -978,6 +1263,34 @@ impl BrowserRuntimeDriver for BrowserManagerRuntime {
             },
         )
     }
+    fn begin_retained_observation(
+        &mut self,
+        expected: &agent_browser_service_model::BrowserSessionState,
+        browser: &ManagedBrowserInstance,
+    ) -> Result<(), String> {
+        if expected.browsers.get(&browser.id) != Some(browser) {
+            return Err("browser_session_observation_binding_changed".into());
+        }
+        let borrowed = expected
+            .app_browser_attachments
+            .get(&browser.id)
+            .map(|attachment| BorrowedAppBrowser {
+                profile_id: attachment.profile_id.clone(),
+                process: attachment.request.process.clone(),
+                endpoint: browser.cdp_endpoint.clone(),
+                targets: attachment.borrowed_tab_ids.clone(),
+            });
+        let (reply, receiver) = mpsc::channel();
+        self.request(
+            receiver,
+            BrowserRuntimeCommand::ObservationBaseline {
+                browser_id: browser.id.clone(),
+                borrowed,
+                reply,
+            },
+        )
+    }
+
     fn select_profile_browser_executable(
         &mut self,
         profile_id: String,
@@ -1002,11 +1315,27 @@ impl BrowserRuntimeDriver for BrowserManagerRuntime {
         )
     }
 
+    #[cfg(target_os = "linux")]
+    fn activity_original_ended(
+        &mut self,
+        scope: &agent_browser_service_model::BrowserIdleRetirementScope,
+    ) -> bool {
+        // Matching kernel birth evidence can retain an activity. Only the full
+        // runtime observation can settle one or authorize a retirement effect.
+        if scope.process_identity.as_ref().is_some_and(|identity| {
+            identity.pid == scope.browser.pid
+                && crate::process_identity::same_live_process_birth(identity)
+        }) {
+            return false;
+        }
+        self.observe_idle_retirement_effect(scope, None) == Ok(true)
+    }
     fn browser_is_live(&mut self, browser: &ManagedBrowserInstance) -> Result<bool, String> {
         let (reply, receiver) = mpsc::channel();
         self.request(
             receiver,
             BrowserRuntimeCommand::IsLive {
+                submitted: std::env::var_os("AGENT_BROWSER_DEBUG").map(|_| Instant::now()),
                 browser: browser.clone(),
                 reply,
             },
@@ -1029,6 +1358,26 @@ impl BrowserRuntimeDriver for BrowserManagerRuntime {
                 reply,
             },
         )
+    }
+
+    fn idle_browser_is_empty(&mut self, browser: &ManagedBrowserInstance) -> Result<bool, String> {
+        let scope =
+            super::browser_session_reaper::timing::measure("idleInventoryIdentity", || {
+                current_idle_inventory_scope(browser)
+            })?;
+        let (reply, receiver) = mpsc::channel();
+        self.request(
+            receiver,
+            BrowserRuntimeCommand::IdleInventory { scope, reply },
+        )
+    }
+
+    fn close_empty_browser(&mut self, browser: &ManagedBrowserInstance) -> Result<(), String> {
+        let scope =
+            super::browser_session_reaper::timing::measure("idleInventoryIdentity", || {
+                current_idle_inventory_scope(browser)
+            })?;
+        self.apply_idle_retirement_effect(&scope, None)
     }
 
     fn apply_idle_retirement_effect(
@@ -1066,6 +1415,19 @@ impl BrowserRuntimeDriver for BrowserManagerRuntime {
             },
         )
     }
+    fn dispatch_graceful_browser_close(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+    ) -> Result<(), String> {
+        let (reply, receiver) = mpsc::channel();
+        self.request(
+            receiver,
+            BrowserRuntimeCommand::DispatchGracefulClose {
+                browser: browser.clone(),
+                reply,
+            },
+        )
+    }
     fn close_browser(&mut self, browser: &ManagedBrowserInstance) -> Result<(), String> {
         let (reply, receiver) = mpsc::channel();
         self.request(
@@ -1089,6 +1451,26 @@ impl BrowserRuntimeDriver for BrowserManagerRuntime {
                 browser: browser.clone(),
                 session_context: None,
                 attributed_target_ids: attributed_target_ids.to_vec(),
+                preferred_url: None,
+                reply,
+            },
+        )
+    }
+
+    fn acquire_recovery_tab(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+        attributed_target_ids: &[String],
+        url: Option<&str>,
+    ) -> Result<BrowserTabAcquisition, String> {
+        let (reply, receiver) = mpsc::channel();
+        self.request(
+            receiver,
+            BrowserRuntimeCommand::AcquireInitialTab {
+                browser: browser.clone(),
+                session_context: None,
+                attributed_target_ids: attributed_target_ids.to_vec(),
+                preferred_url: url.map(str::to_owned),
                 reply,
             },
         )
@@ -1113,15 +1495,65 @@ impl BrowserRuntimeDriver for BrowserManagerRuntime {
         browser: &ManagedBrowserInstance,
         tab: &ManagedBrowserTab,
     ) -> Result<(), String> {
-        let (reply, receiver) = mpsc::channel();
-        self.request(
-            receiver,
-            BrowserRuntimeCommand::CloseTab {
-                browser: browser.clone(),
-                tab: tab.clone(),
-                reply,
-            },
-        )
+        self.request_tab_close(browser, tab, false).map(|_| ())
+    }
+
+    fn expire_tab(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+        tab: &ManagedBrowserTab,
+        now_ms: u64,
+    ) -> Result<bool, agent_browser_service_model::BrowserTabExpiryError> {
+        // Native tab-strip inspection runs on the maintenance host before the
+        // service-state effect fence. Foreground tasks retain their own owner.
+        let mut native = if manual::is_manual(browser) {
+            if tab.browser_id != browser.id
+                || tab.target_id != format!("manual-window:{}", browser.id)
+            {
+                return Err("browser_session_owned_target_identity_conflict"
+                    .to_owned()
+                    .into());
+            }
+            native_tab::prepare(browser, self.native_context.as_ref())
+                .map_err(|error| native_tab::retention_error(tab, error))?
+        } else {
+            None
+        };
+        let repository = super::service_store::LockedServiceStateRepository::default_json()?;
+        let guarded = repository.hold_snapshot_for_effect()?;
+        if let Some(claim) =
+            super::service_resources::exact_tab_expiry_claim(&guarded.state, tab, now_ms)
+        {
+            return Err(
+                agent_browser_service_model::BrowserTabExpiryError::Retained(Box::new(claim)),
+            );
+        }
+        if let Some(mut close) = native.take() {
+            native_tab::verify_due(browser, tab, now_ms)?;
+            let dispatch = close.dispatch();
+            drop(guarded);
+            let result = close
+                .confirm(self.native_context.as_ref(), dispatch)
+                .map_err(|error| native_tab::retention_error(tab, error))?;
+            return Ok(result);
+        }
+        if manual::is_manual(browser) {
+            // A positively exited original has no remaining synthetic window
+            // target. A live window needs a qualified physical observation.
+            return match self.idle_browser_is_empty(browser) {
+                Ok(true) => Ok(false),
+                Ok(false) => Err(native_tab::retention_error(
+                    tab,
+                    "browser_native_tab_binding_missing".into(),
+                )),
+                Err(error) if error == "browser_session_idle_inventory_unavailable" => Err(
+                    native_tab::retention_error(tab, "browser_native_tab_binding_missing".into()),
+                ),
+                Err(error) => Err(error.into()),
+            };
+        }
+        self.request_tab_close(browser, tab, true)
+            .map_err(Into::into)
     }
 
     fn navigate(
@@ -1239,7 +1671,7 @@ fn run_browser_worker(
                 ..
             } if profile.manual_login_url.is_some() => {
                 if let Some(browser) = browser.as_ref().filter(|browser| {
-                    super::browser_session_host::browser_mode_host::recovery_authorized(
+                    super::browser_session_host::browser_mode_host::reconciliation_authorized(
                         &profile, browser,
                     )
                 }) {
@@ -1257,7 +1689,9 @@ fn run_browser_worker(
                             return Err("browser_login_mode_conflict".into());
                         }
                         manual.verify(browser).and_then(|live| {
-                            if live {
+                            if live
+                                || manual::retained_handoff_recovery_authorized(&profile, browser)?
+                            {
                                 Ok(())
                             } else {
                                 Err("manual_login_ended: close the login task before reopening"
@@ -1276,12 +1710,13 @@ fn run_browser_worker(
                 reply,
             } if profile.manual_login_url.is_some() => {
                 let result = (|| {
-                    if recovery_browser.as_ref().is_some_and(|browser| {
-                        !super::browser_session_host::browser_mode_host::recovery_authorized(
+                    if let Some(browser) = recovery_browser.as_ref() {
+                        if !super::browser_session_host::browser_mode_host::recovery_authorized(
                             &profile, browser,
-                        )
-                    }) {
-                        return Err("manual_login_recovery_requires_explicit_reopen".into());
+                        ) && !manual::retained_handoff_recovery_authorized(&profile, browser)?
+                        {
+                            return Err("manual_login_recovery_requires_explicit_reopen".into());
+                        }
                     }
                     let private =
                         environment.ok_or("manual_login_requires_native_remote_desktop")?;
@@ -1304,10 +1739,11 @@ fn run_browser_worker(
                         attachable: false,
                         executable_path: Some(executable),
                         profile: Some(profile.user_data_dir.clone()),
-                        args: vec![profile
-                            .manual_login_url
-                            .clone()
-                            .expect("matched login mode")],
+                        // Only an already-qualified replacement restores Chrome's
+                        // saved session. Passing the initial URL here can replace
+                        // the saved pages with about:blank. Fresh launches keep
+                        // their configured URL; no CDP navigation is replayed.
+                        args: profile_startup_args(&profile, recovery_browser.is_some()),
                         display: Some(display),
                         remote_headed: true,
                         private_launch_environment: Some(private),
@@ -1322,11 +1758,38 @@ fn run_browser_worker(
                 })();
                 let _ = reply.send(result);
             }
-            BrowserRuntimeCommand::IsLive { browser, reply } if manual::is_manual(&browser) => {
+            BrowserRuntimeCommand::RefreshNativeContext {
+                browser,
+                desktop,
+                environment,
+                reply,
+            } => {
+                let _ = reply.send(manual.refresh_native_context(&browser, &desktop, environment));
+            }
+            BrowserRuntimeCommand::IsLive { browser, reply, .. } if manual::is_manual(&browser) => {
                 let _ = reply.send(manual.verify(&browser));
             }
+            BrowserRuntimeCommand::DispatchGracefulClose { browser, reply } => {
+                let result = if manual::is_manual(&browser) {
+                    manual.dispatch_graceful_close(&browser)
+                } else {
+                    runtime.block_on(async {
+                        let manager = attach_recorded_browser(&browser).await?;
+                        manager
+                            .client
+                            .send_command_no_params("Browser.close", None)
+                            .await
+                            .map(|_| ())
+                    })
+                };
+                let _ = reply.send(result);
+            }
             BrowserRuntimeCommand::Close { browser, reply } if manual::is_manual(&browser) => {
-                let _ = reply.send(manual.close(&browser));
+                let result = manual.close(&browser);
+                if result.is_ok() {
+                    native_tab::discard(&browser)
+                }
+                let _ = reply.send(result);
             }
             BrowserRuntimeCommand::AcquireInitialTab {
                 browser,
@@ -1353,7 +1816,7 @@ fn run_browser_worker(
             {
                 // The single human window is closed by the manager's final-task
                 // browser close, with exact original-process readback.
-                let _ = reply.send(manual.verify(&browser).map(|_| ()));
+                let _ = reply.send(manual.verify(&browser).map(|_| true));
             }
             BrowserRuntimeCommand::Navigate {
                 browser,
@@ -1381,19 +1844,15 @@ fn run_browser_worker(
             } if manual::is_manual(&browser) => {
                 let _ = reply.send(manual.execute(&browser, &command));
             }
-            BrowserRuntimeCommand::IdleRetirement {
-                scope,
-                apply,
+            BrowserRuntimeCommand::ObservationBaseline {
+                browser_id,
+                borrowed,
                 reply,
-                ..
-            } if manual::is_manual(&scope.browser) => {
-                // A manual task owns one native window. Its only synthetic tab
-                // retires with that exact process; another task cannot share it.
-                let result = if apply {
-                    manual.close(&scope.browser).map(|()| true)
-                } else {
-                    manual.verify(&scope.browser).map(|live| !live)
-                };
+            } => {
+                // Only this exact binding may be initialized; never invalidate
+                // or remove a peer connection as ordinary baseline setup can.
+                let result =
+                    merge_observation_binding(&mut borrowed_app_browsers, &browser_id, borrowed);
                 let _ = reply.send(result);
             }
             BrowserRuntimeCommand::OperationBaseline {
@@ -1560,7 +2019,15 @@ fn run_browser_worker(
             }
             BrowserRuntimeCommand::PreflightLaunch { profile, reply } => {
                 let path = Path::new(&profile.user_data_dir);
-                let result = if !path.is_absolute() {
+                // Resolve the same profile pin used by both launch modes before
+                // process admission. Missing pins must offer recovery rather than
+                // becoming an ambiguous private spawn failure.
+                let executable = profile_executables
+                    .get(&profile.id)
+                    .or(config.executable_path.as_ref());
+                let result = if executable.is_some_and(|path| !Path::new(path).is_file()) {
+                    Err("browser_build_unavailable:selected browser executable is missing; inspect browser_build and choose an installed replacement".to_string())
+                } else if !path.is_absolute() {
                     Err("browser_session_profile_path_not_absolute".to_string())
                 } else if path.exists() && !path.is_dir() {
                     Err("browser_session_profile_path_not_directory".to_string())
@@ -1577,14 +2044,29 @@ fn run_browser_worker(
                 path,
                 reply,
             } => {
-                profile_executables.insert(profile_id, path);
+                if super::browser_session_host::browser_build_selection::reject_testing_chrome(
+                    Path::new(&path),
+                )
+                .is_err()
+                {
+                    // Retired historical pins cannot override the configured launch build.
+                    profile_executables.remove(&profile_id);
+                } else {
+                    profile_executables.insert(profile_id, path);
+                }
                 let _ = reply.send(Ok(()));
             }
             BrowserRuntimeCommand::SelectExecutable { path, reply } => {
                 config.executable_path = Some(path);
                 let _ = reply.send(Ok(()));
             }
-            BrowserRuntimeCommand::IsLive { browser, reply } => {
+            BrowserRuntimeCommand::IsLive {
+                browser,
+                reply,
+                submitted,
+            } => {
+                let timing = submitted
+                    .map(|start| (start, Instant::now(), browsers.contains_key(&browser.id)));
                 let result = if let Some(attachment) = borrowed_app_browsers.get(&browser.id) {
                     verify_borrowed_app_browser(&browser, attachment).and_then(|()| {
                         runtime.block_on(recorded_browser_is_live(&mut browsers, &browser))
@@ -1592,6 +2074,13 @@ fn run_browser_worker(
                 } else {
                     runtime.block_on(recorded_browser_is_live(&mut browsers, &browser))
                 };
+                if let Some((submitted, dequeued, cached)) = timing {
+                    eprintln!(
+                        "browser liveness cached={cached} queue_us={} worker_us={}",
+                        dequeued.duration_since(submitted).as_micros(),
+                        dequeued.elapsed().as_micros()
+                    );
+                }
                 let _ = reply.send(result);
             }
             BrowserRuntimeCommand::Launch {
@@ -1658,6 +2147,7 @@ fn run_browser_worker(
                                 .cloned()
                                 .or_else(|| config.executable_path.clone()),
                             profile: Some(profile.user_data_dir.clone()),
+                            args: profile_startup_args(&profile, recovery_browser.is_some()),
                             display,
                             remote_headed: config.remote_headed || desktop.is_some(),
                             private_launch_environment: environment,
@@ -1693,6 +2183,13 @@ fn run_browser_worker(
                         cdp_endpoint: manager.get_cdp_url().to_string(),
                         desktop,
                     };
+                    // Publish the immutable observation while the launch owner
+                    // still holds the original child. Headless tasks have no
+                    // Native launch-intent ledger to carry this evidence.
+                    if launch.desktop.is_none() {
+                        super::browser_session_store::BrowserSessionSqliteStore::default_sqlite()?
+                            .retain_headless_launch_process(&profile.id, &launch)?;
+                    }
                     let mut state = DaemonState::new();
                     state.browser = Some(manager);
                     state.browser_session_manager_owned = true;
@@ -1751,6 +2248,7 @@ fn run_browser_worker(
                 browser,
                 session_context,
                 attributed_target_ids,
+                preferred_url,
                 reply,
             } => {
                 #[cfg(not(target_os = "linux"))]
@@ -1784,13 +2282,26 @@ fn run_browser_worker(
                             targets.insert(acquisition.target_id.clone());
                             return Ok(acquisition);
                         }
-                        if let Some(tab) = manager.tab_list(true).into_iter().find(|tab| {
-                            tab.get("targetId")
-                                .and_then(Value::as_str)
-                                .is_some_and(|target_id| {
-                                    !attributed_target_ids.iter().any(|id| id == target_id)
-                                })
-                        }) {
+                        let available = manager
+                            .tab_list(true)
+                            .into_iter()
+                            .filter(|tab| {
+                                tab.get("targetId")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|id| {
+                                        !attributed_target_ids.iter().any(|used| used == id)
+                                    })
+                            })
+                            .collect::<Vec<_>>();
+                        let selected = preferred_url
+                            .as_deref()
+                            .and_then(|url| {
+                                available
+                                    .iter()
+                                    .find(|tab| tab.get("url").and_then(Value::as_str) == Some(url))
+                            })
+                            .or_else(|| available.first());
+                        if let Some(tab) = selected.cloned() {
                             return tab_acquisition(tab, BrowserTabSource::Bootstrap);
                         }
                         let tab = manager.tab_new(None).await?;
@@ -1828,6 +2339,7 @@ fn run_browser_worker(
             BrowserRuntimeCommand::CloseTab {
                 browser,
                 tab,
+                owned_expiry,
                 reply,
             } => {
                 if borrowed_app_browsers
@@ -1844,7 +2356,7 @@ fn run_browser_worker(
                         return if !observed_process_presence(
                             crate::process_identity::observe_process(browser.pid),
                         )? {
-                            Ok(())
+                            Ok(false)
                         } else {
                             Err("browser_session_reattach_unresponsive".into())
                         };
@@ -1853,11 +2365,12 @@ fn run_browser_worker(
                         .get_mut(&browser.id)
                         .and_then(|state| state.browser.as_mut())
                         .ok_or("browser_session_runtime_browser_missing")?;
-                    close_owned_task_tab(manager, &browser, &tab).await?;
+                    let closed =
+                        close_owned_task_tab(manager, &browser, &tab, owned_expiry).await?;
                     if let Some(targets) = shared_browser_tabs.get_mut(&browser.id) {
                         targets.remove(&tab.target_id);
                     }
-                    Ok(())
+                    Ok(closed)
                 });
                 let _ = reply.send(result);
             }
@@ -1911,49 +2424,46 @@ fn run_browser_worker(
                 reply,
                 ..
             } if command["action"] == "tab_close" && command["operatorClose"] == true => {
-                let result = super::browser_host_control::guarded(&browser.id, &command, || {
-                    runtime.block_on(async {
-                        use super::service_store::{
-                            LockedServiceStateRepository, ServiceStateRepository,
-                        };
-                        let repository = LockedServiceStateRepository::default_json()?;
-                        super::stream::verify_operator_tab_close(
-                            &repository.load_snapshot()?,
-                            &command,
-                        )?;
-                        if command["targetId"] != tab.target_id
-                            || command["browserId"] != browser.id
-                            || !recorded_browser_is_live(&mut browsers, &browser).await?
-                        {
-                            return Err("operator_tab_close_process_changed".to_string());
-                        }
-                        let state = browsers
-                            .get_mut(&browser.id)
-                            .ok_or("operator_tab_close_process_changed")?;
-                        let manager = state
-                            .browser
-                            .as_mut()
-                            .ok_or("operator_tab_close_process_changed")?;
-                        if manager.browser_pid() != Some(browser.pid)
-                            || manager.get_cdp_url() != browser.cdp_endpoint
-                        {
-                            return Err("operator_tab_close_process_changed".into());
-                        }
-                        super::stream::verify_operator_tab_close(
-                            &repository.load_snapshot()?,
-                            &command,
-                        )?;
-                        let data = manager
-                            .tab_close_target_id_for_release(&tab.target_id)
-                            .await?;
-                        if let Some(targets) = shared_browser_tabs.get_mut(&browser.id) {
-                            targets.remove(&tab.target_id);
-                        }
-                        state.ref_map.clear();
-                        state.iframe_sessions.clear();
-                        state.active_frame_id = None;
-                        Ok(serde_json::json!({"id":command["id"],"success":true,"data":data}))
-                    })
+                // This is an authenticated human action, including while agent input is disabled.
+                let result = runtime.block_on(async {
+                    use super::service_store::{
+                        LockedServiceStateRepository, ServiceStateRepository,
+                    };
+                    let repository = LockedServiceStateRepository::default_json()?;
+                    super::stream::verify_operator_tab_close(
+                        &repository.load_snapshot()?,
+                        &command,
+                    )?;
+                    if command["targetId"] != tab.target_id
+                        || command["browserId"] != browser.id
+                        || !recorded_browser_is_live(&mut browsers, &browser).await?
+                    {
+                        return Err("operator_tab_close_process_changed".to_string());
+                    }
+                    let state = browsers
+                        .get_mut(&browser.id)
+                        .ok_or("operator_tab_close_process_changed")?;
+                    let manager = state
+                        .browser
+                        .as_mut()
+                        .ok_or("operator_tab_close_process_changed")?;
+                    if manager.browser_pid() != Some(browser.pid)
+                        || manager.get_cdp_url() != browser.cdp_endpoint
+                    {
+                        return Err("operator_tab_close_process_changed".into());
+                    }
+                    super::stream::verify_operator_tab_close(
+                        &repository.load_snapshot()?,
+                        &command,
+                    )?;
+                    let data = manager.close_operator_owned_target(&tab.target_id).await?;
+                    if let Some(targets) = shared_browser_tabs.get_mut(&browser.id) {
+                        targets.remove(&tab.target_id);
+                    }
+                    state.ref_map.clear();
+                    state.iframe_sessions.clear();
+                    state.active_frame_id = None;
+                    Ok(serde_json::json!({"id":command["id"],"success":true,"data":data}))
                 });
                 let _ = reply.send(result);
             }
@@ -1966,6 +2476,10 @@ fn run_browser_worker(
                 reply,
             } => {
                 let mut command = command;
+                let focus_reads = (command["action"] == "view_focus"
+                    && command["operatorFocus"] == true
+                    && std::env::var_os("AGENT_BROWSER_DEBUG").is_some())
+                .then(super::browser_session_store::session_snapshot_read_count);
                 if let Err(error) = super::browser_host_policy::bind_command_task(
                     &mut command,
                     &session_id,
@@ -1974,8 +2488,11 @@ fn run_browser_worker(
                     let _ = reply.send(Err(error));
                     continue;
                 }
-                let result = super::browser_host_control::guarded(&browser.id, &command, || {
-                    match browsers.get_mut(&browser.id) {
+                let mut result = super::browser_host_control::guarded(
+                    &browser.id,
+                    &command,
+                    || {
+                        match browsers.get_mut(&browser.id) {
                     Some(state) => runtime.block_on(async {
                         if command["action"] == "view_focus" && command["operatorFocus"] == true {
                             // No marker clearing or target activation may precede
@@ -1990,6 +2507,8 @@ fn run_browser_worker(
                             .browser
                             .as_mut()
                             .ok_or_else(|| "browser_session_runtime_browser_missing".to_string())?;
+                        if !(command["action"] == "url" && command["hostControlFreshObservation"] == true
+                            && command["retainedTaskOnly"] == true && command["hostControlReturnObservation"].is_object()) {
                         if let Some(marker) = manager
                             .pages_list()
                             .into_iter()
@@ -2002,6 +2521,7 @@ fn run_browser_worker(
                             let _ = manager
                                 .clear_initial_task_marker(&tab.target_id, &marker)
                                 .await;
+                        }
                         }
                         attach_owned_target_if_missing(manager, &tab.target_id).await?;
                         // Read the addressed task or popup inventory without
@@ -2042,7 +2562,17 @@ fn run_browser_worker(
                     }),
                     None => Err("browser_session_runtime_browser_missing".to_string()),
                 }
-                });
+                    },
+                );
+                if let (Some(before), Ok(response)) = (focus_reads, &mut result) {
+                    response["runtimeSnapshotReads"] =
+                        (super::browser_session_store::session_snapshot_read_count() - before)
+                            .into();
+                }
+                let _ = reply.send(result);
+            }
+            BrowserRuntimeCommand::IdleInventory { scope, reply } => {
+                let result = runtime.block_on(original_browser_inventory_empty(&scope));
                 let _ = reply.send(result);
             }
             BrowserRuntimeCommand::IdleRetirement {
@@ -2051,6 +2581,12 @@ fn run_browser_worker(
                 apply,
                 reply,
             } => {
+                if apply && tab.is_none() && shared_browser_tabs.contains_key(&scope.browser.id) {
+                    let _ = reply.send(Err(
+                        "browser_attachment_retirement_requires_app_authority".into()
+                    ));
+                    continue;
+                }
                 if borrowed_app_browsers
                     .get(&scope.browser.id)
                     .is_some_and(|attachment| {
@@ -2063,32 +2599,19 @@ fn run_browser_worker(
                     ));
                     continue;
                 }
-                let mut release_original_cache = false;
-                let result = runtime.block_on(async {
-                    if apply
-                        && tab.is_none()
-                        && original_retirement_process(
-                            &scope,
-                            crate::process_identity::observe_process(scope.browser.pid),
-                        )?
-                        .is_some()
-                    {
-                        if let Some(manager) = browsers
-                            .get_mut(&scope.browser.id)
-                            .and_then(|state| state.browser.as_mut())
-                        {
-                            if manager.browser_pid() == Some(scope.browser.pid)
-                                && manager.get_cdp_url() == scope.browser.cdp_endpoint
-                            {
-                                manager.approve_lifecycle_close();
-                                release_original_cache = true;
-                            }
+                let result =
+                    runtime.block_on(original_retirement_effect(&scope, tab.as_ref(), apply));
+                if apply && tab.is_none() && result.as_ref().is_ok_and(|settled| *settled) {
+                    if let Some(mut state) = browsers.remove(&scope.browser.id) {
+                        if let Some(manager) = state.browser.as_mut() {
+                            manager.relinquish_browser_for_handoff();
                         }
                     }
-                    original_retirement_effect(&scope, tab.as_ref(), apply).await
-                });
-                if release_original_cache && result.as_ref().is_ok_and(|settled| *settled) {
-                    browsers.remove(&scope.browser.id);
+                }
+                if manual::is_manual(&scope.browser)
+                    && result.as_ref().is_ok_and(|settled| *settled)
+                {
+                    manual.acknowledge_idle_exit(&scope);
                 }
                 let _ = reply.send(result);
             }
@@ -2108,7 +2631,8 @@ async fn close_owned_task_tab(
     manager: &mut BrowserManager,
     browser: &ManagedBrowserInstance,
     tab: &ManagedBrowserTab,
-) -> Result<(), String> {
+    owned_expiry: bool,
+) -> Result<bool, String> {
     if tab.browser_id != browser.id
         || tab.target_id.is_empty()
         || manager.get_cdp_url() != browser.cdp_endpoint
@@ -2149,12 +2673,6 @@ async fn close_owned_task_tab(
             .ok_or("browser_session_target_inventory_unavailable")?;
         present |= id == tab.target_id;
     }
-    if present {
-        return manager
-            .tab_close_target_id_for_release(&tab.target_id)
-            .await
-            .map(|_| ());
-    }
     let processes = tokio::time::timeout(
         Duration::from_secs(2),
         manager
@@ -2178,8 +2696,20 @@ async fn close_owned_task_tab(
     {
         return Err("browser_session_profile_endpoint_identity_conflict".into());
     }
+    if present {
+        if owned_expiry {
+            return manager
+                .expire_owned_target(&tab.target_id)
+                .await
+                .map(|()| true);
+        }
+        return manager
+            .tab_close_target_id_for_release(&tab.target_id)
+            .await
+            .map(|_| true);
+    }
     manager.remove_page_by_target_id(&tab.target_id);
-    Ok(())
+    Ok(false)
 }
 
 /// Attach a freshly attributed popup through the existing browser transport.
@@ -2544,20 +3074,7 @@ pub(super) async fn attach_verified_browser_endpoint(
     pid: u32,
     before: crate::process_identity::ObservedProcessIdentity,
 ) -> Result<BrowserManager, String> {
-    let endpoint = super::browser::resolve_cdp_url(endpoint).await?;
-    let client =
-        std::sync::Arc::new(agent_browser_cdp::client::CdpClient::connect(&endpoint).await?);
-    let processes = client
-        .send_command_no_params("SystemInfo.getProcessInfo", None)
-        .await?;
-    let matches = processes
-        .get("processInfo")
-        .and_then(Value::as_array)
-        .is_some_and(|processes| {
-            processes.iter().any(|process| {
-                process["type"] == "browser" && process["id"].as_u64() == Some(u64::from(pid))
-            })
-        });
+    let (endpoint, client) = connect_verified_browser_client(endpoint, pid, &before).await?;
     let download_source = before
         .start_token
         .as_ref()
@@ -2576,18 +3093,40 @@ pub(super) async fn attach_verified_browser_endpoint(
                 browser_family: before.browser_family.clone(),
             },
         );
-    if !matches
-        || crate::process_identity::observe_process(pid)
-            != crate::process_identity::ProcessObservation::Observed(before)
-    {
-        return Err("browser_session_profile_endpoint_identity_conflict".into());
-    }
     let mut manager = BrowserManager::connect_cdp_background(endpoint, client).await?;
     if let Some(source) = download_source {
         super::service_download_artifact::verify_process(&source)?;
         manager.retain_verified_local_download_source(source);
     }
     Ok(manager)
+}
+
+async fn connect_verified_browser_client(
+    endpoint: &str,
+    pid: u32,
+    before: &crate::process_identity::ObservedProcessIdentity,
+) -> Result<(String, std::sync::Arc<agent_browser_cdp::client::CdpClient>), String> {
+    let endpoint = super::browser::resolve_cdp_url(endpoint).await?;
+    let client =
+        std::sync::Arc::new(agent_browser_cdp::client::CdpClient::connect(&endpoint).await?);
+    let processes = client
+        .send_command_no_params("SystemInfo.getProcessInfo", None)
+        .await?;
+    let matches = processes
+        .get("processInfo")
+        .and_then(Value::as_array)
+        .is_some_and(|processes| {
+            processes.iter().any(|process| {
+                process["type"] == "browser" && process["id"].as_u64() == Some(u64::from(pid))
+            })
+        });
+    if !matches
+        || crate::process_identity::observe_process(pid)
+            != crate::process_identity::ProcessObservation::Observed(before.clone())
+    {
+        return Err("browser_session_profile_endpoint_identity_conflict".into());
+    }
+    Ok((endpoint, client))
 }
 
 async fn attach_recorded_browser(
@@ -2612,13 +3151,46 @@ async fn attach_recorded_browser(
     Ok(manager)
 }
 
+fn current_idle_inventory_scope(
+    browser: &ManagedBrowserInstance,
+) -> Result<agent_browser_service_model::BrowserIdleRetirementScope, String> {
+    use super::browser_session_store::BrowserSessionSqliteStore;
+    let store = BrowserSessionSqliteStore::open_read_only(
+        &BrowserSessionSqliteStore::default_sqlite_path()?,
+    )?;
+    store.idle_inventory_scope(browser)
+}
+
+async fn original_browser_inventory_empty(
+    scope: &agent_browser_service_model::BrowserIdleRetirementScope,
+) -> Result<bool, String> {
+    let Some(before) = original_retirement_process(
+        scope,
+        crate::process_identity::observe_process(scope.browser.pid),
+    )?
+    else {
+        if manual::is_manual(&scope.browser) {
+            native_tab::discard(&scope.browser);
+        }
+        return Ok(true);
+    };
+    if scope.browser.cdp_endpoint.is_empty() {
+        return Err("browser_session_idle_inventory_unavailable".into());
+    }
+    let (_, client) =
+        connect_verified_browser_client(&scope.browser.cdp_endpoint, scope.browser.pid, &before)
+            .await?;
+    Ok(original_retirement_targets(&client, scope)
+        .await?
+        .is_none_or(|targets| targets.is_empty()))
+}
+
 fn original_retirement_process(
     scope: &agent_browser_service_model::BrowserIdleRetirementScope,
     observation: crate::process_identity::ProcessObservation,
 ) -> Result<Option<crate::process_identity::ObservedProcessIdentity>, String> {
     use crate::process_identity::ProcessObservation;
     if scope.browser.pid == 0
-        || scope.browser.cdp_endpoint.is_empty()
         || scope.process_identity.as_ref().is_some_and(|identity| {
             identity.pid != scope.browser.pid
                 || identity.start_token.is_empty()
@@ -2667,7 +3239,7 @@ fn original_retirement_process(
 }
 
 async fn original_retirement_targets(
-    manager: &BrowserManager,
+    client: &agent_browser_cdp::client::CdpClient,
     scope: &agent_browser_service_model::BrowserIdleRetirementScope,
 ) -> Result<Option<BTreeSet<String>>, String> {
     if original_retirement_process(
@@ -2678,11 +3250,13 @@ async fn original_retirement_targets(
     {
         return Ok(None);
     }
-    let result = manager
-        .client
-        .send_command_no_params("Target.getTargets", None)
-        .await
-        .map_err(|_| "browser_session_idle_effect_readback_unavailable")?;
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        client.send_command_no_params("Target.getTargets", None),
+    )
+    .await
+    .map_err(|_| "browser_session_idle_effect_readback_unavailable")?
+    .map_err(|_| "browser_session_idle_effect_readback_unavailable")?;
     if original_retirement_process(
         scope,
         crate::process_identity::observe_process(scope.browser.pid),
@@ -2697,7 +3271,11 @@ async fn original_retirement_targets(
         .ok_or("browser_session_idle_effect_readback_unavailable")?;
     let mut pages = BTreeSet::new();
     for target in targets {
-        if matches!(target["type"].as_str(), Some("page" | "webview")) {
+        let kind = target["type"]
+            .as_str()
+            .filter(|kind| !kind.is_empty())
+            .ok_or("browser_session_idle_effect_readback_unavailable")?;
+        if matches!(kind, "page" | "webview") {
             let id = target["targetId"]
                 .as_str()
                 .filter(|id| !id.is_empty())
@@ -2730,7 +3308,42 @@ async fn original_retirement_effect(
     else {
         return Ok(true);
     };
-    if tab.is_none() && !apply {
+    if tab.is_none() && apply {
+        if scope.browser.cdp_endpoint.is_empty() {
+            return Err("browser_session_idle_inventory_unavailable".into());
+        }
+        let (_, client) = connect_verified_browser_client(
+            &scope.browser.cdp_endpoint,
+            scope.browser.pid,
+            &before,
+        )
+        .await
+        .map_err(|_| "browser_session_idle_inventory_unavailable")?;
+        if let Some(targets) = original_retirement_targets(&client, scope)
+            .await
+            .map_err(|_| "browser_session_idle_inventory_unavailable")?
+        {
+            if !targets.is_empty() {
+                return Err("browser_session_idle_live_targets".into());
+            }
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                client.send_command_no_params("Browser.close", None),
+            )
+            .await;
+        }
+        return wait_for_original_retirement_exit(scope).await;
+    }
+    // The exact window owner may report positive OS exit. A live CDP-free
+    // process cannot supply a page inventory for automatic retirement.
+    if scope.browser.cdp_endpoint.is_empty() {
+        return if apply {
+            Err("browser_session_idle_inventory_unavailable".into())
+        } else {
+            Ok(false)
+        };
+    }
+    if tab.is_none() {
         return Ok(false);
     }
     let mut manager = match attach_verified_browser_endpoint(
@@ -2760,7 +3373,7 @@ async fn original_retirement_effect(
         return Ok(true);
     }
     if let Some(tab) = tab {
-        let Some(targets) = original_retirement_targets(&manager, scope).await? else {
+        let Some(targets) = original_retirement_targets(&manager.client, scope).await? else {
             return Ok(true);
         };
         if !targets.contains(&tab.target_id) {
@@ -2775,16 +3388,18 @@ async fn original_retirement_effect(
             .tab_close_target_id_for_release(&tab.target_id)
             .await
             .map_err(|_| "browser_session_idle_effect_readback_unavailable")?;
-        return match original_retirement_targets(&manager, scope).await? {
+        return match original_retirement_targets(&manager.client, scope).await? {
             None => Ok(true),
             Some(targets) if !targets.contains(&tab.target_id) => Ok(true),
             Some(_) => Err("browser_session_idle_effect_readback_unavailable".into()),
         };
     }
-    let _close_reply = manager
-        .client
-        .send_command_no_params("Browser.close", None)
-        .await;
+    Ok(false)
+}
+
+async fn wait_for_original_retirement_exit(
+    scope: &agent_browser_service_model::BrowserIdleRetirementScope,
+) -> Result<bool, String> {
     let deadline = Instant::now() + Duration::from_secs(5);
     while original_retirement_process(
         scope,
@@ -2820,20 +3435,43 @@ async fn close_reattached_browser(
         .send_command_no_params("Browser.close", None)
         .await
         .err();
+    let original = manager.verified_local_download_source().ok().flatten();
     wait_for_recorded_process_exit(
+        original
+            .as_ref()
+            .filter(|source| source.pid == recorded_pid)
+            .map(|source| (source.pid, source.start_token.as_str())),
         || crate::process_identity::observe_process(recorded_pid),
         close_error,
     )
     .await
 }
 
+/// Browser.close has already been dispatched. Retry only the observation:
+/// Linux can lose /proc/PID/exe before the exiting process becomes a zombie.
 async fn wait_for_recorded_process_exit(
+    original: Option<(u32, &str)>,
     mut observe: impl FnMut() -> crate::process_identity::ProcessObservation,
     close_error: Option<String>,
 ) -> Result<(), String> {
+    use crate::process_identity::ProcessObservation;
     let deadline = Instant::now() + Duration::from_secs(5);
-    while observed_process_presence(observe())? {
+    loop {
+        let observation = observe();
+        match &observation {
+            ProcessObservation::Missing => return Ok(()),
+            ProcessObservation::Observed(current) => {
+                if let (Some((pid, before)), Some(now)) = (original, &current.start_token) {
+                    if current.pid == pid && !before.is_empty() && !now.is_empty() && before != now
+                    {
+                        return Ok(());
+                    }
+                }
+            }
+            ProcessObservation::Failed { .. } => {}
+        }
         if Instant::now() >= deadline {
+            observed_process_presence(observation)?;
             return Err(match close_error {
                 Some(error) => {
                     format!("browser_session_close_exit_unproven:close_request_failed:{error}")
@@ -2843,7 +3481,6 @@ async fn wait_for_recorded_process_exit(
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    Ok(())
 }
 
 fn prove_browser_recovery_absence(
@@ -2981,6 +3618,11 @@ fn recorded_browser_process_exists(browser: &ManagedBrowserInstance) -> bool {
 }
 
 fn process_exists(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        crate::process_identity::linux_process_is_live(pid)
+    }
+    #[cfg(not(target_os = "linux"))]
     matches!(
         crate::process_identity::observe_process(pid),
         crate::process_identity::ProcessObservation::Observed(_)
@@ -3005,8 +3647,399 @@ fn tab_acquisition(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pending_mode_replacement_cdp_startup_requests_saved_session() {
+        use agent_browser_service_model::{BrowserProfileCatalogEntry, BrowserProfileKind};
+        let mut profile = BrowserProfileCatalogEntry {
+            id: "retained".into(),
+            name: "Retained".into(),
+            user_data_dir: "/synthetic/retained".into(),
+            kind: BrowserProfileKind::Named,
+            manual_login_url: None,
+        };
+        assert_eq!(
+            super::profile_startup_args(&profile, false),
+            vec!["about:blank"]
+        );
+        assert_eq!(
+            super::profile_startup_args(&profile, true),
+            vec!["--restore-last-session"]
+        );
+        profile.manual_login_url = Some("https://synthetic.example/start".into());
+        assert_eq!(
+            super::profile_startup_args(&profile, false),
+            vec!["https://synthetic.example/start"]
+        );
+        assert_eq!(
+            super::profile_startup_args(&profile, true),
+            vec!["--restore-last-session"]
+        );
+    }
+
+    #[test]
+    fn restoring_previous_reconciles_absent_manual_replacement_without_launch_authority() {
+        use crate::native::browser_session_store::BrowserSessionSqliteStore;
+        use crate::test_utils::EnvGuard;
+        use agent_browser_service_model::BrowserSessionState;
+        let root =
+            std::env::temp_dir().join(format!("mode-restore-reconcile-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join(".agent-browser/service")).unwrap();
+        let env = EnvGuard::new(&["HOME", "AGENT_BROWSER_TEST_ALLOW_LIVE_HOME"]);
+        env.set("HOME", root.to_str().unwrap());
+        env.set("AGENT_BROWSER_TEST_ALLOW_LIVE_HOME", "1");
+        let directory = root.join(".agent-browser/service");
+        let mut store = BrowserSessionSqliteStore::launch_custody_fixture(
+            rusqlite::Connection::open(directory.join("runtime.sqlite3")).unwrap(),
+            true,
+        )
+        .unwrap();
+        let profile = BrowserProfileCatalogEntry {
+            id: "profile".into(),
+            name: "Synthetic".into(),
+            user_data_dir: root.join("profile").to_string_lossy().into_owned(),
+            kind: BrowserProfileKind::Named,
+            manual_login_url: Some("about:blank".into()),
+        };
+        let browser = ManagedBrowserInstance {
+            id: "original".into(),
+            profile_id: profile.id.clone(),
+            pid: u32::MAX,
+            cdp_endpoint: "ws://synthetic-original".into(),
+            desktop: None,
+            active_session_ids: vec![],
+        };
+        let mut state = BrowserSessionState::default();
+        state.browsers.insert(browser.id.clone(), browser.clone());
+        state
+            .profile_operation_ids
+            .insert(profile.id.clone(), "restore".into());
+        store.save_session_state(&state).unwrap();
+        store
+            .remote_view_mutation_connection()
+            .pragma_update(None, "user_version", 2)
+            .unwrap();
+        drop(store);
+        let database = BrowserSessionSqliteStore::default_sqlite_path().unwrap();
+        let connection =
+            rusqlite::Connection::open(database.with_extension("mode.sqlite3")).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE browser_mode_operations(id TEXT PRIMARY KEY,state TEXT NOT NULL)",
+            )
+            .unwrap();
+        let mut operation = serde_json::json!({"request":{"operation_id":"restore","browser_id":"original","profile_id":"profile","original_process":"synthetic-exited-original","executable":"/synthetic/must-not-launch","task_ids":[],"requested_mode":"CdpFree"},"phase":"OriginalExited","replacement":null,"close_method":null,"effective_mode":null,"failure":null,"launch_attempts":0,"restoring_previous":false});
+        connection
+            .execute(
+                "INSERT INTO browser_mode_operations VALUES('restore',?1)",
+                [operation.to_string()],
+            )
+            .unwrap();
+        let mut runtime = BrowserManagerRuntime::start(BrowserManagerRuntimeConfig {
+            executable_path: Some("/synthetic/must-not-launch".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            runtime
+                .reconcile_profile_browser(&profile, Some(&browser), &[], &[])
+                .unwrap_err(),
+            "browser_login_mode_conflict"
+        );
+        operation["restoring_previous"] = serde_json::json!(true);
+        connection
+            .execute(
+                "UPDATE browser_mode_operations SET state=?1 WHERE id='restore'",
+                [operation.to_string()],
+            )
+            .unwrap();
+        assert!(
+            !super::super::browser_session_host::browser_mode_host::recovery_authorized(
+                &profile, &browser
+            ),
+            "read-only reconciliation must not grant a manual replacement launch"
+        );
+        assert!(runtime
+            .reconcile_profile_browser(&profile, Some(&browser), &[], &[])
+            .expect("retained restoration must reconcile an absent replacement before any launch")
+            .is_none());
+        drop(runtime);
+        drop(connection);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn retained_observation_binding_preserves_peers_and_rejects_all_identity_changes() {
+        let original = BorrowedAppBrowser {
+            profile_id: "profile".into(),
+            process: agent_browser_service_model::RecordedProcessIdentity {
+                pid: 12,
+                start_token: "original".into(),
+                executable_path: Some("/synthetic/chrome".into()),
+                browser_family: None,
+            },
+            endpoint: "ws://synthetic".into(),
+            targets: BTreeSet::from(["target".into()]),
+        };
+        let mut bindings = HashMap::from([
+            ("peer".into(), original.clone()),
+            ("current".into(), original.clone()),
+        ]);
+        let before = bindings.clone();
+        merge_observation_binding(&mut bindings, "current", Some(original.clone())).unwrap();
+        assert!(bindings == before);
+        for field in [
+            "profile",
+            "pid",
+            "start",
+            "executable",
+            "endpoint",
+            "targets",
+        ] {
+            let mut changed = original.clone();
+            match field {
+                "profile" => changed.profile_id = "other".into(),
+                "pid" => changed.process.pid += 1,
+                "start" => changed.process.start_token = "other".into(),
+                "executable" => changed.process.executable_path = Some("/other".into()),
+                "endpoint" => changed.endpoint = "ws://other".into(),
+                _ => {
+                    changed.targets.insert("other".into());
+                }
+            }
+            assert!(merge_observation_binding(&mut bindings, "current", Some(changed)).is_err());
+            assert!(bindings == before);
+        }
+        assert!(merge_observation_binding(&mut bindings, "current", None).is_err());
+        assert!(bindings == before);
+    }
+
     use super::*;
     use std::path::PathBuf;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cdp_free_idle_retirement_preserves_process_until_inventory_or_original_exit() {
+        struct Child(std::process::Child);
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut child = Child(
+            std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .unwrap(),
+        );
+        let pid = child.0.id();
+        let identity = crate::process_identity::capture_process_identity(pid, None, None).unwrap();
+        let scope = agent_browser_service_model::BrowserIdleRetirementScope {
+            browser: ManagedBrowserInstance {
+                id: "owned-cdp-free".into(),
+                profile_id: "fixture".into(),
+                pid,
+                cdp_endpoint: String::new(),
+                desktop: None,
+                active_session_ids: vec![],
+            },
+            process_identity: Some(identity),
+            tabs: vec![],
+        };
+        // A live original retains the activity even when the observation worker
+        // is busy. A replaced birth token still needs the worker's exit evidence.
+        let (commands, requests) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let mut probes = 0;
+            while let Ok(command) = requests.recv() {
+                match command {
+                    BrowserRuntimeCommand::IdleRetirement {
+                        apply: false,
+                        reply,
+                        ..
+                    } => {
+                        probes += 1;
+                        reply.send(Ok(true)).unwrap();
+                    }
+                    BrowserRuntimeCommand::Shutdown => break,
+                    _ => panic!("unexpected runtime command"),
+                }
+            }
+            probes
+        });
+        let mut observer = BrowserManagerRuntime {
+            native_context: None,
+            commands,
+            worker: None,
+            idle_retirement_after_check: None,
+        };
+        let same_original_ended = observer.activity_original_ended(&scope);
+        let mut replaced = scope.clone();
+        replaced
+            .process_identity
+            .as_mut()
+            .unwrap()
+            .start_token
+            .push_str("-previous");
+        assert!(observer.activity_original_ended(&replaced));
+        drop(observer);
+        assert!(!same_original_ended);
+        assert_eq!(worker.join().unwrap(), 1);
+        let mut driver = BrowserManagerRuntime::start(Default::default()).unwrap();
+        assert_eq!(
+            driver.observe_idle_retirement_effect(&scope, None),
+            Ok(false)
+        );
+        assert_eq!(
+            driver
+                .apply_idle_retirement_effect(&scope, None)
+                .unwrap_err(),
+            "browser_session_idle_inventory_unavailable"
+        );
+        assert!(child.0.try_wait().unwrap().is_none());
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
+        assert_eq!(
+            driver.observe_idle_retirement_effect(&scope, None),
+            Ok(true)
+        );
+        driver.apply_idle_retirement_effect(&scope, None).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn exact_tab_expiry_records_manual_target_absence_after_original_exit() {
+        use crate::native::browser_session_store::BrowserSessionSqliteStore;
+        use crate::test_utils::EnvGuard;
+        use agent_browser_service_model::BrowserSessionState;
+
+        let root = TempDirectory::new();
+        let env = EnvGuard::new(&["HOME", "AGENT_BROWSER_TEST_ALLOW_LIVE_HOME"]);
+        env.set("HOME", root.0.to_str().unwrap());
+        env.set("AGENT_BROWSER_TEST_ALLOW_LIVE_HOME", "1");
+        let database = BrowserSessionSqliteStore::default_sqlite_path().unwrap();
+        let directory = database.parent().unwrap();
+        std::fs::create_dir_all(directory).unwrap();
+        let store = BrowserSessionSqliteStore::launch_custody_fixture(
+            rusqlite::Connection::open(&database).unwrap(),
+            true,
+        )
+        .unwrap();
+        let browser = ManagedBrowserInstance {
+            id: "manual-reaped".into(),
+            profile_id: "fixture".into(),
+            pid: u32::MAX,
+            cdp_endpoint: String::new(),
+            desktop: None,
+            active_session_ids: vec![],
+        };
+        let mut state = BrowserSessionState::default();
+        state.browsers.insert(browser.id.clone(), browser.clone());
+        store.save_session_state(&state).unwrap();
+        let tab = ManagedBrowserTab {
+            id: "tracked".into(),
+            target_id: format!("manual-window:{}", browser.id),
+            browser_id: browser.id.clone(),
+            session_id: "exact-owner".into(),
+            created_at_ms: 0,
+            last_activity_at_ms: 0,
+        };
+        let mut driver = BrowserManagerRuntime::start(Default::default()).unwrap();
+        assert!(!driver.expire_tab(&browser, &tab, 1_000).unwrap());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cdp_free_idle_retirement_original_identity_checks_do_not_depend_on_cdp() {
+        let pid = std::process::id();
+        let mut scope = agent_browser_service_model::BrowserIdleRetirementScope {
+            browser: ManagedBrowserInstance {
+                id: "owned-cdp-free".into(),
+                profile_id: "fixture".into(),
+                pid,
+                cdp_endpoint: String::new(),
+                desktop: None,
+                active_session_ids: vec![],
+            },
+            process_identity: crate::process_identity::capture_process_identity(pid, None, None),
+            tabs: vec![],
+        };
+        assert!(
+            original_retirement_process(&scope, crate::process_identity::observe_process(pid))
+                .unwrap()
+                .is_some()
+        );
+        assert!(original_retirement_process(
+            &scope,
+            crate::process_identity::ProcessObservation::Failed {
+                reason: "synthetic unknown".into()
+            }
+        )
+        .is_err());
+        scope
+            .process_identity
+            .as_mut()
+            .unwrap()
+            .start_token
+            .push_str(":old");
+        assert!(
+            original_retirement_process(&scope, crate::process_identity::observe_process(pid))
+                .unwrap()
+                .is_none()
+        );
+        scope.process_identity = None;
+        assert!(
+            original_retirement_process(&scope, crate::process_identity::observe_process(pid))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn missing_profile_browser_is_reported_before_launch_with_recovery_inspection() {
+        let root = TempDirectory::new();
+        let directory = root.0.join("profile");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("preserved-state"), "keep").unwrap();
+        let missing = root.0.join("removed-browser");
+        let mut runtime = BrowserManagerRuntime::start(Default::default()).unwrap();
+        runtime
+            .select_profile_browser_executable(
+                "profile".into(),
+                missing.to_string_lossy().into_owned(),
+            )
+            .unwrap();
+        let profile = BrowserProfileCatalogEntry {
+            id: "profile".into(),
+            name: "profile".into(),
+            user_data_dir: directory.to_string_lossy().into_owned(),
+            kind: BrowserProfileKind::Named,
+            manual_login_url: None,
+        };
+        let error = runtime.preflight_launch(&profile).unwrap_err();
+        assert!(error.starts_with("browser_build_unavailable:"), "{error}");
+        assert!(
+            error.contains("browser_build") && error.contains("inspect"),
+            "{error}"
+        );
+        assert!(
+            !error.contains(missing.to_str().unwrap()),
+            "private executable path must stay private"
+        );
+        assert_eq!(
+            fs::read_to_string(directory.join("preserved-state")).unwrap(),
+            "keep"
+        );
+        runtime
+            .select_profile_browser_executable(
+                "profile".into(),
+                std::env::current_exe()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+            .unwrap();
+        runtime.preflight_launch(&profile).unwrap();
+    }
 
     #[test]
     fn profile_build_pin_does_not_change_unrelated_launches() {
@@ -3030,7 +4063,19 @@ mod tests {
         runtime
             .select_profile_browser_executable("source".into(), pinned.clone())
             .unwrap();
-        for (id, expected) in [("source", &pinned), ("unrelated", &default)] {
+        let retired = root
+            .0
+            .join("chrome-for-testing")
+            .to_string_lossy()
+            .into_owned();
+        runtime
+            .select_profile_browser_executable("retired".into(), retired)
+            .unwrap();
+        for (id, expected) in [
+            ("source", &pinned),
+            ("unrelated", &default),
+            ("retired", &default),
+        ] {
             let directory = root.0.join(id);
             fs::create_dir_all(&directory).unwrap();
             let profile = BrowserProfileCatalogEntry {
@@ -3109,7 +4154,7 @@ mod tests {
             let path = root.0.join(format!("{name}-chrome"));
             fs::write(
                 &path,
-                "#!/bin/sh\nprofile=\nfor argument in \"$@\"; do\n  case \"$argument\" in --user-data-dir=*) profile=${argument#--user-data-dir=} ;; esac\ndone\nprintf '%s\\n' \"$profile\" >> \"$0.launches\"\nexit 71\n",
+                "#!/bin/sh\nfor argument in \"$@\"; do\n  if [ \"$argument\" = --version ]; then printf 'Chromium 158.0.0.0\\n'; exit 0; fi\ndone\nprofile=\nfor argument in \"$@\"; do\n  case \"$argument\" in --user-data-dir=*) profile=${argument#--user-data-dir=} ;; esac\ndone\nprintf '%s\\n' \"$profile\" >> \"$0.launches\"\nexit 71\n",
             )
             .unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -3859,6 +4904,23 @@ mod tests {
             },
         );
         store.save(&state).unwrap();
+        // Multiple candidate checks in one sweep should share its service snapshot.
+        let receipt_dir = TempDirectory::new();
+        fs::create_dir_all(&receipt_dir.0).unwrap();
+        let receipt = receipt_dir.0.join("reaper.json");
+        super::super::browser_session_reaper::run_pass(&receipt, 1, || {
+            for _ in 0..3 {
+                assert!(!effects.permits_idle_browser_close(&browser)?);
+            }
+            Ok(Default::default())
+        })
+        .unwrap();
+        let pass: serde_json::Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+        assert_eq!(
+            pass["stages"][0]["operations"]["loadIdleServiceState"]["calls"],
+            1
+        );
+
         assert!(
             !effects.permits_idle_browser_close(&browser).unwrap(),
             "current controller protects exact browser"
@@ -3884,6 +4946,17 @@ mod tests {
             effects.permits_idle_browser_close(&browser).unwrap(),
             "released work allows otherwise eligible retirement"
         );
+        super::super::browser_session_reaper::run_pass(&receipt, 2, || {
+            assert!(effects.permits_idle_browser_close(&browser)?);
+            state.viewer_leases.get_mut("controller").unwrap().state = "active".into();
+            store.save(&state)?;
+            assert!(effects
+                .acquire_idle_retirement_guard(std::slice::from_ref(&browser))?
+                .is_none());
+            Ok(Default::default())
+        })
+        .unwrap();
+        state.viewer_leases.get_mut("controller").unwrap().state = "released".into();
         state.jobs.get_mut("operation").unwrap().target =
             JobTarget::Profile(browser.profile_id.clone());
         state.jobs.get_mut("operation").unwrap().state = JobState::Running;
@@ -4121,6 +5194,157 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn empty_browser_close_qualifies_raw_cdp_pages_and_webviews_before_dispatch() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let pid = std::process::id();
+        let process_identity = crate::process_identity::capture_process_identity(pid, None, None);
+        for (inventory, error) in [
+            (
+                serde_json::json!([{"type":"page","targetId":"untracked"}]),
+                "browser_session_idle_live_targets",
+            ),
+            (
+                serde_json::json!([{"type":"webview","targetId":"untracked"}]),
+                "browser_session_idle_live_targets",
+            ),
+            (
+                serde_json::json!([{"targetId":"ambiguous"}]),
+                "browser_session_idle_inventory_unavailable",
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("ws://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                for (method, result) in [
+                    (
+                        "SystemInfo.getProcessInfo",
+                        serde_json::json!({"processInfo":[{"type":"browser","id":pid}]}),
+                    ),
+                    (
+                        "Target.getTargets",
+                        serde_json::json!({"targetInfos":inventory}),
+                    ),
+                ] {
+                    let message = ws.next().await.unwrap().unwrap();
+                    let request: serde_json::Value =
+                        serde_json::from_str(message.to_text().unwrap()).unwrap();
+                    assert_eq!(request["method"], method);
+                    ws.send(Message::Text(
+                        serde_json::json!({"id":request["id"],"result":result})
+                            .to_string()
+                            .into(),
+                    ))
+                    .await
+                    .unwrap();
+                }
+                if let Ok(Some(Ok(message))) =
+                    tokio::time::timeout(Duration::from_millis(50), ws.next()).await
+                {
+                    assert!(
+                        !message.is_text(),
+                        "no close or attachment after a failed census: {message:?}"
+                    );
+                }
+            });
+            let scope = agent_browser_service_model::BrowserIdleRetirementScope {
+                browser: ManagedBrowserInstance {
+                    id: "fixture-owned".into(),
+                    profile_id: "fixture".into(),
+                    pid,
+                    cdp_endpoint: endpoint,
+                    desktop: None,
+                    active_session_ids: vec![],
+                },
+                process_identity: process_identity.clone(),
+                tabs: vec![],
+            };
+            assert_eq!(
+                original_retirement_effect(&scope, None, true)
+                    .await
+                    .unwrap_err(),
+                error
+            );
+            server.await.unwrap();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn empty_browser_close_dispatches_without_attaching_only_after_verified_empty_census() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        struct TestChild(std::process::Child);
+        impl Drop for TestChild {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut child = TestChild(
+            std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .unwrap(),
+        );
+        let pid = child.0.id();
+        let process_identity = crate::process_identity::capture_process_identity(pid, None, None);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("ws://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            for (method, result) in [
+                (
+                    "SystemInfo.getProcessInfo",
+                    serde_json::json!({"processInfo":[{"type":"browser","id":pid}]}),
+                ),
+                (
+                    "Target.getTargets",
+                    serde_json::json!({"targetInfos":[{"type":"service_worker","targetId":"non-page"}]}),
+                ),
+                ("Browser.close", serde_json::json!({})),
+            ] {
+                let message = ws.next().await.unwrap().unwrap();
+                let request: serde_json::Value =
+                    serde_json::from_str(message.to_text().unwrap()).unwrap();
+                assert_eq!(request["method"], method);
+                if method == "Browser.close" {
+                    child.0.kill().unwrap();
+                    child.0.wait().unwrap();
+                }
+                ws.send(Message::Text(
+                    serde_json::json!({"id":request["id"],"result":result})
+                        .to_string()
+                        .into(),
+                ))
+                .await
+                .unwrap();
+            }
+        });
+        let scope = agent_browser_service_model::BrowserIdleRetirementScope {
+            browser: ManagedBrowserInstance {
+                id: "fixture-owned".into(),
+                profile_id: "fixture".into(),
+                pid,
+                cdp_endpoint: endpoint,
+                desktop: None,
+                active_session_ids: vec![],
+            },
+            process_identity,
+            tabs: vec![],
+        };
+        assert!(original_retirement_effect(&scope, None, true)
+            .await
+            .unwrap());
+        server.await.unwrap();
+    }
+
     #[test]
     fn runtime_original_retirement_does_not_adopt_a_reused_pid_or_missing_identity() {
         let pid = std::process::id();
@@ -4283,13 +5507,13 @@ mod tests {
             .unwrap();
         assert_eq!(title["success"], true);
         assert_eq!(title["data"]["title"], "peer");
-        restarted
-            .apply_idle_retirement_effect(&scope, None)
-            .unwrap();
-        assert!(restarted
-            .observe_idle_retirement_effect(&scope, None)
-            .unwrap());
-        assert!(!recorded_browser_process_exists(&scope.browser));
+        assert_eq!(
+            restarted
+                .apply_idle_retirement_effect(&scope, None)
+                .unwrap_err(),
+            "browser_session_idle_live_targets"
+        );
+        assert!(recorded_browser_process_exists(&scope.browser));
     }
 
     #[test]
@@ -4350,7 +5574,12 @@ mod tests {
         assert_eq!(
             runtime
                 .block_on(wait_for_recorded_process_exit(
-                    || unavailable.next().expect("stop after failed observation"),
+                    None,
+                    || unavailable
+                        .next()
+                        .unwrap_or_else(|| ProcessObservation::Failed {
+                            reason: "persistent census failure".into()
+                        }),
                     None,
                 ))
                 .unwrap_err(),
@@ -4359,10 +5588,111 @@ mod tests {
         let mut exited = [observed, ProcessObservation::Missing].into_iter();
         runtime
             .block_on(wait_for_recorded_process_exit(
+                None,
                 || exited.next().expect("stop after positive absence"),
                 Some("lost close reply".into()),
             ))
             .unwrap();
+    }
+
+    #[test]
+    fn browser_close_wait_recovers_when_the_process_exits_between_identity_reads() {
+        use crate::process_identity::ProcessObservation;
+        let mut readback = [
+            ProcessObservation::Failed {
+                reason: "linux_proc_exe_read_failed: No such file or directory (os error 2)".into(),
+            },
+            ProcessObservation::Missing,
+        ]
+        .into_iter();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(wait_for_recorded_process_exit(
+                None,
+                || readback.next().expect("stop after positive absence"),
+                None,
+            ))
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn browser_close_wait_distinguishes_reused_pid_from_incomplete_identity() {
+        use crate::process_identity::{ObservedProcessIdentity, ProcessObservation};
+        let mut reads = [
+            (42, None),
+            (42, Some("original")),
+            (43, Some("other")),
+            (42, Some("")),
+            (42, Some("replacement")),
+        ]
+        .into_iter();
+        wait_for_recorded_process_exit(
+            Some((42, "original")),
+            || {
+                let (pid, token) = reads.next().expect("stop after proving original exited");
+                ProcessObservation::Observed(ObservedProcessIdentity {
+                    pid,
+                    start_token: token.map(str::to_owned),
+                    executable_path: None,
+                    browser_family: None,
+                    command_line: None,
+                })
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(reads.next().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn process_existence_does_not_require_reading_the_executable() {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+
+        let fixture = r#"
+import ctypes
+import sys
+
+PR_SET_DUMPABLE = 4
+assert ctypes.CDLL(None).prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) == 0
+print("ready", flush=True)
+sys.stdin.read()
+"#;
+        let mut child = Command::new("python3")
+            .args(["-c", fixture])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let mut ready = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        let live = process_exists(pid);
+        drop(child.stdin.take());
+        // Observe exit without reaping so the PID still has a procfs entry.
+        let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+        let waited = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                info.as_mut_ptr(),
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        let zombie_is_live = process_exists(pid);
+        let status = child.wait().unwrap();
+        assert!(status.success());
+        assert_eq!(waited, 0);
+        assert_eq!(ready.trim(), "ready");
+        assert!(live, "a running process can restrict executable inspection");
+        assert!(!zombie_is_live);
+        assert!(!process_exists(pid));
     }
 
     #[test]

@@ -8,8 +8,8 @@ use crate::ServiceTabHandle;
 use agent_browser_authentication_control::{
     AuthenticationActionContext, AuthenticationActionFailure, AuthenticationActionKind,
     AuthenticationActionReceipt, AuthenticationRun, AuthenticationRunBinding,
-    AuthenticationRunError, ResponseOnlyAuthenticationAction, ResponseOnlySiteLoginAction,
-    SiteLoginActionContext, SiteLoginActionReceipt,
+    AuthenticationRunError, AuthenticationRunState, ResponseOnlyAuthenticationAction,
+    ResponseOnlySiteLoginAction, SiteLoginActionContext, SiteLoginActionReceipt,
 };
 use agent_browser_challenge_control::{ChallengeConsumerAdmissionReceipt, ChallengeConsumerKind};
 use chrono::{DateTime, Duration, Utc};
@@ -28,12 +28,332 @@ pub struct ServiceAuthenticationRunRecord {
     pub idempotency_key_sha256: String,
     pub created_at: String,
     pub deadline_at: String,
+    /// Immutable service provenance; absent on unqualified legacy records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_origin: Option<crate::ServiceTimeOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_deadline_ms: Option<u64>,
     pub service_tab_handle: ServiceTabHandle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub challenge_consumer_admission: Option<ChallengeConsumerAdmissionReceipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_effect: Option<PendingAuthenticationEffect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    journey: Option<JourneyMember>,
+    /// Missing on older records whose browser activity cannot be disproved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner_activity: Option<OwnerActivity>,
     pub run: AuthenticationRun,
+}
+
+/// Stable join order is independent of wall time and survives a restart.
+/// Only followers need an extra field. An original run is its own root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct JourneyMember {
+    root: String,
+    position: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+enum OwnerActivity {
+    Unstarted,
+    Admitted,
+    Retired {
+        observation: crate::ServiceTimeOrigin,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthenticationJourneyRole {
+    Owner,
+    Waiting,
+    Verify,
+    Reconcile,
+    Finished,
+}
+
+impl ServiceAuthenticationRunRecord {
+    fn journey_root(&self) -> &str {
+        self.journey
+            .as_ref()
+            .map_or(self.request_sha256.as_str(), |j| j.root.as_str())
+    }
+
+    fn position(&self) -> u64 {
+        self.journey.as_ref().map_or(0, |j| j.position)
+    }
+
+    fn finished(&self) -> bool {
+        use agent_browser_authentication_control::AuthenticationRunState::*;
+        matches!(
+            self.run.state,
+            Authenticated | Blocked | Failed | Cancelled | OperatorInterventionRequired
+        )
+    }
+
+    fn compatible(&self, requested: &AuthenticationRunBinding, handle: &ServiceTabHandle) -> bool {
+        let same_scope = match (
+            &self.service_tab_handle.profile_access,
+            &handle.profile_access,
+        ) {
+            (Some(left), Some(right)) => {
+                left.schema_version == right.schema_version
+                    && left.parent_policy_revision == right.parent_policy_revision
+                    && left.subject_id == right.subject_id
+                    && left.identity_assurance == right.identity_assurance
+                    && left.connection_state == right.connection_state
+                    && left.permissions == right.permissions
+            }
+            (None, None) => self.run.binding.session_name == requested.session_name,
+            _ => false,
+        };
+        if !same_scope {
+            return false;
+        }
+        // Keep principal, application, tenant, workspace, policy, browser and
+        // provider exact. New binding axes are restrictive by default.
+        let mut context = requested.clone();
+        context
+            .session_name
+            .clone_from(&self.run.binding.session_name);
+        context.agent_id.clone_from(&self.run.binding.agent_id);
+        context.task_id.clone_from(&self.run.binding.task_id);
+        context
+            .login_tab_id
+            .clone_from(&self.run.binding.login_tab_id);
+        self.run.binding == context
+    }
+}
+
+fn membership(
+    existing: &BTreeMap<String, ServiceAuthenticationRunRecord>,
+    binding: &AuthenticationRunBinding,
+    handle: &ServiceTabHandle,
+) -> Result<Option<JourneyMember>, ServiceAuthenticationRunError> {
+    let mut root: Option<&str> = None;
+    for record in existing.values() {
+        let other = &record.run.binding;
+        if other.profile_id != binding.profile_id
+            || other.target_service_id != binding.target_service_id
+            || (record.finished() && record.pending_effect.is_none())
+        {
+            continue;
+        }
+        if !record.compatible(binding, handle) || root.is_some_and(|id| id != record.journey_root())
+        {
+            return Err(ServiceAuthenticationRunError::JourneyConflict);
+        }
+        root = Some(record.journey_root());
+    }
+    let Some(root) = root else { return Ok(None) };
+    let position = existing
+        .values()
+        .filter(|r| r.journey_root() == root)
+        .map(ServiceAuthenticationRunRecord::position)
+        .max()
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or(ServiceAuthenticationRunError::JourneyConflict)?;
+    Ok(Some(JourneyMember {
+        root: root.to_owned(),
+        position,
+    }))
+}
+
+impl crate::ServiceState {
+    /// Resolve the caller's turn without disclosing peer handles or receipt data.
+    /// A cancelled owner with an outstanding effect still fences every follower.
+    pub fn authentication_journey_role(
+        &self,
+        record: &ServiceAuthenticationRunRecord,
+    ) -> AuthenticationJourneyRole {
+        use AuthenticationJourneyRole::*;
+        if record.pending_effect.is_some() {
+            return Reconcile;
+        }
+        if record.finished() {
+            return Finished;
+        }
+        let mut role = Owner;
+        for peer in self
+            .authentication_runs
+            .values()
+            .filter(|r| r.journey_root() == record.journey_root())
+        {
+            if !peer.compatible(&record.run.binding, &record.service_tab_handle)
+                || peer.pending_effect.is_some()
+            {
+                return Reconcile;
+            }
+            if peer.position() >= record.position() {
+                continue;
+            }
+            if !peer.finished() {
+                role = Waiting;
+            } else if role == Owner
+                && (peer.run.state != AuthenticationRunState::Cancelled
+                    || !peer.run.action_receipts.is_empty()
+                    || !peer.run.site_action_receipts.is_empty())
+            {
+                role = Verify;
+            }
+        }
+        role
+    }
+
+    /// Retire only expired, unstarted predecessors in the caller's exact journey.
+    /// The repository commits this decision and the original terminal record together.
+    pub fn retire_expired_authentication_predecessors(
+        &mut self,
+        run_id: &str,
+        now: &crate::ServiceTimeOrigin,
+    ) -> Result<(), String> {
+        let follower = self
+            .authentication_runs
+            .get(run_id)
+            .ok_or("authentication_run_not_found")?;
+        follower.require_qualified_deadline(now)?;
+        if self.authentication_journey_role(follower) != AuthenticationJourneyRole::Waiting {
+            return Ok(());
+        }
+        let root = follower.journey_root().to_owned();
+        let position = follower.position();
+        for peer in self
+            .authentication_runs
+            .values_mut()
+            .filter(|peer| peer.journey_root() == root && peer.position() < position)
+        {
+            if peer.owner_browser_work_unstarted()
+                && peer.run.state == AuthenticationRunState::Ready
+                && peer.run.transition_count == 0
+                && peer.run.used_operation_ids.is_empty()
+                && peer.run.action_receipts.is_empty()
+                && peer.run.site_action_receipts.is_empty()
+                && peer.require_qualified_deadline(now).err().as_deref()
+                    == Some("authentication_run_deadline_expired")
+            {
+                cancel_authentication_run(peer, "service:retire-expired-inactive")
+                    .map_err(|error| error.cli_message())?;
+                peer.owner_activity = Some(OwnerActivity::Retired {
+                    observation: now.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Record admission before allowing an owner to address a browser. This and
+    /// expiry retirement contend on the same durable state.
+    pub fn admit_authentication_owner_browser_work(
+        &mut self,
+        run_id: &str,
+        now: &crate::ServiceTimeOrigin,
+    ) -> Result<(), String> {
+        let record = self
+            .authentication_runs
+            .get(run_id)
+            .ok_or("authentication_run_not_found")?;
+        record.require_qualified_deadline(now)?;
+        match self.authentication_journey_role(record) {
+            AuthenticationJourneyRole::Owner => (),
+            AuthenticationJourneyRole::Reconcile => {
+                return Err("authentication_run_effect_outcome_unknown".into())
+            }
+            _ => return Err("authentication_run_journey_input_held".into()),
+        }
+        let record = self
+            .authentication_runs
+            .get_mut(run_id)
+            .ok_or("authentication_run_not_found")?;
+        record.owner_activity = Some(OwnerActivity::Admitted);
+        Ok(())
+    }
+
+    /// Clear exactly the entry navigation acknowledged by the browser adapter.
+    pub fn complete_authentication_entry_navigation(
+        &mut self,
+        run_id: &str,
+        operation_id: &str,
+    ) -> Result<(), String> {
+        let record = self
+            .authentication_runs
+            .get_mut(run_id)
+            .ok_or("authentication_run_not_found")?;
+        take_matching_pending_effect(
+            record,
+            operation_id,
+            AuthenticationActionKind::NavigateLoginEntry,
+        )
+        .map_err(|error| error.cli_message())
+    }
+}
+
+impl ServiceAuthenticationRunRecord {
+    pub fn owner_browser_work_unstarted(&self) -> bool {
+        matches!(self.owner_activity, Some(OwnerActivity::Unstarted))
+    }
+
+    /// Join a current tab to the same profile access scope used at admission.
+    pub fn matches_current_access_scope(&self, handle: &ServiceTabHandle) -> bool {
+        self.compatible(&self.run.binding, handle)
+    }
+
+    /// Recheck the precise navigation reservation before dispatch.
+    pub fn require_reserved_entry_navigation(
+        &self,
+        operation_id: &str,
+        now: &crate::ServiceTimeOrigin,
+    ) -> Result<(), String> {
+        if self.run.state != AuthenticationRunState::Ready
+            || !self.pending_effect.as_ref().is_some_and(|pending| {
+                pending.operation_id == operation_id
+                    && pending.action == AuthenticationActionKind::NavigateLoginEntry
+            })
+        {
+            return Err("authentication_run_entry_navigation_admission_lost".into());
+        }
+        self.require_qualified_deadline_window(now)
+    }
+
+    /// Validate an immutable relative origin against another qualified service
+    /// observation. This performs no I/O and does not trust caller/guest UTC.
+    pub fn require_qualified_deadline(&self, now: &crate::ServiceTimeOrigin) -> Result<(), String> {
+        if self.pending_effect.is_some() {
+            return Err("authentication_run_effect_outcome_unknown".into());
+        }
+        self.require_qualified_deadline_window(now)
+    }
+
+    fn require_qualified_deadline_window(
+        &self,
+        now: &crate::ServiceTimeOrigin,
+    ) -> Result<(), String> {
+        let origin = self
+            .deadline_origin
+            .as_ref()
+            .ok_or("authentication_run_deadline_origin_unqualified")?;
+        let duration = self
+            .relative_deadline_ms
+            .ok_or("authentication_run_deadline_origin_unqualified")?;
+        let deadline = origin.deadline_ms(duration).map_err(str::to_owned)?;
+        now.validate().map_err(str::to_owned)?;
+        let retained = DateTime::parse_from_rfc3339(&self.deadline_at)
+            .map_err(|_| "authentication_run_deadline_evidence_invalid")?
+            .timestamp_millis();
+        if u64::try_from(retained).ok() != Some(deadline) {
+            return Err("authentication_run_deadline_evidence_invalid".into());
+        }
+        if now.earliest_utc_ms >= deadline {
+            return Err("authentication_run_deadline_expired".into());
+        }
+        if now.latest_utc_ms >= deadline || now.latest_utc_ms < origin.earliest_utc_ms {
+            return Err("authentication_run_deadline_time_uncertain".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,8 +380,20 @@ pub struct ServiceAuthenticationRunStartInput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedServiceAuthenticationRunStart {
     input: ServiceAuthenticationRunStartInput,
+    journey: Option<JourneyMember>,
     pub request_sha256: String,
     pub idempotency_key_sha256: String,
+}
+
+impl PreparedServiceAuthenticationRunStart {
+    /// Re-read the participants on insertion. A second request can have
+    /// committed since the caller prepared its challenge admission.
+    pub(crate) fn recheck(
+        self,
+        existing: &BTreeMap<String, ServiceAuthenticationRunRecord>,
+    ) -> Result<ServiceAuthenticationRunStartDecision, ServiceAuthenticationRunError> {
+        prepare_service_authentication_run_start(existing, self.input)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +412,8 @@ pub enum ServiceAuthenticationRunCompletion {
 pub enum ServiceAuthenticationRunError {
     HashFailed(String),
     IdempotencyConflict,
+    JourneyConflict,
+    JourneyInputHeld,
     ChallengeAdmissionIncomplete,
     CreatedAtInvalid,
     DeadlineInvalid,
@@ -97,6 +431,8 @@ impl ServiceAuthenticationRunError {
     pub fn cli_message(&self) -> String {
         match self {
             Self::HashFailed(error) => format!("authentication_run_hash_failed:{error}"),
+            Self::JourneyConflict => "authentication_run_journey_conflict".to_string(),
+            Self::JourneyInputHeld => "authentication_run_journey_input_held".to_string(),
             Self::IdempotencyConflict => "authentication_run_idempotency_conflict".to_string(),
             Self::ChallengeAdmissionIncomplete => {
                 "authentication_run_challenge_admission_incomplete".to_string()
@@ -153,6 +489,7 @@ impl From<AuthenticationRunError> for ServiceAuthenticationRunStateError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceAuthenticationRunProjection {
+    pub journey_id: String,
     pub schema_version: String,
     pub run_id: String,
     pub state: agent_browser_authentication_control::AuthenticationRunState,
@@ -212,6 +549,7 @@ pub fn prepare_service_authentication_run_start(
     }
     Ok(ServiceAuthenticationRunStartDecision::Create(Box::new(
         PreparedServiceAuthenticationRunStart {
+            journey: membership(existing, &input.binding, &input.current_service_tab_handle)?,
             input,
             request_sha256,
             idempotency_key_sha256,
@@ -259,9 +597,13 @@ pub fn complete_service_authentication_run_start(
         idempotency_key_sha256: prepared.idempotency_key_sha256,
         created_at: created.to_rfc3339(),
         deadline_at,
+        deadline_origin: None,
+        relative_deadline_ms: None,
         service_tab_handle: prepared.input.current_service_tab_handle,
         challenge_consumer_admission,
         pending_effect: None,
+        journey: prepared.journey,
+        owner_activity: Some(OwnerActivity::Unstarted),
         run,
     })
 }
@@ -272,6 +614,7 @@ pub fn project_service_authentication_run(
 ) -> ServiceAuthenticationRunProjection {
     ServiceAuthenticationRunProjection {
         schema_version: record.schema_version.clone(),
+        journey_id: format!("journey-{}", record.journey_root()),
         run_id: record.run.run_id.clone(),
         state: record.run.state,
         created_at: record.created_at.clone(),
@@ -340,6 +683,7 @@ pub fn reserve_authentication_effect(
         state_instance_id: state_instance_id.to_string(),
         reserved_at: reserved_at.to_string(),
     });
+    record.owner_activity = Some(OwnerActivity::Admitted);
     Ok(())
 }
 
@@ -715,6 +1059,170 @@ mod tests {
         assert_eq!(
             cancel_authentication_run(&mut record, "cancel-2").unwrap_err(),
             ServiceAuthenticationRunError::CancelFailed(AuthenticationRunError::UnexpectedState)
+        );
+    }
+
+    fn participant(state: &mut ServiceState, seat: &str) -> ServiceAuthenticationRunRecord {
+        let mut input = start_input(seat);
+        input.binding.agent_id = seat.to_owned();
+        input.binding.task_id = format!("task-{seat}");
+        input.binding.login_tab_id = format!("tab-{seat}");
+        input.current_service_tab_handle.tab_id = input.binding.login_tab_id.clone();
+        let ServiceAuthenticationRunStartDecision::Create(prepared) = state
+            .prepare_service_authentication_run_start(input)
+            .unwrap()
+        else {
+            panic!("each participant needs its own access check");
+        };
+        state
+            .complete_service_authentication_run_start(*prepared, None)
+            .unwrap()
+    }
+
+    #[test]
+    fn journey_keeps_one_input_owner_after_peer_cancellation_and_restart() {
+        let mut state = ServiceState::default();
+        let first = participant(&mut state, "first").run.run_id;
+        let second = participant(&mut state, "second").run.run_id;
+        let third = participant(&mut state, "third").run.run_id;
+        let reserve = |state: &mut ServiceState, id: &str| {
+            state.reserve_service_authentication_effect(
+                id,
+                "submit",
+                AuthenticationActionKind::SubmitAccountIdentifier,
+                "page",
+                "2026-09-17T12:01:00Z",
+                "2026-09-17T12:01:00Z",
+            )
+        };
+        assert!(reserve(&mut state, &second).is_err());
+        state
+            .cancel_service_authentication_run(&second, "detach")
+            .unwrap();
+        let mut restored: ServiceState =
+            serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        reserve(&mut restored, &first).unwrap();
+        restored
+            .cancel_service_authentication_run(&first, "lost")
+            .unwrap();
+        assert!(reserve(&mut restored, &third).is_err());
+        assert_eq!(
+            restored
+                .service_authentication_run(&third)
+                .unwrap()
+                .run
+                .state,
+            AuthenticationRunState::Ready
+        );
+    }
+
+    #[test]
+    fn journey_rechecks_concurrent_preparations_at_insertion() {
+        let mut state = ServiceState::default();
+        let ServiceAuthenticationRunStartDecision::Create(second) = state
+            .prepare_service_authentication_run_start(start_input("second"))
+            .unwrap()
+        else {
+            panic!("unexpected replay")
+        };
+        let first = participant(&mut state, "first");
+        let second = state
+            .complete_service_authentication_run_start(*second, None)
+            .unwrap();
+        assert_ne!(first.run.run_id, second.run.run_id);
+        assert_eq!(
+            project_service_authentication_run(&first, false).journey_id,
+            project_service_authentication_run(&second, false).journey_id
+        );
+        assert_eq!(
+            state.authentication_journey_role(&second),
+            AuthenticationJourneyRole::Waiting
+        );
+        state
+            .cancel_service_authentication_run(&first.run.run_id, "release")
+            .unwrap();
+        assert_eq!(
+            state.authentication_journey_role(&second),
+            AuthenticationJourneyRole::Owner
+        );
+    }
+
+    #[test]
+    fn journey_keeps_conflicting_workspaces_out_and_requires_separate_verification() {
+        let mut state = ServiceState::default();
+        let first = participant(&mut state, "first");
+        let second = participant(&mut state, "second");
+        let mut other = start_input("other");
+        other.binding.target_organization_ref = "another-workspace".to_string();
+        let before = state.clone();
+        assert_eq!(
+            state.prepare_service_authentication_run_start(other),
+            Err(ServiceAuthenticationRunError::JourneyConflict)
+        );
+        assert_eq!(state, before);
+        state
+            .authentication_runs
+            .get_mut(&first.run.run_id)
+            .unwrap()
+            .run
+            .state = AuthenticationRunState::Authenticated;
+        assert_eq!(
+            state.authentication_journey_role(&second),
+            AuthenticationJourneyRole::Verify
+        );
+        assert_eq!(
+            state
+                .service_authentication_run(&second.run.run_id)
+                .unwrap()
+                .run
+                .state,
+            AuthenticationRunState::Ready
+        );
+    }
+
+    #[test]
+    fn journey_allows_distinct_task_sessions_but_rejects_a_different_access_scope() {
+        let mut state = ServiceState::default();
+        let mut one = start_input("one");
+        one.current_service_tab_handle.profile_access = Some(crate::ProfileChildAccess::default());
+        let mut two = one.clone();
+        two.idempotency_key = "two".into();
+        two.binding.session_name = "peer-session".into();
+        two.binding.login_tab_id = "peer-tab".into();
+        two.binding.task_id = "peer-task".into();
+        two.current_service_tab_handle.session_name = Some("peer-session".into());
+        two.current_service_tab_handle.tab_id = "peer-tab".into();
+        let ServiceAuthenticationRunStartDecision::Create(prepared) =
+            state.prepare_service_authentication_run_start(one).unwrap()
+        else {
+            panic!("new start")
+        };
+        let first = state
+            .complete_service_authentication_run_start(*prepared, None)
+            .unwrap();
+        let mut conflict = two.clone();
+        conflict
+            .current_service_tab_handle
+            .profile_access
+            .as_mut()
+            .unwrap()
+            .parent_policy_revision += 1;
+        assert_eq!(
+            state.prepare_service_authentication_run_start(conflict),
+            Err(ServiceAuthenticationRunError::JourneyConflict)
+        );
+        let ServiceAuthenticationRunStartDecision::Create(prepared) =
+            state.prepare_service_authentication_run_start(two).unwrap()
+        else {
+            panic!("independent participant")
+        };
+        let second = state
+            .complete_service_authentication_run_start(*prepared, None)
+            .unwrap();
+        assert_eq!(first.journey_root(), second.journey_root());
+        assert_eq!(
+            state.authentication_journey_role(&second),
+            AuthenticationJourneyRole::Waiting
         );
     }
 

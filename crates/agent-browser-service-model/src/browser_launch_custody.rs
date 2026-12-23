@@ -52,6 +52,14 @@ pub struct BrowserLaunchCustodyRecord {
     pub published: bool,
 }
 
+/// Immutable launch evidence read together for one retirement preflight.
+/// Missing legacy identity stays missing; this is not a current OS observation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PublishedBrowserLaunchCustody {
+    pub assignment: RemoteViewAssignmentRecord,
+    pub process_identity: Option<crate::RecordedProcessIdentity>,
+}
+
 impl BrowserLaunchCustodyRecord {
     pub fn pending(intent: BrowserLaunchIntent) -> Result<Self, BrowserLaunchCustodyError> {
         intent.validate()?;
@@ -180,6 +188,32 @@ pub enum LaunchCustodyAdmission {
 /// current session state and commits session state plus custody together.
 /// Implementations must retain unknown outcomes for explicit reconciliation.
 pub trait BrowserLaunchCustodyStore {
+    /// Hold an exact worker guard across admission and synchronous start.
+    fn hold_initial_launch_worker(
+        &mut self,
+        _intent: &BrowserLaunchIntent,
+    ) -> Result<Box<dyn std::any::Any + Send>, LaunchCustodyStoreError> {
+        Ok(Box::new(()))
+    }
+
+    /// Record that this exact, held worker guard admitted a new initial launch.
+    fn record_initial_launch_worker(
+        &mut self,
+        _worker: &mut (dyn std::any::Any + Send),
+    ) -> Result<(), LaunchCustodyStoreError> {
+        Ok(())
+    }
+
+    /// Settle only the selected initial claim after guarded worker and profile vacancy.
+    fn reconcile_absent_initial_launch(
+        &mut self,
+        _claim: &BrowserLaunchCustodyRecord,
+        _expected: &BrowserSessionState,
+        _profile: &crate::BrowserProfileCatalogEntry,
+    ) -> Result<bool, LaunchCustodyStoreError> {
+        Ok(false)
+    }
+
     /// Only durable joined release completion permits recovery on a new
     /// assignment. Missing provider inventory is insufficient evidence.
     fn assignment_release_confirmed(
@@ -188,6 +222,18 @@ pub trait BrowserLaunchCustodyStore {
     ) -> Result<bool, LaunchCustodyStoreError> {
         Ok(false)
     }
+    /// Retain exact owner-terminal evidence for a published browser after the
+    /// caller proves its profile absent. This is replacement evidence only,
+    /// never a joined release, cleanup acknowledgement or permission to retry input.
+    fn retain_owner_released_assignment(
+        &mut self,
+        _browser: &crate::ManagedBrowserInstance,
+        _expected: &BrowserSessionState,
+        _released: &crate::RemoteViewAssignmentRecord,
+    ) -> Result<(), LaunchCustodyStoreError> {
+        Err(LaunchCustodyStoreError::Unavailable)
+    }
+
     /// Settle only the occupancy of an exact interrupted launch after the caller
     /// proves its process and entire retained profile absent. Preserve the claim
     /// as history; compare the unchanged session baseline and original record.
@@ -202,6 +248,9 @@ pub trait BrowserLaunchCustodyStore {
 
     /// Admit replacement custody for an exact published browser. Implementations
     /// retain prior launch history and reject competing profile claims or release fences.
+    /// After adapter-qualified profile absence, ordinary replacements may select
+    /// another eligible desktop; durable admission rechecks the original process.
+    /// Replacing a process does not assert release of its shared old assignment.
     fn admit_recovery_launch_intent(
         &mut self,
         _intent: &BrowserLaunchIntent,
@@ -217,6 +266,50 @@ pub trait BrowserLaunchCustodyStore {
         _browser: &crate::ManagedBrowserInstance,
     ) -> Result<crate::RemoteViewAssignmentRecord, LaunchCustodyStoreError> {
         Err(LaunchCustodyStoreError::Unavailable)
+    }
+
+    /// Read selected assignments without repeatedly loading the owner aggregate.
+    /// Durable adapters may read one fresh transaction; no snapshot survives an
+    /// operation or substitutes for effect admission and publication checks.
+    fn published_launch_assignments(
+        &mut self,
+        browsers: &[crate::ManagedBrowserInstance],
+    ) -> Result<
+        std::collections::BTreeMap<String, RemoteViewAssignmentRecord>,
+        LaunchCustodyStoreError,
+    > {
+        browsers
+            .iter()
+            .map(|browser| {
+                Ok((
+                    browser.id.clone(),
+                    self.published_launch_assignment(browser)?,
+                ))
+            })
+            .collect()
+    }
+
+    /// Join peer assignment and immutable process evidence in one fresh snapshot.
+    /// The fallback preserves existing store implementations and their guards.
+    fn published_launch_custody(
+        &mut self,
+        browsers: &[crate::ManagedBrowserInstance],
+    ) -> Result<
+        std::collections::BTreeMap<String, PublishedBrowserLaunchCustody>,
+        LaunchCustodyStoreError,
+    > {
+        browsers
+            .iter()
+            .map(|browser| {
+                Ok((
+                    browser.id.clone(),
+                    PublishedBrowserLaunchCustody {
+                        assignment: self.published_launch_assignment(browser)?,
+                        process_identity: self.published_launch_process_identity(browser)?,
+                    },
+                ))
+            })
+            .collect()
     }
 
     /// Presentation may use an explicitly borrowed app assignment. This grants

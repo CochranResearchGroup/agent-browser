@@ -6,6 +6,8 @@ use super::*;
 pub(super) mod profile_duplicate_copy;
 #[path = "profile_duplicate_custody.rs"]
 mod profile_duplicate_custody;
+#[path = "profile_duplicate_disposal.rs"]
+mod profile_duplicate_disposal;
 use agent_browser_service_model::ManagedBrowserCommandEffects;
 use agent_browser_service_model::{RecordedProcessIdentity, RemoteViewTabHandoffTarget};
 use profile_duplicate_copy::*;
@@ -65,6 +67,46 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
             )
             .optional()
             .map_err(|_| "profile_duplicate_intent_read_failed")?;
+        let database = self.persistence.runtime_database_path()?;
+        if command["choice"] == "dispose_copy"
+            || profile_duplicate_disposal::read(&database, operation_id)?.is_some()
+        {
+            let intent: Option<PublicIntent> = retained
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(|_| "profile_duplicate_intent_invalid")?;
+            let binding: Option<Value> = if intent.is_some() {
+                let raw: Option<String> = connection
+                    .query_row(
+                        "SELECT binding FROM profile_duplicate_owner_bindings WHERE id=?1",
+                        [operation_id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|_| "profile_duplicate_binding_read_failed")?;
+                raw.map(|raw| serde_json::from_str(&raw))
+                    .transpose()
+                    .map_err(|_| "profile_duplicate_binding_invalid")?
+            } else {
+                None
+            };
+            let mut view = profile_duplicate_disposal::route(
+                self,
+                &directory,
+                operation_id,
+                command,
+                intent.as_ref(),
+            )?;
+            view["state"] = view["phase"].clone();
+            return decorate_retained_build(
+                view,
+                retained
+                    .as_deref()
+                    .ok_or("profile_duplicate_intent_missing")?,
+                binding.as_ref(),
+            );
+        }
         let mut intent: PublicIntent = if let Some(retained) = retained {
             serde_json::from_str(&retained).map_err(|_| "profile_duplicate_intent_invalid")?
         } else {
@@ -233,14 +275,92 @@ fn build_view(mut view: Value, intent: &PublicIntent) -> Value {
     }
     view
 }
-pub(super) fn decorate_retained_build(view: Value, raw: &str) -> Result<Value, String> {
+pub(super) fn decorate_retained_build(
+    mut view: Value,
+    raw: &str,
+    binding: Option<&Value>,
+) -> Result<Value, String> {
+    view["sourceObservation"] = binding
+        .and_then(|binding| binding.get("source_observation"))
+        .filter(|value| !value.is_null())
+        .cloned()
+        .unwrap_or_else(unknown_source_observation);
     let intent: PublicIntent =
         serde_json::from_str(raw).map_err(|_| "browser_build_copy_readback_invalid")?;
     Ok(build_view(view, &intent))
 }
 
+/// Read-only operation lookup shares the exact owner receipt projection.
+pub(super) fn decorate_retained_disposal(database: &Path, view: Value) -> Result<Value, String> {
+    let id = view["operationId"]
+        .as_str()
+        .ok_or("profile_duplicate_disposal_operation_missing")?;
+    match profile_duplicate_disposal::read(database, id)? {
+        Some(record) => profile_duplicate_disposal::overlay(view, &record),
+        None => Ok(view),
+    }
+}
+fn unknown_source_observation() -> Value {
+    json!({"mode":"unverified","reason":"not_retained","build":null,"buildEvidence":"unverified"})
+}
+
+/// Freeze process posture independently of next-launch configuration. Version
+/// discovery executes only the existing isolated executable inspection, never a profile.
+fn observe_source_binding(
+    browser: &agent_browser_service_model::ManagedBrowserInstance,
+    original: &RecordedProcessIdentity,
+    executable: &str,
+    digest: &str,
+    ownership: &str,
+) -> Value {
+    let inspect = || {
+        super::super::browser_session_store::mode_inspection::inspect(
+            browser,
+            Some(original),
+            ownership,
+            crate::process_identity::observe_process,
+        )
+    };
+    let mut observation = inspect();
+    observation["build"] = Value::Null;
+    observation["buildEvidence"] = json!("unverified");
+    if !matches!(observation["mode"].as_str(), Some("cdp" | "cdp_free")) {
+        return observation;
+    }
+    let executable = super::browser_build_selection::inspect_executable(Path::new(executable));
+    let after = inspect();
+    let stable = after["mode"] == observation["mode"]
+        && matches!(after["mode"].as_str(), Some("cdp" | "cdp_free"))
+        && executable.available
+        && executable.sha256.as_deref() == Some(digest);
+    #[cfg(target_os = "linux")]
+    let loaded_matches = image_digest(
+        Path::new(&format!("/proc/{}/exe", original.pid)),
+        "source_loaded",
+    )
+    .is_ok_and(|value| value == digest);
+    #[cfg(not(target_os = "linux"))]
+    let loaded_matches = true;
+    if stable && loaded_matches {
+        observation["build"] = executable.public();
+        observation["buildEvidence"] = json!(if cfg!(target_os = "linux") {
+            "original_loaded_digest"
+        } else {
+            "original_executable_on_disk"
+        });
+    }
+    // A process change during version discovery invalidates posture too.
+    if after["mode"] != observation["mode"] || after["reason"] != Value::Null {
+        observation["mode"] = json!("unverified");
+        observation["reason"] = json!("process_changed_during_build_observation");
+    }
+    observation
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct OwnerBinding {
+    #[serde(default)]
+    source_observation: Option<Value>,
     #[serde(default)]
     borrowed_anchor: Option<profile_duplicate_custody::BorrowedSourceAnchor>,
     original: RecordedProcessIdentity,
@@ -253,9 +373,15 @@ struct OwnerBinding {
     target_build: Option<ExecutableEvidence>,
     #[serde(default)]
     target_mode: Option<String>,
+    // Old journals cannot prove whether an unacknowledged dispatch was tried.
+    #[serde(default = "legacy_close_attempt_unknown")]
+    close_attempted: bool,
     close_dispatched: bool,
     clean_close: bool,
     reviewed_tasks: Vec<String>,
+}
+fn legacy_close_attempt_unknown() -> bool {
+    true
 }
 impl OwnerBinding {
     fn target(&self) -> RemoteViewTabHandoffTarget {
@@ -273,20 +399,89 @@ fn duplicate_session_name(operation_id: &str, source: bool) -> String {
         Sha256::digest(operation_id.as_bytes())
     )
 }
+const BUILD_UNAVAILABLE: &str = "profile_duplicate_build_unavailable";
+
+fn digest_error(image: &str, step: &str, error: std::io::Error) -> String {
+    use std::io::ErrorKind;
+    let reason = match error.kind() {
+        ErrorKind::NotFound => "not_found",
+        ErrorKind::PermissionDenied => "permission_denied",
+        ErrorKind::IsADirectory => "is_directory",
+        ErrorKind::Interrupted => "interrupted",
+        _ => "io_error",
+    };
+    format!(
+        "{BUILD_UNAVAILABLE}:{image}:{step}:{reason}:{}",
+        error.raw_os_error().unwrap_or_default()
+    )
+}
+
 fn executable_digest(path: &Path) -> Result<String, String> {
-    let mut file = std::fs::File::open(path).map_err(|_| "profile_duplicate_build_unavailable")?;
+    image_digest(path, "configured")
+}
+
+fn image_digest(path: &Path, image: &str) -> Result<String, String> {
+    let file = std::fs::File::open(path).map_err(|e| digest_error(image, "open", e))?;
+    digest_reader(file, image)
+}
+
+fn digest_reader(mut file: impl Read, image: &str) -> Result<String, String> {
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 65536];
     loop {
         let read = file
             .read(&mut buffer)
-            .map_err(|_| "profile_duplicate_build_unavailable")?;
+            .map_err(|e| digest_error(image, "read", e))?;
         if read == 0 {
             break;
         }
         hasher.update(&buffer[..read]);
     }
     Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Only expose bounded producer fields. A readable configured file does not
+/// prove the owner could read the running process image. Opening the source
+/// may already have happened, even when no copy has started.
+pub(super) fn project_build_error(command: &Value, response: &mut Value) {
+    if command["action"] != "browser_session_profile_duplicate" {
+        return;
+    }
+    let Some(raw) = response["error"].as_str() else {
+        return;
+    };
+    let fields: Vec<_> = raw.split(':').collect();
+    let [BUILD_UNAVAILABLE, image, step, reason, os_code] = fields.as_slice() else {
+        return;
+    };
+    let Ok(os_code) = os_code.parse::<i32>() else {
+        return;
+    };
+    if !matches!(
+        *image,
+        "configured" | "source_loaded" | "destination_loaded" | "relaunch"
+    ) || !matches!(*step, "open" | "read")
+        || !matches!(
+            *reason,
+            "not_found" | "permission_denied" | "is_directory" | "interrupted" | "io_error"
+        )
+    {
+        return;
+    }
+    let mut params = json!({"choice":"inspect","operationId":command["operationId"]});
+    if let Some(profile) = command["sourceProfileId"].as_str() {
+        params["sourceProfileId"] = json!(profile);
+    }
+    let details = json!({"code":BUILD_UNAVAILABLE,"operationId":command["operationId"],
+      "effectState":"effect_uncertain","retryDisposition":"inspect_before_retry",
+      "buildCheck":{"image":image,"step":step,"reason":reason,"osCode":os_code,
+      "configuredDigest":if *image=="source_loaded" {"verified"} else {"not_verified"},
+      "imageDigest":"unavailable"},
+      "executableNextAction":{"tool":"browser_command","executable":true,
+      "arguments":{"action":"profile_duplicate","params":params},
+      "purpose":"Inspect the original duplication operation before retrying. Build inspection alone cannot verify loaded bytes."}});
+    response["error"] = json!(BUILD_UNAVAILABLE);
+    response["failure"] = details;
 }
 fn source_locks_released(path: &Path) -> bool {
     ["SingletonLock", "SingletonSocket", "SingletonCookie"]
@@ -374,7 +569,11 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
                 .ok_or("profile_duplicate_source_build_missing")?;
             let digest = executable_digest(Path::new(&executable))?;
             #[cfg(target_os = "linux")]
-            if executable_digest(Path::new(&format!("/proc/{}/exe", original.pid)))? != digest {
+            if image_digest(
+                Path::new(&format!("/proc/{}/exe", original.pid)),
+                "source_loaded",
+            )? != digest
+            {
                 return Err("profile_duplicate_loaded_build_changed".into());
             }
             let reviewed_tasks = self
@@ -410,7 +609,19 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
             } else {
                 None
             };
+            let source_observation = Some(observe_source_binding(
+                &browser,
+                &original,
+                &executable,
+                &digest,
+                if borrowed_anchor.is_some() {
+                    "app"
+                } else {
+                    "managed"
+                },
+            ));
             let binding = OwnerBinding {
+                source_observation,
                 borrowed_anchor,
                 original,
                 browser,
@@ -420,6 +631,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
                 digest,
                 target_build: intent.target_build.clone(),
                 target_mode: intent.target_mode.clone(),
+                close_attempted: false,
                 close_dispatched: false,
                 clean_close: false,
                 reviewed_tasks,
@@ -512,12 +724,22 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
                     runtime.host.commit_state()?;
                 }
                 let mut view = operation.public_view();
+                view["sourceObservation"] = runtime
+                    .binding
+                    .source_observation
+                    .clone()
+                    .unwrap_or_else(unknown_source_observation);
                 view["state"] = view["phase"].clone();
                 Ok(view)
             }
             Err(error) => {
                 if let Some(operation) = journal.read(&intent.operation_id)? {
                     let mut view = operation.public_view();
+                    view["sourceObservation"] = runtime
+                        .binding
+                        .source_observation
+                        .clone()
+                        .unwrap_or_else(unknown_source_observation);
                     view["state"] = view["phase"].clone();
                     view["failure"] = json!(error
                         .split(':')
@@ -586,11 +808,10 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
                     return Err("browser_build_loaded_path_mismatch".into());
                 }
                 #[cfg(target_os = "linux")]
-                if Some(executable_digest(Path::new(&format!(
-                    "/proc/{}/exe",
-                    identity.pid
-                )))?)
-                    != build.sha256
+                if Some(image_digest(
+                    Path::new(&format!("/proc/{}/exe", identity.pid)),
+                    "destination_loaded",
+                )?) != build.sha256
                 {
                     return Err("browser_build_loaded_bytes_mismatch".into());
                 }
@@ -621,10 +842,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
-            match self
-                .host
-                .native_browser_command(&target, &json!({"action":"native_ready"}))
-            {
+            match self.host.native_browser_window_ready(&target) {
                 Ok(observation) if observation["ready"] == true => {
                     return Ok(LaunchReceipt {
                         task_id,
@@ -748,18 +966,79 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
         {
             return Err("profile_duplicate_source_operation_busy".into());
         }
+        let owned_manual = self.binding.borrowed_anchor.is_none()
+            && self.binding.browser.cdp_endpoint.is_empty()
+            && !self
+                .host
+                .state
+                .app_browser_attachments
+                .contains_key(&self.binding.browser.id)
+            && self
+                .host
+                .catalog
+                .profiles
+                .get(&source.id)
+                .is_some_and(|profile| profile.manual_login_url.is_some());
+        if owned_manual {
+            // The immutable process token already carries the Linux boot epoch.
+            // Neither reboot disappearance nor a legacy unknown token proves clean exit.
+            let epoch = self
+                .binding
+                .original
+                .start_token
+                .rsplit_once(':')
+                .filter(|(epoch, ticks)| {
+                    epoch.starts_with("linux:") && ticks.parse::<u64>().is_ok()
+                })
+                .map(|(epoch, _)| epoch);
+            let current = crate::process_identity::current_boot_epoch();
+            if crate::process_identity::boot_epoch_status(epoch, current.as_deref())
+                != crate::process_identity::BootEpochStatus::Current
+            {
+                return Err("profile_duplicate_source_boot_changed".into());
+            }
+        }
         if !self.binding.close_dispatched {
             self.host
                 .state
                 .profile_operation_ids
                 .insert(source.id.clone(), self.operation_id.clone());
             self.host.commit_state()?;
-            let dispatch = self.host.native_browser_command(
-                &self.binding.target(),
-                &json!({"action":"native_close"}),
-            )?;
-            if !matches!(dispatch["delivery"].as_str(), Some("dispatched")) {
-                return Err("profile_duplicate_close_dispatch_unconfirmed".into());
+            if owned_manual {
+                if self.binding.close_attempted {
+                    return Err("profile_duplicate_close_dispatch_unconfirmed".into());
+                }
+                if self.host.state.browsers.get(&self.binding.browser.id)
+                    != Some(&self.binding.browser)
+                    || self.host.state.sessions.get(&self.binding.session.id)
+                        != Some(&self.binding.session)
+                    || self.host.state.tabs.get(&self.binding.tab.id) != Some(&self.binding.tab)
+                    || !matches!(crate::process_identity::observe_process(self.binding.original.pid),
+                        crate::process_identity::ProcessObservation::Observed(ref current)
+                        if current.pid == self.binding.browser.pid
+                            && current.start_token.as_deref() == Some(self.binding.original.start_token.as_str())
+                            && current.executable_path == self.binding.original.executable_path)
+                {
+                    return Err("profile_duplicate_source_identity_changed".into());
+                }
+                {
+                    let _manager = self.host.manager()?;
+                }
+                // Retain uncertainty before crossing the process boundary. A lost
+                // acknowledgement cannot authorize another close or a clean copy.
+                self.binding.close_attempted = true;
+                save_binding(&self.connection, &self.operation_id, &self.binding)?;
+                self.host
+                    .effects
+                    .dispatch_graceful_browser_close(&self.binding.browser)?;
+            } else {
+                let dispatch = self.host.native_browser_command(
+                    &self.binding.target(),
+                    &json!({"action":"native_close"}),
+                )?;
+                if !matches!(dispatch["delivery"].as_str(), Some("dispatched")) {
+                    return Err("profile_duplicate_close_dispatch_unconfirmed".into());
+                }
             }
             self.binding.close_dispatched = true;
             save_binding(&self.connection, &self.operation_id, &self.binding)?;
@@ -889,7 +1168,8 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
             }
             build.path.clone()
         } else {
-            if executable_digest(Path::new(&self.binding.executable))? != self.binding.digest {
+            if image_digest(Path::new(&self.binding.executable), "relaunch")? != self.binding.digest
+            {
                 return Err("profile_duplicate_build_changed".into());
             }
             self.binding.executable.clone()
@@ -1015,10 +1295,9 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
             .state
             .remote_view_tab_handoffs
             .values()
-            .find(|link| {
-                link.session_id == task.id && link.check_link_at(current_unix_ms()).is_ok()
-            })
+            .find(|link| link.session_id == task.id)
         {
+            crate::native::browser_session_remote_view::check_handoff_time(link)?;
             let handoff_id = link.id.clone();
             return self
                 .ready_receipt(task.id, task.browser_id, handoff_id)
@@ -1049,8 +1328,84 @@ mod tests {
     use super::*;
     use crate::native::browser_session_runtime::BrowserRuntimeDriver;
     use agent_browser_service_model::*;
+    #[test]
+    fn profile_duplicate_missing_executable_identifies_the_failed_check() {
+        let path = std::env::temp_dir().join(format!("private-{}", uuid::Uuid::new_v4()));
+        let err = executable_digest(&path).unwrap_err();
+        assert!(err.starts_with("profile_duplicate_build_unavailable:configured:open:not_found"));
+        assert!(!err.contains("private-"));
+    }
+
+    #[test]
+    fn profile_duplicate_denied_read_and_vanished_image_preserve_safe_recourse() {
+        struct Denied;
+        impl Read for Denied {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "/private/secret",
+                ))
+            }
+        }
+        let lost = std::env::temp_dir().join(format!("secret-{}", uuid::Uuid::new_v4()));
+        for (err, step, reason) in [
+            (
+                digest_reader(Denied, "source_loaded").unwrap_err(),
+                "read",
+                "permission_denied",
+            ),
+            (
+                image_digest(&lost, "source_loaded").unwrap_err(),
+                "open",
+                "not_found",
+            ),
+        ] {
+            let command = json!({"action":"browser_session_profile_duplicate","operationId":"copy-1","sourceProfileId":"source"});
+            let mut response = json!({"success":false,"error":err});
+            project_build_error(&command, &mut response);
+            crate::native::service_failure::attach_public_failure(
+                &mut response,
+                &command,
+                "managed_owner",
+            );
+            assert_eq!(response["error"], BUILD_UNAVAILABLE);
+            let f = &response["failure"];
+            assert_eq!(f["code"], BUILD_UNAVAILABLE);
+            assert_eq!(f["buildCheck"]["step"], step);
+            assert_eq!(f["buildCheck"]["reason"], reason);
+            assert_eq!(f["buildCheck"]["configuredDigest"], "verified");
+            assert_eq!(f["buildCheck"]["imageDigest"], "unavailable");
+            assert_eq!(f["effectState"], "effect_uncertain");
+            let params = &f["executableNextAction"]["arguments"]["params"];
+            assert_eq!(params["operationId"], "copy-1");
+            assert_eq!(params["choice"], "inspect");
+            assert!(!response.to_string().contains("secret"));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn profile_duplicate_process_exit_after_configured_digest() {
+        let mut child = std::process::Command::new("/bin/cat")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let image = format!("/proc/{}/exe", child.id());
+        let configured = executable_digest(Path::new("/bin/cat")).unwrap();
+        assert_eq!(
+            image_digest(Path::new(&image), "source_loaded").unwrap(),
+            configured
+        );
+        assert!(child.wait().unwrap().success());
+        let err = image_digest(Path::new(&image), "source_loaded").unwrap_err();
+        assert!(err.starts_with("profile_duplicate_build_unavailable:source_loaded:open:not_found"));
+        assert!(!err.contains("/proc/"));
+    }
+
     struct NoRuntime {
         launches: Option<Rc<std::cell::Cell<u32>>>,
+        closes: Option<Rc<std::cell::Cell<u32>>>,
+        fail_dispatch: bool,
     }
     impl BrowserRuntimeDriver for NoRuntime {
         fn select_profile_browser_executable(
@@ -1065,7 +1420,7 @@ mod tests {
             }
         }
         fn browser_is_live(&mut self, _: &ManagedBrowserInstance) -> Result<bool, String> {
-            if self.launches.is_some() {
+            if self.launches.is_some() || self.closes.is_some() {
                 Ok(true)
             } else {
                 Err("unexpected runtime effect".into())
@@ -1087,7 +1442,23 @@ mod tests {
             })
         }
         fn close_browser(&mut self, _: &ManagedBrowserInstance) -> Result<(), String> {
-            Err("unexpected close".into())
+            if let Some(closes) = &self.closes {
+                closes.set(closes.get() + 1);
+                Ok(())
+            } else {
+                Err("unexpected close".into())
+            }
+        }
+        fn dispatch_graceful_browser_close(
+            &mut self,
+            browser: &ManagedBrowserInstance,
+        ) -> Result<(), String> {
+            self.close_browser(browser)?;
+            if self.fail_dispatch {
+                Err("synthetic_close_acknowledgement_lost".into())
+            } else {
+                Ok(())
+            }
         }
         fn acquire_initial_tab(
             &mut self,
@@ -1150,7 +1521,11 @@ mod tests {
         store.save_profile_catalog(&catalog).unwrap();
         let mut host = BrowserSessionHost::load(
             store,
-            BrowserSessionEffectAdapter::new(NoRuntime { launches: None }),
+            BrowserSessionEffectAdapter::new(NoRuntime {
+                launches: None,
+                closes: None,
+                fail_dispatch: false,
+            }),
             Path::new(""),
             BrowserSessionHostConfig {
                 session_idle_timeout_ms: 60000,
@@ -1175,6 +1550,316 @@ mod tests {
         drop(host);
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[cfg(target_os = "linux")]
+    struct ManualCloseFixture {
+        root: std::path::PathBuf,
+        host: BrowserSessionHost<BrowserSessionSqliteStore, BrowserSessionEffectAdapter<NoRuntime>>,
+        connection: rusqlite::Connection,
+        closes: Rc<std::cell::Cell<u32>>,
+    }
+    #[cfg(target_os = "linux")]
+    impl Drop for ManualCloseFixture {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.root).unwrap();
+        }
+    }
+    #[cfg(target_os = "linux")]
+    fn load_binding(connection: &rusqlite::Connection, id: &str) -> Result<OwnerBinding, String> {
+        let encoded: String = connection
+            .query_row(
+                "SELECT binding FROM profile_duplicate_owner_bindings WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(|_| "fixture binding missing")?;
+        serde_json::from_str(&encoded).map_err(|_| "fixture binding invalid".into())
+    }
+    #[cfg(target_os = "linux")]
+    fn manual_close_fixture(case: &str) -> ManualCloseFixture {
+        let closes = Rc::new(std::cell::Cell::new(0));
+        let root =
+            std::env::temp_dir().join(format!("duplicate-host-review-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("source")).unwrap();
+        let store = BrowserSessionSqliteStore::launch_custody_fixture(
+            rusqlite::Connection::open(root.join("runtime.sqlite3")).unwrap(),
+            true,
+        )
+        .unwrap();
+        store
+            .save_session_state(&BrowserSessionState::default())
+            .unwrap();
+        let catalog:BrowserProfileCatalog=serde_json::from_value(json!({"schemaVersion":"agent-browser.browser-profile-catalog.v1","profiles":{"source":{"id":"source","name":"Source","userDataDir":root.join("source"),"kind":"named","manualLoginUrl":"https://example.test/login"}},"disposablePolicies":{}})).unwrap();
+        store.save_profile_catalog(&catalog).unwrap();
+        let mut host = BrowserSessionHost::load(
+            store,
+            BrowserSessionEffectAdapter::new(NoRuntime {
+                launches: None,
+                closes: Some(closes.clone()),
+                fail_dispatch: case == "uncertain",
+            }),
+            Path::new(""),
+            BrowserSessionHostConfig {
+                session_idle_timeout_ms: 60000,
+                remote_view_desktops: vec![],
+                default_disposable_policy: None,
+                exact_url_history_maximum_bytes: 1024,
+            },
+        )
+        .unwrap();
+        host.profile_duplicate(
+            &json!({"operationId":"review","sourceProfileId":"source","launch":false}),
+        )
+        .unwrap();
+        let browser = ManagedBrowserInstance {
+            id: "browser".into(),
+            profile_id: "source".into(),
+            pid: std::process::id(),
+            cdp_endpoint: String::new(),
+            desktop: None,
+            active_session_ids: vec!["task".into()],
+        };
+        let session = ManagedBrowserSession {
+            id: "task".into(),
+            name: "Source work".into(),
+            profile_id: "source".into(),
+            browser_id: browser.id.clone(),
+            created_at_ms: 1,
+            last_activity_at_ms: 1,
+            expires_at_ms: u64::MAX,
+            current_tab_id: Some("tab".into()),
+        };
+        let tab = ManagedBrowserTab {
+            id: "tab".into(),
+            target_id: "target".into(),
+            browser_id: browser.id.clone(),
+            session_id: session.id.clone(),
+            created_at_ms: 1,
+            last_activity_at_ms: 1,
+        };
+        host.state
+            .browsers
+            .insert(browser.id.clone(), browser.clone());
+        host.state
+            .sessions
+            .insert(session.id.clone(), session.clone());
+        host.state.tabs.insert(tab.id.clone(), tab.clone());
+        host.persistence.save_session_state(&host.state).unwrap();
+        host.persisted_state = host.state.clone();
+        let connection =
+            rusqlite::Connection::open(root.join("profile-duplication/operations.sqlite3"))
+                .unwrap();
+        let mut binding = OwnerBinding {
+            source_observation: None,
+            borrowed_anchor: None,
+            original: match crate::process_identity::observe_process(browser.pid) {
+                crate::process_identity::ProcessObservation::Observed(current) => {
+                    RecordedProcessIdentity {
+                        pid: current.pid,
+                        start_token: current.start_token.unwrap(),
+                        executable_path: current.executable_path,
+                        browser_family: current.browser_family,
+                    }
+                }
+                _ => panic!("fixture process unavailable"),
+            },
+            browser,
+            session,
+            tab,
+            executable: "/synthetic/build".into(),
+            digest: "review-only".into(),
+            target_build: None,
+            target_mode: None,
+            close_attempted: false,
+            close_dispatched: false,
+            clean_close: false,
+            reviewed_tasks: vec!["task".into()],
+        };
+        match case {
+            "prior_boot" => binding.original.start_token = "linux:prior-boot:1".into(),
+            "unknown_boot" => binding.original.start_token = "legacy-unknown".into(),
+            "replaced" => {
+                let epoch = binding.original.start_token.rsplit_once(':').unwrap().0;
+                binding.original.start_token = format!("{epoch}:0");
+            }
+            "missing" => {
+                binding.original.pid = u32::MAX;
+                binding.browser.pid = u32::MAX;
+                host.state
+                    .browsers
+                    .insert(binding.browser.id.clone(), binding.browser.clone());
+            }
+            "foreign_fence" => {
+                host.state
+                    .profile_operation_ids
+                    .insert("source".into(), "foreign-owner".into());
+            }
+            _ => {}
+        }
+        host.persistence.save_session_state(&host.state).unwrap();
+        host.persisted_state = host.state.clone();
+        save_binding(&connection, "review", &binding).unwrap();
+        if case == "legacy" {
+            let mut legacy = serde_json::to_value(&binding).unwrap();
+            legacy.as_object_mut().unwrap().remove("close_attempted");
+            connection
+                .execute(
+                    "UPDATE profile_duplicate_owner_bindings SET binding=?1 WHERE id='review'",
+                    [legacy.to_string()],
+                )
+                .unwrap();
+        }
+        ManualCloseFixture {
+            root,
+            host,
+            connection,
+            closes,
+        }
+    }
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn profile_duplicate_manual_close_uses_lifecycle_owner_without_selective_input() {
+        let mut fixture = manual_close_fixture("normal");
+        let result = fixture.host.profile_duplicate(&json!({"operationId":"review","choice":"close_and_duplicate","ownerConfirmed":true})).unwrap();
+        assert_eq!(
+            fixture.closes.get(),
+            1,
+            "copy close must use lifecycle owner despite unavailable selective input"
+        );
+        assert_eq!(result["phase"], "awaiting_graceful_close");
+        let destination = result["destination"].clone();
+        for command in [
+            json!({"operationId":"review"}),
+            json!({"operationId":"review","choice":"close_and_duplicate","ownerConfirmed":true}),
+        ] {
+            let pending = fixture.host.profile_duplicate(&command).unwrap();
+            assert_eq!(pending["phase"], "awaiting_graceful_close");
+            assert_eq!(pending["destination"], destination);
+        }
+        assert_eq!(
+            fixture.closes.get(),
+            1,
+            "acknowledged pending close must never redispatch"
+        );
+        assert_eq!(
+            fixture.host.state.sessions.len(),
+            1,
+            "pending process cannot retire task or copy"
+        );
+        assert_eq!(fixture.host.catalog.profiles.len(), 1);
+    }
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn profile_duplicate_manual_close_refuses_unknown_or_changed_original_before_effect() {
+        for case in [
+            "prior_boot",
+            "unknown_boot",
+            "replaced",
+            "missing",
+            "legacy",
+            "foreign_fence",
+        ] {
+            let mut fixture = manual_close_fixture(case);
+            let result = fixture.host.profile_duplicate(&json!({"operationId":"review","choice":"close_and_duplicate","ownerConfirmed":true})).unwrap();
+            assert_eq!(
+                result["failure"], "profile_duplicate_close_readback_required",
+                "{case}"
+            );
+            assert_eq!(
+                fixture.closes.get(),
+                0,
+                "{case} must refuse before physical effect"
+            );
+            assert_eq!(
+                fixture
+                    .host
+                    .profile_duplicate(&json!({"operationId":"review","choice":"cancel"}))
+                    .unwrap()["phase"],
+                "cancelled"
+            );
+            if case == "foreign_fence" {
+                assert_eq!(
+                    fixture
+                        .host
+                        .state
+                        .profile_operation_ids
+                        .get("source")
+                        .map(String::as_str),
+                    Some("foreign-owner")
+                );
+            } else {
+                assert!(!fixture
+                    .host
+                    .state
+                    .profile_operation_ids
+                    .contains_key("source"));
+            }
+            let binding = load_binding(&fixture.connection, "review").unwrap();
+            assert!(
+                !binding.clean_close,
+                "cancellation cannot fabricate clean evidence"
+            );
+        }
+    }
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn profile_duplicate_disposal_refuses_unfinished_operation_without_effects() {
+        let mut fixture = manual_close_fixture("normal");
+        let result = fixture.host.handle_command(&json!({"action":"browser_session_profile_duplicate","operationId":"review","choice":"dispose_copy","ownerConfirmed":true,"principal":"administrator"}));
+        assert_eq!(result["success"], false);
+        assert!(
+            result["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("profile_duplicate_disposal_completed_copy_required"),
+            "{result}"
+        );
+        assert_eq!(fixture.closes.get(), 0);
+        assert_eq!(fixture.host.catalog.profiles.len(), 1);
+        assert!(!fixture
+            .host
+            .state
+            .profile_operation_ids
+            .contains_key("source"));
+        let cancelled = fixture.host.handle_command(&json!({"action":"browser_session_profile_duplicate","operationId":"review","choice":"cancel"}));
+        assert_eq!(cancelled["data"]["phase"], "cancelled");
+        let refused = fixture.host.handle_command(&json!({"action":"browser_session_profile_duplicate","operationId":"review","choice":"dispose_copy","ownerConfirmed":true}));
+        assert_eq!(refused["success"], false);
+        assert!(refused["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("profile_duplicate_disposal_completed_copy_required"));
+        assert_eq!(fixture.closes.get(), 0);
+        assert_eq!(fixture.host.catalog.profiles.len(), 1);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn profile_duplicate_manual_close_uncertain_acknowledgement_never_replays() {
+        let mut fixture = manual_close_fixture("uncertain");
+        for _ in 0..2 {
+            let result = fixture.host.profile_duplicate(&json!({"operationId":"review","choice":"close_and_duplicate","ownerConfirmed":true})).unwrap();
+            assert_eq!(
+                result["failure"],
+                "profile_duplicate_close_readback_required"
+            );
+        }
+        assert_eq!(fixture.closes.get(), 1);
+        assert_eq!(fixture.host.catalog.profiles.len(), 1);
+        let binding = load_binding(&fixture.connection, "review").unwrap();
+        assert!(!binding.close_dispatched && !binding.clean_close);
+        fixture
+            .host
+            .profile_duplicate(&json!({"operationId":"review","choice":"cancel"}))
+            .unwrap();
+        assert_eq!(
+            fixture
+                .host
+                .profile_duplicate(&json!({"operationId":"review"}))
+                .unwrap()["phase"],
+            "cancelled"
+        );
+        assert_eq!(fixture.closes.get(), 1);
+    }
     #[test]
     fn profile_duplicate_host_reviews_current_peer_tasks_and_cancels_durably() {
         let root =
@@ -1192,7 +1877,11 @@ mod tests {
         store.save_profile_catalog(&catalog).unwrap();
         let mut host = BrowserSessionHost::load(
             store,
-            BrowserSessionEffectAdapter::new(NoRuntime { launches: None }),
+            BrowserSessionEffectAdapter::new(NoRuntime {
+                launches: None,
+                closes: None,
+                fail_dispatch: false,
+            }),
             Path::new(""),
             BrowserSessionHostConfig {
                 session_idle_timeout_ms: 60000,
@@ -1245,6 +1934,7 @@ mod tests {
             rusqlite::Connection::open(root.join("profile-duplication/operations.sqlite3"))
                 .unwrap();
         let binding = OwnerBinding {
+            source_observation: None,
             borrowed_anchor: None,
             original: RecordedProcessIdentity {
                 pid: browser.pid,
@@ -1259,14 +1949,31 @@ mod tests {
             digest: "review-only".into(),
             target_build: None,
             target_mode: None,
+            close_attempted: false,
             close_dispatched: false,
             clean_close: false,
             reviewed_tasks: vec!["task".into()],
         };
         save_binding(&connection, "review", &binding).unwrap();
+        // Owner journal fixture: historical process observation, not next-launch intent.
+        let source_observation = json!({"mode":"cdp_free","observedAtMs":17,"build":{"name":"Chromium","version":"130.7","sha256":"review-only"}});
+        let mut frozen = serde_json::to_value(&binding).unwrap();
+        frozen["source_observation"] = source_observation.clone();
+        connection
+            .execute(
+                "UPDATE profile_duplicate_owner_bindings SET binding=?1 WHERE id='review'",
+                [frozen.to_string()],
+            )
+            .unwrap();
         let review = host
             .profile_duplicate(&json!({"operationId":"review"}))
             .unwrap();
+        assert_eq!(review["sourceObservation"], source_observation);
+        let lookup = host.operation_request_readback(&json!({"action":"browser_session_profile_duplicate","choice":"inspect","sourceProfileId":"source"})).unwrap().unwrap();
+        assert_eq!(
+            lookup["operations"][0]["sourceObservation"],
+            source_observation
+        );
         assert_eq!(review["phase"], "awaiting_owner_choice");
         assert_eq!(review["affectedTaskIds"], json!(["task"]));
         assert_eq!(review["actions"][1]["action"], "close_and_duplicate");
@@ -1328,6 +2035,8 @@ mod tests {
         let mut host = BrowserSessionHost::load(
             store,
             BrowserSessionEffectAdapter::new(NoRuntime {
+                closes: None,
+                fail_dispatch: false,
                 launches: Some(launches.clone()),
             }),
             Path::new(""),

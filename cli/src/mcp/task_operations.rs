@@ -4,27 +4,76 @@ use crate::native::browser_session_store::BrowserSessionSqliteStore;
 use agent_browser_service_model::BrowserTaskOperation;
 use serde_json::{json, Value};
 
+pub(super) fn investigation_summary(operation: &BrowserTaskOperation) -> Option<Value> {
+    use crate::native::browser_task_operations::investigation::{exhausted, EVIDENCE_ISSUE};
+    let issue = operation.evidence_references.get(EVIDENCE_ISSUE);
+    (exhausted(operation) || issue.is_some()).then(|| json!({
+        "status":if issue.is_some() {"awaiting_evidence"} else {"exhausted"},
+        "label":"Outcome unknown","action":operation.action,"occurredAtMs":operation.created_at_ms,
+        "evidenceIssue":issue,"polling":false,
+        "nextAction":"Only a fresh instruction can start a new attempt. Reconcile this original to check new evidence."
+    }))
+}
+
+/// A duplicate delivery of the same ID reads the journal. A requested
+/// download retry is a fresh operation even while the first is unsettled.
+pub(super) fn can_retry_download(operation: &BrowserTaskOperation) -> bool {
+    operation.action == "download" && !operation.state.is_terminal()
+}
+
+fn download_warning(original: &BrowserTaskOperation, cause: &str) -> String {
+    format!(
+        "download_outcome_uncertain: {} Omit requestId or use a fresh one to retry. Original requestId={}; taskId={}; cause={cause}",
+        agent_browser_service_model::DOWNLOAD_RETRY_WARNING, original.request_id, original.task_id
+    )
+}
+
 pub(super) fn projection(operation: &BrowserTaskOperation) -> Value {
-    json!({"requestId":operation.request_id,"taskId":operation.task_id,
+    let references = operation
+        .evidence_references
+        .iter()
+        .filter(|(key, _)| {
+            !matches!(
+                key.as_str(),
+                "nativeOwnerNoEffectProof"
+                    | "nativeOwnerNoEffectSignature"
+                    | "callerCommandFingerprint"
+            )
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let no_effect = operation.state
+        == agent_browser_service_model::BrowserTaskOperationState::OwnerRefusedNoEffect;
+    let mut receipt = json!({"requestId":operation.request_id,"taskId":operation.task_id,
         "profileId":operation.profile_id,"browserId":operation.browser_id,
         "tabId":operation.tab_id,"targetId":operation.target_id,
         "processPid":operation.process_pid,"controlEpoch":operation.control_epoch,
         "action":operation.action,"state":operation.state,
         "createdAtMs":operation.created_at_ms,"completedAtMs":operation.completed_at_ms,
-        "evidenceReferences":operation.evidence_references,"retryAllowed":false,
-        "siteOutcome":"unverified"})
+        "evidenceReferences":references,"retryAllowed":false,
+        "investigation":investigation_summary(operation),
+        "effectStatus":if no_effect {"no_effect"} else if operation.state == agent_browser_service_model::BrowserTaskOperationState::OwnerAcknowledged {"acknowledged"} else {"uncertain"},
+        "originalResponse":crate::native::browser_task_operations::original_no_effect_failure(operation).map(|error| json!({"success":false,"error":error})),
+        "siteOutcome":"unverified"});
+    if can_retry_download(operation) {
+        receipt["retryAllowed"] = json!(true);
+        receipt["warning"] = json!(agent_browser_service_model::DOWNLOAD_RETRY_WARNING);
+        receipt["retryWithNewRequestId"] = json!(true);
+    }
+    receipt
 }
 
 pub(super) fn lookup(task_id: &str, request_id: &str) -> Result<Value, String> {
     let path = BrowserSessionSqliteStore::default_sqlite_path()?;
     let store = BrowserSessionSqliteStore::open_read_only(&path)?;
-    let state = store.load_session_state()?;
-    let operation = state
-        .task_operations
-        .get(task_id)
-        .and_then(|rows| rows.get(request_id))
-        .filter(|row| row.task_id == task_id && row.request_id == request_id)
-        .ok_or("browser_task_operation_not_found")?;
+    let (state, operation) = store.task_operation_snapshot(task_id, request_id)?;
+    let operation = operation.ok_or("browser_task_operation_not_found")?;
+    crate::native::browser_task_operations::validate_no_effect_outcome(&operation)?;
+    if investigation_summary(&operation).is_some() {
+        return Ok(json!({"schemaVersion":"agent-browser.task-operation.v1",
+            "operation":projection(&operation),"currentContext":"not_requested",
+            "liveObservation":"not_performed","nextAction":if can_retry_download(&operation) {"recover_or_retry_download"} else {"await_new_evidence_or_fresh_instruction"}}));
+    }
     let current = state.sessions.get(task_id);
     let unchanged = current.is_some_and(|task| {
         task.browser_id == operation.browser_id
@@ -45,16 +94,58 @@ pub(super) fn lookup(task_id: &str, request_id: &str) -> Result<Value, String> {
         && crate::native::browser_host_control::read(&operation.browser_id)?.epoch
             == operation.control_epoch;
     Ok(
-        json!({"schemaVersion":"agent-browser.task-operation.v1","operation":projection(operation),
+        json!({"schemaVersion":"agent-browser.task-operation.v1","operation":projection(&operation),
         "currentContext":if unchanged {"retained_matches"} else {"changed_or_missing"},
-        "liveObservation":"not_performed","nextAction":"inspect_current_task_do_not_replay_original"}),
+        "liveObservation":"not_performed","nextAction":if can_retry_download(&operation) {"recover_or_retry_download"} else {"inspect_current_task_do_not_replay_original"}}),
     )
+}
+
+fn issue_request_id() -> Result<String, String> {
+    BrowserSessionSqliteStore::open_read_only(&BrowserSessionSqliteStore::default_sqlite_path()?)?
+        .new_task_request_id()
 }
 
 pub(super) fn call(arguments: &Value, session: &str) -> Result<Value, JsonRpcError> {
     let task_id = required_string_argument(arguments, "taskId")?;
-    let request_id = required_string_argument(&arguments["params"], "requestId")?;
-    let data = lookup(task_id, request_id).map_err(|error| JsonRpcError::invalid_params(&error))?;
+    let data = if arguments["params"]["operation"] == "new_request_id" {
+        let store = BrowserSessionSqliteStore::open_read_only(
+            &BrowserSessionSqliteStore::default_sqlite_path()
+                .map_err(|e| JsonRpcError::invalid_params(&e))?,
+        )
+        .map_err(|e| JsonRpcError::invalid_params(&e))?;
+        let request = store
+            .new_task_request_id()
+            .map_err(|e| JsonRpcError::invalid_params(&e))?;
+        let window = store
+            .request_retry_window_ms(task_id)
+            .map_err(|e| JsonRpcError::invalid_params(&e))?;
+        json!({"taskId":task_id,"requestId":request,"retryWindowMs":window})
+    } else if arguments["params"]["operation"] == "migrate_request_ids" {
+        let proof = required_string_argument(&arguments["params"], "requestId")?;
+        BrowserSessionSqliteStore::default_sqlite()
+            .and_then(|mut s| s.finish_request_id_migration(task_id, proof))
+            .map_err(|e| JsonRpcError::invalid_params(&e))?
+    } else if arguments["params"]["operation"] == "reconcile" {
+        let request = required_string_argument(&arguments["params"], "requestId")?;
+        crate::native::browser_task_operations::investigation::requested(task_id, request)
+            .map_err(|error| JsonRpcError::invalid_params(&error))?;
+        lookup(task_id, request).map_err(|error| JsonRpcError::invalid_params(&error))?
+    } else if arguments["params"]["operation"] == "capacity" {
+        let policy = arguments["params"]
+            .get("policy")
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()
+            .map_err(|_| {
+                JsonRpcError::invalid_params("browser_task_operation_capacity_policy_invalid")
+            })?;
+        let scope = arguments["params"]["scope"].as_str().unwrap_or("task");
+        BrowserSessionSqliteStore::default_sqlite()
+            .and_then(|mut store| store.task_operation_capacity(task_id, scope, policy))
+            .map_err(|error| JsonRpcError::invalid_params(&error))?
+    } else {
+        let request_id = required_string_argument(&arguments["params"], "requestId")?;
+        lookup(task_id, request_id).map_err(|error| JsonRpcError::invalid_params(&error))?
+    };
     Ok(super::tool_response_from_payload(
         "browser_command",
         session,
@@ -168,6 +259,87 @@ fn response_data(
     response.data = Some(Value::Object(data));
 }
 
+/// Read a settled original before current-state admission. This path has no
+/// transport/time/process effects and cannot make an unknown request runnable.
+pub(super) fn settled_native_refusal(
+    arguments: &Value,
+) -> Result<Option<JsonRpcError>, JsonRpcError> {
+    if arguments["action"] != "native_input" {
+        return Ok(None);
+    }
+    let Some(request) = super::optional_string_argument(arguments, "requestId")? else {
+        return Ok(None);
+    };
+    let task = required_string_argument(arguments, "taskId")?;
+    let Some(original) = crate::native::browser_task_operations::exact_original(task, request)
+        .map_err(|error| JsonRpcError::invalid_params(&error))?
+    else {
+        return Ok(None);
+    };
+    if original.state
+        != agent_browser_service_model::BrowserTaskOperationState::OwnerRefusedNoEffect
+    {
+        return Ok(None);
+    }
+    crate::native::browser_task_operations::validate_no_effect_outcome(&original)
+        .map_err(|error| JsonRpcError::invalid_params(&error))?;
+    let mut command = Value::Object(
+        super::optional_object_argument(arguments, "params")?
+            .cloned()
+            .unwrap_or_default(),
+    );
+    command["action"] = json!("native_input");
+    command["id"] = json!(request);
+    super::forward_native_request_context(arguments, &mut command)?;
+    let tag = crate::native::browser_task_operations::native_caller_fingerprint(task, &command)
+        .map_err(|error| JsonRpcError::invalid_params(&error))?;
+    if original.evidence_references.get("callerCommandFingerprint") != Some(&tag) {
+        return Err(JsonRpcError::invalid_params(
+            "browser_task_operation_request_conflict: inspect the original request; no replay",
+        ));
+    }
+    let response = existing_response(&original);
+    Ok(Some(JsonRpcError {
+        code: -32603,
+        message: "Original browser operation refused",
+        data: Some(json!({
+            "message":response.error,"requestId":response.id,"operation":response.data,"originalReplay":true,"dispatchAttempted":false
+        })),
+    }))
+}
+
+fn existing_response(original: &BrowserTaskOperation) -> crate::connection::Response {
+    let mut response = crate::connection::Response {
+        success: original.state
+            == agent_browser_service_model::BrowserTaskOperationState::OwnerAcknowledged,
+        id: Some(original.request_id.clone()),
+        error: (original.state
+            != agent_browser_service_model::BrowserTaskOperationState::OwnerAcknowledged)
+            .then(|| {
+                crate::native::browser_task_operations::original_no_effect_failure(original)
+                    .unwrap_or_else(|| {
+                        if can_retry_download(original) {
+                            download_warning(original, "original_request_readback")
+                        } else {
+                            "browser_task_operation_uncertain: inspect original; no retry".into()
+                        }
+                    })
+            }),
+        ..Default::default()
+    };
+    if let Some(error) =
+        crate::native::browser_task_operations::original_no_effect_failure(original)
+    {
+        response.failure = Some(
+            json!({"code":error.split(':').next().unwrap_or("browser_task_operation_owner_refused"),
+            "effectState":"no_effect","originalRequestId":original.request_id,
+            "recommendedAction":"fresh_observation_and_new_explicit_intent_without_replaying_original"}),
+        );
+    }
+    response_data(&mut response, original, true);
+    response
+}
+
 /// Return only reviewed static completion diagnostics. Store errors can contain
 /// SQL, paths or private values; their details never enter the public envelope.
 pub(super) fn completion_failure_cause(error: &str) -> &'static str {
@@ -178,6 +350,10 @@ pub(super) fn completion_failure_cause(error: &str) -> &'static str {
         "browser_native_original_observation_expired" => {
             "browser_native_original_observation_expired"
         }
+        "browser_native_login_producer_contract_unavailable" => {
+            "browser_native_login_producer_contract_unavailable"
+        }
+        "browser_native_login_evidence_invalid" => "browser_native_login_evidence_invalid",
         "browser_native_image_observation_invalid" => "browser_native_image_observation_invalid",
         "browser_native_image_observation_expired" => "browser_native_image_observation_expired",
         "browser_native_image_round_invalid" => "browser_native_image_round_invalid",
@@ -249,61 +425,173 @@ pub(super) fn completion_failure_clock(error: &str) -> Option<Value> {
     )
 }
 
+/// Static transport cause only: raw socket errors can contain private endpoints.
+fn transport_failure_cause(error: &str) -> &'static str {
+    let error = error.to_ascii_lowercase();
+    if error.contains("transport closed") || error.contains("connection closed") {
+        "transport_closed"
+    } else if error.contains("timed out") || error.contains("timeout") {
+        "transport_timeout"
+    } else if error.contains("connection refused") {
+        "transport_connection_refused"
+    } else if error.contains("connection reset") || error.contains("broken pipe") {
+        "transport_connection_lost"
+    } else if error.contains("workflow_transport_start_failed") {
+        "transport_start_failed"
+    } else {
+        "transport_failure_unclassified"
+    }
+}
+
 /// The marker is durable before this closure can ensure a transport or send.
 pub(super) fn transport(
-    mut command: Value,
+    command: Value,
     run: impl FnOnce(Value) -> Result<crate::connection::Response, String>,
 ) -> Result<crate::connection::Response, String> {
-    use crate::native::browser_task_operations::{self as operations, Admission};
-    let context = REQUEST_CONTEXT.with(|context| context.borrow().clone());
-    let Some(context) = context.filter(|_| {
-        operations::eligible_action(command["action"].as_str().unwrap_or_default())
-            || operations::eligible_native(command["action"].as_str().unwrap_or_default(), &command)
-    }) else {
-        return run(command);
-    };
-    if let Some(request_id) = context.request_id {
-        command["id"] = json!(request_id);
+    let (mut result, samples) = transport_with_latency(command, run);
+    if let Ok(response) = &mut result {
+        crate::connection::latency::append_response(&mut response.data, samples);
     }
-    super::workflow::address_task_command(&mut command, &context.task_id)?;
-    let admitted =
-        if operations::eligible_native(command["action"].as_str().unwrap_or_default(), &command) {
+    result
+}
+
+pub(super) fn transport_with_latency(
+    mut command: Value,
+    run: impl FnOnce(Value) -> Result<crate::connection::Response, String>,
+) -> (Result<crate::connection::Response, String>, Vec<Value>) {
+    // These are adapter-owned admission evidence, never caller authority.
+    if let Some(fields) = command.as_object_mut() {
+        fields.remove("_nativeOwnerAdmittedServiceTime");
+        fields.remove("_nativeOwnerAdmittedAtMs");
+    }
+    let mut samples = Vec::new();
+    let result = (|| {
+        use crate::native::browser_task_operations::{self as operations, Admission};
+        let context = REQUEST_CONTEXT.with(|context| context.borrow().clone());
+        let Some(context) = context.filter(|_| {
+            operations::eligible_action(command["action"].as_str().unwrap_or_default())
+                || operations::eligible_native(
+                    command["action"].as_str().unwrap_or_default(),
+                    &command,
+                )
+        }) else {
+            if command["action"] == "native_input" && command.get("ownerTimeoutMs").is_some() {
+                command["_nativeOwnerAdmittedServiceTime"] =
+                    serde_json::to_value(crate::connection::stable_time::native_now()?)
+                        .map_err(|_| "browser_native_time_evidence_invalid")?;
+            }
+            return run(command);
+        };
+        let supplied_request = context.request_id.is_some();
+        let fresh_ordinary = context.request_id.is_none()
+            && !operations::eligible_native(
+                command["action"].as_str().unwrap_or_default(),
+                &command,
+            );
+        if let Some(id) = context.request_id {
+            command["id"] = json!(id);
+        } else if !fresh_ordinary {
+            command["id"] = json!(issue_request_id()?);
+        }
+        if command["action"] == "native_input"
+            && operations::eligible_native("native_input", &command)
+        {
+            // Historical failed originals are read before any current routing or
+            // process probe. Only our normalized actual caller args mint the tag.
+            let request = command["id"]
+                .as_str()
+                .ok_or("browser_task_operation_request_id_invalid")?;
+            let original = operations::exact_original(&context.task_id, request)?;
+            if original.as_ref().is_none_or(|row| {
+                row.evidence_references
+                    .contains_key("callerCommandFingerprint")
+            }) {
+                let tag = operations::native_caller_fingerprint(&context.task_id, &command)?;
+                if let Some(row) = original.as_ref().filter(|row| row.state == agent_browser_service_model::BrowserTaskOperationState::OwnerRefusedNoEffect) {
+                    operations::validate_no_effect_outcome(row)?;
+                    if row.evidence_references.get("callerCommandFingerprint") != Some(&tag) {
+                        return Err("browser_task_operation_request_conflict: inspect the original request; no replay".into());
+                    }
+                    return Ok(existing_response(row));
+                }
+                command["_taskOperationCallerFingerprint"] = json!(tag);
+            }
+        }
+        let routing = crate::connection::latency::PhaseCapture::start("routing");
+        let addressed = super::workflow::address_task_command_with_latency(
+            &mut command,
+            &context.task_id,
+            &mut samples,
+        );
+        crate::connection::latency::finish(
+            routing,
+            "task identity to transport lane join",
+            &mut samples,
+        );
+        if let Err(error) = addressed {
+            // A closed task still knows its retired requests. Return the
+            // original retention diagnosis when the transport lane is gone.
+            if supplied_request && error.starts_with("browser_task_not_found:") {
+                let retired = command["id"]
+                    .as_str()
+                    .and_then(|id| operations::exact_original(&context.task_id, id).err());
+                if let Some(diagnosis) =
+                    retired.filter(|message| message.starts_with("browser_task_operation_expired:"))
+                {
+                    return Err(diagnosis);
+                }
+            }
+            return Err(error);
+        }
+        let admitted = if operations::eligible_native(
+            command["action"].as_str().unwrap_or_default(),
+            &command,
+        ) {
             operations::begin_native(&context.task_id, &mut command)?
+        } else if fresh_ordinary {
+            operations::begin_fresh(&context.task_id, &mut command)?
         } else {
             operations::begin(&context.task_id, &mut command)?
         };
-    match admitted {
-        Admission::Existing(original) => {
-            let mut response = crate::connection::Response {
-                success: original.state
-                    == agent_browser_service_model::BrowserTaskOperationState::OwnerAcknowledged,
-                id: Some(original.request_id.clone()),
-                error: (original.state
-                    != agent_browser_service_model::BrowserTaskOperationState::OwnerAcknowledged)
-                    .then(|| "browser_task_operation_uncertain: inspect original; no retry".into()),
-                ..Default::default()
-            };
-            response_data(&mut response, &original, true);
-            Ok(response)
+        match admitted {
+            Admission::Existing(original) => Ok(existing_response(&original)),
+            Admission::Dispatch(original) => match run(command) {
+                Ok(mut response) => {
+                    let persistence =
+                        crate::connection::latency::PhaseCapture::start("persistence");
+                    let completed = operations::finish(&original, Some(&response));
+                    crate::connection::latency::finish(
+                        persistence,
+                        "task operation completion store transaction",
+                        &mut samples,
+                    );
+                    let completed = completed.map_err(|error| {
+                        let cause = completion_failure_cause(&error);
+                        if original.action == "download" {
+                            return download_warning(&original, cause);
+                        }
+                        let clock = completion_failure_clock(&error)
+                            .map(|value| format!(";observationClock={value}"))
+                            .unwrap_or_default();
+                        format!("browser_task_operation_completion_unavailable:{}:inspect original; no retry;cause={cause}{clock}", original.request_id)
+                    })?;
+                    response_data(&mut response, &completed, false);
+                    Ok(response)
+                }
+                Err(error) => {
+                    let _ = operations::finish(&original, None);
+                    if original.action == "download" {
+                        return Err(download_warning(&original, transport_failure_cause(&error)));
+                    }
+                    Err(format!(
+                            "browser_task_operation_uncertain:{}:inspect original; no retry;cause={}; taskId={}; use browser_command task_operation with original requestId, then browser_reconnect status on the same task through an initialized or fresh facade",
+                            original.request_id, transport_failure_cause(&error), original.task_id
+                        ))
+                }
+            },
         }
-        Admission::Dispatch(original) => match run(command) {
-            Ok(mut response) => {
-                let completed=operations::finish(&original,Some(&response)).map_err(|error| {
-                    let clock=completion_failure_clock(&error).map(|value|format!(";observationClock={value}")).unwrap_or_default();
-                    format!("browser_task_operation_completion_unavailable:{}:inspect original; no retry;cause={}{}",original.request_id,completion_failure_cause(&error),clock)
-                })?;
-                response_data(&mut response, &completed, false);
-                Ok(response)
-            }
-            Err(_) => {
-                let _ = operations::finish(&original, None);
-                Err(format!(
-                    "browser_task_operation_uncertain:{}:inspect original; no retry",
-                    original.request_id
-                ))
-            }
-        },
-    }
+    })();
+    (result, samples)
 }
 
 pub(super) fn send(mut command: Value, route: &str) -> Result<crate::connection::Response, String> {
@@ -318,6 +606,8 @@ pub(super) fn send(mut command: Value, route: &str) -> Result<crate::connection:
         route.into()
     };
     transport(command, |command| {
-        crate::connection::send_command(command, &lane)
+        crate::connection::send_addressed_page_command(command, &lane, || {
+            super::workflow::ensure_transport(&lane, &mut Vec::new())
+        })
     })
 }

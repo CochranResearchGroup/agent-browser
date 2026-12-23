@@ -74,15 +74,18 @@ fn exact_navigation_history_compacts_oldest_rows_into_restart_safe_daily_summari
 
 #[derive(Default)]
 struct FixtureEffects {
+    pending_launch: Option<agent_browser_service_model::BrowserLaunchIntent>,
     qualified_adoption: Option<agent_browser_service_model::BrowserRecovery>,
     idle_retirement_permitted: Option<bool>,
     idle_retirement_error_browser: Option<String>,
+    idle_inventory_observations: BTreeMap<String, VecDeque<Result<bool, String>>>,
     retirement_guard_denied_browser: Option<String>,
     profile_cleanup_permitted: Option<bool>,
     profile_cleanup_denied_profile: Option<String>,
     disposable_delete_error: Option<String>,
     retirement_guard_active: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     launches: Vec<String>,
+    manual_launch_urls: Vec<Option<String>>,
     executable: String,
     profile_executables: BTreeMap<String, String>,
     launch_executables: Vec<(String, String)>,
@@ -98,6 +101,7 @@ struct FixtureEffects {
     new_tab_requests: Vec<String>,
     tab_closes: Vec<(String, String)>,
     tab_close_failure_target: Option<String>,
+    absent_target: Option<String>,
     disposable_allocations: Vec<String>,
     disposable_deletions: Vec<String>,
     disposable_sizes: BTreeMap<String, u64>,
@@ -106,7 +110,7 @@ struct FixtureEffects {
 }
 
 #[test]
-fn observed_popup_custody_preserves_peers_and_rejects_overflow_without_partial_claims() {
+fn observed_popup_custody_preserves_peers_and_defers_bounded_overflow() {
     let catalog = catalog_with_named_profile();
     let mut state = BrowserSessionState::default();
     let mut effects = FixtureEffects {
@@ -166,18 +170,36 @@ fn observed_popup_custody_preserves_peers_and_rejects_overflow_without_partial_c
     let oversized = (0..65)
         .map(|index| (format!("overflow-{index}"), "alice-root".into()))
         .collect::<Vec<_>>();
-    let mut manager = BrowserSessionManager::new(&mut state, &catalog, &mut effects, config);
+    let mut manager =
+        BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone());
     assert_eq!(
         manager
             .observe_child_tabs(&alice.session_id, &oversized, 1300)
-            .unwrap_err(),
-        "browser_session_popup_limit_exceeded"
+            .unwrap()
+            .len(),
+        64
     );
+    assert_eq!(manager.deferred_child_tab_count(), 1);
+    drop(manager);
+    let mut manager = BrowserSessionManager::new(&mut state, &catalog, &mut effects, config)
+        .with_admission_limits(4096, 128, "task_override")
+        .unwrap();
+    assert_eq!(
+        manager
+            .observe_child_tabs(&alice.session_id, &oversized, 1301)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(manager.deferred_child_tab_count(), 0);
     drop(manager);
     assert_eq!(
-        state, before,
-        "Rejected observations publish no partial custody"
+        state.sessions, before.sessions,
+        "Observation preserves logical tasks"
     );
+    assert_eq!(state.tabs["bob-root"], before.tabs["bob-root"]);
+    assert!(!state.tabs.contains_key("peer-child"));
+    assert!(!state.tabs.contains_key("unowned"));
 }
 
 #[test]
@@ -271,6 +293,9 @@ fn open_after_expiry_ends_old_session_before_new_epoch() {
 }
 
 impl BrowserSessionEffects for FixtureEffects {
+    fn pending_launch_intent(&self) -> Option<agent_browser_service_model::BrowserLaunchIntent> {
+        self.pending_launch.clone()
+    }
     fn permits_idle_browser_close(
         &mut self,
         browser: &agent_browser_service_model::ManagedBrowserInstance,
@@ -391,6 +416,8 @@ impl BrowserSessionEffects for FixtureEffects {
                 .unwrap_or(&self.executable)
                 .clone(),
         ));
+        self.manual_launch_urls
+            .push(profile.manual_login_url.clone());
         let sequence = self.launches.len();
         Ok(BrowserLaunch {
             process_identity: None,
@@ -403,6 +430,16 @@ impl BrowserSessionEffects for FixtureEffects {
             cdp_endpoint: "http://127.0.0.1:9422".to_string(),
             desktop: desktop.cloned(),
         })
+    }
+
+    fn idle_browser_is_empty(
+        &mut self,
+        browser: &agent_browser_service_model::ManagedBrowserInstance,
+    ) -> Result<bool, String> {
+        self.idle_inventory_observations
+            .get_mut(&browser.id)
+            .and_then(VecDeque::pop_front)
+            .unwrap_or(Ok(true))
     }
 
     fn close_browser(
@@ -451,6 +488,20 @@ impl BrowserSessionEffects for FixtureEffects {
             return Err("synthetic_tab_close_unknown".into());
         }
         Ok(())
+    }
+
+    fn expire_tab(
+        &mut self,
+        browser: &agent_browser_service_model::ManagedBrowserInstance,
+        tab: &agent_browser_service_model::ManagedBrowserTab,
+        _now_ms: u64,
+    ) -> Result<bool, agent_browser_service_model::BrowserTabExpiryError> {
+        if self.absent_target.as_ref() == Some(&tab.target_id) {
+            return Ok(false);
+        }
+        self.close_tab(browser, tab)
+            .map(|()| true)
+            .map_err(Into::into)
     }
 
     fn navigate(
@@ -1353,6 +1404,208 @@ fn catalog_with_named_profile() -> BrowserProfileCatalog {
 }
 
 #[test]
+fn exact_tab_ttl_does_not_require_browser_retirement_authority() {
+    assert_exact_tab_expiry(false);
+}
+
+#[test]
+fn already_absent_expired_target_preserves_handoff_and_truthful_history() {
+    assert_exact_tab_expiry(true);
+}
+
+fn assert_exact_tab_expiry(already_absent: bool) {
+    use agent_browser_service_model::{retain_remote_view_tab_handoff, BrowserTabLifetime};
+    let catalog = catalog_with_named_profile();
+    let mut state = BrowserSessionState::default();
+    let mut effects = FixtureEffects {
+        browser_live: true,
+        ..FixtureEffects::default()
+    };
+    let config = BrowserSessionManagerConfig {
+        session_idle_timeout_ms: 1_000,
+        remote_view_desktops: Vec::new(),
+    };
+    let mut opened = Vec::new();
+    for (task, tab, time) in [("inactive", "inactive-tab", 100), ("peer", "peer-tab", 130)] {
+        effects.initial_tab = Some(BrowserTabAcquisition {
+            tab_id: tab.into(),
+            target_id: format!("target-{tab}"),
+            source: BrowserTabSource::SessionInitial,
+        });
+        let mut manager =
+            BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone());
+        let session = manager
+            .open(OpenBrowserSession::exact_profile(task, "profile-a", time))
+            .unwrap();
+        manager
+            .tab_for_navigation(&session.session_id, time)
+            .unwrap();
+        retain_remote_view_tab_handoff(&mut state, task, &session.session_id, tab).unwrap();
+        state.tab_lifetimes.insert(
+            tab.into(),
+            BrowserTabLifetime {
+                inactivity_ms: Some(30),
+                pressure_inactivity_ms: None,
+            },
+        );
+        opened.push(session);
+    }
+    assert_eq!(opened[0].browser_id, opened[1].browser_id);
+    effects.idle_retirement_error_browser = Some(opened[0].browser_id.clone());
+    effects.absent_target = already_absent.then(|| "target-inactive-tab".into());
+    let result = BrowserSessionManager::new(&mut state, &catalog, &mut effects, config)
+        .reap(130)
+        .unwrap();
+    assert_eq!(result.expired_tab_ids, ["inactive-tab"]);
+    let reason = if already_absent {
+        assert!(effects.tab_closes.is_empty());
+        agent_browser_service_model::BrowserTabEndReason::TargetAlreadyAbsent
+    } else {
+        assert_eq!(
+            effects.tab_closes,
+            [(opened[0].browser_id.clone(), "target-inactive-tab".into())]
+        );
+        agent_browser_service_model::BrowserTabEndReason::InactivityExpired
+    };
+    assert_eq!(state.tab_history.last().unwrap().reason, reason);
+    assert!(effects.closes.is_empty());
+    assert!(state.tabs.contains_key("peer-tab"));
+    assert!(state.remote_view_tab_handoffs["inactive"].target_expired);
+    assert!(!state.remote_view_tab_handoffs["peer"].target_expired);
+}
+
+#[test]
+fn deferred_empty_browser_cleanup_retries_retained_handoff_after_untracked_tab_leaves() {
+    use agent_browser_service_model::{retain_remote_view_tab_handoff, BrowserTabLifetime};
+    let mut catalog = catalog_with_named_profile();
+    let mut profile = catalog.profiles["profile-a"].clone();
+    profile.id = "profile-peer".into();
+    catalog.profiles.insert(profile.id.clone(), profile);
+    for observations in [
+        VecDeque::from([Ok(false)]),
+        VecDeque::from([Ok(true), Ok(false)]),
+        VecDeque::from([Err("browser_session_idle_inventory_unavailable".into())]),
+    ] {
+        let mut state = BrowserSessionState::default();
+        let mut effects = FixtureEffects {
+            browser_live: true,
+            ..Default::default()
+        };
+        let config = BrowserSessionManagerConfig {
+            session_idle_timeout_ms: 1_000,
+            ..Default::default()
+        };
+        let mut sessions = Vec::new();
+        for (task, profile) in [("expired", "profile-a"), ("peer", "profile-peer")] {
+            effects.initial_tab = Some(BrowserTabAcquisition {
+                tab_id: task.into(),
+                target_id: format!("physical-{task}"),
+                source: BrowserTabSource::SessionInitial,
+            });
+            let mut manager =
+                BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone());
+            let opened = manager
+                .open(OpenBrowserSession::exact_profile(task, profile, 100))
+                .unwrap();
+            manager.tab_for_navigation(&opened.session_id, 100).unwrap();
+            sessions.push(opened);
+        }
+        let (expired, peer) = (&sessions[0], &sessions[1]);
+        retain_remote_view_tab_handoff(&mut state, "original-link", &expired.session_id, "expired")
+            .unwrap();
+        state.tab_lifetimes.insert(
+            "expired".into(),
+            BrowserTabLifetime {
+                inactivity_ms: Some(30),
+                pressure_inactivity_ms: None,
+            },
+        );
+        effects
+            .idle_inventory_observations
+            .insert(expired.browser_id.clone(), observations);
+        let first = BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone())
+            .reap(130)
+            .unwrap();
+        assert_eq!(first.expired_tab_ids, ["expired"]);
+        assert!(first.closed_browser_ids.is_empty());
+        assert!(!first.retention_holds.is_empty());
+        assert!(state.browsers.contains_key(&expired.browser_id));
+        assert!(state.remote_view_tab_handoffs["original-link"].target_expired);
+        assert!(effects.closes.is_empty());
+
+        let next = BrowserSessionManager::new(&mut state, &catalog, &mut effects, config)
+            .reap(131)
+            .unwrap();
+        assert!(next.expired_tab_ids.is_empty());
+        assert_eq!(next.closed_browser_ids, [expired.browser_id.clone()]);
+        assert!(state.remote_view_tab_handoffs.contains_key("original-link"));
+        assert!(state.browsers.contains_key(&peer.browser_id));
+        assert!(state.tabs.contains_key("peer"));
+        assert_eq!(
+            effects.tab_closes,
+            [(expired.browser_id.clone(), "physical-expired".into())]
+        );
+    }
+}
+
+#[test]
+fn legacy_final_session_and_retained_browser_sweep_respect_physical_occupancy() {
+    use agent_browser_service_model::retain_remote_view_tab_handoff;
+    let catalog = catalog_with_named_profile();
+    for retain_handoff in [false, true] {
+        let mut state = BrowserSessionState::default();
+        let mut effects = FixtureEffects {
+            browser_live: true,
+            initial_tab: Some(BrowserTabAcquisition {
+                tab_id: "legacy-tab".into(),
+                target_id: "physical-legacy".into(),
+                source: BrowserTabSource::SessionInitial,
+            }),
+            ..Default::default()
+        };
+        let config = BrowserSessionManagerConfig {
+            session_idle_timeout_ms: 30,
+            ..Default::default()
+        };
+        let mut manager =
+            BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone());
+        let browser = manager
+            .open(OpenBrowserSession::exact_profile(
+                "legacy-task",
+                "profile-a",
+                100,
+            ))
+            .unwrap();
+        manager
+            .tab_for_navigation(&browser.session_id, 100)
+            .unwrap();
+        if retain_handoff {
+            retain_remote_view_tab_handoff(
+                &mut state,
+                "legacy-link",
+                &browser.session_id,
+                "legacy-tab",
+            )
+            .unwrap();
+        }
+        effects
+            .idle_inventory_observations
+            .insert(browser.browser_id.clone(), VecDeque::from([Ok(false)]));
+        let result = BrowserSessionManager::new(&mut state, &catalog, &mut effects, config)
+            .reap(130)
+            .unwrap();
+        assert!(effects.closes.is_empty());
+        assert!(result.closed_browser_ids.is_empty());
+        assert!(state.tabs.contains_key("legacy-tab"));
+        assert!(state.browsers.contains_key(&browser.browser_id));
+        assert!(result
+            .retention_holds
+            .iter()
+            .any(|hold| hold.reason_code == "browser_session_idle_live_targets"));
+    }
+}
+
+#[test]
 fn uncertain_browser_observation_does_not_starve_another_tabs_lifetime() {
     use agent_browser_service_model::{retain_remote_view_tab_handoff, BrowserTabLifetime};
     let mut catalog = catalog_with_named_profile();
@@ -1408,13 +1661,20 @@ fn uncertain_browser_observation_does_not_starve_another_tabs_lifetime() {
         !state.tabs.contains_key("tab-b"),
         "unrelated expiry was starved: {observed:?}"
     );
+    let observed = observed.unwrap();
     assert_eq!(
-        observed.unwrap().deferred_browser_errors,
+        observed.deferred_browser_errors,
         BTreeMap::from([(
             created[0].browser_id.clone(),
             "synthetic_owner_observation_unavailable".into()
         )])
     );
+    assert!(observed.retention_holds.iter().any(|hold| {
+        hold.reason_code == "synthetic_owner_observation_unavailable"
+            && hold.scope == "browser"
+            && hold.target_id == created[0].browser_id
+            && !hold.recovery.is_empty()
+    }));
     assert!(
         state.tabs.contains_key("tab-a"),
         "uncertain owner must remain protected"
@@ -1427,6 +1687,64 @@ fn uncertain_browser_observation_does_not_starve_another_tabs_lifetime() {
         effects.closes.is_empty(),
         "shared or uncertain browser must remain open"
     );
+}
+
+#[test]
+fn expired_finite_handoff_no_longer_retains_legacy_target() {
+    use agent_browser_service_model::{retain_remote_view_tab_handoff, ServiceTimeOrigin};
+    let catalog = catalog_with_named_profile();
+    let mut state = BrowserSessionState::default();
+    let mut effects = FixtureEffects {
+        browser_live: true,
+        initial_tab: Some(BrowserTabAcquisition {
+            tab_id: "dormant-tab".into(),
+            target_id: "dormant-target".into(),
+            source: BrowserTabSource::SessionInitial,
+        }),
+        ..FixtureEffects::default()
+    };
+    let config = BrowserSessionManagerConfig {
+        session_idle_timeout_ms: 10,
+        remote_view_desktops: Vec::new(),
+    };
+    let mut manager =
+        BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone());
+    let opened = manager
+        .open(OpenBrowserSession::exact_profile(
+            "bookmarked",
+            "profile-a",
+            100,
+        ))
+        .unwrap();
+    manager.tab_for_navigation(&opened.session_id, 100).unwrap();
+    drop(manager);
+    let origin = ServiceTimeOrigin::new("fixture".into(), 1_000, 1_002).unwrap();
+    retain_remote_view_tab_handoff(&mut state, "finite-link", &opened.session_id, "dormant-tab")
+        .unwrap();
+    state
+        .remote_view_tab_handoffs
+        .get_mut("finite-link")
+        .unwrap()
+        .renew_link_lifetime(Some(origin.clone()), 40)
+        .unwrap();
+    state.observe_expiry_sources(&origin);
+
+    let before = state.tab_retention_holds(&state.tabs["dormant-tab"], Some(1_039), true);
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].reason_code, "legacy_handoff_target_retention");
+    assert_eq!(before[0].evidence_id.as_deref(), Some("finite-link"));
+    assert_eq!(before[0].expires_at_ms, Some(1_040));
+    assert!(state
+        .tab_retention_holds(&state.tabs["dormant-tab"], Some(1_040), true)
+        .is_empty());
+
+    let mut manager = BrowserSessionManager::new(&mut state, &catalog, &mut effects, config);
+    manager.use_qualified_expiry();
+    let outcome = manager.reap(1_040).unwrap();
+    assert_eq!(outcome.expired_session_ids, [opened.session_id]);
+    assert!(outcome.retention_holds.is_empty());
+    assert!(!state.tabs.contains_key("dormant-tab"));
+    assert!(state.remote_view_tab_handoffs.contains_key("finite-link"));
 }
 
 #[test]
@@ -1675,6 +1993,45 @@ fn disposable_profiles_are_session_scoped_reused_and_reaped() {
     assert_eq!(reaped.deleted_disposable_profile_ids, [alice.profile_id]);
     assert!(state.sessions.contains_key(&bob.session_id));
     assert!(state.disposable_profiles.contains_key(&bob.profile_id));
+}
+
+#[test]
+fn qualified_disposable_expiry_releases_browser_before_profile_cleanup() {
+    let catalog = catalog_with_disposable_policy();
+    let mut state = BrowserSessionState::default();
+    state.retention_policy.disposable_inactivity_ms = 30;
+    let mut effects = FixtureEffects::default();
+    let config = BrowserSessionManagerConfig {
+        session_idle_timeout_ms: 300_000,
+        remote_view_desktops: Vec::new(),
+    };
+    let opened = BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone())
+        .open(OpenBrowserSession::disposable("alice", "default", 100))
+        .unwrap();
+
+    let mut sweep = |state: &mut BrowserSessionState, earliest, latest| {
+        let time =
+            agent_browser_service_model::ServiceTimeOrigin::new("fixture".into(), earliest, latest)
+                .unwrap();
+        state.observe_expiry_sources(&time);
+        let mut manager = BrowserSessionManager::new(state, &catalog, &mut effects, config.clone());
+        manager.use_qualified_expiry();
+        manager.reap(earliest).unwrap()
+    };
+
+    assert!(sweep(&mut state, 1_000, 1_002)
+        .closed_browser_ids
+        .is_empty());
+    assert!(sweep(&mut state, 1_031, 1_033)
+        .closed_browser_ids
+        .is_empty());
+    let closed = sweep(&mut state, 1_032, 1_034);
+    assert_eq!(closed.closed_browser_ids, [opened.browser_id]);
+    assert!(closed.deleted_disposable_profile_ids.is_empty());
+    assert_eq!(
+        sweep(&mut state, 1_035, 1_035).deleted_disposable_profile_ids,
+        [opened.profile_id]
+    );
 }
 
 #[test]
@@ -2635,6 +2992,50 @@ fn scheduled_profile_cleanup_retains_activity_exclusion_through_deletion() {
 }
 
 #[test]
+fn disposable_open_uses_eligible_capacity_when_older_browser_custody_is_unavailable() {
+    let mut catalog = catalog_with_disposable_policy();
+    catalog
+        .disposable_policies
+        .get_mut("default")
+        .unwrap()
+        .maximum_retained_profiles = 2;
+    let mut state = BrowserSessionState::default();
+    let mut effects = FixtureEffects {
+        browser_live: true,
+        ..Default::default()
+    };
+    let mut manager = BrowserSessionManager::new(
+        &mut state,
+        &catalog,
+        &mut effects,
+        BrowserSessionManagerConfig::default(),
+    );
+    let older = manager
+        .open(OpenBrowserSession::disposable("older", "default", 1_000))
+        .unwrap();
+    let orphan = manager
+        .open(OpenBrowserSession::disposable("finished", "default", 2_000))
+        .unwrap();
+    manager
+        .close_session(&orphan.session_id, SessionEndReason::ExplicitClose, 2_001)
+        .unwrap();
+    effects.closes.clear();
+    effects.idle_retirement_error_browser = Some(older.browser_id.clone());
+
+    BrowserSessionManager::new(
+        &mut state,
+        &catalog,
+        &mut effects,
+        BrowserSessionManagerConfig::default(),
+    )
+    .open(OpenBrowserSession::disposable("new", "default", 3_000))
+    .unwrap();
+    assert!(state.sessions.contains_key(&older.session_id));
+    assert!(effects.closes.is_empty());
+    assert_eq!(effects.disposable_deletions, [orphan.profile_id]);
+}
+
+#[test]
 fn quota_preserves_orphan_profile_when_cleanup_authority_denies() {
     let mut catalog = catalog_with_disposable_policy();
     catalog
@@ -2788,6 +3189,15 @@ fn owner_operation_retains_tasks_during_automatic_reaping() {
 
 #[test]
 fn owner_mode_replacement_preserves_logical_task_and_handoff() {
+    owner_mode_replacement_fixture(false);
+}
+
+#[test]
+fn owner_mode_replacement_publishes_exact_pending_new_desktop() {
+    owner_mode_replacement_fixture(true);
+}
+
+fn owner_mode_replacement_fixture(changed_desktop: bool) {
     let catalog = catalog_with_named_profile();
     let mut state = BrowserSessionState::default();
     let mut effects = FixtureEffects {
@@ -2813,6 +3223,27 @@ fn owner_mode_replacement_preserves_logical_task_and_handoff() {
     BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone())
         .navigate(&opened.session_id, "https://synthetic.test/", 1001)
         .unwrap();
+    effects.initial_tab = Some(BrowserTabAcquisition {
+        tab_id: "peer-tab".into(),
+        target_id: "peer-target".into(),
+        source: BrowserTabSource::SessionInitial,
+    });
+    let peer = BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone())
+        .open(OpenBrowserSession::exact_profile("Bob", "profile-a", 1002))
+        .unwrap();
+    BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone())
+        .navigate(&peer.session_id, "https://synthetic.test/peer", 1002)
+        .unwrap();
+    effects.new_tab = Some(BrowserTabAcquisition {
+        tab_id: "alice-second-tab".into(),
+        target_id: "alice-second-target".into(),
+        source: BrowserTabSource::ExplicitNew,
+    });
+    BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone())
+        .new_tab(&opened.session_id, 1003)
+        .unwrap();
+    assert_eq!(peer.browser_id, opened.browser_id);
+    assert_eq!(state.tabs.len(), 3);
     let tab = state.sessions[&opened.session_id]
         .current_tab_id
         .clone()
@@ -2827,13 +3258,23 @@ fn owner_mode_replacement_preserves_logical_task_and_handoff() {
     let mut retained = serde_json::to_value(state).unwrap();
     retained["profileOperationIds"] = serde_json::json!({"profile-a":"mode-one"});
     let mut state: BrowserSessionState = serde_json::from_value(retained).unwrap();
+    state.browsers.get_mut(&opened.browser_id).unwrap().desktop =
+        Some(agent_browser_service_model::RemoteViewFixedDesktop {
+            desktop_id: "same-desktop".into(),
+            generation: 7,
+            friendly_route_label: "Original display label".into(),
+        });
     let previous = state.clone();
-    let replacement = agent_browser_service_model::BrowserRecovery {
+    let mut replacement = agent_browser_service_model::BrowserRecovery {
         launch: BrowserLaunch {
             browser_id: opened.browser_id.clone(),
             pid: 999,
             cdp_endpoint: String::new(),
-            desktop: None,
+            desktop: Some(agent_browser_service_model::RemoteViewFixedDesktop {
+                desktop_id: "same-desktop".into(),
+                generation: 7,
+                friendly_route_label: "Existing profile browser".into(),
+            }),
             process_identity: Some(agent_browser_service_model::RecordedProcessIdentity {
                 pid: 999,
                 start_token: "boot:new".into(),
@@ -2841,8 +3282,76 @@ fn owner_mode_replacement_preserves_logical_task_and_handoff() {
                 browser_family: Some("chrome".into()),
             }),
         },
-        target_ids: BTreeMap::from([(tab.clone(), "native-window-new".into())]),
+        target_ids: state
+            .tabs
+            .keys()
+            .map(|id| (id.clone(), format!("native-window-new-{id}")))
+            .collect(),
     };
+    for (desktop_id, generation) in [("other-desktop", 7), ("same-desktop", 8)] {
+        let mut changed = replacement.clone();
+        let desktop = changed.launch.desktop.as_mut().unwrap();
+        desktop.desktop_id = desktop_id.into();
+        desktop.generation = generation;
+        assert_eq!(
+            BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone())
+                .publish_owner_replacement(&opened.browser_id, "mode-one", changed)
+                .unwrap_err(),
+            "browser_session_recovery_identity_conflict"
+        );
+        assert_eq!(state, previous, "changed desktop bindings cannot publish");
+    }
+    if changed_desktop {
+        let desktop = replacement.launch.desktop.as_mut().unwrap();
+        desktop.desktop_id = "30450000-0000-4000-8000-000000000687".into();
+        desktop.generation = 9;
+        effects.pending_launch = Some(agent_browser_service_model::BrowserLaunchIntent {
+            intent_id: "30450000-0000-4000-8000-000000000688".into(),
+            profile_id: "profile-a".into(),
+            assignment: agent_browser_service_model::RemoteViewAssignmentRecord {
+                assignment_id: "pending-mode-assignment".into(),
+                registration_id: "owner-registration".into(),
+                pool_id: "owner-pool".into(),
+                desktop_id: desktop.desktop_id.clone(),
+                generation: desktop.generation,
+                presentation: None,
+                state: agent_browser_service_model::RemoteViewAssignmentState::Active,
+            },
+        });
+        let qualified = effects.pending_launch.clone().unwrap();
+        for failure in ["profile", "desktop", "generation", "invalid_intent"] {
+            let mut changed = qualified.clone();
+            match failure {
+                "profile" => changed.profile_id = "foreign-profile".into(),
+                "desktop" => {
+                    changed.assignment.desktop_id = "30450000-0000-4000-8000-000000000689".into()
+                }
+                "generation" => changed.assignment.generation += 1,
+                _ => changed.intent_id = "invalid".into(),
+            }
+            effects.pending_launch = Some(changed);
+            assert_eq!(
+                BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone())
+                    .publish_owner_replacement(&opened.browser_id, "mode-one", replacement.clone())
+                    .unwrap_err(),
+                "browser_session_recovery_identity_conflict",
+                "{failure} pending custody must not authorize relocation"
+            );
+            assert_eq!(state, previous);
+        }
+        effects.pending_launch = Some(qualified);
+        assert_eq!(
+            BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone())
+                .publish_owner_replacement(
+                    &opened.browser_id,
+                    "different-operation",
+                    replacement.clone()
+                )
+                .unwrap_err(),
+            "browser_owner_replacement_identity_unverified"
+        );
+        assert_eq!(state, previous);
+    }
     BrowserSessionManager::new(&mut state, &catalog, &mut effects, config)
         .publish_owner_replacement(&opened.browser_id, "mode-one", replacement)
         .unwrap();
@@ -2851,7 +3360,16 @@ fn owner_mode_replacement_preserves_logical_task_and_handoff() {
         state.remote_view_tab_handoffs,
         previous.remote_view_tab_handoffs
     );
-    assert_eq!(state.tabs[&tab].target_id, "native-window-new");
+    for (id, previous_tab) in &previous.tabs {
+        assert_eq!(state.tabs[id].target_id, format!("native-window-new-{id}"));
+        assert_eq!(state.tabs[id].session_id, previous_tab.session_id);
+        assert_eq!(state.tabs[id].browser_id, previous_tab.browser_id);
+    }
+    assert_eq!(state.navigation_history, previous.navigation_history);
+    assert_eq!(
+        state.browsers[&opened.browser_id].active_session_ids,
+        previous.browsers[&opened.browser_id].active_session_ids
+    );
     assert_eq!(state.browsers[&opened.browser_id].pid, 999);
     assert!(state.browsers[&opened.browser_id].cdp_endpoint.is_empty());
 }
@@ -2932,7 +3450,7 @@ fn persisted_profile_pin_preserves_unpinned_default_in_both_launch_orders_and_re
 }
 
 #[test]
-fn borrowed_close_failure_protects_the_failed_tasks_remaining_expired_tabs() {
+fn borrowed_close_failure_preserves_the_unverified_tab_and_reaps_peers() {
     use agent_browser_service_model::{
         BrowserTabLifetime, ManagedBrowserInstance, ManagedBrowserSession, ManagedBrowserTab,
     };
@@ -3001,33 +3519,31 @@ fn borrowed_close_failure_protects_the_failed_tasks_remaining_expired_tabs() {
     .reap(130)
     .unwrap();
     assert!(!state.sessions.contains_key("good"));
-    assert_eq!(state.sessions["failed"], before.sessions["failed"]);
-    assert_eq!(state.tabs["b-failed-0"], before.tabs["b-failed-0"]);
     assert_eq!(
-        state.tabs.get("b-failed-1"),
-        before.tabs.get("b-failed-1"),
-        "newly protected task projection must survive the precomputed expiry list"
+        state.sessions["failed"].current_tab_id.as_deref(),
+        Some("b-failed-0")
     );
+    assert_eq!(state.tabs["b-failed-0"], before.tabs["b-failed-0"]);
+    assert!(!state.tabs.contains_key("b-failed-1"));
     assert!(
         !state.sessions.contains_key("later"),
         "a failed task cannot starve a distinct later eligible task on the same borrowed browser"
     );
-    assert_eq!(state.tab_history.len(), 2);
+    assert_eq!(state.tab_history.len(), 3);
     assert_eq!(
         effects.tab_closes,
         vec![
             ("borrowed".into(), "a-good".into()),
             ("borrowed".into(), "b-failed-0".into()),
+            ("borrowed".into(), "b-failed-1".into()),
             ("borrowed".into(), "c-good".into())
         ]
     );
-    assert_eq!(
-        result
-            .deferred_browser_errors
-            .get("borrowed")
-            .map(String::as_str),
-        Some("synthetic_tab_close_unknown")
-    );
+    assert!(result.retention_holds.iter().any(|hold| {
+        hold.scope == "tab"
+            && hold.target_id == "b-failed-0"
+            && hold.reason_code == "synthetic_tab_close_unknown"
+    }));
     assert!(effects.closes.is_empty());
 }
 
@@ -3266,4 +3782,339 @@ fn authentication_retention_blocks_new_profile_quota_eviction() {
     assert!(state.sessions.contains_key(&first.session_id));
     assert!(effects.disposable_deletions.is_empty());
     assert_eq!(effects.disposable_allocations.len(), 1);
+}
+
+#[test]
+fn disposable_manual_browser_keeps_its_mode_and_data_lifetime_across_reopen() {
+    let catalog = catalog_with_disposable_policy();
+    let mut state = BrowserSessionState::default();
+    let mut effects = FixtureEffects {
+        browser_live: true,
+        ..FixtureEffects::default()
+    };
+    let config = BrowserSessionManagerConfig {
+        session_idle_timeout_ms: 300_000,
+        remote_view_desktops: vec![],
+    };
+    let opened = BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone())
+        .open(
+            OpenBrowserSession::disposable("operator", "default", 1_000)
+                .with_manual_login_url("about:blank"),
+        )
+        .unwrap();
+    assert_eq!(
+        effects.manual_launch_urls,
+        [Some("about:blank".to_string())]
+    );
+    assert_eq!(
+        state.disposable_profiles[&opened.profile_id].profile.kind,
+        BrowserProfileKind::Disposable
+    );
+    let mut restored: BrowserSessionState =
+        serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    let reopened = BrowserSessionManager::new(&mut restored, &catalog, &mut effects, config)
+        .open(
+            OpenBrowserSession::disposable("operator", "default", 2_000)
+                .with_manual_login_url("about:blank"),
+        )
+        .unwrap();
+    assert_eq!(reopened.browser_id, opened.browser_id);
+    assert_eq!(effects.disposable_allocations.len(), 1);
+    assert_eq!(effects.manual_launch_urls.len(), 1);
+}
+
+#[test]
+fn disposable_launch_pins_the_selected_executable_before_launch_and_after_reload() {
+    let catalog = catalog_with_disposable_policy();
+    let mut state = BrowserSessionState::default();
+    let mut effects = FixtureEffects {
+        browser_live: true,
+        ..FixtureEffects::default()
+    };
+    let config = BrowserSessionManagerConfig {
+        session_idle_timeout_ms: 300_000,
+        remote_view_desktops: vec![],
+    };
+    let opened = BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone())
+        .open(
+            OpenBrowserSession::disposable("build-choice", "default", 1_000)
+                .with_disposable_executable("/opt/chromium/chromium"),
+        )
+        .unwrap();
+    assert_eq!(
+        effects.launch_executables,
+        [(opened.profile_id.clone(), "/opt/chromium/chromium".into())]
+    );
+    let mut restored: BrowserSessionState =
+        serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    assert_eq!(
+        restored.profile_executables[&opened.profile_id],
+        "/opt/chromium/chromium"
+    );
+    let error = BrowserSessionManager::new(&mut restored, &catalog, &mut effects, config)
+        .open(
+            OpenBrowserSession::disposable("build-choice", "default", 2_000)
+                .with_disposable_executable("/opt/chrome/chrome"),
+        )
+        .unwrap_err();
+    assert!(error.contains("build_conflict"), "{error}");
+    assert_eq!(effects.launch_executables.len(), 1);
+}
+
+#[test]
+fn explicit_closed_handoff_keeps_link_valid_and_binds_reopen_to_one_request() {
+    use agent_browser_service_model::{
+        remote_view_handoff_reopen_intent, remote_view_handoff_resume_intent,
+        retain_remote_view_tab_handoff_at, RemoteViewTabHandoffRecreation,
+        RemoteViewTabHandoffReopen,
+    };
+    let catalog = catalog_with_named_profile();
+    let mut state = BrowserSessionState::default();
+    let mut effects = FixtureEffects {
+        browser_live: true,
+        initial_tab: Some(BrowserTabAcquisition {
+            tab_id: "closed-tab".into(),
+            target_id: "closed-target".into(),
+            source: BrowserTabSource::SessionInitial,
+        }),
+        ..FixtureEffects::default()
+    };
+    let config = BrowserSessionManagerConfig {
+        session_idle_timeout_ms: 1000,
+        remote_view_desktops: Vec::new(),
+    };
+    let opened = BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone())
+        .open(OpenBrowserSession::exact_profile(
+            "alice",
+            "profile-a",
+            1000,
+        ))
+        .unwrap();
+    let tab = BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone())
+        .tab_for_navigation(&opened.session_id, 1001)
+        .unwrap();
+    retain_remote_view_tab_handoff_at(
+        &mut state,
+        "same-link",
+        &opened.session_id,
+        &tab.tab_id,
+        1001,
+    )
+    .unwrap();
+    BrowserSessionManager::new(&mut state, &catalog, &mut effects, config)
+        .close_session(&opened.session_id, SessionEndReason::ExplicitClose, 1002)
+        .unwrap();
+    assert!(state.remote_view_tab_handoffs["same-link"]
+        .check_link_at(5000)
+        .is_ok());
+    assert_eq!(
+        remote_view_handoff_resume_intent(&state, "same-link", 5000).unwrap_err(),
+        "remote_view_handoff_reopen_required"
+    );
+    let intent = remote_view_handoff_reopen_intent(&state, "same-link", 5000).unwrap();
+    assert_eq!(intent.profile_id, "profile-a");
+    let link = state.remote_view_tab_handoffs.get_mut("same-link").unwrap();
+    link.recreation = Some(RemoteViewTabHandoffRecreation {
+        request_id: "original-request".into(),
+        requested_at_ms: 5000,
+    });
+    link.reopen = Some(RemoteViewTabHandoffReopen {
+        request_id: "wrong-request".into(),
+        fresh_profile: false,
+        reopened_tab_id: None,
+    });
+    assert!(remote_view_handoff_resume_intent(&state, "same-link", 5000).is_err());
+    state
+        .remote_view_tab_handoffs
+        .get_mut("same-link")
+        .unwrap()
+        .reopen
+        .as_mut()
+        .unwrap()
+        .request_id = "original-request".into();
+    let restarted: BrowserSessionState =
+        serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    assert_eq!(
+        remote_view_handoff_resume_intent(&restarted, "same-link", 5001).unwrap(),
+        intent
+    );
+    state
+        .remote_view_tab_handoffs
+        .get_mut("same-link")
+        .unwrap()
+        .set_link_lifetime(5000, 1)
+        .unwrap();
+    assert_eq!(
+        remote_view_handoff_reopen_intent(&state, "same-link", 5001).unwrap_err(),
+        "remote_view_handoff_legacy_time_unqualified",
+        "A guest-minted lifetime cannot prove that the retained link expired"
+    );
+    let origin =
+        agent_browser_service_model::ServiceTimeOrigin::new("service-epoch".into(), 5000, 5000)
+            .unwrap();
+    state
+        .remote_view_tab_handoffs
+        .get_mut("same-link")
+        .unwrap()
+        .renew_link_lifetime(Some(origin), 1)
+        .unwrap();
+    let current =
+        agent_browser_service_model::ServiceTimeOrigin::new("service-epoch".into(), 5001, 5001)
+            .unwrap();
+    assert_eq!(
+        agent_browser_service_model::RemoteViewTabHandoff::qualified_resume_intent(
+            &state,
+            "same-link",
+            Some(&current),
+            true
+        )
+        .unwrap_err(),
+        "remote_view_handoff_expired",
+        "Qualified origin and current service bounds establish the actual expiry"
+    );
+    state.remote_view_tab_handoffs.remove("same-link");
+    assert_eq!(
+        remote_view_handoff_reopen_intent(&state, "same-link", 5001).unwrap_err(),
+        "remote_view_tab_handoff_missing"
+    );
+}
+
+#[test]
+fn retention_capacity_is_live_and_released_originals_do_not_consume_admission() {
+    let catalog = catalog_with_named_profile();
+    let mut state = BrowserSessionState::default();
+    let mut effects = FixtureEffects {
+        browser_live: true,
+        ..FixtureEffects::default()
+    };
+    let config = BrowserSessionManagerConfig {
+        session_idle_timeout_ms: 100,
+        remote_view_desktops: vec![],
+    };
+    let opened = BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone())
+        .open(OpenBrowserSession::exact_profile(
+            "claims",
+            "profile-a",
+            1000,
+        ))
+        .unwrap();
+    let browser = state.browsers[&opened.browser_id].clone();
+    let first = agent_browser_service_model::BrowserSessionRetentionRequest {
+        operation: "acquire".into(),
+        claim_id: "first".into(),
+        owner_id: "owner".into(),
+        session_id: opened.session_id.clone(),
+        browser_id: browser.id.clone(),
+        browser_pid: browser.pid,
+        ttl_ms: Some(1000),
+        generation: None,
+    };
+    let mut second = first.clone();
+    second.claim_id = "second".into();
+    let receipt = BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone())
+        .with_admission_limits(1, 64, "task_override")
+        .unwrap()
+        .retain_session(first.clone(), 1050)
+        .unwrap();
+    let refused = BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone())
+        .with_admission_limits(1, 64, "task_override")
+        .unwrap()
+        .retain_session(second.clone(), 999_999)
+        .unwrap_err();
+    assert!(refused.contains("activeCount=1;limit=1;policySource=task_override"));
+    BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone())
+        .with_admission_limits(2, 64, "task_override")
+        .unwrap()
+        .retain_session(second.clone(), 999_999)
+        .unwrap();
+    let mut release = first.clone();
+    release.operation = "release".into();
+    release.generation = Some(receipt.generation);
+    BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone())
+        .with_admission_limits(2, 64, "task_override")
+        .unwrap()
+        .retain_session(release, 1)
+        .unwrap();
+    let mut third = second;
+    third.claim_id = "third".into();
+    BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone())
+        .with_admission_limits(2, 64, "task_override")
+        .unwrap()
+        .retain_session(third, 1)
+        .unwrap();
+    assert_eq!(state.retention_claims.len(), 3);
+    assert!(state.retention_claims["first"].released);
+    assert_eq!(
+        BrowserSessionManager::new(&mut state, &catalog, &mut effects, config)
+            .with_admission_limits(2, 64, "task_override")
+            .unwrap()
+            .retain_session(first, 1)
+            .unwrap_err(),
+        "browser_retention_claim_released"
+    );
+}
+
+#[test]
+fn restoring_one_legacy_tab_expires_it_and_preserves_held_sibling_after_restart() {
+    use agent_browser_service_model::{retain_remote_view_tab_handoff, BrowserTabLifetime};
+    let catalog = catalog_with_named_profile();
+    let mut state = BrowserSessionState::default();
+    let mut effects = FixtureEffects {
+        browser_live: true,
+        initial_tab: Some(BrowserTabAcquisition {
+            tab_id: "first".into(),
+            target_id: "target-first".into(),
+            source: BrowserTabSource::SessionInitial,
+        }),
+        ..Default::default()
+    };
+    let config = BrowserSessionManagerConfig {
+        session_idle_timeout_ms: 30,
+        remote_view_desktops: vec![],
+    };
+    let mut manager =
+        BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone());
+    let opened = manager
+        .open(OpenBrowserSession::exact_profile("held", "profile-a", 100))
+        .unwrap();
+    manager.tab_for_navigation(&opened.session_id, 100).unwrap();
+    manager.preserve_session(&opened.session_id).unwrap();
+    let mut peer = state.tabs["first"].clone();
+    peer.id = "peer".into();
+    peer.target_id = "target-peer".into();
+    state.tabs.insert(peer.id.clone(), peer.clone());
+    state.tab_lifetimes.insert(
+        "peer".into(),
+        BrowserTabLifetime {
+            inactivity_ms: Some(15),
+            pressure_inactivity_ms: None,
+        },
+    );
+    retain_remote_view_tab_handoff(&mut state, "first-link", &opened.session_id, "first").unwrap();
+    retain_remote_view_tab_handoff(&mut state, "peer-link", &opened.session_id, "peer").unwrap();
+    let before = state.clone();
+    assert!(state
+        .restore_normal_tab_expiry(&["first".into(), "absent".into()].into(), 30)
+        .is_err());
+    assert_eq!(state, before);
+    state
+        .restore_normal_tab_expiry(&["first".into()].into(), 30)
+        .unwrap();
+    assert_eq!(state.tabs["first"].last_activity_at_ms, 100);
+    assert_eq!(state.tab_lifetimes["peer"], before.tab_lifetimes["peer"]);
+    assert!(state.tab_is_kept_open(&peer));
+    assert!(!state.tab_is_kept_open(&state.tabs["first"]));
+    let mut restored: BrowserSessionState =
+        serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+    let reap = BrowserSessionManager::new(&mut restored, &catalog, &mut effects, config.clone())
+        .reap(140)
+        .unwrap();
+    assert_eq!(reap.expired_tab_ids, ["first"]);
+    assert!(restored.tabs.contains_key("peer"));
+    assert!(restored.tab_is_kept_open(&peer));
+    restored
+        .restore_normal_tab_expiry(&["peer".into()].into(), 30)
+        .unwrap();
+    assert!(!restored.leave_open_session_ids.contains(&opened.session_id));
+    assert!(restored.normal_expiry_tab_ids.is_empty());
 }

@@ -4,6 +4,10 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 #[derive(Default)]
 struct Evidence {
+    interrupt_recovery_launch: bool,
+    missing_executable: bool,
+    initial_profile_vacant: bool,
+    initial_attachment_error: bool,
     pending: Option<BrowserLaunchCustodyRecord>,
     effects: Vec<String>,
     prior: Option<RemoteViewAssignmentRecord>,
@@ -14,12 +18,17 @@ struct Evidence {
     missing_identities: std::collections::BTreeSet<String>,
     assignments: BTreeMap<String, RemoteViewAssignmentRecord>,
     original_ended: BTreeMap<String, Result<bool, String>>,
+    idle_publication_attempts: usize,
+    unavailable_retirement_read: bool,
+    idle_retirement_reads: usize,
+    retirement_inventory_reads: usize,
 }
 struct Store(Rc<RefCell<Evidence>>);
 impl BrowserIdleRetirementCustodyStore for Store {
     fn idle_retirement_records(
         &mut self,
     ) -> Result<Vec<BrowserIdleRetirementRecord>, BrowserIdleRetirementStoreError> {
+        self.0.borrow_mut().retirement_inventory_reads += 1;
         Ok(self.0.borrow().retirements.clone())
     }
     fn claim_idle_retirement(
@@ -83,6 +92,7 @@ impl BrowserIdleRetirementCustodyStore for Store {
         _: &BrowserSessionState,
         _: &[String],
     ) -> Result<(), BrowserIdleRetirementStoreError> {
+        self.0.borrow_mut().idle_publication_attempts += 1;
         Err(BrowserIdleRetirementStoreError::Unavailable)
     }
 }
@@ -100,6 +110,22 @@ impl BrowserLaunchCustodyStore for Store {
             executable_path: Some("/synthetic/chrome".into()),
             browser_family: None,
         }))
+    }
+
+    fn reconcile_absent_initial_launch(
+        &mut self,
+        claim: &BrowserLaunchCustodyRecord,
+        _expected: &BrowserSessionState,
+        profile: &BrowserProfileCatalogEntry,
+    ) -> Result<bool, LaunchCustodyStoreError> {
+        let mut evidence = self.0.borrow_mut();
+        assert_eq!(evidence.pending.as_ref(), Some(claim));
+        assert_eq!(claim.intent.profile_id, profile.id);
+        if !evidence.initial_profile_vacant {
+            return Ok(false);
+        }
+        evidence.pending = None;
+        Ok(true)
     }
 
     fn unpublished_launch_records(
@@ -208,6 +234,7 @@ impl RemoteViewPoolRequestStore for Store {
         _: &str,
         _: &str,
         _: &[RemoteViewAssignmentRecord],
+        _: bool,
     ) -> Result<String, RemoteViewApplicationMutationStoreError> {
         panic!("retained desktop needs no acquisition")
     }
@@ -231,12 +258,21 @@ impl RemoteViewApplicationTransport for Transport {
                 self.fixture["assignmentObservation"].clone()
             }
             RemoteViewApplicationRequest::LaunchEnvironment { .. } => {
+                if self.fixture["rejectLaunchEnvironment"] == true {
+                    return Err(RemoteViewApplicationTransportError::Rejected);
+                }
                 self.fixture["launchEnvironment"].clone()
             }
-            RemoteViewApplicationRequest::ReadIdleRetirement { .. } => serde_json::json!({
-                "schemaVersion":1,"target":self.fixture["assignmentObservation"]["target"],
-                "readinessScope":"native_admission","retirement":{"revision":0,"fence":null,"completed":true}
-            }),
+            RemoteViewApplicationRequest::ReadIdleRetirement { .. } => {
+                self.evidence.borrow_mut().idle_retirement_reads += 1;
+                if self.evidence.borrow().unavailable_retirement_read {
+                    return Err(RemoteViewApplicationTransportError::Rejected);
+                }
+                serde_json::json!({
+                    "schemaVersion":1,"target":self.fixture["assignmentObservation"]["target"],
+                    "readinessScope":"native_admission","retirement":{"revision":0,"fence":null,"completed":true}
+                })
+            }
             RemoteViewApplicationRequest::PrepareIdleRetirement {
                 ref idempotency_key,
                 ref expected_retirement,
@@ -287,8 +323,17 @@ struct Runtime {
     absent: bool,
     fail_restoration: bool,
     next_target: u32,
+    restored_tabs: bool,
 }
 impl RemoteViewBrowserProcessEffects for Runtime {
+    fn preflight_launch(&mut self, _: &BrowserProfileCatalogEntry) -> Result<(), String> {
+        if self.evidence.borrow().missing_executable {
+            Err("browser_build_unavailable:selected browser executable is missing".into())
+        } else {
+            Ok(())
+        }
+    }
+
     fn prove_recovery_absence(
         &mut self,
         _: &ManagedBrowserInstance,
@@ -321,6 +366,9 @@ impl RemoteViewBrowserProcessEffects for Runtime {
             .into_environment(observation, &intent.assignment)
             .unwrap();
         self.evidence.borrow_mut().effects.push("launch".into());
+        if self.evidence.borrow().interrupt_recovery_launch {
+            return Err(RemoteViewBrowserProcessError::Rejected);
+        }
         Ok(BrowserLaunch {
             process_identity: None,
             browser_id: browser.id.clone(),
@@ -340,6 +388,19 @@ impl RemoteViewBrowserProcessEffects for Runtime {
     }
 }
 impl BrowserSessionEffects for Runtime {
+    fn reconcile_profile_browser(
+        &mut self,
+        _profile: &BrowserProfileCatalogEntry,
+        browser: Option<&ManagedBrowserInstance>,
+        _tabs: &[ManagedBrowserTab],
+        _navigation: &[BrowserNavigationRecord],
+    ) -> Result<Option<BrowserRecovery>, String> {
+        if browser.is_none() && self.evidence.borrow().initial_attachment_error {
+            return Err("browser_session_profile_debug_endpoint_unavailable".into());
+        }
+        Ok(None)
+    }
+
     fn observe_idle_retirement_effect(
         &mut self,
         scope: &BrowserIdleRetirementScope,
@@ -384,14 +445,35 @@ impl BrowserSessionEffects for Runtime {
     fn acquire_initial_tab(
         &mut self,
         browser: &ManagedBrowserInstance,
-        _: &[String],
+        attributed: &[String],
     ) -> Result<BrowserTabAcquisition, String> {
+        if self.restored_tabs {
+            assert_eq!(attributed.len(), self.next_target as usize);
+            self.next_target += 1;
+            return Ok(BrowserTabAcquisition {
+                tab_id: format!("physical-{}", self.next_target),
+                target_id: format!("physical-{}", self.next_target),
+                source: BrowserTabSource::Bootstrap,
+            });
+        }
         self.create_tab(browser)
+    }
+    fn acquire_recovery_tab(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+        attributed: &[String],
+        _url: Option<&str>,
+    ) -> Result<BrowserTabAcquisition, String> {
+        self.acquire_initial_tab(browser, attributed)
     }
     fn create_tab(
         &mut self,
         browser: &ManagedBrowserInstance,
     ) -> Result<BrowserTabAcquisition, String> {
+        assert!(
+            !self.restored_tabs,
+            "reuse the three restored tabs instead of creating duplicates"
+        );
         assert_eq!(browser.pid, 43);
         self.next_target += 1;
         Ok(BrowserTabAcquisition {
@@ -452,15 +534,33 @@ impl BrowserSessionEffects for Runtime {
 
 #[test]
 fn recovery_restores_peer_tabs_and_failed_restoration_keeps_unpublished_custody() {
-    for (absent, fail_restoration) in [(false, false), (true, true), (true, false)] {
-        let f: Value = serde_json::from_str(include_str!(
+    for (
+        absent,
+        fail_restoration,
+        reject_environment,
+        restored_tabs,
+        interrupt_launch,
+        missing_executable,
+    ) in [
+        (false, false, false, false, false, false),
+        (true, true, false, false, false, false),
+        (true, false, false, false, false, false),
+        (true, false, true, false, false, false),
+        (true, false, false, true, false, false),
+        (true, false, false, false, true, false),
+        (true, false, false, false, false, true),
+    ] {
+        let mut f: Value = serde_json::from_str(include_str!(
             "../../../docs/dev/contracts/remote-view-application-r3.v1.fixture.json"
         ))
         .unwrap();
+        f["rejectLaunchEnvironment"] = reject_environment.into();
         let assignment: RemoteViewAssignmentRecord =
             serde_json::from_value(f["assignment"].clone()).unwrap();
         let evidence = Rc::new(RefCell::new(Evidence {
             prior: Some(assignment.clone()),
+            interrupt_recovery_launch: interrupt_launch,
+            missing_executable,
             ..Default::default()
         }));
         let profile = BrowserProfileCatalogEntry {
@@ -482,7 +582,7 @@ fn recovery_restores_peer_tabs_and_failed_restoration_keeps_unpublished_custody(
             }),
             active_session_ids: vec!["alice".into(), "bob".into()],
         };
-        let tabs = ["alice", "bob"].map(|id| ManagedBrowserTab {
+        let tabs = ["alice", "bob", "alice-second"].map(|id| ManagedBrowserTab {
             id: format!("tab-{id}"),
             target_id: format!("old-{id}"),
             browser_id: browser.id.clone(),
@@ -510,6 +610,7 @@ fn recovery_restores_peer_tabs_and_failed_restoration_keeps_unpublished_custody(
                 absent,
                 fail_restoration,
                 next_target: 0,
+                restored_tabs,
             },
             RemoteViewApplicationAdapter::new(
                 "agent-browser".into(),
@@ -526,7 +627,39 @@ fn recovery_restores_peer_tabs_and_failed_restoration_keeps_unpublished_custody(
         .unwrap();
         effects.begin_operation(&state).unwrap();
         let outcome = effects.recover_browser(&browser, &profile, &tabs, &navigation);
-        if !absent {
+        if missing_executable {
+            assert_eq!(
+                outcome.unwrap_err(),
+                "browser_build_unavailable:selected browser executable is missing"
+            );
+            let evidence = evidence.borrow();
+            assert!(
+                evidence.pending.is_none(),
+                "a missing executable cannot create uncertain launch custody"
+            );
+            assert_eq!(
+                evidence.effects,
+                ["absence"],
+                "provider and process effects must not begin"
+            );
+        } else if interrupt_launch {
+            let error = outcome.unwrap_err();
+            let evidence = evidence.borrow();
+            let pending = evidence.pending.as_ref().unwrap();
+            assert!(error.starts_with("browser_session_recovery_launch_readback_required:"));
+            assert!(error.contains(&format!("params.launchId={}", pending.intent.intent_id)));
+            assert!(!pending.published);
+            assert_eq!(evidence.effects, ["absence", "claim", "launch"]);
+        } else if reject_environment {
+            let error = outcome.unwrap_err();
+            assert!(error.contains("browser_session_recovery_environment_unavailable"));
+            assert!(
+                error.contains("Transport(Rejected)"),
+                "safe cause was lost: {error}"
+            );
+            assert!(evidence.borrow().pending.is_none());
+            assert_eq!(evidence.borrow().effects, ["absence"]);
+        } else if !absent {
             assert_eq!(
                 outcome.unwrap_err(),
                 "browser_session_recovery_absence_unproven"
@@ -549,20 +682,26 @@ fn recovery_restores_peer_tabs_and_failed_restoration_keeps_unpublished_custody(
                     recovered.target_ids,
                     BTreeMap::from([
                         ("tab-alice".into(), "physical-1".into()),
-                        ("tab-bob".into(), "physical-2".into())
+                        ("tab-bob".into(), "physical-2".into()),
+                        ("tab-alice-second".into(), "physical-3".into())
                     ])
                 );
                 assert!(effects.pending_launch_intent().is_some());
                 assert_eq!(
                     evidence.borrow().effects,
-                    [
-                        "absence",
-                        "claim",
-                        "launch",
-                        "record",
-                        "restore:tab-alice:https://example.test/2",
-                        "restore:tab-bob:about:blank"
-                    ]
+                    if restored_tabs {
+                        vec!["absence", "claim", "launch", "record"]
+                    } else {
+                        vec![
+                            "absence",
+                            "claim",
+                            "launch",
+                            "record",
+                            "restore:tab-alice:https://example.test/2",
+                            "restore:tab-bob:about:blank",
+                            "restore:tab-alice-second:about:blank",
+                        ]
+                    }
                 );
             }
             // Interrupted bookkeeping does not poison the next ordinary task.
@@ -574,6 +713,7 @@ fn recovery_restores_peer_tabs_and_failed_restoration_keeps_unpublished_custody(
                     absent,
                     fail_restoration,
                     next_target: 0,
+                    restored_tabs: false,
                 },
                 RemoteViewApplicationAdapter::new(
                     "agent-browser".into(),
@@ -634,6 +774,7 @@ fn pooled_idle_retirement_preserves_runtime_controller_and_operation_veto() {
             absent: false,
             fail_restoration: false,
             next_target: 0,
+            restored_tabs: false,
         },
         RemoteViewApplicationAdapter::new(
             "agent-browser".into(),
@@ -764,6 +905,7 @@ fn hosted_reconnect_explicit_generation_recovery_uses_fresh_target_without_acqui
             absent: true,
             fail_restoration: false,
             next_target: 0,
+            restored_tabs: false,
         },
         RemoteViewApplicationAdapter::new(
             "agent-browser".into(),
@@ -836,6 +978,7 @@ fn unresolved_initial_launch_readback_never_authorizes_implicit_second_launch() 
             absent: false,
             fail_restoration: false,
             next_target: 0,
+            restored_tabs: false,
         },
         RemoteViewApplicationAdapter::new(
             "agent-browser".into(),
@@ -860,17 +1003,38 @@ fn unresolved_initial_launch_readback_never_authorizes_implicit_second_launch() 
         user_data_dir: "/synthetic/destination".into(),
         kind: BrowserProfileKind::Named,
     };
-    assert_eq!(
-        effects
-            .reconcile_profile_browser(&profile, None, &[], &[])
-            .unwrap_err(),
-        "remote_view_session_launch_readback_required"
-    );
+    let error = effects
+        .reconcile_profile_browser(&profile, None, &[], &[])
+        .unwrap_err();
+    assert!(error.starts_with("remote_view_session_launch_readback_required:"));
+    assert!(error.contains("66666666-6666-4666-8666-666666666666"));
+    assert!(error.contains("launch_status"));
     assert!(evidence.borrow().effects.is_empty());
     assert_eq!(
         evidence.borrow().pending.as_ref().unwrap().intent.intent_id,
         "66666666-6666-4666-8666-666666666666"
     );
+    {
+        let mut state = evidence.borrow_mut();
+        state.initial_profile_vacant = true;
+        state.initial_attachment_error = true;
+    }
+    let error = effects
+        .reconcile_profile_browser(&profile, None, &[], &[])
+        .unwrap_err();
+    assert!(
+        error.contains("66666666-6666-4666-8666-666666666666"),
+        "{error}"
+    );
+    assert!(evidence.borrow().pending.is_some());
+    evidence.borrow_mut().initial_attachment_error = false;
+    evidence.borrow_mut().initial_profile_vacant = true;
+    assert!(effects
+        .reconcile_profile_browser(&profile, None, &[], &[])
+        .unwrap()
+        .is_none());
+    assert!(evidence.borrow().pending.is_none());
+    assert!(evidence.borrow().effects.is_empty());
     let peer = BrowserProfileCatalogEntry {
         id: "unrelated-profile".into(),
         ..profile
@@ -958,6 +1122,7 @@ fn borrowed_tab_lifetime_does_not_require_native_browser_launch_custody() {
                     absent: false,
                     fail_restoration: false,
                     next_target: 0,
+                    restored_tabs: false,
                 },
                 RemoteViewApplicationAdapter::new(
                     "agent-browser".into(),
@@ -994,8 +1159,12 @@ fn borrowed_tab_lifetime_does_not_require_native_browser_launch_custody() {
             )
             .reap(130)
             .unwrap();
-            assert_eq!(state.tabs.contains_key(&tab.id), blocked, "task TTL must preserve authority but not require custody of the borrowed browser: {result:?}");
-            assert_eq!(state.tabs.contains_key(&peer_tab.id), blocked);
+            assert!(
+                !state.tabs.contains_key(&tab.id),
+                "browser-wide admission does not control exact task TTL: {result:?}"
+            );
+            let peer_retained = blocked && !peer_uses_ttl;
+            assert_eq!(state.tabs.contains_key(&peer_tab.id), peer_retained);
             assert!(state.browsers.contains_key(&browser.id));
             assert!(result.deferred_browser_errors.is_empty());
             assert!(
@@ -1009,18 +1178,27 @@ fn borrowed_tab_lifetime_does_not_require_native_browser_launch_custody() {
                     .iter()
                     .filter(|e| e.starts_with("close:"))
                     .count(),
-                2 * usize::from(!blocked)
+                if peer_retained { 1 } else { 2 }
             );
-            if !blocked {
-                assert_eq!(state.tab_history.len(), 2);
-                assert!(result.closed_browser_ids.is_empty());
-            }
+            assert_eq!(state.tab_history.len(), if peer_retained { 1 } else { 2 });
+            assert!(result.closed_browser_ids.is_empty());
         }
     }
 }
 
 // Public retirement admission with synthetic provider and durable-custody boundaries.
 fn retirement_peer_fixture() -> (
+    RemoteViewSessionEffects<Runtime, Transport, Store>,
+    BrowserSessionState,
+    ManagedBrowserInstance,
+    Rc<RefCell<Evidence>>,
+) {
+    retirement_peer_fixture_with_absence(false)
+}
+
+fn retirement_peer_fixture_with_absence(
+    absent: bool,
+) -> (
     RemoteViewSessionEffects<Runtime, Transport, Store>,
     BrowserSessionState,
     ManagedBrowserInstance,
@@ -1055,9 +1233,10 @@ fn retirement_peer_fixture() -> (
     let effects = RemoteViewSessionEffects::new(
         Runtime {
             evidence: evidence.clone(),
-            absent: false,
+            absent,
             fail_restoration: false,
             next_target: 0,
+            restored_tabs: false,
         },
         RemoteViewApplicationAdapter::new(
             "agent-browser".into(),
@@ -1078,6 +1257,17 @@ fn retirement_peer_fixture() -> (
     })
     .unwrap();
     (effects, state, browser, evidence)
+}
+
+#[test]
+fn tab_admission_reads_profile_retirements_once() {
+    let (mut effects, state, browser, evidence) = retirement_peer_fixture();
+    effects.begin_browser_operation(&state, &browser).unwrap();
+    let reads = evidence.borrow().retirement_inventory_reads;
+    // The fixture declines activity admission. The original error must reach
+    // the caller without a second read of the same retirement inventory.
+    assert!(effects.create_tab(&browser).is_err());
+    assert_eq!(evidence.borrow().retirement_inventory_reads - reads, 1);
 }
 
 #[test]
@@ -1218,4 +1408,92 @@ fn missing_identity_on_nonretired_peer_defers_with_a_reason() {
     };
     assert_eq!(error, "browser_session_idle_original_identity_missing");
     assert!(evidence.borrow().retirements.is_empty());
+}
+
+#[test]
+fn retained_close_reconciliation_keeps_unqualified_original_scope_fenced() {
+    for case in [
+        "unsettled",
+        "changed_browser",
+        "extra_tab",
+        "original_live",
+        "profile_occupied",
+        "provider_unavailable",
+    ] {
+        let (mut effects, mut state, browser, evidence) =
+            retirement_peer_fixture_with_absence(case != "profile_occupied");
+        effects.begin_operation(&state).unwrap();
+        let guard = effects
+            .acquire_idle_retirement_guard(std::slice::from_ref(&browser))
+            .unwrap();
+        drop(guard);
+        let effect = BrowserIdleRetirementEffect::CloseBrowser {
+            browser_id: browser.id.clone(),
+        };
+        {
+            let mut retained = evidence.borrow_mut();
+            retained.retirements[0]
+                .begin_effect(effect.clone())
+                .unwrap();
+            if case != "unsettled" {
+                retained.retirements[0].settle_effect(&effect).unwrap();
+            }
+            retained
+                .original_ended
+                .insert(browser.id.clone(), Ok(case != "original_live"));
+        }
+        let mut current = browser.clone();
+        if case == "changed_browser" {
+            current.pid += 1;
+            state.browsers.insert(current.id.clone(), current.clone());
+        }
+        if case == "extra_tab" {
+            state.tabs.insert(
+                "new-tab".into(),
+                ManagedBrowserTab {
+                    id: "new-tab".into(),
+                    target_id: "new-target".into(),
+                    browser_id: browser.id.clone(),
+                    session_id: "current-task".into(),
+                    created_at_ms: 2,
+                    last_activity_at_ms: 2,
+                },
+            );
+        }
+        effects.begin_operation(&state).unwrap();
+        evidence.borrow_mut().idle_retirement_reads = 0;
+        evidence.borrow_mut().unavailable_retirement_read = case == "provider_unavailable";
+        let before = evidence.borrow().retirements.clone();
+        let profile = BrowserProfileCatalogEntry {
+            id: browser.profile_id.clone(),
+            name: "Fixture".into(),
+            user_data_dir: "/synthetic/profile".into(),
+            kind: BrowserProfileKind::Named,
+            manual_login_url: None,
+        };
+        let result = effects.reconcile_retained_browser_close(&state, &current, &profile, 3);
+        assert!(
+            !matches!(result, Ok(Some(_))),
+            "unqualified scope must stay fenced: {case}"
+        );
+        assert_eq!(evidence.borrow().retirements, before, "{case}");
+        assert_eq!(
+            evidence.borrow().idle_publication_attempts,
+            0,
+            "no publication attempt: {case}"
+        );
+        assert!(
+            !evidence
+                .borrow()
+                .effects
+                .iter()
+                .any(|effect| effect == "launch"),
+            "{case}"
+        );
+        assert_eq!(
+            evidence.borrow().idle_retirement_reads != 0,
+            case == "provider_unavailable",
+            "qualify original scope before provider read: {case}"
+        );
+    }
 }

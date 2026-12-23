@@ -23,6 +23,9 @@ use super::service_model::{
 use super::service_retained_state::reconcile_inactive_terminal_route_quarantines;
 use super::service_store::{LockedServiceStateRepository, ServiceStateRepository};
 
+pub(super) mod boot_reconciliation;
+use boot_reconciliation::{is_retired_browser, BootScope};
+
 const CDP_PROBE_TIMEOUT: Duration = Duration::from_millis(750);
 const MAX_SERVICE_EVENTS: usize = 100;
 
@@ -367,15 +370,20 @@ pub struct ServiceReconcileSummary {
 }
 
 pub async fn reconcile_service_state(state: &mut ServiceState) -> ServiceReconcileSummary {
-    reconcile_service_state_with_controller_fence(state, false).await
+    reconcile_service_state_with_controller_fence(state, false)
+        .await
+        .0
 }
 
 async fn reconcile_service_state_with_controller_fence(
     state: &mut ServiceState,
     controller_fence_held: bool,
-) -> ServiceReconcileSummary {
+) -> (ServiceReconcileSummary, bool) {
     let before = state.clone();
     let reconciled_at = current_timestamp();
+    let boot_scope = BootScope::observe(state);
+    let boot_recovery = boot_scope.reconcile(state, &reconciled_at);
+    let boot_records_changed = boot_recovery.changed();
     let closed_seeding_handoffs =
         super::service_config::refresh_profile_seeding_handoff_lifecycles(state);
     let reconciled_stale_running_jobs =
@@ -383,19 +391,25 @@ async fn reconcile_service_state_with_controller_fence(
     let reconciled_stale_running_job_count = reconciled_stale_running_jobs.len();
     refresh_persisted_browser_health(state).await;
     let merged_duplicate_browsers = merge_duplicate_live_browser_records(state);
-    reconcile_live_browser_targets(state).await;
+    reconcile_live_browser_targets(state, &boot_scope).await;
     let mut remote_view_repair = reconcile_remote_view_state(state, controller_fence_held);
     remote_view_repair.completed_acquisition_rollbacks =
         reconcile_inactive_terminal_route_quarantines(state, &before, reconciled_at.as_str());
-    let current_boot_epoch = crate::process_identity::current_boot_epoch();
-    let expired_session_leases =
-        state.expire_stale_session_leases(reconciled_at.as_str(), current_boot_epoch.as_deref());
-    let completed_runtime_lifecycles = reconcile_absent_runtime_lifecycles(state);
-    normalize_ready_browsers_without_runtime_evidence(state);
+    let mut expired_session_leases = boot_recovery.expired_sessions;
+    expired_session_leases.extend(state.expire_stale_session_leases_with_orphan_filter(
+        &reconciled_at,
+        boot_scope.current(),
+        |session| !boot_scope.requires_boot_verification(session.boot_epoch.as_deref()),
+    ));
+    expired_session_leases.sort();
+    remote_view_repair.expired_viewer_leases += boot_recovery.expired_viewers;
+    let completed_runtime_lifecycles =
+        boot_recovery.completed_lifecycles + reconcile_absent_runtime_lifecycles(state);
+    normalize_ready_browsers_without_runtime_evidence(state, &boot_scope);
     state.refresh_service_tab_handles();
     record_health_transition_events(state, &before);
     record_tab_lifecycle_events(state, &before);
-    let removed_terminated_browsers = remove_post_termination_browser_history(state);
+    let removed_terminated_browsers = remove_post_termination_browser_history(state, &boot_scope);
     state.refresh_service_tab_handles();
     let changed_browsers = changed_browser_count(state, &before);
 
@@ -437,12 +451,13 @@ async fn reconcile_service_state_with_controller_fence(
             ..new_service_event()
         },
     );
-    summary
+    (summary, boot_records_changed)
 }
 
 pub(crate) fn reconcile_absent_runtime_lifecycles(state: &mut ServiceState) -> usize {
     use crate::runtime_owner_transfer::{CleanupObligationState, RuntimeLaneLifecycleState};
 
+    let boot_scope = BootScope::observe(state);
     let profile_roots = state
         .profiles
         .values()
@@ -472,19 +487,20 @@ pub(crate) fn reconcile_absent_runtime_lifecycles(state: &mut ServiceState) -> u
         .lifecycle_records()
         .values()
         .filter(|lifecycle| {
-            matches!(
-                (
-                    lifecycle.lifecycle_state,
-                    lifecycle.cleanup_obligation_state
-                ),
-                (
-                    RuntimeLaneLifecycleState::Closing | RuntimeLaneLifecycleState::Ready,
-                    CleanupObligationState::Owned
-                ) | (
-                    RuntimeLaneLifecycleState::Transferring,
-                    CleanupObligationState::Transferring
+            !boot_scope.requires_boot_verification(lifecycle.boot_epoch.as_deref())
+                && matches!(
+                    (
+                        lifecycle.lifecycle_state,
+                        lifecycle.cleanup_obligation_state
+                    ),
+                    (
+                        RuntimeLaneLifecycleState::Closing | RuntimeLaneLifecycleState::Ready,
+                        CleanupObligationState::Owned
+                    ) | (
+                        RuntimeLaneLifecycleState::Transferring,
+                        CleanupObligationState::Transferring
+                    )
                 )
-            )
         })
         .filter_map(|lifecycle| {
             let owner = state
@@ -620,8 +636,11 @@ fn process_group_is_running(_process_group_id: u32) -> bool {
 
 fn merge_duplicate_live_browser_records(state: &mut ServiceState) -> usize {
     let mut endpoint_groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let boot_scope = BootScope::observe(state);
     for (browser_id, browser) in &state.browsers {
-        if browser.health != BrowserHealth::Ready {
+        if browser.health != BrowserHealth::Ready
+            || boot_scope.requires_boot_verification(browser.boot_epoch.as_deref())
+        {
             continue;
         }
         let Some(endpoint) = browser.cdp_endpoint.as_deref().map(str::trim) else {
@@ -804,6 +823,35 @@ fn clear_same_browser_profile_lease_conflicts(state: &mut ServiceState, browser_
     }
 }
 
+/// Record the local boot or recover its previous attachments before the daemon
+/// admits work. A same-boot start avoids unrelated browser and viewer probes.
+pub(crate) async fn reconcile_service_boot_at_startup() -> Result<(), String> {
+    let repository = LockedServiceStateRepository::default_json()?;
+    let before = repository.load_snapshot()?;
+    let boot_scope = BootScope::observe(&before);
+    if boot_scope.has_previous_local_boot() {
+        let mut candidate = before.clone();
+        if boot_scope
+            .reconcile(&mut candidate, &current_timestamp())
+            .changed()
+        {
+            reconcile_service_state_in_repository(&repository).await?;
+            return Ok(());
+        }
+    }
+    let mut recorded = before.boot_hosts.clone();
+    boot_scope.record_current_boot(&mut recorded);
+    if recorded != before.boot_hosts {
+        repository.mutate(|state| {
+            if state.boot_hosts == before.boot_hosts {
+                state.boot_hosts = recorded.clone();
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 pub async fn reconcile_persisted_service_state() -> Result<ServiceReconcileSummary, String> {
     let repository = LockedServiceStateRepository::default_json()?;
     reconcile_service_state_in_repository(&repository).await
@@ -814,14 +862,29 @@ pub async fn reconcile_service_state_in_repository(
 ) -> Result<ServiceReconcileSummary, String> {
     let before = repository.load_snapshot()?;
     let mut reconciled_state = before.clone();
-    let summary = reconcile_service_state_with_controller_fence(&mut reconciled_state, true).await;
+    let (summary, boot_records_changed) =
+        reconcile_service_state_with_controller_fence(&mut reconciled_state, true).await;
     let controller_routes_to_change =
         reconciled_controller_authority_changes(&before, &reconciled_state);
     let _controller_mutations = controller_routes_to_change
         .iter()
         .map(|route_id| begin_service_controller_mutation(&before, route_id))
         .collect::<Result<Vec<_>, _>>()?;
-    persist_reconciled_service_state_in_repository(repository, &before, &reconciled_state)?;
+    if boot_records_changed {
+        // Browser, attachment, route and owner transitions form one recovery.
+        // A new occupant or renewed attachment invalidates the entire census.
+        repository.mutate(|state| {
+            if !state.payload_eq_ignoring_revision(&before) {
+                return Err("service_boot_reconciliation_snapshot_changed".into());
+            }
+            let revision = state.state_revision();
+            *state = reconciled_state.clone();
+            state.state_revision = revision;
+            Ok(())
+        })?;
+    } else {
+        persist_reconciled_service_state_in_repository(repository, &before, &reconciled_state)?;
+    }
     Ok(summary)
 }
 
@@ -1052,7 +1115,8 @@ pub(crate) fn validate_protected_browser_owner_observation(
     Ok(())
 }
 
-fn validate_protected_browser_owner_observation_record(
+/// Validate retained receipt structure without claiming a current browser exists.
+pub(crate) fn validate_protected_browser_owner_observation_record(
     observation: &crate::native::service_model::ProtectedBrowserOwnerObservation,
     browser_id: &str,
     session_id: &str,
@@ -2019,6 +2083,9 @@ pub fn merge_reconciled_service_state(
     before: &ServiceState,
     reconciled: &ServiceState,
 ) {
+    if target.boot_hosts == before.boot_hosts {
+        target.boot_hosts = reconciled.boot_hosts.clone();
+    }
     if reconciled.control_plane.is_some() {
         target.control_plane = reconciled.control_plane.clone();
     }
@@ -2220,7 +2287,10 @@ pub fn merge_reconciled_service_state(
             .get(id)
             .zip(before.jobs.get(id))
             .is_some_and(|(target_job, before_job)| target_job == before_job);
-        if job_unchanged_after_reconcile_started && before.jobs.get(id) != Some(reconciled_job) {
+        if job_unchanged_after_reconcile_started
+            && target.job_execution_workers.get(id) == before.job_execution_workers.get(id)
+            && before.jobs.get(id) != Some(reconciled_job)
+        {
             target.jobs.insert(id.clone(), reconciled_job.clone());
         }
     }
@@ -2246,9 +2316,11 @@ pub fn merge_reconciled_service_state(
     }
 
     for (id, reconciled_lease) in &reconciled.viewer_leases {
-        target
-            .viewer_leases
-            .insert(id.clone(), reconciled_lease.clone());
+        if target.viewer_leases.get(id) == before.viewer_leases.get(id) {
+            target
+                .viewer_leases
+                .insert(id.clone(), reconciled_lease.clone());
+        }
     }
 
     for (id, reconciled_pool_entry) in &reconciled.route_pool {
@@ -2283,6 +2355,18 @@ pub fn merge_reconciled_service_state(
         if before_event_ids.contains(&event.id) || target_event_ids.contains(&event.id) {
             continue;
         }
+        if let Some(details) = event.details.as_ref() {
+            if let Some(job_id) = details.get("jobId").and_then(Value::as_str) {
+                if event.kind == ServiceEventKind::JobTerminal
+                    && details.get("recovery").is_some()
+                    && (target.jobs.get(job_id) != reconciled.jobs.get(job_id)
+                        || target.job_execution_workers.get(job_id)
+                            != before.job_execution_workers.get(job_id))
+                {
+                    continue;
+                }
+            }
+        }
         target_event_ids.insert(event.id.clone());
         push_service_event(target, event.clone());
     }
@@ -2291,9 +2375,12 @@ pub fn merge_reconciled_service_state(
 }
 
 pub async fn refresh_persisted_browser_health(state: &mut ServiceState) {
+    let boot_scope = BootScope::observe(state);
     let process_identities = &state.browser_process_identities;
     for browser in state.browsers.values_mut() {
-        refresh_browser_record_health(browser, process_identities.get(&browser.id)).await;
+        if !boot_scope.requires_boot_verification(browser.boot_epoch.as_deref()) {
+            refresh_browser_record_health(browser, process_identities.get(&browser.id)).await;
+        }
     }
 }
 
@@ -2443,7 +2530,7 @@ async fn refresh_browser_endpoint_health(browser: &mut BrowserProcess, endpoint:
     }
 }
 
-async fn reconcile_live_browser_targets(state: &mut ServiceState) {
+async fn reconcile_live_browser_targets(state: &mut ServiceState, boot_scope: &BootScope) {
     // Missing owners cannot be visited by the per-browser target census. Retire
     // only their live projections; keep identity and history without CDP effects.
     for tab in state.tabs.values_mut() {
@@ -2460,6 +2547,11 @@ async fn reconcile_live_browser_targets(state: &mut ServiceState) {
         .collect::<Vec<_>>();
 
     for (browser_id, browser) in browser_records {
+        if boot_scope.requires_boot_verification(browser.boot_epoch.as_deref())
+            && !is_retired_browser(&browser)
+        {
+            continue;
+        }
         if browser.health != BrowserHealth::Ready {
             close_browser_tabs(state, &browser_id);
             continue;
@@ -2547,6 +2639,7 @@ pub(crate) fn reconcile_remote_view_state_with_display_probe(
     controller_fence_held: bool,
 ) -> RemoteViewReconcileRepair {
     let now = current_timestamp();
+    let boot_scope = BootScope::observe(state);
     let browser_health = state
         .browsers
         .iter()
@@ -2823,7 +2916,9 @@ pub(crate) fn reconcile_remote_view_state_with_display_probe(
             lease.updated_at = Some(now.clone());
             lease.last_heartbeat_at = Some(now.clone());
             repair.expired_viewer_leases += 1;
-        } else if route_unavailable {
+        } else if route_unavailable
+            && !boot_scope.requires_boot_verification(lease.boot_epoch.as_deref())
+        {
             lease.state = "disconnected".to_string();
             lease.last_viewer_event = Some("route_unavailable".to_string());
             lease.updated_at = Some(now.clone());
@@ -3551,11 +3646,17 @@ fn changed_browser_count(state: &ServiceState, before: &ServiceState) -> usize {
     changed_or_new + removed
 }
 
-fn remove_post_termination_browser_history(state: &mut ServiceState) -> usize {
+fn remove_post_termination_browser_history(
+    state: &mut ServiceState,
+    boot_scope: &BootScope,
+) -> usize {
     let browser_ids = state
         .browsers
         .iter()
-        .filter(|(id, browser)| historical_browser_placeholder(state, id, browser))
+        .filter(|(id, browser)| {
+            !boot_scope.requires_boot_verification(browser.boot_epoch.as_deref())
+                && historical_browser_placeholder(state, id, browser)
+        })
         .map(|(id, _)| id.clone())
         .collect::<Vec<_>>();
     browser_ids
@@ -3661,12 +3762,16 @@ fn proven_terminal_degraded_placeholder(
 /// Downgrade legacy `ready` rows after their last lease has been released.
 /// A browser with no process, CDP endpoint, live tab, active session, or ready
 /// view stream has no remaining runtime evidence and is only retained history.
-fn normalize_ready_browsers_without_runtime_evidence(state: &mut ServiceState) {
+fn normalize_ready_browsers_without_runtime_evidence(
+    state: &mut ServiceState,
+    boot_scope: &BootScope,
+) {
     let browser_ids = state
         .browsers
         .iter()
         .filter(|(browser_id, browser)| {
-            browser.health == BrowserHealth::Ready
+            !boot_scope.requires_boot_verification(browser.boot_epoch.as_deref())
+                && browser.health == BrowserHealth::Ready
                 && browser.pid.is_none()
                 && browser.cdp_endpoint.is_none()
                 && browser.active_session_ids.iter().all(|session_id| {
@@ -4912,6 +5017,216 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn previous_boot_reconciliation_expires_attachment_without_using_recycled_pid() {
+        let home = temp_home("service-health-previous-boot");
+        let profile_root = home.join("profile");
+        fs::create_dir_all(&profile_root).unwrap();
+        let store = JsonServiceStateStore::new(home.join("state.json"));
+        let repository = LockedServiceStateRepository::new(store.clone());
+        let previous_boot = "linux:previous-fixture-boot";
+        let host = crate::process_identity::current_boot_host_id().unwrap();
+        let mut state = ServiceState::default();
+        state.boot_hosts.insert(previous_boot.into(), host);
+        state.profiles.insert(
+            "profile".into(),
+            crate::native::service_model::BrowserProfile {
+                id: "profile".into(),
+                user_data_dir: Some(profile_root.to_string_lossy().into_owned()),
+                persistent: true,
+                ..Default::default()
+            },
+        );
+        state.browsers.insert(
+            "browser".into(),
+            BrowserProcess {
+                id: "browser".into(),
+                boot_epoch: Some(previous_boot.into()),
+                profile_id: Some("profile".into()),
+                health: BrowserHealth::Launching,
+                pid: Some(std::process::id()),
+                active_session_ids: vec!["session".into()],
+                ..Default::default()
+            },
+        );
+        state.sessions.insert(
+            "session".into(),
+            BrowserSession {
+                id: "session".into(),
+                boot_epoch: Some(previous_boot.into()),
+                profile_id: Some("profile".into()),
+                lease: LeaseState::Exclusive,
+                browser_ids: vec!["browser".into()],
+                ..Default::default()
+            },
+        );
+        state.viewer_leases.insert(
+            "viewer".into(),
+            crate::native::service_model::ViewerLease {
+                id: "viewer".into(),
+                boot_epoch: Some(previous_boot.into()),
+                state: "observing".into(),
+                browser_id: Some("browser".into()),
+                ..Default::default()
+            },
+        );
+        store.save(&state).unwrap();
+        let original_profiles = store.load().unwrap().profiles;
+
+        reconcile_service_state_in_repository(&repository)
+            .await
+            .unwrap();
+
+        let recovered = store.load().unwrap();
+        assert_eq!(recovered.sessions["session"].lease, LeaseState::Expired);
+        assert!(recovered.browsers["browser"].pid.is_none());
+        assert!(recovered.browsers["browser"].active_session_ids.is_empty());
+        assert_eq!(recovered.profiles, original_profiles);
+        assert_eq!(recovered.viewer_leases["viewer"].state, "expired");
+        assert_eq!(
+            recovered.viewer_leases["viewer"]
+                .last_viewer_event
+                .as_deref(),
+            Some("previous_local_boot")
+        );
+        agent_browser_service_model::validate_service_state_invariants(&recovered).unwrap();
+        reconcile_service_state_in_repository(&repository)
+            .await
+            .unwrap();
+        let repeated = store.load().unwrap();
+        assert_eq!(repeated.sessions, recovered.sessions);
+        assert_eq!(repeated.browsers, recovered.browsers);
+        assert_eq!(repeated.viewer_leases, recovered.viewer_leases);
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn previous_boot_reconciliation_requires_current_vacancy_and_known_local_origin() {
+        use crate::native::service_model::{BrowserProfile, ViewerLease};
+        use crate::native::service_profile_acquisition::lifecycle_replacement_decision;
+        use crate::runtime_owner_transfer::RuntimeLaneLifecycleState;
+
+        let home = temp_home("service-boot-occupancy-reconciliation");
+        let profile_root = home.join("profile");
+        fs::create_dir_all(&profile_root).unwrap();
+        let profile_lock = profile_root.join("SingletonLock");
+        fs::write(&profile_lock, b"new or unverified occupant").unwrap();
+        let previous_boot = "linux:previous-fixture-boot";
+        let current_boot = crate::process_identity::current_boot_epoch().unwrap();
+        let local_host = crate::process_identity::current_boot_host_id().unwrap();
+        let mut state = closing_runtime_lifecycle_state(&profile_root, std::process::id());
+        state.boot_hosts.insert(previous_boot.into(), local_host);
+        state
+            .boot_hosts
+            .insert("linux:foreign-fixture-boot".into(), "foreign-host".into());
+        let browser_id = "browser-closing";
+        let profile_id = "profile-closing";
+        let mut registry =
+            crate::runtime_owner_transfer::edit_registry_fixture(&mut state.runtime_owner_registry);
+        registry
+            .lifecycle_rows
+            .get_mut(browser_id)
+            .unwrap()
+            .boot_epoch = Some(previous_boot.into());
+        drop(registry);
+
+        state.browsers.insert(
+            browser_id.into(),
+            BrowserProcess {
+                id: browser_id.into(),
+                boot_epoch: Some(previous_boot.into()),
+                profile_id: Some(profile_id.into()),
+                health: BrowserHealth::Launching,
+                pid: Some(std::process::id()),
+                ..Default::default()
+            },
+        );
+        for (id, boot) in [
+            ("survivor", current_boot.as_str()),
+            ("foreign", "linux:foreign-fixture-boot"),
+            ("unknown", "linux:unknown-fixture-boot"),
+        ] {
+            state.profiles.insert(
+                id.into(),
+                BrowserProfile {
+                    id: id.into(),
+                    ..Default::default()
+                },
+            );
+            state.browsers.insert(
+                id.into(),
+                BrowserProcess {
+                    id: id.into(),
+                    boot_epoch: Some(boot.into()),
+                    profile_id: Some(id.into()),
+                    health: BrowserHealth::Launching,
+                    pid: Some(std::process::id()),
+                    active_session_ids: vec![id.into()],
+                    ..Default::default()
+                },
+            );
+            state.sessions.insert(
+                id.into(),
+                BrowserSession {
+                    id: id.into(),
+                    boot_epoch: Some(boot.into()),
+                    profile_id: Some(id.into()),
+                    lease: LeaseState::Exclusive,
+                    browser_ids: vec![id.into()],
+                    ..Default::default()
+                },
+            );
+        }
+        for (id, boot) in [
+            ("foreign", "linux:foreign-fixture-boot"),
+            ("unknown", "linux:unknown-fixture-boot"),
+        ] {
+            state.viewer_leases.insert(
+                id.into(),
+                ViewerLease {
+                    id: id.into(),
+                    boot_epoch: Some(boot.into()),
+                    state: "observing".into(),
+                    ..Default::default()
+                },
+            );
+        }
+
+        reconcile_service_state(&mut state).await;
+        let lifecycle = |state: &ServiceState| {
+            state.runtime_owner_registry.lifecycle_records()[browser_id].lifecycle_state
+        };
+        assert_eq!(lifecycle(&state), RuntimeLaneLifecycleState::Closing);
+        assert!(state.browsers[browser_id].pid.is_none());
+        for id in ["survivor", "foreign", "unknown"] {
+            assert_eq!(state.sessions[id].lease, LeaseState::Exclusive);
+            assert_eq!(state.browsers[id].pid, Some(std::process::id()));
+        }
+        for id in ["foreign", "unknown"] {
+            assert_eq!(state.viewer_leases[id].state, "observing");
+        }
+        let replacement = |state: &ServiceState| {
+            lifecycle_replacement_decision(state.profiles.get(profile_id), state)
+        };
+        assert_eq!(replacement(&state)["replacementEligible"], false);
+
+        fs::remove_file(&profile_lock).unwrap();
+        reconcile_service_state(&mut state).await;
+        assert_eq!(lifecycle(&state), RuntimeLaneLifecycleState::Terminal);
+        assert_eq!(replacement(&state)["replacementEligible"], true);
+        agent_browser_service_model::validate_service_state_invariants(&state).unwrap();
+
+        fs::write(&profile_lock, b"occupied again after reconciliation").unwrap();
+        assert_eq!(
+            replacement(&state)["reason"],
+            "profile_occupancy_unverified_after_reboot"
+        );
+        assert_eq!(replacement(&state)["replacementEligible"], false);
+        fs::remove_dir_all(home).unwrap();
+    }
+
     #[tokio::test]
     async fn reconcile_service_state_in_repository_persists_summary() {
         let home = temp_home("service-health-reconcile-repository");
@@ -6053,7 +6368,7 @@ mod tests {
             Some(ServiceLaunchMetadata {
                 profile_id: Some("work".to_string()),
                 browser_capability_launch: Some(serde_json::json!({
-                    "browserBuild": "stealthcdp_chromium"
+                    "browserBuild": "chromiumQ"
                 })),
                 view_streams: vec![ViewStream {
                     id: "remote-headed-view".to_string(),
@@ -6095,10 +6410,7 @@ mod tests {
             Some("persist-session")
         );
         assert_eq!(allocation.profile_id.as_deref(), Some("work"));
-        assert_eq!(
-            allocation.browser_build.as_deref(),
-            Some("stealthcdp_chromium")
-        );
+        assert_eq!(allocation.browser_build.as_deref(), Some("chromiumQ"));
         assert_eq!(allocation.host, Some(BrowserHost::RemoteHeaded));
         assert_eq!(allocation.state, "ready");
         assert_eq!(
@@ -6703,7 +7015,7 @@ mod tests {
             browser_capability_launch: Some(serde_json::json!({
                 "applied": false,
                 "reason": "profile_compatibility_missing_or_blocked",
-                "browserBuild": "stealthcdp_chromium"
+                "browserBuild": "chromiumQ"
             })),
             ..ServiceLaunchMetadata::default()
         };

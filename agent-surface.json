@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "package": "agent-browser",
+  "release_branch": "main",
+  "command": "agent-browser",
+  "families": [
+    {
+      "trunk": {
+        "name": "agent-browser",
+        "path": "skills/agent-browser"
+      },
+      "leaves": []
+    },
+    {
+      "trunk": {
+        "name": "agent-browser-auth",
+        "path": "skills/agent-browser-auth"
+      },
+      "leaves": [
+        {
+          "name": "agent-browser-auth-google",
+          "path": "skills/agent-browser-auth-google"
+        },
+        {
+          "name": "agent-browser-auth-microsoft",
+          "path": "skills/agent-browser-auth-microsoft"
+        },
+        {
+          "name": "agent-browser-auth-credentials",
+          "path": "skills/agent-browser-auth-credentials"
+        },
+        {
+          "name": "agent-browser-auth-mfa",
+          "path": "skills/agent-browser-auth-mfa"
+        }
+      ]
+    }
+  ]
+}

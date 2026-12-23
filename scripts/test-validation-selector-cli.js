@@ -87,6 +87,69 @@ try {
       '--base', before, '--head', 'HEAD', '--ci', '--json',
     ], { cwd: fixtureRepo, encoding: 'utf8' }));
   }
+  for (const file of ['scripts/test-canva-access.mjs', 'skills/agent-browser/scripts/canva-access.mjs', 'packages/client/src/login-progress.js', 'scripts/test-login-continuation.mjs', 'scripts/test-login-workflow.mjs']) {
+    const login = reportForChangedPaths([file]);
+    assert.equal(login.coverage.complete, true);
+    assert.ok(login.recommendations.some(check => check.command === 'pnpm test:login-workflow'));
+  }
+  for (const file of ['scripts/dev/check-login-workflow.mjs', '.husky/pre-push']) {
+    const gate = reportForChangedPaths([file]);
+    assert.equal(gate.coverage.complete, true);
+    assert.ok(gate.recommendations.some(check => check.command === 'pnpm test:login-workflow-gate'));
+  }
+  const viewer = reportForChangedPaths(['scripts/lib/viewer-input-presentation.js']);
+  assert.equal(viewer.coverage.complete, true);
+  assert.ok(viewer.recommendations.some(check => check.command ===
+    'pnpm exec node --test scripts/test-viewer-input-presentation.mjs'));
+  const authFixture = reportForChangedPaths(['scripts/test-owner-staged-factor.js']);
+  assert.ok(authFixture.recommendations.some(check => check.command === 'pnpm test:owner-auth-source'),
+    'staged-factor fixture must select its public Auth composition');
+  assert.deepEqual(authFixture.unknownFiles, []);
+  for (const path of ['packages/client/src/owner-login-playbook.js', 'scripts/test-owner-totp-continuation.js', 'scripts/fixtures/owner-auth-fixture.mjs']) {
+    const selected = reportForChangedPaths([path]);
+    assert.ok(selected.recommendations.some(check => check.command === 'pnpm test:owner-auth-source'));
+    assert.equal(selected.coverage.complete, true);
+    assert.ok(!selected.recommendations.some(check => check.reasons.includes('validation selector or CI scripts changed')));
+  }
+  const governance = reportForChangedPaths(['docs/dev/notes/fixture.md', 'CONTEXT.md']);
+  assert.equal(governance.coverage.complete, true);
+  for (const command of ['pnpm test:policy-wiring', `pnpm test:documentation-links -- --base ${governance.base}`])
+    assert.ok(governance.recommendations.some(check => check.command === command));
+  const mdx = reportForChangedPaths(['docs/src/app/example/page.mdx']);
+  assert.ok(mdx.recommendations.some(check => check.command === 'pnpm --dir docs build'));
+  for (const [file, expectedCheck] of [
+    ['scripts/lib/p47-viewer-client.js', 'pnpm test:p47-viewer-client-separation'],
+    ['scripts/smoke-remote-headed-utils.js', 'pnpm test:p47-viewer-client-separation'],
+    ['scripts/test-p47-viewer-client-separation.js', 'pnpm test:p47-viewer-client-separation'],
+    ['scripts/test-cross-seam-interlocks.js', 'pnpm test:cross-seam-interlocks'],
+    ['scripts/test-dashboard-service-trace.js', 'pnpm test:dashboard-trace'],
+    ['scripts/test-dashboard-superuser-operator-agent.js', 'pnpm test:dashboard-superuser-operator-agent'],
+    ['scripts/test-dashboard-workspace-nodes.js', 'pnpm test:dashboard-workspace-nodes'],
+  ]) {
+    const selected = reportForChangedPaths([file]);
+    assert.equal(selected.coverage.complete, true, file);
+    assert.ok(selected.recommendations.some(check => check.command === expectedCheck), file);
+  }
+  const unknown = reportForChangedPaths(['unmapped/new-surface.txt']);
+  assert.equal(unknown.coverage.complete, false);
+  assert.deepEqual(unknown.coverage.gaps, [{file:'unmapped/new-surface.txt',reason:'unknown_surface'}]);
+  const unknownText = execFileSync('node', [join(process.cwd(), 'scripts/dev/select-validation.js'), '--base', unknown.base, '--ci'], {cwd:fixtureRepo,encoding:'utf8'});
+  assert.ok(unknownText.includes('Unresolved coverage: unmapped/new-surface.txt'));
+  const preflight = reportForChangedPaths(['scripts/lib/auth-composition-preflight.mjs']);
+  assert.ok(preflight.recommendations.some(check => check.command === 'pnpm test:auth-composition-preflight'));
+  const readinessTools = reportForChangedPaths(['scripts/lib/local-validation.mjs']);
+  const readinessCommands = readinessTools.recommendations.map(check => check.command);
+  assert.equal(readinessCommands.filter(command => command === 'pnpm test:repository-tooling').length, 1);
+  assert.ok(!readinessCommands.includes('node --test scripts/test-local-validation.mjs'),
+    'the repository-tooling aggregate already exercises the same readiness suite');
+  const rustIntegration = reportForChangedPaths(['cli/tests/source-validation.rs']);
+  for (const command of [
+    'scripts/ci/cargo-safe.sh fmt --all --manifest-path Cargo.toml -- --check',
+    'scripts/ci/cargo-safe.sh clippy --workspace --manifest-path Cargo.toml -- -D warnings',
+    'scripts/ci/rust-tests.sh --compartment cli-integration',
+  ]) assert.ok(rustIntegration.recommendations.some(check => check.command === command));
+  const selectorSelf = reportForChangedPaths(['scripts/test-validation-selector-cli.js']);
+  assert.equal(selectorSelf.coverage.complete, true, 'the selector public regression is a known tooling input');
   const startup = reportForChangedPaths(['packages/dashboard/src/lib/dashboard-read-coordinator.ts']);
   const commands = startup.recommendations.map(check => check.command);
   assert.ok(commands.includes('pnpm test:dashboard-workspace-startup'),
@@ -122,6 +185,17 @@ try {
     'packages/dashboard/src/lib/selected-workspace-context.ts',
     'scripts/fixtures/workspace-startup.tsx',
   ]), 'combined startup changes');
+  for (const file of [
+    'packages/dashboard/scripts/install-bootstrap-recovery.mjs',
+    'packages/dashboard/scripts/test-bootstrap-recovery.mjs',
+    'packages/dashboard/src/components/workspace-auth-gate.tsx',
+    'packages/dashboard/package.json',
+  ]) {
+    const checks = reportForChangedPaths([file]).recommendations.map(check => check.command);
+    const build = checks.indexOf('pnpm build:dashboard');
+    assert.ok(build >= 0 && checks.indexOf('pnpm test:dashboard-bootstrap-recovery') > build,
+      file + ' must exercise startup recovery after building the export');
+  }
   const unrelated = reportForChangedPaths(['packages/dashboard/src/lib/unrelated.ts']);
   const unrelatedCommands = unrelated.recommendations.map(check => check.command);
   assert.equal(unrelated.tier, 'dashboard');

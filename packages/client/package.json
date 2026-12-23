@@ -15,6 +15,10 @@
       "types": "./src/login-playbook.d.ts",
       "import": "./src/login-playbook.js"
     },
+    "./provider-access": {
+      "types": "./src/provider-access.d.ts",
+      "import": "./src/provider-access.js"
+    },
     "./playbooks": {
       "types": "./src/playbooks.d.ts",
       "import": "./src/playbooks.js"
@@ -62,6 +66,18 @@
     "./teaching-grilling": {
       "types": "./src/teaching-grilling.d.ts",
       "import": "./src/teaching-grilling.js"
+    },
+    "./workspace-siteguides": {
+      "types": "./src/workspace-siteguides.d.ts",
+      "import": "./src/workspace-siteguides.js"
+    },
+    "./teaching-media": {
+      "types": "./src/teaching-media.d.ts",
+      "import": "./src/teaching-media.js"
+    },
+    "./native-saved-login": {
+      "types": "./src/native-saved-login.d.ts",
+      "import": "./src/native-saved-login.js"
     }
   },
   "scripts": {

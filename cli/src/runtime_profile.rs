@@ -77,6 +77,7 @@ where
 pub struct RuntimeLaunchRecord {
     pub target_url: Option<String>,
     pub browser_family: Option<String>,
+    #[serde(deserialize_with = "agent_browser_service_model::deserialize_browser_build_label")]
     pub browser_build: Option<String>,
     pub display: Option<String>,
     pub remote_view_route_id: Option<String>,
@@ -351,6 +352,25 @@ pub fn runtime_status_with_user_data_dir(
         targets,
         launch_record: state.and_then(|s| s.launch_record),
     })
+}
+
+/// Only an exact local Chrome singleton target permits a local process lookup.
+pub(crate) fn local_singleton_pid(target: &Path) -> Result<u32, &'static str> {
+    const INVALID: &str = "browser_session_profile_lock_invalid";
+    let (host, pid) = target
+        .to_str()
+        .and_then(|value| value.rsplit_once('-'))
+        .ok_or(INVALID)?;
+    if host.is_empty() || !pid.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(INVALID);
+    }
+    if sysinfo::System::host_name().as_deref() != Some(host) {
+        return Err("browser_session_profile_locked_on_another_host");
+    }
+    pid.parse::<u32>()
+        .ok()
+        .filter(|pid| *pid > 0)
+        .ok_or(INVALID)
 }
 
 pub fn profile_lock_process_assessment(user_data_dir: &Path, pid: u32) -> RuntimeProcessAssessment {

@@ -16,6 +16,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 #[derive(Clone, Serialize, Deserialize)]
+struct FrozenHandoffTarget {
+    browser: ManagedBrowserInstance,
+    session: ManagedBrowserSession,
+    tab: ManagedBrowserTab,
+}
+#[derive(Clone, Serialize, Deserialize)]
 struct Binding {
     profile: BrowserProfileCatalogEntry,
     browser: ManagedBrowserInstance,
@@ -24,19 +30,60 @@ struct Binding {
     original: RecordedProcessIdentity,
     original_mode: Mode,
     #[serde(default)]
+    affected_tabs: Vec<String>,
+    #[serde(default)]
     selected_build: Option<ExecutableEvidence>,
     #[serde(default)]
     previous_build: Option<ExecutableEvidence>,
     #[serde(default)]
     profile_data_version: Option<String>,
+    #[serde(default)]
+    handoff_targets: std::collections::BTreeMap<String, FrozenHandoffTarget>,
 }
+/// Refresh only observation timestamps for an already-bound mode operation.
+/// Native admission still compares these current objects and persisted state.
+pub(in crate::native) fn retained_mode_native_target(
+    retained: &RemoteViewTabHandoffTarget,
+    current: &BrowserSessionState,
+) -> Result<RemoteViewTabHandoffTarget, String> {
+    let changed = || "browser_native_target_changed:refresh task".to_string();
+    let browser = current
+        .browsers
+        .get(&retained.browser.id)
+        .ok_or_else(changed)?;
+    let session = current
+        .sessions
+        .get(&retained.session.id)
+        .ok_or_else(changed)?;
+    let tab = current.tabs.get(&retained.tab.id).ok_or_else(changed)?;
+    let mut bound_session = session.clone();
+    bound_session.last_activity_at_ms = retained.session.last_activity_at_ms;
+    bound_session.expires_at_ms = retained.session.expires_at_ms;
+    let mut bound_tab = tab.clone();
+    bound_tab.last_activity_at_ms = retained.tab.last_activity_at_ms;
+    if browser != &retained.browser
+        || bound_session != retained.session
+        || bound_tab != retained.tab
+    {
+        return Err(changed());
+    }
+    Ok(RemoteViewTabHandoffTarget {
+        browser: browser.clone(),
+        session: session.clone(),
+        tab: tab.clone(),
+    })
+}
+
 impl Binding {
-    fn target(&self) -> RemoteViewTabHandoffTarget {
-        RemoteViewTabHandoffTarget {
-            browser: self.browser.clone(),
-            session: self.session.clone(),
-            tab: self.tab.clone(),
-        }
+    fn target(&self, current: &BrowserSessionState) -> Result<RemoteViewTabHandoffTarget, String> {
+        retained_mode_native_target(
+            &RemoteViewTabHandoffTarget {
+                browser: self.browser.clone(),
+                session: self.session.clone(),
+                tab: self.tab.clone(),
+            },
+            current,
+        )
     }
 }
 
@@ -102,12 +149,11 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
                     "mode_operation_target_changed:refresh task before choosing conversion".into(),
                 );
             }
-            let tab = session
-                .current_tab_id
-                .as_ref()
-                .and_then(|id| self.state.tabs.get(id))
+            let tab = command["tabId"].as_str().or(session.current_tab_id.as_deref())
+                .and_then(|id|self.state.tabs.get(id))
+                .filter(|tab|tab.session_id==session.id && tab.browser_id==browser.id)
                 .cloned()
-                .ok_or("mode_operation_tab_missing")?;
+                .ok_or("mode_operation_tab_missing: use browser_tab new with a stable tabKey to create a recovery tab, then prepare this same operationId")?;
             let profile = self
                 .catalog
                 .profiles
@@ -152,7 +198,46 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
                 }
             }
             let data_version = profile_data_version(&profile);
+            let handoff_targets = self
+                .state
+                .remote_view_tab_handoffs
+                .keys()
+                .filter_map(|id| {
+                    let target = agent_browser_service_model::resolve_remote_view_tab_handoff(
+                        &self.state,
+                        id,
+                    )
+                    .ok()?;
+                    (target.browser.id == browser.id).then(|| {
+                        (
+                            id.clone(),
+                            FrozenHandoffTarget {
+                                browser: target.browser,
+                                session: target.session,
+                                tab: target.tab,
+                            },
+                        )
+                    })
+                })
+                .collect();
+            let affected_tabs = self
+                .state
+                .tabs
+                .values()
+                .filter(|tab| tab.browser_id == browser.id)
+                .enumerate()
+                .map(|(index, tab)| {
+                    self.state
+                        .tab_metadata
+                        .get(&tab.id)
+                        .and_then(|meta| meta.task_name.as_deref().or(meta.purpose.as_deref()))
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("Tab {}", index + 1))
+                })
+                .collect();
             let binding = Binding {
+                affected_tabs,
+                handoff_targets,
                 profile,
                 browser: browser.clone(),
                 session: session.clone(),
@@ -357,6 +442,8 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
 }
 
 fn decorate_build_view(view: &mut Value, binding: &Binding) {
+    view["selectedTabId"] = json!(binding.tab.id);
+    view["affectedTabs"] = json!(binding.affected_tabs);
     if let Some(build) = &binding.selected_build {
         view["compatibility"] = super::browser_build_selection::compatibility(
             binding.profile_data_version.as_deref(),
@@ -572,17 +659,14 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
             return Err("mode_operation_replacement_posture_unverified".into());
         }
         // Keep the observed launch intent until atomic replacement publication.
+        let retained_target = self.binding.target(&self.host.state)?;
         let target = self
             .host
             .effects
-            .native_handoff_assignment_target(&self.binding.target())?;
+            .native_replacement_assignment_target(&retained_target, recovery)?;
         let mut ready = None;
         for _ in 0..30 {
-            match self.host.native_process_command(
-                original,
-                &target,
-                &json!({"action":"native_ready"}),
-            ) {
+            match self.host.native_process_window_ready(original, &target) {
                 Ok(observed) => {
                     ready = Some(observed);
                     break;
@@ -592,33 +676,10 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
         }
         let ready =
             ready.ok_or("mode_operation_native_window_pending:reconcile without relaunch")?;
-        if ready["window"]["active"] != true {
-            self.host.native_process_command(
-                original,
-                &target,
-                &json!({"action":"native_focus"}),
-            )?;
-        }
-        let x = ready["window"]["x"]
-            .as_i64()
-            .ok_or("mode_operation_native_geometry_unverified")?
-            + 10;
-        let y = ready["window"]["y"]
-            .as_i64()
-            .ok_or("mode_operation_native_geometry_unverified")?
-            + 10;
-        // Validate native delivery on the new browser's empty chrome, not a
-        // website action. Selective-control unavailability is never called ready.
-        let delivery = self.host.native_process_command(
-            original,
-            &target,
-            &json!({"action":"native_input","actions":[{"kind":"move","x":x,"y":y}]}),
-        )?;
-        if delivery["delivery"] != "dispatched" {
-            return Err(
-                "mode_operation_native_input_unavailable:reconcile or restore configuration".into(),
-            );
-        }
+        // Visibility and mode are lifecycle facts. Selective input is a separate
+        // owner capability and may intentionally be disabled for this desktop.
+        // Qualification must not inject a mouse move or take foreground control.
+        let _ = ready;
 
         Ok(Replacement {
             process_identity: serde_json::to_string(original)
@@ -626,7 +687,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
             mode: request.requested_mode.clone(),
             debugging: request.requested_mode == Mode::Cdp,
             native_observation: true,
-            native_input: true,
+            native_input: false,
         })
     }
 }
@@ -645,26 +706,32 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
         })
     }
     fn graceful_close(&mut self, request: &Request) -> Result<CloseOutcome, String> {
-        let reply = self
+        let target = self.binding.target(&self.host.state)?;
+        self.host
+            .effects
+            .begin_browser_operation(&self.host.persisted_state, &target.browser)?;
+        // The operator requested process replacement. Dispatch a lifecycle
+        // close to the verified browser without borrowing the viewer's input.
+        let dispatched = self
             .host
-            .native_browser_command(&self.binding.target(), &json!({"action":"native_close"}))?;
-        if reply["delivery"] != "dispatched" {
-            return Ok(CloseOutcome::Uncertain);
-        }
+            .effects
+            .dispatch_graceful_browser_close(&target.browser);
         for _ in 0..30 {
             if matches!(self.original_status(request)?, OriginalStatus::Exited) {
                 return Ok(CloseOutcome::Exited);
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
+        dispatched?;
         Ok(CloseOutcome::Prompt)
     }
     fn cancel_graceful_close(&mut self, request: &Request) -> Result<bool, String> {
         if !matches!(self.original_status(request)?, OriginalStatus::Live) {
             return Ok(false);
         }
+        let target = self.binding.target(&self.host.state)?;
         let reply = self.host.native_browser_command(
-            &self.binding.target(),
+            &target,
             &json!({"action":"native_input","actions":[{"kind":"key","chord":"Escape"}]}),
         )?;
         if reply["delivery"] != "dispatched" {
@@ -672,8 +739,9 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
         }
         // Read current exact-process Native window evidence after Escape. A lost
         // input response or exited original never releases the profile fence.
+        let target = self.binding.target(&self.host.state)?;
         self.host
-            .native_browser_command(&self.binding.target(), &json!({"action":"native_ready"}))?;
+            .native_browser_command(&target, &json!({"action":"native_ready"}))?;
         Ok(matches!(
             self.original_status(request)?,
             OriginalStatus::Live
@@ -726,8 +794,9 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
         }
     }
     fn focus(&mut self, _: &Request) -> Result<(), String> {
+        let target = self.binding.target(&self.host.state)?;
         self.host
-            .native_browser_command(&self.binding.target(), &json!({"action":"native_focus"}))
+            .native_browser_command(&target, &json!({"action":"native_focus"}))
             .map(|_| ())
     }
     fn launch(&mut self, request: &Request) -> Result<Replacement, String> {
@@ -768,10 +837,23 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
             .filter(|tab| tab.browser_id == self.binding.browser.id)
             .cloned()
             .collect::<Vec<_>>();
-        let recovery =
-            self.host
+        let browser = &self.binding.browser;
+        let navigation = &self.host.state.navigation_history;
+        // Preserve the physical desktop of the task's native handoff. A mode
+        // change replaces its browser process and does not need a free desktop.
+        // Remote View owns the operator's automation-input choice on this
+        // desktop generation, including before anyone creates a handoff link.
+        let retained_desktop = browser.desktop.as_ref();
+        let recovery = match retained_desktop {
+            Some(desktop) => self
+                .host
                 .effects
-                .recover_browser(&self.binding.browser, &profile, &tabs, &[])?;
+                .recover_browser_at(browser, &profile, &tabs, navigation, desktop),
+            None => self
+                .host
+                .effects
+                .recover_browser(browser, &profile, &tabs, navigation),
+        }?;
         let proof = self.qualify(request, &recovery).map_err(|error| {
             if error.starts_with("mode_operation_replacement_") {
                 error
@@ -799,7 +881,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
             &profile,
             Some(&self.binding.browser),
             &tabs,
-            &[],
+            &self.host.state.navigation_history,
         )?
         else {
             return Ok(None);
@@ -814,8 +896,30 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
         self.recovery = Some(recovery);
         Ok(Some(proof))
     }
-    fn replacement_absent(&mut self, request: &Request) -> Result<bool, String> {
-        let profile = self.profile(request);
+    fn replacement_absent(&mut self, _request: &Request) -> Result<bool, String> {
+        // Absence settlement verifies the published catalog, before launch commits
+        // the requested mode. The transport-only profile is not published yet.
+        let published = self
+            .host
+            .catalog
+            .profiles
+            .get(&self.binding.profile.id)
+            .or_else(|| {
+                self.host
+                    .state
+                    .disposable_profiles
+                    .get(&self.binding.profile.id)
+                    .map(|allocation| &allocation.profile)
+            })
+            .ok_or("mode_operation_profile_missing")?;
+        let mut expected = self.binding.profile.clone();
+        expected
+            .manual_login_url
+            .clone_from(&published.manual_login_url);
+        if published != &expected {
+            return Err("mode_operation_profile_changed".into());
+        }
+        let profile = published.clone();
         super::super::browser_session_runtime::prove_profile_launch_absence(&profile)?;
         let path = self.host.persistence.runtime_database_path()?;
         BrowserSessionSqliteStore::open(path.parent().ok_or("mode_operation_store_unavailable")?)?
@@ -865,7 +969,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
             &profile,
             Some(&self.binding.browser),
             &tabs,
-            &[],
+            &self.host.state.navigation_history,
         )? {
             let identity = recovery
                 .launch
@@ -895,56 +999,23 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
         request: &Request,
         replacement: &Replacement,
     ) -> Result<bool, String> {
-        if self.host.persistence.load_session_state()? != self.host.persisted_state {
-            return Err("mode_operation_publication_conflict".into());
-        }
-        let current = self
-            .host
-            .state
-            .browsers
-            .get(&request.browser_id)
-            .ok_or("mode_operation_browser_missing")?;
-        let expected: RecordedProcessIdentity = serde_json::from_str(&replacement.process_identity)
-            .map_err(|_| "mode_operation_replacement_identity_invalid")?;
-        let published = BrowserSessionSqliteStore::open_read_only(
+        published_replacement(
             &self.host.persistence.runtime_database_path()?,
-        )?
-        .published_launch_process_identity(current)
-        .map_err(|_| "mode_operation_publication_readback_required")?;
-        if published.as_ref() == Some(&expected) {
-            if current.profile_id != request.profile_id
-                || current.pid != expected.pid
-                || !original_matches(&expected)?
-                || self.host.persistence.load_session_state()? != self.host.persisted_state
-            {
-                return Err("mode_operation_replacement_changed:inspect current target".into());
-            }
-            return Ok(true);
-        }
-        if current != &self.binding.browser {
-            return Err("mode_operation_replacement_changed:inspect current target".into());
-        }
-        Ok(false)
+            &self.binding.browser,
+            request,
+            replacement,
+        )
     }
+
     fn publish(&mut self, request: &Request, replacement: &Replacement) -> Result<(), String> {
-        if let Some(current) = self
-            .host
-            .state
-            .browsers
-            .get(&request.browser_id)
-            .filter(|browser| browser.pid != self.binding.browser.pid)
-        {
-            let original: RecordedProcessIdentity =
-                serde_json::from_str(&replacement.process_identity)
-                    .map_err(|_| "mode_operation_replacement_identity_invalid")?;
-            let published = BrowserSessionSqliteStore::open_read_only(
-                &self.host.persistence.runtime_database_path()?,
-            )?
-            .published_launch_process_identity(current)
-            .map_err(|_| "mode_operation_publication_readback_required")?;
-            if published.as_ref() != Some(&original) || !original_matches(&original)? {
-                return Err("mode_operation_replacement_changed:inspect current target".into());
-            }
+        if published_replacement(
+            &self.host.persistence.runtime_database_path()?,
+            &self.binding.browser,
+            request,
+            replacement,
+        )? {
+            self.host.state = self.host.persistence.load_session_state()?;
+            self.host.persisted_state = self.host.state.clone();
             return Ok(());
         }
         if self.recovery.is_none() {
@@ -959,9 +1030,9 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
             .recovery
             .take()
             .ok_or("mode_operation_replacement_readback_required")?;
-        if self.host.persistence.load_session_state()? != self.host.persisted_state {
-            return Err("mode_operation_publication_conflict".into());
-        }
+        // Atomic launch publication reconciles unrelated peer changes under its
+        // SQLite writer lock and confirms this exact observed replacement.
+        // Keep the pending launch intent; a new observation scope would lose it.
         BrowserSessionManager::new(
             &mut self.host.state,
             &self.host.catalog,
@@ -973,11 +1044,60 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
     }
 }
 
+/// Read publication from durable owner state, independently of cached observations.
+fn published_replacement(
+    database: &Path,
+    original: &ManagedBrowserInstance,
+    request: &Request,
+    replacement: &Replacement,
+) -> Result<bool, String> {
+    let mut store = BrowserSessionSqliteStore::open_read_only(database)?;
+    let state = store.load_session_state()?;
+    let current = state
+        .browsers
+        .get(&request.browser_id)
+        .ok_or("mode_operation_browser_missing")?;
+    let expected: RecordedProcessIdentity = serde_json::from_str(&replacement.process_identity)
+        .map_err(|_| "mode_operation_replacement_identity_invalid")?;
+    let published = store
+        .published_launch_process_identity(current)
+        .map_err(|_| "mode_operation_publication_readback_required")?;
+    if published.as_ref() == Some(&expected) {
+        if current.profile_id != request.profile_id
+            || current.pid != expected.pid
+            || !original_matches(&expected)?
+        {
+            return Err("mode_operation_replacement_changed:inspect current target".into());
+        }
+        return Ok(true);
+    }
+    if current != original {
+        return Err("mode_operation_replacement_changed:inspect current target".into());
+    }
+    Ok(false)
+}
+
 /// Only a private owner journal and its published profile fence authorize manual
 /// recovery. A public command flag cannot turn an ordinary reopen into conversion.
 pub(crate) fn recovery_authorized(
     profile: &BrowserProfileCatalogEntry,
     browser: &ManagedBrowserInstance,
+) -> bool {
+    mode_recovery_authorized(profile, browser, false)
+}
+
+/// Inspect the exact retained restoration without granting a manual launch.
+pub(crate) fn reconciliation_authorized(
+    profile: &BrowserProfileCatalogEntry,
+    browser: &ManagedBrowserInstance,
+) -> bool {
+    mode_recovery_authorized(profile, browser, true)
+}
+
+fn mode_recovery_authorized(
+    profile: &BrowserProfileCatalogEntry,
+    browser: &ManagedBrowserInstance,
+    allow_restore_inspection: bool,
 ) -> bool {
     let Ok(database) = BrowserSessionSqliteStore::default_sqlite_path() else {
         return false;
@@ -1005,10 +1125,13 @@ pub(crate) fn recovery_authorized(
         return false;
     };
     serde_json::from_str::<Operation>(&value).is_ok_and(|operation| {
-        matches!(
+        (matches!(
             operation.phase,
             Phase::LaunchDispatched | Phase::LaunchAbsent | Phase::ReplacementPending
-        ) && operation.request.browser_id == browser.id
+        ) || (allow_restore_inspection
+            && operation.phase == Phase::OriginalExited
+            && operation.restoring_previous))
+            && operation.request.browser_id == browser.id
             && operation.request.profile_id == profile.id
             && operation
                 .effective_mode
@@ -1017,3 +1140,76 @@ pub(crate) fn recovery_authorized(
                 == &Mode::CdpFree
     })
 }
+
+impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserCommandEffects>
+    BrowserSessionHost<P, E>
+{
+    /// Resume only an already-dispatched mode replacement before ordinary
+    /// recovery. The retained operation owns its launch; never start another.
+    pub(super) fn reconcile_pending_mode(&mut self, browser_id: &str) -> Result<(), String> {
+        let browser = self
+            .state
+            .browsers
+            .get(browser_id)
+            .ok_or("browser_session_browser_missing")?;
+        let Some(id) = self
+            .state
+            .profile_operation_ids
+            .get(&browser.profile_id)
+            .cloned()
+        else {
+            return Ok(());
+        };
+        let database = self
+            .persistence
+            .runtime_database_path()?
+            .with_extension("mode.sqlite3");
+        let store = OperationStore::open(&database)?;
+        let Some(operation) = store.read(&id)? else {
+            return Err("browser_profile_operation_in_progress:inspect original operation".into());
+        };
+        if operation.request.browser_id != browser_id
+            || operation.request.profile_id != browser.profile_id
+            || !matches!(
+                operation.phase,
+                Phase::LaunchDispatched | Phase::ReplacementPending
+            )
+        {
+            return Err("browser_profile_operation_in_progress:inspect original operation".into());
+        }
+        let task = operation
+            .request
+            .task_ids
+            .iter()
+            .find(|id| {
+                self.state
+                    .sessions
+                    .get(*id)
+                    .is_some_and(|task| task.browser_id == browser_id)
+            })
+            .ok_or("mode_operation_task_missing")?
+            .clone();
+        let mode = if operation.request.requested_mode == Mode::Cdp {
+            "cdp"
+        } else {
+            "cdp_free"
+        };
+        let view = self.mode_convert(
+            &json!({"sessionId":task,"operationId":id,"mode":mode,"choice":"reconcile"}),
+        )?;
+        if view["phase"] != "completed" {
+            return Err("mode_operation_replacement_pending:reconcile original operation".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "mode_handoff_lineage_tests.rs"]
+mod handoff_lineage_tests;
+
+#[path = "mode_handoff_recovery.rs"]
+mod handoff_recovery;
+pub(in crate::native) use handoff_recovery::{
+    completed_mode_handoff_proof, pending_mode_handoff_proof,
+};

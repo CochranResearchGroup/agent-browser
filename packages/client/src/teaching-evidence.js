@@ -1,8 +1,9 @@
+import {clientFailureError} from './client-recovery.js';
 import {createHash} from 'node:crypto';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const clone = value => structuredClone(value);
-const fail = code => {throw new Error(code);};
+const fail = (code,context={}) => {throw clientFailureError(code,{...context,source:'packages/client/src/teaching-evidence.js',owningFunction:'fail'});};
 const integer = value => Number.isSafeInteger(value) && value >= 0;
 const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const text = value => typeof value === 'string' && value.length>0 && value.length<=128 && !/[\u0000-\u001f\u007f]/.test(value);
@@ -52,7 +53,7 @@ export function createTeachingEvidenceClient({recordings, speech}) {
     if(record.recordingId!==selection.recordingId || record.owner!==expected.owner || record.desktopId!==expected.desktopId ||
        record.contextRevision!==expected.contextRevision || start?.slot!==expected.slot || start.generation!==expected.generation ||
        ['application','taskId','sessionId'].some(key=>start.context?.[key]!==expected[key])) fail('teaching_binding_changed');
-    if(record.pinned!==true && record.expiresAtUnixMs!==null && record.expiresAtUnixMs!==undefined && record.expiresAtUnixMs<=Date.now()) fail('teaching_source_expired');
+    if(record.pinned!==true && record.expiresAtUnixMs!==null && record.expiresAtUnixMs!==undefined) fail('teaching_source_expiry_unqualified',{recordingId:selection.recordingId,taskId:expected.taskId});
     if(!['complete','interrupted'].includes(record.state) || !integer(record.durationMs) || record.durationMs<1 ||
        !hash(record.videoSha256) || !hash(record.eventsSha256)) fail('teaching_recording_not_finalized_av');
     const tracks=start.sourceTracks;
@@ -121,6 +122,19 @@ export function createTeachingEvidenceClient({recordings, speech}) {
         return {fromRecordingId:gap.fromRecordingId,toRecordingId:gap.toRecordingId,reason:gap.reason,evidenceReference:gap.evidenceReference,provenance:'caller_supplied',durationMs:null};
       });
       return {schemaVersion:1,taskId:first.taskId,recordings:results,gaps:references,captureSuppressionVerified:false};
+    },
+    /** Read only the original Saved import request after an uncertain reply.
+     * Absence never authorizes another upload or conversion. */
+    async reconcileNarration(selection,{requestId}) {
+      if(!id(requestId)||requestId.length>96)fail('teaching_import_request_required');
+      const bundle=await inspect(selection),name=`Teaching ${digest(JSON.stringify(selection))}`;
+      const prior=await speech.reconcileSaved(`${requestId}-save`);
+      if(prior.status==='not_found')return {status:'not_found',retryAuthority:'not_inferred'};
+      if(prior.status!=='applied')fail('teaching_import_unresolved');
+      const metadata=await speech.savedRecording(prior.artifactId);
+      if(metadata.name!==name||metadata.id!==prior.artifactId||metadata.kind!=='recording'||metadata.mediaType!=='audio/wav'||metadata.provenance?.sourceRevision!==bundle.narration.sha256||!hash(metadata.sha256)||!integer(metadata.provenance?.durationMs))fail('teaching_import_conflict');
+      await current(bundle);
+      return {status:'applied',bundle:{...bundle,speechSource:{artifactId:metadata.id,revision:metadata.sha256,durationMs:metadata.provenance.durationMs,originalSha256:bundle.narration.sha256}}};
     },
     /** Explicit ownership permits a Speech-owned normalized copy; originals are untouched. */
     async importNarration(selection,{requestId,owned}) {

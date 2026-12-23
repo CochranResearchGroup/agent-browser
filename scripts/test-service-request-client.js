@@ -2044,14 +2044,28 @@ async function main() {
       serviceTabHandle: tabHandle,
     },
   );
-  assert.deepEqual(classifyServiceControlPlaneAuthority({ success: true, data: {} }), {
-    mode: 'unavailable',
-    observationCapable: false,
-    effectCapable: false,
-    missingProofs: [],
-    reason: 'service_tab_handle_unavailable',
-    serviceTabHandle: null,
-  });
+  const unavailableAuthority = classifyServiceControlPlaneAuthority({ success: true, data: {} });
+  assert.equal(unavailableAuthority.mode, 'unavailable');
+  assert.equal(unavailableAuthority.reason, 'service_tab_handle_unavailable');
+  assert.equal(unavailableAuthority.effectCapable, false);
+  assert.equal(unavailableAuthority.clientRecovery.coverage, 'registered');
+  assert.equal(unavailableAuthority.clientRecovery.recipe, 'serviceTabHandleReadback');
+  assert.equal(unavailableAuthority.clientRecovery.automaticExecutionAllowed, false);
+  assert.equal(unavailableAuthority.occurrenceId, null);
+  assert.equal(unavailableAuthority.clientRecovery.logging.state, 'not_attempted');
+  const staleOwnerFailure = {code: 'owner_scope_refused', occurrenceId: 'original-occurrence', logging: {state: 'recorded'}};
+  const staleOwnerPlan = {originalRequestId: 'original-request'};
+  const staleAuthority = classifyServiceControlPlaneAuthority({success: true, data: {
+    serviceTabHandle: {...tabHandle, valid: false, staleReason: 'tab_closed'},
+    failure: staleOwnerFailure, recoveryPlan: staleOwnerPlan, uncertainty: 'retained',
+  }});
+  assert.equal(staleAuthority.reason, 'service_tab_handle_unavailable:tab_closed');
+  assert.equal(staleAuthority.failure, staleOwnerFailure);
+  assert.equal(staleAuthority.occurrenceId, staleOwnerFailure.occurrenceId);
+  assert.equal(staleAuthority.logging, staleOwnerFailure.logging);
+  assert.equal(staleAuthority.recoveryPlan, staleOwnerPlan);
+  assert.equal(staleAuthority.uncertainty, 'retained');
+  assert.equal(staleAuthority.clientRecovery.code, 'service_tab_handle_unavailable');
   const diagnosticsAliasRecorder = createFetchRecorder({ success: true, data: { ok: true } });
   await getServiceTabDiagnostics({
     baseUrl: 'http://127.0.0.1:4849',
@@ -3243,8 +3257,8 @@ async function main() {
       },
       browserBuildProof: {
         state: 'matched',
-        requestedBrowserBuild: 'stealthcdp_chromium',
-        selectedBrowserBuild: 'stealthcdp_chromium',
+        requestedBrowserBuild: 'chromiumQ',
+        selectedBrowserBuild: 'chromiumQ',
         actualExecutablePath: '/opt/chromium-stealthcdp/chrome',
       },
     },
@@ -3288,8 +3302,8 @@ async function main() {
   assert.equal(remoteViewOpenSummary.serviceTabHandle?.targetId, 'target-facebook');
   assert.equal(remoteViewOpenSummary.visualProof, 'browser_window_visible');
   assert.equal(remoteViewOpenSummary.browserBuildState, 'matched');
-  assert.equal(remoteViewOpenSummary.requestedBrowserBuild, 'stealthcdp_chromium');
-  assert.equal(remoteViewOpenSummary.selectedBrowserBuild, 'stealthcdp_chromium');
+  assert.equal(remoteViewOpenSummary.requestedBrowserBuild, 'chromiumQ');
+  assert.equal(remoteViewOpenSummary.selectedBrowserBuild, 'chromiumQ');
   assert.equal(remoteViewOpenSummary.actualExecutablePath, '/opt/chromium-stealthcdp/chrome');
   assert.match(remoteViewOpenSummary.summary, /operatorVisible=ready/);
   assert.match(remoteViewOpenSummary.summary, /buildProof=matched/);
@@ -3331,6 +3345,18 @@ async function main() {
     handoffId: 'handoff-route-a',
     handoffUrl: 'https://agent-browser.example.test/remote-view/handoff-route-a',
   });
+
+  for (const expiry of [null, 1_893_456_000_000]) {
+    const withExpiry = structuredClone(remoteViewOpenResponse);
+    withExpiry.data.handoffExpiresAtMs = expiry;
+    const receipt = await requestServiceRemoteViewHandoff({
+      baseUrl: 'http://127.0.0.1:4849',
+      fetch: createFetchRecorder(withExpiry).fetch,
+      displayAllocationId: 'display-a', routeId: 'route-a', url: 'https://synthetic.example/',
+      includeExpiry: true,
+    });
+    assert.deepEqual(receipt, { ...handoff, handoffExpiresAtMs: expiry });
+  }
 
   const researchGovHandle = {
     browserId: 'session:research-gov-nsf',
@@ -3417,6 +3443,26 @@ async function main() {
       }),
     /service tab handle is stale: target_missing/,
   );
+
+  const originalLaunch = createFetchRecorder({
+    success: true,
+    data: {
+      status: 'launch_readback',
+      launchStatus: 'pending',
+      requestId: 'open-accounting-1',
+      ownerRequestId: 'original-job',
+      replayed: true,
+    },
+  });
+  const originalLaunchResponse = await requestServiceRemoteViewOpen({
+    baseUrl: 'http://127.0.0.1:4849',
+    fetch: originalLaunch.fetch,
+    profileId: 'accounting',
+    openRequestId: 'open-accounting-1',
+  });
+  assert.equal(originalLaunch.calls[0].body.openRequestId, 'open-accounting-1');
+  assert.equal(originalLaunchResponse.data.ownerRequestId, 'original-job');
+  assert.equal(isServiceRemoteViewOpenOperatorVisibleReady(originalLaunchResponse), false);
 
   const rawOnlyRemoteViewOpenWorkflow = createFetchRecorder({
     success: true,
@@ -3891,3 +3937,55 @@ main().catch((err) => {
   console.error(err?.stack || err?.message || String(err));
   process.exit(1);
 });
+
+const nestedFailure760 = {code:'browser_task_operation_outcome_uncertain',effectState:'effect_uncertain',retryDisposition:'inspect_before_retry',recommendedAction:'Inspect the original operation',reuseAllowed:false,occurrenceId:'failure-original-760'};
+const nestedRefusal = {success:true, data:{ok:false, failure:nestedFailure760}};
+assert.equal(getServiceFailureRecourse(nestedRefusal), nestedFailure760);
+assert.throws(()=>requireServiceRequestSuccess(nestedRefusal), error=>error.failure===nestedFailure760);
+
+assert.throws(()=>createServiceRequest({action:'not-supported'}),error=>error instanceof TypeError&&error.message==='Unsupported service request action: not-supported'&&error.code==='client_argument_invalid'&&error.recovery.owningFunction==='createServiceRequest'&&error.recovery.effectState==='not_dispatched_by_this_validation'&&error.logging.state==='not_attempted'&&error.logging.ownerJournal.state==='not_attempted'&&error.logging.ownerOccurrenceId===null);
+assert.throws(()=>requireServiceTabHandle({success:true,data:{}}),error=>error instanceof TypeError&&error.code!=='client_argument_invalid','owner response failure must not become invalid arguments');
+
+assert.throws(()=>requireServiceTabHandle({success:true,data:{},failure:nestedFailure760}),error=>error instanceof TypeError&&error.code===nestedFailure760.code&&error.failure===nestedFailure760&&error.occurrenceId==='failure-original-760'&&error.recovery.recipe==='serviceTabHandleReadback');
+assert.throws(()=>requireServiceRemoteViewHandoffUrl({success:true,data:{}}),error=>error.code==='client_service_handoff_url_missing'&&error.recovery.recipe==='serviceDurableHandoffReadback');
+
+const {clientRecoveryFor,clientFailureError,withClientErrorRecovery,withClientResultRecovery}=await import('../packages/client/src/client-recovery.js');
+const knownLocal760=clientRecoveryFor('client_argument_invalid',{source:'packages/client/src/service-request.js',owningFunction:'createServiceRequest'});
+assert.equal(knownLocal760.coverage,'registered');assert.equal(knownLocal760.inspect.interface,'caller_error');assert.equal(knownLocal760.automaticExecutionAllowed,false);
+const unknownLocal760=clientRecoveryFor('future_client_failure',{source:'client.js',owningFunction:'run',password:'private-canary-760',response:{secret:'private-canary-760'}});
+assert.equal(unknownLocal760.coverage,'unknown');assert.equal(unknownLocal760.automaticExecutionAllowed,false);assert.ok(!JSON.stringify(unknownLocal760).includes('private-canary-760'));assert.equal(unknownLocal760.packet.code,'future_client_failure');
+
+const localLoggingFailure=clientFailureError('client_argument_invalid');
+assert.equal(localLoggingFailure.logging.state,'not_attempted');
+assert.equal(localLoggingFailure.logging.ownerOccurrenceId,null);
+assert.equal(localLoggingFailure.clientRecovery.logging.ownerJournal.state,'unavailable');
+const unavailableLogging=withClientErrorRecovery(new TypeError('local'),{},'client_argument_invalid');
+assert.equal(unavailableLogging.logging.state,'unavailable');
+assert.equal(unavailableLogging.logging.ownerOccurrenceId,null);
+const actualOwnerLogging={state:'durable_pending',projection:'asynchronous'};
+const actualOwnerFailure={...nestedFailure760,occurrenceId:'actual-occurrence',logging:actualOwnerLogging};
+const withOwnerLogging=withClientErrorRecovery(Object.assign(new Error('original'),{failure:actualOwnerFailure}));
+assert.equal(withOwnerLogging.logging,actualOwnerLogging);
+assert.equal(withOwnerLogging.failure,actualOwnerFailure);
+const originalResult=withClientResultRecovery({status:'waiting',reason:'auth_unavailable',failure:actualOwnerFailure});
+assert.equal(originalResult.logging,actualOwnerLogging);
+assert.equal(originalResult.failure.effectState,'effect_uncertain');
+assert.throws(()=>requireServiceRequestSuccess({success:false,failure:actualOwnerFailure}),error=>error.failure===actualOwnerFailure&&error.failure.logging===actualOwnerLogging);
+
+assert.throws(()=>requireServiceTabHandle({success:false,failure:actualOwnerFailure}),error=>error.logging===actualOwnerLogging&&error.failure===actualOwnerFailure);
+const frozenOriginal=Object.freeze(Object.assign(new TypeError('immutable original'),{failure:actualOwnerFailure}));
+const frozenProjected=withClientErrorRecovery(frozenOriginal,{},'client_argument_invalid');
+assert(frozenProjected instanceof TypeError);
+assert.equal(frozenProjected.message,'immutable original');
+assert.equal(frozenProjected.failure,actualOwnerFailure);
+assert.equal(frozenProjected.logging,actualOwnerLogging);
+
+// Auth446: transport failure retains the original request and actionable recourse.
+const parentUnavailable=withClientResultRecovery({status:'waiting',reasonCode:'auth_parent_unavailable',requestId:'original-auth-446'});
+assert.equal(parentUnavailable.reasonCode,'auth_parent_unavailable');
+assert.equal(parentUnavailable.clientRecovery.coverage,'registered');
+assert.equal(parentUnavailable.clientRecovery.evidenceClass,'unavailable');
+assert.deepEqual(parentUnavailable.clientRecovery.inspect.arguments,['inspect_credential_request',{requestId:'original-auth-446'}]);
+assert.deepEqual(parentUnavailable.clientRecovery.remediation[0].arguments,['receive_credential_approval',{requestId:'original-auth-446'}]);
+assert.equal(parentUnavailable.clientRecovery.automaticExecutionAllowed,false);
+assert.equal(clientRecoveryFor('auth_parent_unavailable').bindingState,'requires_caller_binding');

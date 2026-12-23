@@ -124,6 +124,7 @@
         "scrollintoview",
         "focus",
         "clear",
+        "workspace_profile_library",
         "service_browser_close",
         "service_browser_repair",
         "service_browser_contamination_report",
@@ -295,7 +296,7 @@
     },
     "browserBuild": {
       "type": "string",
-      "enum": ["stock_chrome", "stealthcdp_chromium", "cdp_free_headed"],
+      "enum": ["stock_chrome", "chromiumQ", "cdp_free_headed", "stealthcdp_chromium"],
       "description": "Optional browser-build preference for profile selection and launch routing."
     },
     "browserHost": {
@@ -317,6 +318,12 @@
       "type": "string",
       "enum": ["private_virtual_display", "shared_display", "ambient_display"],
       "description": "Optional remote-headed display allocation policy. private_virtual_display asks agent-browser to allocate an isolated virtual display for the browser process. shared_display uses remoteHeadedDisplay, display, or AGENT_BROWSER_REMOTE_HEADED_DISPLAY. ambient_display deliberately uses the daemon's inherited DISPLAY."
+    },
+    "openRequestId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Optional caller request identity for a Native application-pool remote_view_open. Reuse the same request to read the original launch outcome without redispatch. This identity is independent of the HTTP or MCP service job ID."
     },
     "serviceName": {
       "type": "string",

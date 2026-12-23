@@ -6,12 +6,19 @@ mod browser_build;
 #[cfg(test)]
 mod browser_build_tests;
 mod catalog;
+mod failure_recovery;
 mod host_control;
 mod host_policy;
 mod host_reconnect;
 mod hosted;
 #[cfg(all(test, unix))]
 mod native_challenge_tests;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "mcp/native_cli_tests.rs"]
+mod native_cli_tests;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "mcp/native_login_tests.rs"]
+mod native_login_tests;
 #[cfg(all(test, unix))]
 mod native_policy_tests;
 mod playbooks;
@@ -19,6 +26,7 @@ mod profile_duplicate;
 mod task_operations;
 #[cfg(test)]
 mod task_operations_tests;
+mod task_retirement;
 mod workflow;
 
 use crate::connection::Response;
@@ -103,10 +111,15 @@ const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 // Advanced commands address one task. Explicit profile duplication also
 // supports a source profile without acquiring a task.
 const BROWSER_COMMAND_ALLOWED_ACTIONS: &[&str] = &[
+    "failure_recovery",
+    "failure_log",
+    "launch_status",
     "task_operation",
+    "task_retirement",
     "mode",
     "task_briefing",
     "native_capture",
+    "native_paste_target",
     "native_input",
     "profile_duplicate",
     "browser_build",
@@ -220,23 +233,44 @@ pub fn run_mcp_command(
                     serde_json::to_string_pretty(&value).unwrap_or_default()
                 );
             }
-            0
+            if value["success"] == false {
+                1
+            } else {
+                0
+            }
         }
         Err(err) => {
+            if let Some(error) = crate::service_recovery::marked_read_failure(&err) {
+                crate::print_service_state_unavailable(error, json_output);
+                return 1;
+            }
+            let mut response = json!({"success":false,"error":err});
+            crate::native::service_failure::attach_public_failure(
+                &mut response,
+                &json!({"action":"mcp_cli"}),
+                "mcp_cli",
+            );
             if json_output {
-                println!(
-                    "{}",
-                    serde_json::to_string(&json!({
-                        "success": false,
-                        "error": err,
-                    }))
-                    .unwrap_or_default()
-                );
+                println!("{}", serde_json::to_string(&response).unwrap_or_default());
             } else {
                 eprintln!("{}", err);
             }
             1
         }
+    }
+}
+
+fn cli_public_tool_response(params: &Value, configured: &ServiceState) -> Result<Value, String> {
+    match call_service_mcp_tool(Some(params), "default", configured) {
+        Ok(reply) => reply["content"]
+            .as_array()
+            .and_then(|blocks| blocks.iter().find_map(|block| block["text"].as_str()))
+            .and_then(|text| serde_json::from_str(text).ok())
+            .ok_or_else(|| "mcp_cli_tool_response_invalid".into()),
+        Err(error) => Ok(json!({"success":false,
+            "error":error.data.as_ref().and_then(|data|data["message"].as_str()).unwrap_or(error.message),
+            "failure":error.data.as_ref().and_then(|data|data.get("failure")),
+            "data":error.data})),
     }
 }
 
@@ -250,6 +284,7 @@ fn mcp_command_response_with_config(
     configured_service_state: &ServiceState,
 ) -> Result<Value, String> {
     match args.get(1).map(|value| value.as_str()) {
+        Some("failure-recovery") => failure_recovery::cli(args, configured_service_state),
         Some("host-control") => host_control::cli(args),
         Some("host-reconnect") => host_reconnect::cli(args),
         Some("host-policy") => host_policy::cli(args),
@@ -287,6 +322,11 @@ fn mcp_command_response_with_config(
             }
             let params: Value =
                 serde_json::from_str(&args[4]).map_err(|_| "browser_native_params_invalid")?;
+            // Saved-login requests require the journaled MCP stdio context and
+            // its private evidence projection, absent from this convenience CLI.
+            if params.get("loginControls").is_some() || params.get("loginTarget").is_some() {
+                return Err("browser_native_login_requires_mcp_stdio".into());
+            }
             let mut arguments = json!({"taskId":args[2],"action":args[3],"params":params});
             // CLI JSON carries the same request context as top-level MCP arguments.
             for field in ["policyOverrideId", "requestId"] {
@@ -296,6 +336,20 @@ fn mcp_command_response_with_config(
                 {
                     arguments[field] = value;
                 }
+            }
+            if let Some(original_failure) =
+                task_operations::settled_native_refusal(&arguments).map_err(native_request_error)?
+            {
+                let request = original_failure
+                    .data
+                    .as_ref()
+                    .and_then(|data| data["requestId"].as_str())
+                    .unwrap_or("original")
+                    .to_owned();
+                return Err(format!(
+                    "{};originalRequestId={request};effectStatus=no_effect;dispatchAttempted=false",
+                    native_request_error(original_failure)
+                ));
             }
             validate_browser_command_action(&arguments).map_err(|error| error.message)?;
             let mut command = browser_command_command(BrowserCommandArgs {
@@ -314,9 +368,20 @@ fn mcp_command_response_with_config(
             )
         }
         Some("task-operation") => {
-            if args.len() != 4 || args[2].trim().is_empty() || args[3].trim().is_empty() {
+            if !(4..=5).contains(&args.len())
+                || args[2].trim().is_empty()
+                || args[3].trim().is_empty()
+                || (args.len() == 5 && args[4] != "reconcile")
+            {
                 return Err(
-                    "Usage: agent-browser --json mcp task-operation <task-id> <request-id>".into(),
+                    "Usage: agent-browser --json mcp task-operation <task-id> <request-id> [reconcile]".into(),
+                );
+            }
+            if args.len() == 5 {
+                return cli_public_tool_response(
+                    &json!({"name":"browser_command","arguments":{
+                    "taskId":args[2],"action":"task_operation","params":{"operation":"reconcile","requestId":args[3]}}}),
+                    configured_service_state,
                 );
             }
             Ok(json!({"success":true,"data":task_operations::lookup(&args[2], &args[3])?}))
@@ -565,15 +630,15 @@ fn service_operating_guide() -> Value {
         "workflow":[
             {"tool":"browser_open","rule":"Supply profile, profileMode, taskKey, URL, serviceName, agentName and taskName. For app attachment supply hostBinding and attachment instead of URL; preserve app lifecycle. Reuse taskKey when retrying."},
             {"tool":"browser_snapshot","rule":"Use the returned taskId for page actions and task-scoped tabs."},
-            {"tool":"browser_handoff","rule":"Share the returned ready HTTPS handoffUrl. Remote View owns the native viewer."},
-            {"tool":"browser_continue","rule":"Continue with the same taskId after human input."},
+            {"tool":"browser_handoff","rule":"Human assistance defaults interactive. The eye controls human input independently of the green arrow for agent input. Use interaction=view for passive viewing. Share the returned ready HTTPS handoffUrl; the Native viewer confirms input readiness."},
+            {"tool":"browser_continue","rule":"Give control back in the Native viewer, then continue with the same taskId after human input."},
             {"tool":"browser_reconnect","rule":"Explicit app disconnect/reconnect/rebind/loss policy; preserve control and never replay uncertain website effects."},
             {"tool":"browser_policy","rule":"Optional app defaults and task rules; unrestricted operations need no grant. Overrides name one task/action/request."},
             {"tool":"browser_artifact","rule":"Write only to an authorized local handle; publication remains explicit."},
             {"tool":"browser_close","rule":"Close only this task; peer tasks remain open."}
         ],
-        "advanced":{"tool":"browser_discover","rule":"Request browser, diagnostics or administration metadata only when needed."},
-        "ownership":{"agentBrowser":"Browser launch, profile and task continuity", "remoteView":"Native desktop and human viewer"},
+        "advanced":{"tool":"browser_discover","rule":"Find a learned procedure with category playbooks, site URL and task description. Request other operation metadata when needed."},
+        "ownership":{"agentBrowser":"Browser launch, profile and task continuity", "remoteView":"Remote View owns the Native desktop and human viewer"},
         "profileModes":["persistent","existing","disposable"],
         "profileRule":"Use the requested persistent or existing profile; do not substitute a disposable profile to bypass a problem."
     })
@@ -583,7 +648,8 @@ fn read_service_mcp_resource(
     uri: &str,
     configured_service_state: &ServiceState,
 ) -> Result<Value, String> {
-    let mut state = load_default_service_state_snapshot()?;
+    let mut state = load_default_service_state_snapshot()
+        .map_err(crate::service_recovery::mark_read_failure)?;
     state.overlay_configured_entities(configured_service_state.clone());
     read_service_mcp_resource_from_state(uri, &state)
 }
@@ -1007,7 +1073,7 @@ fn initialize_result(params: Option<&Value>) -> Value {
             "title": "Agent Browser",
             "version": env!("CARGO_PKG_VERSION"),
         },
-        "instructions": "Use browser_open with profile, profileMode, taskKey, URL, serviceName, agentName and taskName. Address subsequent page actions with the returned taskId. Use browser_handoff for a ready native viewer link, browser_control for explicit hosted takeover/return, browser_continue to observe the same task, and browser_close for task-scoped cleanup. Use browser_discover only when advanced metadata is needed.",
+        "instructions": "Use browser_open with profile, profileMode, taskKey, URL, serviceName, agentName and taskName. Address subsequent page actions with the returned taskId. Use browser_handoff for a ready native viewer link, browser_control for explicit hosted takeover/return, browser_continue to observe the same task, and browser_close for task-scoped cleanup. To find a learned procedure, call browser_discover with category playbooks, site URL and task description. Use its steps and expected results as you work in the browser.",
     })
 }
 
@@ -1109,7 +1175,7 @@ fn service_mcp_tools() -> Vec<Value> {
                     },
                     "browserBuild": {
                         "type": "string",
-                        "enum": ["stock_chrome", "stealthcdp_chromium", "cdp_free_headed"],
+                        "enum": ["stock_chrome", "chromiumQ", "cdp_free_headed", "stealthcdp_chromium"],
                         "description": "Optional browser-build preference for profile selection and launch posture."
                     },
                     "browserHost": {
@@ -1185,6 +1251,10 @@ fn service_mcp_tools() -> Vec<Value> {
                     "browserId": {
                         "type": "string",
                         "description": "Optional retained browser route hint copied from access-plan profileReuse reuse recommendations. Top-level hints route ordinary commands to an existing daemon lane."
+                    },
+                    "openRequestId": {
+                        "type": "string",
+                        "description": "Stable identity for an initial remote_view_open browser launch. Reuse it only for the same request."
                     },
                     "handoffId": {
                         "type": "string",
@@ -1504,7 +1574,7 @@ fn service_mcp_tools() -> Vec<Value> {
                     },
                     "browserBuild": {
                         "type": "string",
-                        "enum": ["stock_chrome", "stealthcdp_chromium", "cdp_free_headed"],
+                        "enum": ["stock_chrome", "chromiumQ", "cdp_free_headed", "stealthcdp_chromium"],
                         "description": "Optional browser-build preference for profile selection and launch routing."
                     },
                     "browserHost": {
@@ -2489,7 +2559,7 @@ fn service_mcp_tools() -> Vec<Value> {
                 "properties": {
                     "browserBuild": {
                         "type": "string",
-                        "enum": ["stock_chrome", "stealthcdp_chromium", "cdp_free_headed"],
+                        "enum": ["stock_chrome", "chromiumQ", "cdp_free_headed", "stealthcdp_chromium"],
                         "description": "Requested browser build to preflight."
                     },
                     "targetServiceId": {
@@ -3561,7 +3631,7 @@ fn with_browser_target_profile_hint_properties(mut tool: Value) -> Value {
         "browserBuild".to_string(),
         json!({
             "type": "string",
-            "enum": ["stock_chrome", "stealthcdp_chromium", "cdp_free_headed"],
+            "enum": ["stock_chrome", "chromiumQ", "cdp_free_headed", "stealthcdp_chromium"],
             "description": "Optional browser-build preference for profile selection and launch routing."
         }),
     );
@@ -4503,7 +4573,7 @@ fn browser_download_tool_schema() -> Value {
     json!({
         "name": "browser_download",
         "title": "Download by clicking",
-        "description": "Queue clicking an element that triggers a browser download and save it to the requested path. Include serviceName, agentName, and taskName when available so the retained service job is traceable.",
+        "description": "Click to download and save to the requested path. If completion is uncertain, warn about duplicates and allow an immediate new attempt. Check browser Downloads or the destination to recover a copy. Include serviceName, agentName, and taskName when available so the retained service job is traceable.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": false,
@@ -5494,9 +5564,56 @@ fn call_service_mcp_tool(
     session: &str,
     configured_service_state: &ServiceState,
 ) -> Result<Value, JsonRpcError> {
-    task_operations::with_context(params, || {
+    let mut command = params
+        .map(|value| value["arguments"].clone())
+        .unwrap_or_else(|| json!({}));
+    if !command.is_object() {
+        command = json!({});
+    }
+    if command["action"].is_null() {
+        command["action"] = params
+            .map(|value| value["name"].clone())
+            .unwrap_or(Value::Null);
+    }
+    let result = task_operations::with_context(params, || {
         call_service_mcp_tool_inner(params, session, configured_service_state)
-    })
+    });
+    result
+        .map(|mut result| {
+            if let Some(text) = result["content"][0]["text"]
+                .as_str()
+                .filter(|_| result["isError"] == true)
+            {
+                if let Ok(mut payload) = serde_json::from_str::<Value>(text) {
+                    if payload["success"] == false {
+                        crate::native::service_failure::attach_public_failure(
+                            &mut payload,
+                            &command,
+                            "mcp_workflow",
+                        );
+                        result["content"][0]["text"] = json!(payload.to_string());
+                    }
+                }
+            }
+            result
+        })
+        .map_err(|mut error| {
+            let mut response = json!({"success":false,"error":error.data.as_ref()
+            .and_then(|data| data["message"].as_str()).unwrap_or(error.message)});
+            if let Some(data) = &error.data {
+                if data["failure"].is_object() {
+                    response["failure"] = data["failure"].clone();
+                }
+            }
+            crate::native::service_failure::attach_public_failure(
+                &mut response,
+                &command,
+                "mcp_workflow",
+            );
+            let data = error.data.get_or_insert_with(|| json!({}));
+            data["failure"] = response["failure"].clone();
+            error
+        })
 }
 
 fn call_service_mcp_tool_inner(
@@ -5529,12 +5646,44 @@ fn call_service_mcp_tool_inner(
             }
         }
     }
+    let action = match (name, arguments["action"].as_str()) {
+        ("browser_command", Some(action @ ("failure_log" | "task_briefing" | "launch_status"))) => {
+            action
+        }
+        ("browser_command", Some("task_operation"))
+            if matches!(
+                arguments["params"]["operation"].as_str(),
+                None | Some("lookup")
+            ) =>
+        {
+            "task_operation_lookup"
+        }
+        _ => name,
+    };
+    if let Some(response) = crate::native::service_store::sqlite_maintenance_refusal(
+        action,
+        arguments["requestId"].as_str(),
+        false,
+    ) {
+        return Ok(tool_response_from_daemon(
+            name,
+            session,
+            json!({}),
+            response,
+        ));
+    }
     if name.starts_with("browser_")
         && !matches!(name, "browser_open" | "browser_discover")
         && !(name == "browser_command"
             && matches!(
                 arguments["action"].as_str(),
-                Some("profile_duplicate" | "browser_build")
+                Some(
+                    "profile_duplicate"
+                        | "browser_build"
+                        | "failure_log"
+                        | "failure_recovery"
+                        | "launch_status"
+                )
             ))
     {
         required_string_argument(arguments, "taskId")?;
@@ -5604,7 +5753,25 @@ fn call_service_mcp_tool_inner(
         if arguments["action"] == "playbook" {
             return playbooks::call(arguments, session);
         }
+        if let Some(original_failure) = task_operations::settled_native_refusal(arguments)? {
+            return Err(original_failure);
+        }
         validate_browser_command_action(arguments)?;
+        if arguments["action"] == "launch_status" {
+            let id = required_string_argument(&arguments["params"], "launchId")?;
+            let status = crate::native::browser_launch_custody_store::initial_launch_status(id)
+                .map_err(|error| JsonRpcError::invalid_params(&error))?;
+            return Ok(tool_response_from_payload(
+                "browser_command",
+                session,
+                json!({}),
+                status,
+                false,
+            ));
+        }
+        if arguments["action"] == "failure_recovery" {
+            return failure_recovery::call(arguments, session, configured_service_state);
+        }
         if matches!(
             arguments["action"].as_str(),
             Some("native_input" | "native_capture")
@@ -5623,7 +5790,15 @@ fn call_service_mcp_tool_inner(
             let name = workflow::address_task_command(&mut command, task_id)
                 .map_err(|error| JsonRpcError::invalid_params(&error))?;
             let mut data = workflow::execute(command, &name)?;
-            let image = if arguments["action"] == "native_capture" {
+            if arguments["action"] == "native_capture"
+                && arguments["params"].get("loginControls").is_some()
+            {
+                data = crate::native::native_login_perception::curate_response(&data)
+                    .map_err(|error| JsonRpcError::invalid_params(&error))?;
+            }
+            let image = if arguments["action"] == "native_capture"
+                && arguments["params"].get("loginControls").is_none()
+            {
                 use base64::Engine;
                 let image = data.pointer("/capture/image").cloned().ok_or_else(|| {
                     JsonRpcError::invalid_params("native_capture_image_unavailable")
@@ -5662,6 +5837,41 @@ fn call_service_mcp_tool_inner(
         if arguments["action"] == "profile_duplicate" {
             return profile_duplicate::call(arguments, session);
         }
+        if arguments["action"] == "task_retirement" {
+            return task_retirement::call(arguments, session);
+        }
+        if arguments["action"] == "failure_log" {
+            let task = optional_string_argument(arguments, "taskId")?;
+            let params = &arguments["params"];
+            let occurrence = optional_string_argument(params, "occurrenceId")?;
+            let limit = match params.get("limit") {
+                None => 100,
+                Some(value) => value
+                    .as_u64()
+                    .filter(|limit| (1..=1000).contains(limit))
+                    .ok_or_else(|| {
+                        JsonRpcError::invalid_params("failure_log limit must be an integer1..1000")
+                    })? as usize,
+            };
+            let journal = match task {
+                Some(task) => crate::native::service_failure_journal::read_task_failures(
+                    task, occurrence, limit,
+                ),
+                None => crate::native::service_failure_journal::read_failure_occurrence(
+                    occurrence.ok_or_else(|| {
+                        JsonRpcError::invalid_params("failure_log requires taskId or occurrenceId")
+                    })?,
+                ),
+            }
+            .map_err(|error| JsonRpcError::invalid_params(&error))?;
+            return Ok(tool_response_from_payload(
+                "browser_command",
+                session,
+                json!({}),
+                serde_json::to_value(journal).expect("journal is serializable"),
+                false,
+            ));
+        }
         if arguments["action"] == "task_operation" {
             return task_operations::call(arguments, session);
         }
@@ -5669,6 +5879,47 @@ fn call_service_mcp_tool_inner(
             let task_id = required_string_argument(arguments, "taskId")?;
             let data = workflow::inspect_briefing(task_id)
                 .map_err(|error| JsonRpcError::invalid_params(&error))?;
+            return Ok(tool_response_from_payload(
+                "browser_command",
+                session,
+                json!({}),
+                data,
+                false,
+            ));
+        }
+        if arguments["action"] == "native_paste_target" {
+            let task_id = required_string_argument(arguments, "taskId")?;
+            let mode = workflow::inspect_mode(task_id)
+                .map_err(|error| JsonRpcError::invalid_params(&error))?;
+            let data = match mode["mode"].as_str() {
+                Some("cdp") => json!({"mode":"cdp"}),
+                Some("cdp_free") => {
+                    let mut command = json!({"action":"native_paste_target","id":uuid::Uuid::new_v4().to_string()});
+                    let name = workflow::address_task_command(&mut command, task_id)
+                        .map_err(|error| JsonRpcError::invalid_params(&error))?;
+                    let target = workflow::execute(command, &name)?;
+                    let mut data = json!({"mode":"cdp_free"});
+                    if target["controlEpoch"].as_u64().is_some() {
+                        data["binding"] = json!({
+                            "desktopId":target["desktopId"],"generation":target["generation"],
+                            "controlEpoch":target["controlEpoch"],"windowId":target["windowId"],
+                            "process":target["process"]
+                        });
+                    }
+                    if let Some(recovery) = target["recovery"].as_str() {
+                        data["recovery"] = json!(recovery);
+                    }
+                    if let Some(url) = workflow::retained_task_handoff_url(task_id) {
+                        data["handoffUrl"] = json!(url);
+                    }
+                    data
+                }
+                _ => {
+                    return Err(JsonRpcError::invalid_params(
+                        "browser_native_paste_mode_unverified",
+                    ))
+                }
+            };
             return Ok(tool_response_from_payload(
                 "browser_command",
                 session,
@@ -5908,11 +6159,8 @@ fn call_service_access_plan(
     let trace = service_tool_trace(service_name, agent_name, task_name);
     let request = parse_service_access_plan_query(access_plan_params_from_arguments(arguments)?)
         .map_err(|err| JsonRpcError::invalid_params(&err))?;
-    let mut state = load_default_service_state_snapshot().map_err(|err| JsonRpcError {
-        code: -32603,
-        message: "Internal error",
-        data: Some(json!({ "message": err, "tool": SERVICE_ACCESS_PLAN_MCP_TOOL_NAME })),
-    })?;
+    let mut state =
+        load_default_service_state_snapshot().map_err(|error| service_state_read_error(&error))?;
     state.overlay_configured_entities(configured_service_state.clone());
     state.refresh_profile_readiness();
     let authenticated_principal = profile_authority_from_mcp_arguments(arguments, &state)?;
@@ -5943,11 +6191,8 @@ fn call_service_trace(arguments: &Value, session: &str) -> Result<Value, JsonRpc
     let task_name = optional_string_argument(arguments, "taskName")?;
     let since = optional_string_argument(arguments, "since")?;
     let trace = service_tool_trace(service_name, agent_name, task_name);
-    let state = load_default_service_state_snapshot().map_err(|err| JsonRpcError {
-        code: -32603,
-        message: "Internal error",
-        data: Some(json!({ "message": err, "tool": "service_trace" })),
-    })?;
+    let state =
+        load_default_service_state_snapshot().map_err(|error| service_state_read_error(&error))?;
     let data = service_trace_response(
         &state,
         ServiceTraceFilters {
@@ -5984,11 +6229,8 @@ fn call_service_incidents(arguments: &Value, session: &str) -> Result<Value, Jso
     let agent_name = optional_string_argument(arguments, "agentName")?;
     let task_name = optional_string_argument(arguments, "taskName")?;
     let trace = service_tool_trace(service_name, agent_name, task_name);
-    let state = load_default_service_state_snapshot().map_err(|err| JsonRpcError {
-        code: -32603,
-        message: "Internal error",
-        data: Some(json!({ "message": err, "tool": "service_incidents" })),
-    })?;
+    let state =
+        load_default_service_state_snapshot().map_err(|error| service_state_read_error(&error))?;
     let remedies_only = optional_bool_argument(arguments, "remediesOnly")?.unwrap_or(false);
     let summarize = optional_bool_argument(arguments, "summary")?.unwrap_or(false) || remedies_only;
     let incident_state =
@@ -6348,12 +6590,8 @@ fn call_service_browser_capability_preflight(
     arguments: &Value,
     session: &str,
 ) -> Result<Value, JsonRpcError> {
-    let browser_build = optional_enum_string_argument(
-        arguments,
-        "browserBuild",
-        &["stock_chrome", "stealthcdp_chromium", "cdp_free_headed"],
-    )?
-    .ok_or_else(|| JsonRpcError::invalid_params("browserBuild is required"))?;
+    let browser_build = optional_browser_build_argument(arguments)?
+        .ok_or_else(|| JsonRpcError::invalid_params("browserBuild is required"))?;
     let service_name = optional_string_argument(arguments, "serviceName")?;
     let agent_name = optional_string_argument(arguments, "agentName")?;
     let task_name = optional_string_argument(arguments, "taskName")?;
@@ -6435,6 +6673,58 @@ fn call_service_job_cancel(arguments: &Value, session: &str) -> Result<Value, Js
     ))
 }
 
+fn native_allowance_issue(code: &str, message: &str) -> JsonRpcError {
+    let mut error = if matches!(
+        code,
+        "browser_native_owner_allowance_invalid" | "browser_native_owner_deadline_expired"
+    ) {
+        JsonRpcError::invalid_params(message)
+    } else {
+        JsonRpcError {
+            code: -32603,
+            message: "Native owner allowance unavailable",
+            data: Some(json!({"message":message})),
+        }
+    };
+    error.data.as_mut().expect("allowance failure carries data")["failure"] = json!({
+        "code":code,"axis":"request","phase":"ingress_validation","effectState":"no_effect",
+        "scope":"current_invocation_validation","originalOutcome":"not_inferred"
+    });
+    error
+}
+
+/// Assess only the supported service measurement instant. Never extrapolate
+/// with a guest clock or extend the caller's unchanged absolute deadline.
+fn check_native_deadline_at_observation(
+    deadline_ms: u64,
+    stamp: &crate::connection::stable_time::Stamp,
+) -> Result<(), JsonRpcError> {
+    stamp.validate().map_err(|error| {
+        native_allowance_issue("browser_native_owner_deadline_evidence_invalid", &error)
+    })?;
+    let observed_issue = |code: &str, message: &str| {
+        let mut error = native_allowance_issue(code, message);
+        error.data.as_mut().expect("allowance failure data")["failure"]["recoveryPlan"] = json!({
+            "requiredActor":"caller","check":"caller_absolute_native_deadline",
+            "evidence":{"status":"qualified_service_observation","measurementInstant":"StableTime service observation",
+                "epoch":stamp.epoch,"earliestUtcNs":stamp.earliest_utc_ns.to_string(),"latestUtcNs":stamp.latest_utc_ns.to_string(),
+                "callerDeadlineAtMs":deadline_ms,"guestClockSubstituted":false,"deliveryDelayExtrapolated":false}
+        });
+        error
+    };
+    let deadline_ns = i128::from(deadline_ms) * 1_000_000;
+    if i128::from(stamp.earliest_utc_ns) >= deadline_ns {
+        return Err(observed_issue(
+            "browser_native_owner_deadline_expired",
+            "Native owner deadline expired at the StableTime measurement instant",
+        ));
+    }
+    if i128::from(stamp.latest_utc_ns) >= deadline_ns {
+        return Err(observed_issue("browser_native_owner_deadline_uncertain", "StableTime uncertainty overlaps the caller's absolute Native owner deadline; preserve that deadline and inspect original outcomes before continuing"));
+    }
+    Ok(())
+}
+
 fn validate_browser_command_action(arguments: &Value) -> Result<&str, JsonRpcError> {
     let action = required_string_argument(arguments, "action")?;
     if !BROWSER_COMMAND_ALLOWED_ACTIONS.contains(&action) {
@@ -6487,6 +6777,34 @@ fn validate_browser_command_action(arguments: &Value) -> Result<&str, JsonRpcErr
                 return Err(JsonRpcError::invalid_params(&format!(
                     "browser_command params.{key} is reserved"
                 )));
+            }
+            if matches!(key.as_str(), "ownerTimeoutMs" | "ownerDeadlineAtMs")
+                && matches!(action, "native_capture" | "native_input")
+                && crate::native::remote_view_application_http::native_owner_timeout_ms(
+                    &Value::Object(params.clone()),
+                )
+                .is_err()
+            {
+                return Err(native_allowance_issue("browser_native_owner_allowance_invalid",
+                    "Native owner allowance requires ownerTimeoutMs100..300000 and optional positive safe-integer ownerDeadlineAtMs"));
+            }
+            if key == "ownerDeadlineAtMs" && matches!(action, "native_capture" | "native_input") {
+                let stamp = crate::connection::stable_time::native_now().map_err(|error| {
+                    let candidate = error.split(':').next().unwrap_or_default();
+                    let code = if matches!(
+                        candidate,
+                        "browser_native_time_unavailable" | "browser_native_time_evidence_invalid"
+                    ) {
+                        candidate
+                    } else {
+                        "browser_native_owner_deadline_time_unavailable"
+                    };
+                    native_allowance_issue(code, &error)
+                })?;
+                let deadline = params[key]
+                    .as_u64()
+                    .expect("allowance shape validated above");
+                check_native_deadline_at_observation(deadline, &stamp)?;
             }
             if !page_arguments.contains_key(key) {
                 return Err(JsonRpcError::invalid_params(&format!(
@@ -6721,11 +7039,8 @@ fn call_service_request(
     session: &str,
     configured_service_state: &ServiceState,
 ) -> Result<Value, JsonRpcError> {
-    let mut state = load_default_service_state_snapshot().map_err(|err| JsonRpcError {
-        code: -32603,
-        message: "Internal error",
-        data: Some(json!({ "message": err, "tool": "service_request" })),
-    })?;
+    let mut state =
+        load_default_service_state_snapshot().map_err(|error| service_state_read_error(&error))?;
     state.overlay_configured_entities(configured_service_state.clone());
     state.refresh_profile_readiness();
     let authenticated_principal = profile_authority_from_mcp_arguments(arguments, &state)?;
@@ -10547,6 +10862,22 @@ fn optional_enum_string_argument<'a>(
     Ok(value)
 }
 
+fn optional_browser_build_argument(
+    arguments: &Value,
+) -> Result<Option<&'static str>, JsonRpcError> {
+    optional_string_argument(arguments, "browserBuild")?
+        .map(|value| {
+            crate::native::service_model::BrowserBuild::parse_label(value)
+                .map(|build| build.label())
+                .ok_or_else(|| {
+                    JsonRpcError::invalid_params(
+                        "browserBuild must be one of stock_chrome, chromiumQ, cdp_free_headed",
+                    )
+                })
+        })
+        .transpose()
+}
+
 fn optional_profile_lease_policy_argument(arguments: &Value) -> Result<Option<&str>, JsonRpcError> {
     optional_enum_string_argument(arguments, "profileLeasePolicy", &["reject", "wait"])
 }
@@ -10668,11 +10999,7 @@ fn access_plan_params_from_arguments(
             params.push((name.to_string(), value.to_string()));
         }
     }
-    if let Some(browser_build) = optional_enum_string_argument(
-        arguments,
-        "browserBuild",
-        &["stock_chrome", "stealthcdp_chromium", "cdp_free_headed"],
-    )? {
+    if let Some(browser_build) = optional_browser_build_argument(arguments)? {
         params.push(("browserBuild".to_string(), browser_build.to_string()));
     }
     if let Some(browser_host) = optional_enum_string_argument(
@@ -11313,6 +11640,13 @@ fn send_queued_tool_command(
             "trace": trace.clone(),
         })),
     })?;
+    if let Some(error) = response
+        .error
+        .as_deref()
+        .and_then(crate::service_recovery::marked_read_failure)
+    {
+        return Err(service_state_read_error(error));
+    }
     Ok(tool_response_from_daemon(
         tool_name,
         &relay_session,
@@ -11428,7 +11762,18 @@ fn tool_response_from_payload(
     })
 }
 
+fn service_state_read_error(error: &str) -> JsonRpcError {
+    JsonRpcError {
+        code: -32603,
+        message: crate::service_recovery::MESSAGE,
+        data: Some(crate::service_recovery::unavailable(error)),
+    }
+}
+
 fn resource_read_error(uri: &str, err: String) -> JsonRpcError {
+    if let Some(error) = crate::service_recovery::marked_read_failure(&err) {
+        return service_state_read_error(error);
+    }
     if err.contains("not found") || err.contains("Unknown MCP resource URI") {
         JsonRpcError {
             code: -32002,
@@ -11465,6 +11810,9 @@ struct JsonRpcError {
     message: &'static str,
     data: Option<Value>,
 }
+
+#[cfg(test)]
+mod refusal_tests;
 
 impl JsonRpcError {
     fn invalid_params(message: &str) -> Self {
@@ -11603,6 +11951,61 @@ fn profile_lease_resource(uri: &str) -> Option<(String, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_absolute_deadline_uses_one_qualified_interval_without_guest_time() {
+        use crate::connection::stable_time::{fixture_stamp, Fixture};
+        let stamp = fixture_stamp(1_000);
+        assert!(check_native_deadline_at_observation(1_001, &stamp).is_ok());
+        let expired = check_native_deadline_at_observation(1_000, &stamp).unwrap_err();
+        assert_eq!(
+            expired.data.unwrap()["failure"]["code"],
+            "browser_native_owner_deadline_expired"
+        );
+        let mut uncertain = stamp.clone();
+        uncertain.earliest_utc_ns = 999_000_000;
+        uncertain.latest_utc_ns = 1_001_000_000;
+        assert_eq!(
+            check_native_deadline_at_observation(1_000, &uncertain)
+                .unwrap_err()
+                .data
+                .unwrap()["failure"]["code"],
+            "browser_native_owner_deadline_uncertain"
+        );
+        let mut invalid = stamp;
+        invalid.epoch = "unqualified-domain".into();
+        assert_eq!(
+            check_native_deadline_at_observation(2_000, &invalid)
+                .unwrap_err()
+                .data
+                .unwrap()["failure"]["code"],
+            "browser_native_owner_deadline_evidence_invalid"
+        );
+        let _clock = Fixture::set(Err(
+            "browser_native_time_unavailable:cause=stable_time_client_start_failed".into(),
+        ));
+        let ordinary =
+            json!({"taskId":"task","action":"native_capture","params":{"ownerTimeoutMs":1000}});
+        assert!(
+            validate_browser_command_action(&ordinary).is_ok(),
+            "relative allowance must not require StableTime"
+        );
+        let mut absolute = ordinary;
+        absolute["params"]["ownerDeadlineAtMs"] = json!(2_000);
+        let error = validate_browser_command_action(&absolute).unwrap_err();
+        assert_eq!(
+            error.data.as_ref().unwrap()["failure"]["code"],
+            "browser_native_time_unavailable"
+        );
+        assert_eq!(
+            error.data.as_ref().unwrap()["failure"]["effectState"],
+            "no_effect"
+        );
+        assert!(error.data.unwrap()["message"]
+            .as_str()
+            .unwrap()
+            .contains("stable_time_client_start_failed"));
+    }
 
     #[test]
     fn profile_capability_arguments_use_the_service_state_authority_boundary() {
@@ -12058,6 +12461,7 @@ mod tests {
                 "browser_open",
                 "browser_policy",
                 "browser_reconnect",
+                "browser_retention",
                 "browser_screenshot",
                 "browser_snapshot",
                 "browser_tab"
@@ -12249,6 +12653,148 @@ mod tests {
     }
 
     #[test]
+    fn managed_task_control_status_public_cli_and_mcp_need_no_hosted_app_binding() {
+        use crate::native::browser_session_store::BrowserSessionSqliteStore;
+        use agent_browser_service_model::{
+            BrowserSessionState, ManagedBrowserInstance, ManagedBrowserSession,
+        };
+        let directory =
+            std::env::temp_dir().join(format!("managed-control-public-{}", uuid::Uuid::new_v4()));
+        let sockets = directory.join("sockets");
+        let guard = crate::test_utils::EnvGuard::new(&[
+            "HOME",
+            "AGENT_BROWSER_TEST_ALLOW_LIVE_HOME",
+            "AGENT_BROWSER_HOME",
+            "AGENT_BROWSER_SOCKET_DIR",
+        ]);
+        guard.set("HOME", directory.to_str().unwrap());
+        guard.set("AGENT_BROWSER_TEST_ALLOW_LIVE_HOME", "1");
+        guard.set("AGENT_BROWSER_HOME", directory.to_str().unwrap());
+        guard.set("AGENT_BROWSER_SOCKET_DIR", sockets.to_str().unwrap());
+        let store = BrowserSessionSqliteStore::default_sqlite().unwrap();
+        let mut state = BrowserSessionState::default();
+        state.browsers.insert(
+            "browser".into(),
+            ManagedBrowserInstance {
+                id: "browser".into(),
+                profile_id: "profile".into(),
+                pid: std::process::id(),
+                cdp_endpoint: String::new(),
+                desktop: None,
+                active_session_ids: vec!["task".into()],
+            },
+        );
+        state.sessions.insert(
+            "task".into(),
+            ManagedBrowserSession {
+                id: "task".into(),
+                name: "ordinary task".into(),
+                profile_id: "profile".into(),
+                browser_id: "browser".into(),
+                created_at_ms: 1,
+                last_activity_at_ms: 1,
+                expires_at_ms: 0,
+                current_tab_id: Some("logical-tab".into()),
+            },
+        );
+        state.tabs.insert("logical-tab".into(), serde_json::from_value(json!({"id":"logical-tab","targetId":"physical-target","browserId":"browser","sessionId":"task","createdAtMs":1,"lastActivityAtMs":1})).unwrap());
+        assert!(state.host_bindings.is_empty());
+        store.save_session_state(&state).unwrap();
+        let before = serde_json::to_value(store.load_session_state().unwrap()).unwrap();
+        for operation in ["status", "view"] {
+            let cli = mcp_command_response(&[
+                "mcp".into(),
+                "host-control".into(),
+                "task".into(),
+                operation.into(),
+            ])
+            .unwrap();
+            let line = json!({"jsonrpc":"2.0","id":546,"method":"tools/call","params":{"name":"browser_control","arguments":{"taskId":"task","operation":operation}}}).to_string();
+            let response = handle_jsonrpc_line(&line, "unused-transport").unwrap();
+            assert!(response.get("error").is_none(), "{response}");
+            let mcp: Value =
+                serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())
+                    .unwrap();
+            for data in [&cli["data"], &mcp["data"]] {
+                assert_eq!(data["taskId"], "task");
+                assert_eq!(data["browserId"], "browser");
+                assert_eq!(data["control"]["owner"], "agent");
+                assert_eq!(data["control"]["epoch"], 0);
+            }
+        }
+        let briefing =
+            mcp_command_response(&["mcp".into(), "task-briefing".into(), "task".into()]).unwrap();
+        assert_eq!(briefing["data"]["processPid"], std::process::id());
+        assert_eq!(briefing["data"]["tabId"], "logical-tab");
+        assert_eq!(briefing["data"]["targetId"], "physical-target");
+        assert_eq!(briefing["data"]["contextEvidence"], "retained_not_live");
+        for operation in ["takeover", "override"] {
+            assert_eq!(
+                mcp_command_response(&[
+                    "mcp".into(),
+                    "host-control".into(),
+                    "task".into(),
+                    operation.into()
+                ])
+                .unwrap_err(),
+                "browser_control_hosted_task_required"
+            );
+        }
+        assert_eq!(
+            mcp_command_response(&[
+                "mcp".into(),
+                "host-control".into(),
+                "task".into(),
+                "return".into()
+            ])
+            .unwrap_err(),
+            "browser_control_expected_epoch_required"
+        );
+        assert_eq!(
+            mcp_command_response(&[
+                "mcp".into(),
+                "host-control".into(),
+                "missing".into(),
+                "status".into()
+            ])
+            .unwrap_err(),
+            "browser_control_task_missing"
+        );
+        assert_eq!(
+            serde_json::to_value(store.load_session_state().unwrap()).unwrap(),
+            before
+        );
+        assert!(
+            !sockets.exists(),
+            "metadata readback must not launch a transport"
+        );
+        drop(store);
+        fn remove_fixture(path: &std::path::Path) {
+            let metadata = std::fs::symlink_metadata(path).unwrap();
+            if metadata.is_dir() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+                }
+                for entry in std::fs::read_dir(path).unwrap() {
+                    remove_fixture(&entry.unwrap().path());
+                }
+                std::fs::remove_dir(path).unwrap();
+            } else {
+                #[cfg(windows)]
+                {
+                    let mut permissions = metadata.permissions();
+                    permissions.set_readonly(false);
+                    std::fs::set_permissions(path, permissions).unwrap();
+                }
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        remove_fixture(&directory);
+    }
+
+    #[test]
     fn task_briefing_public_cli_and_mcp_preserve_exact_task_without_transport() {
         use crate::native::browser_session_store::BrowserSessionSqliteStore;
         use agent_browser_service_model::{
@@ -12390,6 +12936,57 @@ mod tests {
         assert_eq!(store.load_session_state().unwrap(), enriched);
         store.save_session_state(&state).unwrap();
         assert_eq!(cli["data"], mcp["data"]);
+        let reconnect = mcp_command_response(&[
+            "mcp".into(),
+            "host-reconnect".into(),
+            "task".into(),
+            "status".into(),
+        ])
+        .unwrap();
+        assert_eq!(reconnect["data"]["taskId"], "task");
+        assert_eq!(reconnect["data"]["browserId"], "browser");
+        assert_eq!(reconnect["data"]["status"], "task_retained");
+        assert_eq!(
+            reconnect["data"]["recovery"]["freshFacadeCommand"]["args"][3],
+            "task"
+        );
+        assert_eq!(reconnect["data"]["recovery"]["replayAllowed"], false);
+        let missing = mcp_command_response(&[
+            "mcp".into(),
+            "host-reconnect".into(),
+            "missing-task".into(),
+            "reconnect".into(),
+        ]);
+        assert!(missing
+            .unwrap_err()
+            .contains("browser_reconnect_task_metadata_unavailable"));
+        let mut ended = state.clone();
+        ended.sessions.remove("task");
+        ended.session_history.push(
+            serde_json::from_value(json!({
+                    "id":"task","name":"lane","profileId":"profile","browserId":"browser",
+                    "createdAtMs":1,"lastActivityAtMs":1,"endedAtMs":2,"reason":"explicit_close"}))
+            .unwrap(),
+        );
+        store.save_session_state(&ended).unwrap();
+        let closed = mcp_command_response(&[
+            "mcp".into(),
+            "host-reconnect".into(),
+            "task".into(),
+            "reconnect".into(),
+        ]);
+        assert!(closed.unwrap_err().contains("browser_reconnect_task_ended"));
+        let ended_status = mcp_command_response(&[
+            "mcp".into(),
+            "host-reconnect".into(),
+            "task".into(),
+            "status".into(),
+        ])
+        .unwrap();
+        assert_eq!(ended_status["data"]["status"], "task_ended");
+        assert_eq!(ended_status["data"]["terminalReason"], "explicit_close");
+        assert_eq!(store.load_session_state().unwrap(), ended);
+        store.save_session_state(&state).unwrap();
         let wrong = mcp_command_response(&["mcp".into(), "task-briefing".into(), "lane".into()]);
         assert!(wrong.unwrap_err().contains("browser_task_not_found"));
         assert_eq!(store.load_session_state().unwrap(), state);
@@ -12516,6 +13113,21 @@ mod tests {
             }
         }
         remove_fixture(&directory);
+    }
+
+    #[test]
+    fn initial_launch_status_reaches_validation_without_a_task() {
+        let reply = handle_jsonrpc_line(
+            r#"{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"browser_command","arguments":{"action":"launch_status","params":{}}}}"#,
+            "unused-transport",
+        ).unwrap();
+        assert!(
+            reply["error"]["data"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("launchId"),
+            "{reply}"
+        );
     }
 
     #[test]
@@ -15743,10 +16355,7 @@ mod tests {
             payload["data"]["decision"]["serviceRequest"]["available"],
             false
         );
-        assert_eq!(
-            payload["data"]["query"]["browserBuild"],
-            "stealthcdp_chromium"
-        );
+        assert_eq!(payload["data"]["query"]["browserBuild"], "chromiumQ");
         assert_eq!(payload["data"]["query"]["browserHost"], "remote_headed");
         assert_eq!(
             payload["data"]["query"]["viewStreamProvider"],

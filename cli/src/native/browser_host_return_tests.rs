@@ -274,8 +274,15 @@ fn host_control_return_unresolved_flights_and_legacy_awaiting_keep_existing_reco
         let epoch = change("legacy", "return", 1, "operator", "Legacy return", false).unwrap();
         assert!(!eligible_return_observation("legacy", epoch, "operator", "Resume").unwrap());
         assert!(commit_observed_return("legacy", epoch, "operator", "Resume").is_err());
-        reconcile("legacy", epoch, "uncertain", "operator", "Observed uncertainty").unwrap();
-        observed("legacy", epoch).unwrap();
+        assert_eq!(reconcile("legacy", "task", epoch, "uncertain", "operator", "Observed uncertainty").unwrap_err(), "browser_control_dispatch_owner_unknown");
+        // A different retained start token proves PID reuse on every platform.
+        let pid = std::process::id();
+        transaction(&path("legacy").unwrap(), |control| {
+            control.owners.insert("uncertain".into(), (pid, "previous-dispatcher-instance".into()));
+            Ok(())
+        }).unwrap();
+        reconcile("legacy", "task", epoch, "uncertain", "operator", "Observed uncertainty").unwrap();
+        assert_eq!(metadata("legacy").unwrap()["owner"], "agent");
         assert_eq!(read("legacy").unwrap().flights["uncertain"], "observed_uncertain_no_replay");
     });
 }
@@ -387,5 +394,56 @@ fn host_control_return_fifo_sidecar_cannot_block_takeover_or_legacy_fallback() {
         let epoch = change("browser", "return", 2, "operator", "Resume", false).unwrap();
         observed("browser", epoch).unwrap();
         assert!(!read("browser").unwrap().human);
+    });
+}
+
+#[test]
+fn standalone_handoff_migrates_legacy_viewer_pause_without_replaying_input() {
+    fixture(|| {
+        let mut state = return_observation_state();
+        state.host_bindings.clear();
+        BrowserSessionSqliteStore::default_sqlite()
+            .unwrap()
+            .save_session_state(&state)
+            .unwrap();
+        let cmd = json!({"id":"fresh","action":"click","sessionId":"task"});
+        begin_handoff("browser", "invitation", "exact-target").unwrap();
+        human_handoff::take_handoff("browser", "invitation", "exact-target", "viewer:take")
+            .unwrap();
+        assert_eq!(metadata("browser").unwrap()["owner"], "agent");
+        assert_eq!(
+            metadata("browser").unwrap()["humanCoordination"]["explicitViewerCount"],
+            0
+        );
+        assert!(check_state(&state, "", &cmd).is_ok());
+        admit_command(None, None, &cmd, false)
+            .unwrap()
+            .unwrap()
+            .finish(true)
+            .unwrap();
+        assert_eq!(read("browser").unwrap().flights.len(), 1);
+        assert!(read("browser").unwrap().flights.contains_key("fresh"));
+    });
+}
+
+#[test]
+fn migration_preserves_explicit_host_takeover_and_new_human_invitation() {
+    fixture(|| {
+        begin_handoff("browser", "old", "target").unwrap();
+        human_handoff::take_handoff("browser", "old", "target", "viewer-a:take-a").unwrap();
+        let epoch = read("browser").unwrap().epoch;
+        change(
+            "browser",
+            "takeover",
+            epoch,
+            "operator",
+            "pause hosted automation",
+            false,
+        )
+        .unwrap();
+        begin_handoff("browser", "new", "target").unwrap();
+        assert_eq!(metadata("browser").unwrap()["owner"], "human");
+        assert!(check("browser", "click").is_err());
+        assert!(check("browser", "snapshot").is_ok());
     });
 }

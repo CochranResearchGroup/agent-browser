@@ -5,56 +5,28 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const cargoSafe = path.join(repoRoot, 'scripts/ci/cargo-safe.sh');
+const rustTests = path.join(repoRoot, 'scripts/ci/rust-tests.sh');
 
 const commands = [
   {
     label: 'wrong flag placement parser fixture',
-    command: cargoSafe,
-    args: [
-      'test',
-      '--manifest-path',
-      'cli/Cargo.toml',
-      'test_remote_view_open_preserves_global_flags_after_subcommand',
-      '--',
-      '--test-threads=1',
-    ],
+    command: rustTests,
+    args: ['--focused', 'test_remote_view_open_preserves_global_flags_after_subcommand'],
   },
   {
     label: 'named-session route pool mismatch fixture',
-    command: cargoSafe,
-    args: [
-      'test',
-      '--manifest-path',
-      'cli/Cargo.toml',
-      'test_remote_view_route_checkout_reports_route_pool_unavailable',
-      '--',
-      '--test-threads=1',
-    ],
+    command: rustTests,
+    args: ['--focused', 'test_remote_view_route_checkout_reports_route_pool_unavailable'],
   },
   {
     label: 'same-owner route-pool repeat fixture',
-    command: cargoSafe,
-    args: [
-      'test',
-      '--manifest-path',
-      'cli/Cargo.toml',
-      'test_remote_view_route_checkout_reuses_checked_out_same_owner',
-      '--',
-      '--test-threads=1',
-    ],
+    command: rustTests,
+    args: ['--focused', 'test_remote_view_route_checkout_reuses_checked_out_same_owner'],
   },
   {
     label: 'profile lock known-owner fixture',
-    command: cargoSafe,
-    args: [
-      'test',
-      '--manifest-path',
-      'cli/Cargo.toml',
-      'test_locked_profile_message_reports_runtime_and_service_owner',
-      '--',
-      '--test-threads=1',
-    ],
+    command: rustTests,
+    args: ['--focused', 'test_locked_profile_message_reports_runtime_and_service_owner'],
   },
   {
     label: 'direct remote-headed route-handoff audit fixture',

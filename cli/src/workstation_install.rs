@@ -68,6 +68,7 @@ const DASHBOARD_CANDIDATE_POLL_INTERVAL: std::time::Duration =
 // of failing the reversible upgrade at the one-second interactive default.
 const CANDIDATE_HANDOFF_STATE_LOCK_TIMEOUT_MS: &str = "30000";
 const POST_COMMIT_DOCTOR_ATTEMPTS: usize = 4;
+const POST_COMMIT_INSTALL_DOCTOR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(75);
 const POST_COMMIT_DOCTOR_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 const LEGACY_DAEMON_EXIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const LEGACY_DAEMON_EXIT_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
@@ -123,7 +124,7 @@ const SYNC_ROUTE_POOL_SCRIPT: &str =
 const GRANT_ROUTE_DISPLAY_ACCESS_SCRIPT: &str =
     include_str!("../../scripts/grant-rdp-route-display-access.sh");
 const CONTROLLER_PACKAGE_JSON: &str = "{\n  \"private\": true,\n  \"type\": \"module\"\n}\n";
-const CONTROLLER_ASSETS: [(&str, &str, bool); 13] = [
+pub(crate) const CONTROLLER_ASSETS: [(&str, &str, bool); 22] = [
     (
         "scripts/smoke-rdp-guac-route-pool-readiness.js",
         ROUTE_POOL_READINESS_SCRIPT,
@@ -182,6 +183,51 @@ const CONTROLLER_ASSETS: [(&str, &str, bool); 13] = [
     (
         "scripts/lib/rdp-route-user-pool.py",
         ROUTE_USER_POOL_SCRIPT,
+        false,
+    ),
+    (
+        "teaching/workspace-siteguides-host.js",
+        include_str!("../../packages/client/src/workspace-siteguides-host.js"),
+        false,
+    ),
+    (
+        "teaching/workspace-siteguides.js",
+        include_str!("../../packages/client/src/workspace-siteguides.js"),
+        false,
+    ),
+    (
+        "teaching/playbooks.js",
+        include_str!("../../packages/client/src/playbooks.js"),
+        false,
+    ),
+    (
+        "teaching/teaching-evidence.js",
+        include_str!("../../packages/client/src/teaching-evidence.js"),
+        false,
+    ),
+    (
+        "teaching/teaching-evidence-http.js",
+        include_str!("../../packages/client/src/teaching-evidence-http.js"),
+        false,
+    ),
+    (
+        "teaching/teaching-draft.js",
+        include_str!("../../packages/client/src/teaching-draft.js"),
+        false,
+    ),
+    (
+        "teaching/teaching-review.js",
+        include_str!("../../packages/client/src/teaching-review.js"),
+        false,
+    ),
+    (
+        "teaching/teaching-grilling.js",
+        include_str!("../../packages/client/src/teaching-grilling.js"),
+        false,
+    ),
+    (
+        "teaching/teaching-media.js",
+        include_str!("../../packages/client/src/teaching-media.js"),
         false,
     ),
     ("package.json", CONTROLLER_PACKAGE_JSON, false),
@@ -993,7 +1039,9 @@ fn rehydrate_prepared_payload_transaction(
         crate::runtime_adoption::UpgradeTransactionState::GenerationCommitted
             | crate::runtime_adoption::UpgradeTransactionState::PostCommitValidating
             | crate::runtime_adoption::UpgradeTransactionState::Accepted
-    );
+    ) || (transaction.state
+        == crate::runtime_adoption::UpgradeTransactionState::OperatorRecoveryRequired
+        && install_transaction_requires_forward_completion(&transaction)?);
     let expected_selected = if expects_candidate {
         Some(transaction.candidate_generation_id.as_str())
     } else {
@@ -1659,6 +1707,22 @@ fn recover_operator_required_upgrade_for_root(
     expected_transaction_id: &str,
     isolated_root: bool,
 ) -> Result<Value, String> {
+    recover_operator_required_upgrade_with_runtime(
+        root,
+        expected_transaction_id,
+        isolated_root,
+        complete_accepted_upgrade_supervisor_transition,
+        current_selection::validate_forward_recovery,
+    )
+}
+
+fn recover_operator_required_upgrade_with_runtime(
+    root: &Path,
+    expected_transaction_id: &str,
+    isolated_root: bool,
+    complete_supervisor: impl FnOnce(&Path, &str) -> Result<Value, String>,
+    validate_selection: impl FnOnce(&InstallPaths, &str, &Value) -> Result<(), String>,
+) -> Result<Value, String> {
     use crate::runtime_adoption::UpgradeTransactionState;
 
     if !valid_upgrade_transaction_id(expected_transaction_id) {
@@ -1734,22 +1798,46 @@ fn recover_operator_required_upgrade_for_root(
         let supervisor = if isolated_root {
             serde_json::json!({"state": "isolated_not_configured"})
         } else {
-            complete_accepted_upgrade_supervisor_transition(
-                &selected_executable,
-                &transaction.transaction_id,
-            )?
+            complete_supervisor(&selected_executable, &transaction.transaction_id)?
         };
         let dashboard_ingress_path = env::var_os("AGENT_BROWSER_DASHBOARD_INGRESS_STATE")
             .map(PathBuf::from)
             .unwrap_or_else(|| root.join(".agent-browser/dashboard-ingress.json"));
-        let dashboard =
+        let mut dashboard =
             crate::dashboard_ingress::dashboard_ingress_status_for_path(&dashboard_ingress_path);
         if !isolated_root {
-            current_selection::validate_forward_recovery(
-                &paths,
-                &transaction.candidate_generation_id,
-                &dashboard,
-            )?;
+            // A committed candidate can be healthy while its dashboard remains
+            // staged after a failed post-commit doctor. Continue that exact
+            // transaction's existing promotion, then retain physical proof.
+            if dashboard
+                .pointer("/selectedBackend/generationId")
+                .and_then(Value::as_str)
+                != Some(transaction.candidate_generation_id.as_str())
+            {
+                if dashboard
+                    .pointer("/candidateBackend/generationId")
+                    .and_then(Value::as_str)
+                    != Some(transaction.candidate_generation_id.as_str())
+                {
+                    return Err("workstation_forward_recovery_staged_dashboard_mismatch".into());
+                }
+                validate_install_transaction_candidate(root, &transaction)?;
+                if candidate_install_custody_from_transaction(&transaction)?.is_none() {
+                    return Err("workstation_forward_recovery_dashboard_custody_missing".into());
+                }
+                let (args, mut prepared) = rehydrate_prepared_payload_transaction(
+                    root,
+                    transaction_path.clone(),
+                    transaction.clone(),
+                    false,
+                )?;
+                promote_dashboard_candidate_to_managed_backend(&paths, &args, &mut prepared)?;
+                transaction = prepared.transaction;
+                dashboard = crate::dashboard_ingress::dashboard_ingress_status_for_path(
+                    &dashboard_ingress_path,
+                );
+            }
+            validate_selection(&paths, &transaction.candidate_generation_id, &dashboard)?;
         }
         let presentation_absent = dashboard
             .get("presentationReceipt")
@@ -1769,12 +1857,17 @@ fn recover_operator_required_upgrade_for_root(
         transaction.terminal_result = Some("accepted".to_string());
         transaction.stop_reason = None;
         if transaction.state != UpgradeTransactionState::Accepted {
-            persist_upgrade_transition(
-                &transaction_path,
-                &mut transaction,
-                UpgradeTransactionState::Accepted,
-                "accepted_after_supervisor_transition_recovery",
-            )?;
+            // External physical proof may overlap a coordinator transition.
+            // Recheck the original fence around the bounded acceptance write;
+            // completion obtains its own lock after this mutation returns.
+            with_transaction_candidate_install_custody(&paths, &mut transaction, |transaction| {
+                persist_upgrade_transition(
+                    &transaction_path,
+                    transaction,
+                    UpgradeTransactionState::Accepted,
+                    "accepted_after_supervisor_transition_recovery",
+                )
+            })?;
         }
         ensure_transaction_candidate_install_completed(&paths, &transaction)?;
         return Ok(serde_json::json!({
@@ -2256,7 +2349,7 @@ fn install_transaction_classification(
 
 fn workstation_state_schema_compatibility(root: &Path) -> Value {
     let path = root.join(".agent-browser/service/state.json");
-    let raw = match fs::read_to_string(&path) {
+    let raw = match crate::native::service_state_source::read_document(&path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == io::ErrorKind::NotFound => "{}\n".to_string(),
         Err(error) => {
@@ -2850,9 +2943,8 @@ fn workstation_candidate_presentation_prerequisite(
             "nextAction": "not_required_for_fresh_or_isolated_install",
         });
     }
-    use crate::native::service_store::{JsonServiceStateStore, ServiceStateStore};
     let state_path = root.join(".agent-browser/service/state.json");
-    match JsonServiceStateStore::new(state_path).load() {
+    match crate::native::service_state_source::load_existing(&state_path) {
         Ok(state) => {
             let mut prerequisite =
                 crate::dashboard_ingress::candidate_presentation_bootstrap_prerequisite(&state);
@@ -2949,6 +3041,17 @@ fn run_workstation_install_with_observer(
             "agent-browser install workstation is only supported on Linux",
             parsed.json,
         );
+    }
+
+    // Reviewed external payloads are checked through their sealed asset closure
+    // and candidate backend. Ordinary installation uses this executable's assets
+    // and must fail before creating any installation state or starting effects.
+    if reviewed_candidate.is_none() {
+        if let Err(error) = crate::dashboard_ingress::validate_dashboard_asset_manifest(
+            &crate::native::stream::runtime_manifest_json(),
+        ) {
+            fail(&error, parsed.json);
+        }
     }
 
     let root = match workstation_root() {
@@ -3542,7 +3645,7 @@ fn complete_accepted_upgrade_supervisor_transition_with<T: Serialize>(
 fn workstation_service_state_migration_preview(root: &Path) -> Value {
     let state_path = root.join(".agent-browser/service/state.json");
     let artifact_directory = root.join(".agent-browser/runtime-adoption/transaction-artifacts");
-    let raw = match fs::read_to_string(&state_path) {
+    let raw = match crate::native::service_state_source::read_document(&state_path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == io::ErrorKind::NotFound => "{}\n".to_string(),
         Err(error) => {
@@ -5687,6 +5790,12 @@ fn verify_final_doctors(
         } else {
             1
         };
+        // A retained generation can be slower than the release candidate.
+        let timeout = if expected_upgrade.is_some() && label == "install doctor" {
+            POST_COMMIT_INSTALL_DOCTOR_TIMEOUT
+        } else {
+            std::time::Duration::from_secs(45)
+        };
         let mut last_failure = None;
         for attempt in 0..attempts {
             let output = run_final_doctor_observed_with_timeout(
@@ -5697,7 +5806,7 @@ fn verify_final_doctors(
                 &args,
                 support_root,
                 command_env,
-                std::time::Duration::from_secs(45),
+                timeout,
             )?;
             let payload: Value = serde_json::from_slice(&output.stdout)
                 .map_err(|error| format!("{label} JSON parse failed: {error}"))?;
@@ -6465,8 +6574,11 @@ fn prepare_service_state_migration_transaction(
     use crate::runtime_adoption::UpgradeServiceStateMigration;
 
     let state_path = root.join(".agent-browser/service/state.json");
-    let authoritative_state_existed = state_path.is_file();
-    let original = match fs::read(&state_path) {
+    let selected = state_path.is_dir();
+    let authoritative_state_existed = selected || state_path.is_file();
+    let original = match crate::native::service_state_source::read_document(&state_path)
+        .map(String::into_bytes)
+    {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => b"{}\n".to_vec(),
         Err(error) => {
@@ -6479,6 +6591,9 @@ fn prepare_service_state_migration_transaction(
     let raw = std::str::from_utf8(&original)
         .map_err(|error| format!("service_state_migration_utf8_invalid:{error}"))?;
     let staged = stage_service_state_migration(raw)?;
+    if selected && staged.plan.status != ServiceStateMigrationStatus::NotRequired {
+        return Err("sqlite_service_state_schema_upgrade_required".into());
+    }
     let artifact_dir = root.join(".agent-browser/runtime-adoption/transaction-artifacts");
     let snapshot_path =
         artifact_dir.join(format!("{}.state.before.json", transaction.transaction_id));
@@ -7846,11 +7961,12 @@ fn transfer_discovered_runtimes(
     migrations: &mut [crate::runtime_adoption::RuntimeMigrationRecord],
     handoffs: &mut Vec<PreparedRuntimeHandoff>,
 ) -> Result<RuntimeTransferOutcome, String> {
-    use crate::native::service_store::{JsonServiceStateStore, ServiceStateStore};
+    use crate::native::service_store::JsonServiceStateStore;
     use crate::runtime_adoption::{BrowserAdoptionMode, RuntimeClassification, RuntimeDisposition};
 
-    let service_state =
-        JsonServiceStateStore::new(JsonServiceStateStore::default_path()?).load()?;
+    let service_state = crate::native::service_state_source::load_existing(
+        &JsonServiceStateStore::default_path()?,
+    )?;
     let old_binary = paths.current_selector.join("bin/agent-browser");
     let candidate_binary = staged.generation_path.join("bin/agent-browser");
     let source_registry = crate::runtime_host_ingress::RuntimeHostIngressRepository::new(
@@ -8318,11 +8434,7 @@ fn abort_one_prepared_runtime_handoff(
         .expected_owner_id
         .as_deref()
         .ok_or_else(|| "runtime_source_prepare_expected_owner_missing".to_string())?;
-    let repository = crate::native::service_store::LockedServiceStateRepository::new(
-        crate::native::service_store::JsonServiceStateStore::new(
-            crate::native::service_store::JsonServiceStateStore::default_path()?,
-        ),
-    );
+    let repository = crate::native::service_store::LockedServiceStateRepository::default_json()?;
     crate::native::runtime_lifecycle::RuntimeLifecycleAuthority::new(&repository).abort_transfer(
         &proposal.request.profile_identity_digest,
         expected_owner_id,
@@ -8833,14 +8945,15 @@ fn quiesce_browserless_shared_runtime_lanes_before_transfer(
     paths: &InstallPaths,
     isolated_root: bool,
 ) -> Result<Vec<String>, String> {
-    use crate::native::service_store::{JsonServiceStateStore, ServiceStateStore};
+    use crate::native::service_store::JsonServiceStateStore;
     use crate::runtime_adoption::RuntimeDisposition;
 
     if isolated_root {
         return Ok(Vec::new());
     }
-    let service_state =
-        JsonServiceStateStore::new(JsonServiceStateStore::default_path()?).load()?;
+    let service_state = crate::native::service_state_source::load_existing(
+        &JsonServiceStateStore::default_path()?,
+    )?;
     let source_registry = crate::runtime_host_ingress::RuntimeHostIngressRepository::new(
         crate::runtime_host_ingress::RuntimeHostIngressRepository::default_path(),
     )
@@ -8996,12 +9109,14 @@ fn require_stable_service_state_revision() -> Result<u64, String> {
     let path = crate::native::service_store::JsonServiceStateStore::default_path()?;
     require_stable_service_state_revision_with(
         || {
-            let bytes = fs::read(&path).map_err(|error| {
-                format!(
-                    "runtime_host_service_state_revision_read_failed:{}:{error}",
-                    path.display()
-                )
-            })?;
+            let bytes = crate::native::service_state_source::read_document(&path)
+                .map(String::into_bytes)
+                .map_err(|error| {
+                    format!(
+                        "runtime_host_service_state_revision_read_failed:{}:{error}",
+                        path.display()
+                    )
+                })?;
             serde_json::from_slice::<Value>(&bytes)
                 .map_err(|error| {
                     format!(
@@ -11123,17 +11238,19 @@ fn finalize_runtime_handoffs(prepared: &mut PreparedPayloadTransaction) -> Resul
     let source_backend = match registry.fallback_backend() {
         Some(source) => source.clone(),
         None => {
-            let supervisor = crate::session_supervisor::runtime_host_supervisor_observation()?;
-            if source_retirement_can_defer_to_supervisor(
+            return finalize_without_source_backend(
                 &prepared.transaction,
                 &prepared.runtime_handoffs,
-                supervisor.main_pid,
-                supervisor.manifests.len(),
-                supervisor.active_state == "active" && supervisor.sub_state == "running",
-            ) {
-                return Ok(());
-            }
-            return Err("runtime source ingress backend is missing before finalize".to_string());
+                || {
+                    let supervisor =
+                        crate::session_supervisor::runtime_host_supervisor_observation()?;
+                    Ok((
+                        supervisor.main_pid,
+                        supervisor.manifests.len(),
+                        supervisor.active_state == "active" && supervisor.sub_state == "running",
+                    ))
+                },
+            );
         }
     };
     let source_is_runtime_host =
@@ -11279,6 +11396,33 @@ fn source_runtime_host_retirement_is_recorded(
         .as_ref()
         .and_then(|convergence| convergence.old_host.as_ref())
         .is_some()
+}
+
+fn finalize_without_source_backend(
+    transaction: &crate::runtime_adoption::UpgradeTransaction,
+    handoffs: &[PreparedRuntimeHandoff],
+    observe_supervisor: impl FnOnce() -> Result<(Option<u32>, usize, bool), String>,
+) -> Result<(), String> {
+    let browserless_source = transaction
+        .runtime_host_convergence
+        .as_ref()
+        .filter(|convergence| handoffs.is_empty() && convergence.lanes.is_empty())
+        .and_then(|convergence| convergence.old_host.as_ref());
+    if browserless_source
+        .map(recorded_runtime_host_is_absent)
+        .transpose()?
+        == Some(true)
+    {
+        // A prior resume can retire the source before acceptance is persisted.
+        // The removed route is expected once the exact source has exited.
+        return Ok(());
+    }
+
+    let (pid, manifests, running) = observe_supervisor()?;
+    if source_retirement_can_defer_to_supervisor(transaction, handoffs, pid, manifests, running) {
+        return Ok(());
+    }
+    Err("runtime source ingress backend is missing before finalize".to_string())
 }
 
 fn source_retirement_can_defer_to_supervisor(
@@ -14734,6 +14878,7 @@ mod tests {
                 socket_identity: "unix:fixture-runtime-host".to_string(),
                 authentication_record: "runtime-host.token".to_string(),
                 max_lanes: crate::runtime_host::DEFAULT_MAX_RUNTIME_LANES,
+                max_lanes_scope: "startup_snapshot".into(),
             })
             .unwrap(),
         )
@@ -14788,6 +14933,7 @@ mod tests {
                 socket_identity: "unix:fixture-live-replacement".to_string(),
                 authentication_record: "runtime-host.token".to_string(),
                 max_lanes: crate::runtime_host::DEFAULT_MAX_RUNTIME_LANES,
+                max_lanes_scope: "startup_snapshot".into(),
             })
             .unwrap(),
         )
@@ -17634,6 +17780,58 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn upgrade_accepts_ready_selected_doctor_after_previous_deadline() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = env::temp_dir().join(format!(
+            "agent-browser-doctor-deadline-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir(&root).unwrap();
+        let mut paths = install_paths(&root);
+        paths.binary = root.join("agent-browser");
+        let transaction =
+            new_upgrade_transaction(&paths, "candidate".into(), "a".repeat(64), "b".repeat(64));
+        let payload = serde_json::json!({
+            "success": false,
+            "data": {
+                "issues": [{"code": "workstation_upgrade_transaction_not_terminal"}],
+                "liveDashboardRuntime": {"workstationUpgrade": {
+                    "latestTransaction": {
+                        "transactionId": transaction.transaction_id,
+                        "state": "post_commit_validating"
+                    },
+                    "selectedGenerationId": transaction.candidate_generation_id
+                }},
+                "sessionSupervisors": {"sessions": [], "issues": []}
+            }
+        });
+        let remote_payload = serde_json::json!({"data": {
+            "install": {"data": payload},
+            "remoteControl": {
+                "rdpGatewayReady": true,
+                "privateDisplayAllocatorReady": true,
+                "routePoolReady": true,
+                "routeUrlReady": true,
+                "routeDisplayReady": true,
+                "routeDisplayAccessReady": true,
+                "browserLaunchReady": true
+            }
+        }});
+        let program = format!(
+            "#!/bin/sh\nif [ \"$1\" = install ]; then\n  sleep 46\n  printf '%s\\n' '{}'\nelse\n  printf '%s\\n' '{}'\nfi\n",
+            payload, remote_payload
+        );
+        fs::write(&paths.binary, program).unwrap();
+        fs::set_permissions(&paths.binary, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let outcome = verify_final_doctors(&paths, &root, &[], Some(&transaction), &[]);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(outcome, Ok(()));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn upgrade_progress_doctor_command_timeout_is_actionable_and_bounded() {
         let started = std::time::Instant::now();
         let result = run_final_doctor_observed_with_timeout(
@@ -17941,6 +18139,7 @@ mod tests {
         .unwrap();
 
         let manifest = serde_json::json!({
+            "dashboard": {"assetCount": 82, "totalBytes": 3252390},
             "schemaVersion": "agent-browser.runtime-manifest.v1",
         });
         let manifest_body = manifest.to_string();
@@ -18041,6 +18240,7 @@ mod tests {
         let generation_id = "generation-candidate";
         let manifest = serde_json::json!({
             "schemaVersion": "agent-browser.runtime-manifest.v1",
+            "dashboard": {"assetCount": 82, "totalBytes": 3252390},
         });
         let manifest_body = manifest.to_string();
         let manifest_sha256 = workstation_bytes_sha256(manifest_body.as_bytes());
@@ -18137,6 +18337,262 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ForwardDashboardRecoveryCase {
+        Healthy,
+        ForeignStagedGeneration,
+        LostCustody,
+        ChangedSeal,
+        FailedPhysicalProof,
+        CustodyLostDuringProof,
+    }
+
+    #[test]
+    fn forward_recovery_lost_custody_during_physical_proof_cannot_accept() {
+        forward_recovery_dashboard_fixture(ForwardDashboardRecoveryCase::CustodyLostDuringProof);
+    }
+
+    #[test]
+    fn forward_recovery_promotes_healthy_staged_dashboard_before_physical_proof() {
+        forward_recovery_dashboard_fixture(ForwardDashboardRecoveryCase::Healthy);
+    }
+
+    #[test]
+    fn forward_recovery_rejects_foreign_staged_dashboard_without_promotion() {
+        forward_recovery_dashboard_fixture(ForwardDashboardRecoveryCase::ForeignStagedGeneration);
+    }
+
+    #[test]
+    fn forward_recovery_rejects_lost_install_custody_without_promotion() {
+        forward_recovery_dashboard_fixture(ForwardDashboardRecoveryCase::LostCustody);
+    }
+
+    #[test]
+    fn forward_recovery_rejects_changed_candidate_seal_without_promotion() {
+        forward_recovery_dashboard_fixture(ForwardDashboardRecoveryCase::ChangedSeal);
+    }
+
+    #[test]
+    fn forward_recovery_does_not_accept_after_failed_physical_proof() {
+        forward_recovery_dashboard_fixture(ForwardDashboardRecoveryCase::FailedPhysicalProof);
+    }
+
+    fn forward_recovery_dashboard_fixture(case: ForwardDashboardRecoveryCase) {
+        use std::net::TcpListener;
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+
+        let root = env::temp_dir().join(format!(
+            "agent-browser-forward-dashboard-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let paths = install_paths(&root);
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let managed_port = listener.local_addr().unwrap().port();
+        let manifest = serde_json::json!({
+            "schemaVersion": "agent-browser.runtime-manifest.v1",
+            "dashboard": {"assetCount": 82, "totalBytes": 3252390},
+        })
+        .to_string();
+        let manifest_sha = workstation_bytes_sha256(manifest.as_bytes());
+        let done = Arc::new(AtomicBool::new(false));
+        let stop = done.clone();
+        let server = std::thread::spawn(move || {
+            while !stop.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream
+                            .set_read_timeout(Some(std::time::Duration::from_secs(1)))
+                            .unwrap();
+                        let mut request = [0; 1024];
+                        let _ = stream.read(&mut request);
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            manifest.len(),
+                            manifest
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(1))
+                    }
+                    Err(error) => panic!("fixture listener failed: {error}"),
+                }
+            }
+        });
+        let env_guard = EnvGuard::new(&["AGENT_BROWSER_WORKSTATION_ROOT"]);
+        env_guard.set("AGENT_BROWSER_WORKSTATION_ROOT", root.to_str().unwrap());
+        let args = WorkstationInstallArgs {
+            mode: InstallMode::Apply,
+            json: true,
+            force_browserless_upgrade: false,
+            runtime_replacement_policy: RuntimeReplacementPolicy::Preserve,
+            expected_runtime_replacement_plan_digest: None,
+            dashboard_port: managed_port - 1,
+            guacamole_port: 8092,
+        };
+        let mut prepared = prepare_payload_transaction(&root, &paths, &args, true).unwrap();
+        activate_prepared_payload_transaction(&mut prepared, &paths, true).unwrap();
+        commit_prepared_payload_transaction(&paths, &args, &mut prepared).unwrap();
+        let coordination =
+            crate::candidate_coordination::CandidateCoordinationStore::production(&root);
+        let custody = coordination
+            .start_or_join_install("forward-dashboard", "candidate", "artifact")
+            .unwrap();
+        prepared.transaction.successor_fields.insert(
+            "candidateInstallCustody".into(),
+            serde_json::to_value(&custody).unwrap(),
+        );
+        prepared.transaction.state =
+            crate::runtime_adoption::UpgradeTransactionState::OperatorRecoveryRequired;
+        prepared.transaction.stop_reason = Some("post_commit_doctor_failed".into());
+        if case == ForwardDashboardRecoveryCase::ChangedSeal {
+            prepared.transaction.candidate_binary_sha256 = "f".repeat(64);
+        }
+        if case == ForwardDashboardRecoveryCase::LostCustody {
+            let current = coordination.read().unwrap();
+            coordination
+                .apply(agent_browser_candidate::CoordinationRequest {
+                    request_id: "cancel-fixture-writer".into(),
+                    candidate_id: custody.candidate_id.clone(),
+                    artifact_id: custody.artifact_id.clone(),
+                    expected_revision: current.revision,
+                    expected_fencing_generation: current.fencing_generation,
+                    action: agent_browser_candidate::CoordinationAction::CancelActive {
+                        operation_id: custody.operation_id.clone(),
+                    },
+                })
+                .unwrap();
+        }
+        write_private_json_atomic(&prepared.transaction_path, &prepared.transaction).unwrap();
+        assert!(
+            crate::runtime_adoption::upgrade_runtime_preservation_proven(&prepared.transaction)
+        );
+        let original_transaction = fs::read(&prepared.transaction_path).unwrap();
+        let generation = prepared.transaction.candidate_generation_id.clone();
+        let ingress_path = root.join(".agent-browser/dashboard-ingress.json");
+        let repository = crate::dashboard_ingress::DashboardIngressRepository::new(&ingress_path);
+        let old = repository
+            .initialize(crate::dashboard_ingress::DashboardBackend::new(
+                "generation-old",
+                managed_port + 2,
+                "old-manifest",
+            ))
+            .unwrap();
+        let staged_generation = if case == ForwardDashboardRecoveryCase::ForeignStagedGeneration {
+            "foreign-generation"
+        } else {
+            &generation
+        };
+        repository
+            .stage_candidate(
+                old.revision,
+                crate::dashboard_ingress::DashboardBackend::new(
+                    staged_generation,
+                    managed_port + 1,
+                    manifest_sha,
+                ),
+            )
+            .unwrap();
+        env_guard.remove("AGENT_BROWSER_WORKSTATION_ROOT");
+        let recovered = recover_operator_required_upgrade_with_runtime(
+            &root,
+            &prepared.transaction.transaction_id,
+            false,
+            |_, _| Ok(serde_json::json!({"state":"ready"})),
+            |_, expected, ingress| {
+                if ingress["selectedBackend"]["generationId"] != expected {
+                    return Err("current_selection_dashboard_identity_unproven".into());
+                }
+                assert!(ingress["presentationReceipt"].is_null());
+                if case == ForwardDashboardRecoveryCase::FailedPhysicalProof {
+                    return Err("fixture_physical_proof_rejected".into());
+                }
+                if case == ForwardDashboardRecoveryCase::CustodyLostDuringProof {
+                    let current = coordination.read().unwrap();
+                    coordination
+                        .apply(agent_browser_candidate::CoordinationRequest {
+                            request_id: "cancel-during-physical-proof".into(),
+                            candidate_id: custody.candidate_id.clone(),
+                            artifact_id: custody.artifact_id.clone(),
+                            expected_revision: current.revision,
+                            expected_fencing_generation: current.fencing_generation,
+                            action: agent_browser_candidate::CoordinationAction::CancelActive {
+                                operation_id: custody.operation_id.clone(),
+                            },
+                        })
+                        .unwrap();
+                }
+                Ok(())
+            },
+        );
+        done.store(true, Ordering::Release);
+        server.join().unwrap();
+        if case == ForwardDashboardRecoveryCase::Healthy {
+            let result = recovered.expect(
+                "healthy staged candidate must be promoted before selected-generation proof",
+            );
+            assert_eq!(result["state"], "accepted");
+            assert_eq!(
+                repository.load().unwrap().selected_backend().generation_id,
+                generation
+            );
+            assert_ne!(
+                fs::read(&prepared.transaction_path).unwrap(),
+                original_transaction
+            );
+        } else {
+            let expected = match case {
+                ForwardDashboardRecoveryCase::ForeignStagedGeneration => {
+                    "workstation_forward_recovery_staged_dashboard_mismatch"
+                }
+                ForwardDashboardRecoveryCase::LostCustody => "candidate_install_custody_lost",
+                ForwardDashboardRecoveryCase::ChangedSeal => {
+                    "install_transaction_candidate_generation_changed"
+                }
+                ForwardDashboardRecoveryCase::FailedPhysicalProof => {
+                    "fixture_physical_proof_rejected"
+                }
+                ForwardDashboardRecoveryCase::CustodyLostDuringProof => {
+                    "candidate_install_custody_lost"
+                }
+                ForwardDashboardRecoveryCase::Healthy => unreachable!(),
+            };
+            assert!(recovered.unwrap_err().contains(expected));
+            assert!(
+                fs::read(&prepared.transaction_path).unwrap() == original_transaction,
+                "failed or fenced recovery must not persist Accepted"
+            );
+            let selected = repository
+                .load()
+                .unwrap()
+                .selected_backend()
+                .generation_id
+                .clone();
+            assert_eq!(
+                selected,
+                if matches!(
+                    case,
+                    ForwardDashboardRecoveryCase::FailedPhysicalProof
+                        | ForwardDashboardRecoveryCase::CustodyLostDuringProof
+                ) {
+                    generation
+                } else {
+                    "generation-old".into()
+                }
+            );
+        }
+        assert!(repository
+            .load()
+            .unwrap()
+            .last_presentation_receipt()
+            .is_none());
+        remove_generation_tree(&root).unwrap();
+    }
+
     #[test]
     fn managed_dashboard_promotion_accepts_exact_already_selected_backend() {
         use std::net::TcpListener;
@@ -18149,6 +18605,7 @@ mod tests {
         let generation_id = "generation-candidate";
         let manifest = serde_json::json!({
             "schemaVersion": "agent-browser.runtime-manifest.v1",
+            "dashboard": {"assetCount": 82, "totalBytes": 3252390},
         });
         let manifest_body = manifest.to_string();
         let manifest_sha256 = workstation_bytes_sha256(manifest_body.as_bytes());
@@ -19648,11 +20105,30 @@ mod tests {
         };
         assert!(!source_retirement_can_defer_to_supervisor(
             &transaction,
-            &[handoff],
+            std::slice::from_ref(&handoff),
             Some(41),
             1,
             true,
         ));
+
+        transaction
+            .runtime_host_convergence
+            .as_mut()
+            .unwrap()
+            .old_host
+            .as_mut()
+            .unwrap()
+            .pid = u32::MAX;
+        assert_eq!(
+            finalize_without_source_backend(&transaction, &[], || {
+                panic!("an absent source has no supervisor readiness dependency")
+            }),
+            Ok(())
+        );
+        assert_eq!(
+            finalize_without_source_backend(&transaction, &[handoff], || Ok((Some(42), 1, true))),
+            Err("runtime source ingress backend is missing before finalize".to_string())
+        );
     }
 
     #[test]
@@ -21066,6 +21542,55 @@ mod tests {
             .join(".agent-browser/runtime-adoption/transaction-artifacts")
             .exists());
 
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sqlite_installation_preview_and_upgrade_leave_selected_state_intact() {
+        use crate::native::service_store::{LockedServiceStateRepository, ServiceStateRepository};
+        let root = env::temp_dir().join(format!("sqlite-install-{}", uuid::Uuid::new_v4()));
+        let path = root.join(".agent-browser/service/state.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let repository = LockedServiceStateRepository::for_installation(path.clone()).unwrap();
+        let db = path.join("service.sqlite3");
+        let before = fs::read(&db).unwrap();
+        let preview = workstation_service_state_migration_preview(&root);
+        assert_eq!(preview["mutation"], false, "{preview}");
+        assert_eq!(
+            workstation_state_schema_compatibility(&root)["compatible"],
+            true
+        );
+        assert_eq!(fs::read(&db).unwrap(), before);
+        let mut transaction = new_upgrade_transaction(
+            &install_paths(&root),
+            "generation-candidate".to_string(),
+            "a".repeat(64),
+            "b".repeat(64),
+        );
+        transaction.state = crate::runtime_adoption::UpgradeTransactionState::CensusStable;
+        transaction.runtime_census_digest = Some("census-stable".to_string());
+        let receipt = transaction_path(&root, &transaction.transaction_id);
+        write_private_json_atomic(&receipt, &transaction).unwrap();
+        prepare_service_state_migration_transaction(&root, &receipt, &mut transaction).unwrap();
+        repository
+            .mutate(|state| {
+                state
+                    .unknown_fields
+                    .insert("later".into(), serde_json::json!(true));
+                Ok(())
+            })
+            .unwrap();
+        commit_prepared_service_state_migration(&mut transaction).unwrap();
+        restore_service_state_migration_record(
+            transaction.service_state_migration.as_mut().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            repository.load_snapshot().unwrap().unknown_fields["later"],
+            true
+        );
+        assert!(db.is_file());
         fs::remove_dir_all(root).unwrap();
     }
 

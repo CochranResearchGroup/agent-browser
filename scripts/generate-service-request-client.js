@@ -951,6 +951,13 @@ export interface ServiceViewTakeoverData {
 
 export interface ServiceRemoteViewRouteMutationData {
   status: string;
+  launchStatus?: "pending" | "opened" | "refused";
+  requestId?: string;
+  ownerRequestId?: string;
+  launchId?: string;
+  taskId?: string;
+  profileId?: string;
+  replayed?: boolean;
   handoffId?: string;
   handoffUrl?: string;
   createdAtMs?: number | null;
@@ -985,6 +992,7 @@ export interface ServiceRemoteViewRouteMutationData {
 export interface ServiceRemoteViewHandoffLink {
   handoffId: string | null;
   handoffUrl: string;
+  handoffExpiresAtMs?: number | null;
 }
 
 export interface ServiceRemoteViewHandoffResumeIntent {
@@ -1000,6 +1008,17 @@ export interface ServiceRemoteViewHandoffResumeIntent {
 }
 
 export interface ServiceControlPlaneAuthoritySummary {
+  /** Local guidance is separate from any retained authoritative owner failure. */
+  clientRecovery?: Record<string, unknown>;
+  failure?: unknown;
+  occurrenceId?: string | null;
+  logging?: unknown;
+  loggingReceipt?: unknown;
+  recoveryPlan?: unknown;
+  executableNextAction?: unknown;
+  recoveryRegistry?: unknown;
+  uncertainty?: unknown;
+  requestId?: string | null;
   mode: "unavailable" | "observation_only" | "effect_capable";
   observationCapable: boolean;
   effectCapable: boolean;
@@ -1485,6 +1504,10 @@ export interface ServiceBrowserRepairData {
 }
 
 export interface ServiceAuthenticationRunData {
+  /** Shared sign-in identity. The run ID still addresses only this participant. */
+  journeyId?: string;
+  /** Read status again before input. Only the service can authorize a turn. */
+  journeyRole?: "owner" | "waiting" | "verify" | "reconcile" | "finished";
   schemaVersion: "agent-browser.service-authentication-run.v2" | string;
   runId: string;
   state: string;
@@ -1555,7 +1578,20 @@ export interface ServiceRuntimeBackupCreateData {
   status: ServiceRuntimeBackupStatus;
 }
 
+/** Intended metadata and selection do not establish authenticated site identity. */
+export type ServiceWorkspaceProfileLibraryData =
+  | { profiles: Array<{
+      profile: import('./service-observability.generated.js').ServiceProfileRecord;
+      currentUse: Array<{ browserId: string; mode: string; sessionIds: string[] }>;
+      observedIdentity: { state: string; account: string | null };
+      relevantSitePolicyIds: string[];
+    }>; sitePolicies: Array<{ id: string; name: string }> }
+  | { profile: import('./service-observability.generated.js').ServiceProfileRecord }
+  | { state: 'selected' | 'choice_required' | 'conflict'; profileId: string | null;
+      candidates: string[]; reason: string; identityVerificationRequired: true };
+
 export interface ServiceRequestActionDataMap {
+  workspace_profile_library: ServiceWorkspaceProfileLibraryData;
   navigate: ServiceNavigateData;
   cdp_free_launch: ServiceCdpFreeLaunchData;
   external_byop_adopt: ServiceExternalByopAdoptData;
@@ -1684,9 +1720,11 @@ export type ServiceRequestDataForAction<TAction extends ServiceRequestAction> =
 export type ServiceFailureAxis = 'request' | 'service_state' | 'lifecycle_owner' | 'profile_lease' | 'profile_access' | 'presentation' | 'unknown';
 export type ServiceFailurePhase = 'ingress_validation' | 'process_mutex_wait' | 'file_lock_wait' | 'launch_admission' | 'child_admission' | 'commit' | 'finalize' | 'unknown';
 export type ServiceEffectState = 'no_effect' | 'effect_uncertain' | 'verified_effect';
-export type ServiceRetryDisposition = 'do_not_retry' | 'inspect_before_retry' | 'retry_same_request' | 'refresh_access_plan';
+export type ServiceRetryDisposition = 'do_not_retry' | 'inspect_before_retry' | 'retry_download_with_warning' | 'retry_same_request' | 'refresh_access_plan';
 
 export interface ServiceFailureRecourse {
+  occurrenceId?: string;
+  logging?: { state: "durable_pending" | "failed"; projection?: string; code?: string };
   schemaVersion: 'agent-browser.service-failure-recourse.v1' | string;
   code: string;
   axis: ServiceFailureAxis;
@@ -1701,6 +1739,7 @@ export interface ServiceFailureRecourse {
   waitMs?: number | null;
   holderOperation?: string | null;
   recoveryPlan?: Record<string, unknown> | null;
+  recoveryRegistry?: Record<string, unknown> | null;
   jobId?: string | null;
   traceId?: string | null;
   safeNextActions?: string[];
@@ -2517,7 +2556,7 @@ export declare function requestServiceRemoteViewOpen(
   options: ServiceRemoteViewOpenHttpOptions,
 ): Promise<ServiceRequestResponse<ServiceRemoteViewRouteMutationData>>;
 export declare function requestServiceRemoteViewHandoff(
-  options: ServiceRemoteViewOpenHttpOptions,
+  options: ServiceRemoteViewOpenHttpOptions & { includeExpiry?: boolean },
 ): Promise<ServiceRemoteViewHandoffLink>;
 export declare function deriveServiceRemoteViewHandoffResumeIntent(
   response: unknown,

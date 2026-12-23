@@ -637,4 +637,62 @@ for (const [label, text] of [
   );
 }
 
+const appOwnedOpen = navigator.match(
+  /if \(action.id === "launch" && node.profileId\?\.startsWith\("im-receipts-google-"\)\) \{([\s\S]*?)^    \}/m,
+)?.[1];
+assert.ok(appOwnedOpen, 'Google enrollments must have their own Open action');
+assert.match(appOwnedOpen, /requestImReceiptsBrowserView\(node.profileId\)/);
+assert.match(appOwnedOpen, /window\.location\.assign\(viewer\)/);
+assert.doesNotMatch(appOwnedOpen, /setNewSessionOpen|execCommand/);
+assert.match(appOwnedOpen, /catch \(error\) \{[\s\S]*setServiceError[\s\S]*return;/);
+
+const compact = readFileSync('packages/dashboard/src/components/compact-native-workspace.tsx', 'utf8');
+const library = readFileSync('packages/dashboard/src/components/workspace-library-dialog.tsx', 'utf8');
+const profileLibrary = readFileSync('packages/dashboard/src/components/profile-library.tsx', 'utf8');
+const manual = readFileSync('packages/dashboard/src/components/manual-browser-launch-dialog.tsx', 'utf8');
+assert.match(page, /<NativeBrowserWorkspace[\s\S]*<CompactNativeWorkspace/);
+assert.match(compact, /<ManualBrowserLaunchDialog/);
+assert.match(compact, /<WorkspaceLibraryDialog/);
+assert.match(library, /<ProfileLibrary onOpenProfile=/);
+assert.match(profileLibrary, /openProfile\(row.profile.id\)/);
+assert.match(profileLibrary, /await requestImReceiptsBrowserView\(profileId\)/);
+assert.match(manual, /await requestImReceiptsBrowserView\(appProfile\)/);
+
+const {requestImReceiptsBrowserView} = await import('../packages/dashboard/src/lib/im-receipts-browser.ts');
+const profileId = 'im-receipts-google-messages-main';
+const viewerUrl = 'https://remote-view.example.test/view/exact-window';
+const requestViewer = (payload, status = 200) => async (url, init) => {
+  assert.equal(url, '/api/service/im-receipts/live-view');
+  assert.equal(init.method, 'POST');
+  assert.deepEqual(JSON.parse(init.body), {profileId});
+  assert.equal(init.redirect, 'error');
+  return Response.json(payload, {status});
+};
+assert.equal(await requestImReceiptsBrowserView(profileId,
+  requestViewer({success:true,data:{url:viewerUrl}})), viewerUrl);
+assert.equal(await requestImReceiptsBrowserView(profileId,
+  requestViewer({success:false,error:'google_browser_profile_not_enrolled'},409)), null);
+assert.equal(await requestImReceiptsBrowserView('ordinary-profile', () => assert.fail('Unexpected owner request')), null);
+await assert.rejects(requestImReceiptsBrowserView(profileId,
+  requestViewer({success:false,error:'google_remote_view_owner_unverified'},409)), /could not verify/);
+await assert.rejects(requestImReceiptsBrowserView(profileId,
+  requestViewer({success:true,data:{url:'https://remote-view.example.test/view/exact-window?unexpected=1'}})), /invalid/);
+
 console.log('Dashboard workspace routing and retained compatibility checks passed');
+
+
+assert.match(
+  navigator,
+  /const fetchLauncherAccessPlan = useCallback\(async \(row: LauncherEligibilityRow\)[\s\S]*?params\.set\("runtimeProfile", row\.profileId\)[\s\S]*?\/access-plan\?/,
+  'The launcher must explicitly select the enrolled runtime profile so a readiness hint cannot substitute the browser-build default',
+);
+
+const appOwnedTakeControl = navigator.match(
+  /if \(action.id === "take-im-receipts-control" && node.profileId\) \{([\s\S]*?)^    \}/m,
+)?.[1];
+assert.ok(appOwnedTakeControl, 'Google enrollment must require an explicit Take control action');
+assert.match(serviceWorkspaces, /id: "take-im-receipts-control", label: "Take control"/);
+assert.match(appOwnedTakeControl, /\/im-receipts\/take-control/);
+assert.match(appOwnedTakeControl, /profileId: node.profileId, operationId: crypto\.randomUUID\(\)/);
+assert.match(appOwnedTakeControl, /window\.location\.assign\(viewer.href\)/);
+assert.doesNotMatch(appOwnedOpen, /take-control|operationId/);

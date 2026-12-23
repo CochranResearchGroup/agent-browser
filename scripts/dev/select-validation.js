@@ -3,7 +3,7 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 
-import { classifyValidationSelection } from '../lib/validation-selection.js';
+import { isAuthenticationSkillSurface, nativeTabExpiryFixtures, railRegressionChecks, classifyValidationSelection, isAuthCompositionSurface, isViewerInputPresentationSurface } from '../lib/validation-selection.js';
 
 const args = process.argv.slice(2);
 const baseArgIndex = args.findIndex((arg) => arg === '--base');
@@ -25,9 +25,12 @@ if (!base || !head || (githubOutputArgIndex >= 0 && !githubOutput)) {
 }
 
 const files = changedFiles(base, head, { includeWorktree: !ci });
-const selection = classifyValidationSelection(files);
+const classified = classifyValidationSelection(files);
+const unknownFiles = [...new Set(files.flatMap(file => classifyValidationSelection([file]).unknownFiles))].sort();
+const selection = { ...classified, unknownFiles };
 const recommendations = selectRecommendations(files, base);
-const report = { base, head, ...selection, recommendations };
+const coverage = { complete: selection.unknownFiles.length === 0, gaps: selection.unknownFiles.map(file => ({file, reason: 'unknown_surface'})) };
+const report = { base, head, ...selection, recommendations, coverage };
 
 if (githubOutput) writeGithubOutputs(githubOutput, report);
 
@@ -218,6 +221,42 @@ function selectRecommendations(files, base) {
     add('pnpm test:service-client-types', 'service client type coverage may drift');
   }
 
+  if (files.some(file => [
+    'scripts/lib/p47-viewer-client.js',
+    'scripts/smoke-remote-headed-utils.js',
+    'scripts/test-p47-viewer-client-separation.js',
+  ].includes(file))) {
+    add('pnpm test:p47-viewer-client-separation', 'viewer-client ownership or manifest discovery fixture changed');
+  }
+
+  if (files.some(isViewerInputPresentationSurface)) {
+    add('pnpm exec node --test scripts/test-viewer-input-presentation.mjs',
+      'paired viewer measurement or its display witness changed');
+  }
+  if (files.some(file => [
+    'scripts/run-paired-native-viewer.py',
+    'scripts/smoke-bound-viewer-outage.js',
+    'scripts/smoke-mcp-workflow-handoff.js',
+    'scripts/viewer-fixture-signals.py',
+    'scripts/viewer-fixture-worker.py',
+    'scripts/test-viewer-fixture-signals.py',
+    'scripts/test-viewer-fixture-worker.py',
+  ].includes(file))) {
+    add('pnpm test:viewer-fixture-cleanup', 'paired viewer process ownership and cleanup changed');
+  }
+
+  if (files.includes('scripts/test-cross-seam-interlocks.js')) {
+    add('pnpm test:cross-seam-interlocks', 'cross-seam service and dashboard routing fixture changed');
+  }
+
+  for (const [file, command, reason] of [
+    ['scripts/test-dashboard-service-trace.js', 'pnpm test:dashboard-trace', 'dashboard service trace fixture changed'],
+    ['scripts/test-dashboard-superuser-operator-agent.js', 'pnpm test:dashboard-superuser-operator-agent', 'dashboard operator launch fixture changed'],
+    ['scripts/test-dashboard-workspace-nodes.js', 'pnpm test:dashboard-workspace-nodes', 'dashboard workspace navigator fixture changed'],
+  ]) {
+    if (files.includes(file)) add(command, reason);
+  }
+
   if (files.some(isBrowserCapabilityRegistryDraftSurface)) {
     add(
       'pnpm test:browser-capability-registry-draft',
@@ -225,8 +264,34 @@ function selectRecommendations(files, base) {
     );
   }
 
+  if (files.some(file => /auth-composition-preflight|run-owner-auth-source/.test(file))) {
+    add('pnpm test:auth-composition-preflight', 'Auth aggregate preflight or its public regressions changed');
+  }
+
+  if (files.some(isAuthCompositionSurface)) {
+    add('pnpm test:owner-auth-source', 'Auth owner implementation, fixture or composition changed');
+    add('pnpm test:standalone-auth-bootstrap', 'Auth default verified bootstrap changed or is composed');
+  }
+
+  if (files.some(file => /^(?:docs\/|skills\/|README\.md$|ROADMAP\.md$|RUNBOOK.*\.md$|AGENTS\.md$|CONTEXT\.md$)/.test(file))) {
+    add('pnpm test:policy-wiring', 'documentation or governance wiring changed');
+    add(`pnpm test:documentation-links -- --base ${base}`, 'changed documentation link targets');
+  }
+
+  const broadLoginInputs = classifyValidationSelection(files).tier === 'broad';
+  if (broadLoginInputs || files.some(isAuthenticationSkillSurface) || files.some(file => /^(?:packages\/client\/src\/login-(?:progress|discovery|recovery|verification|continuation|workflow)\.(?:js|d\.ts)|scripts\/test-login-(?:progress|discovery|recovery|verification|continuation|workflow)\.mjs)$/.test(file) || file === 'packages/client/src/hosted-auth-helper.js' || file === 'packages/client/src/hosted-auth-helper.d.ts')) {
+    add('pnpm test:login-workflow', 'public login workflow contract changed');
+  }
+  if (broadLoginInputs || files.some(file => ['scripts/dev/check-login-workflow.mjs', 'scripts/test-login-validation.mjs', '.husky/pre-push'].includes(file))) {
+    add('pnpm test:login-workflow-gate', 'local login publication gate changed');
+  }
+
   if (files.some(isServiceClientSurface)) {
     add('pnpm test:service-client', 'service client package, examples, or generated helpers changed');
+  }
+
+  if (files.some(file => ['scripts/lib/development-runtime.js', 'scripts/test-development-runtime.js'].includes(file))) {
+    add('pnpm test:development-runtime', 'development service installation or its fixture changed');
   }
 
   if (files.some(isRepositoryToolingSurface)) {
@@ -242,6 +307,22 @@ function selectRecommendations(files, base) {
 
   if (files.some((file) => file.startsWith('docs/src/app/') || file.startsWith('docs/src/components/') || file === 'docs/package.json')) {
     add('pnpm --dir docs build', 'docs site changed');
+  }
+
+  if (files.some(file => [
+    'scripts/test-taught-guide-discovery.mjs',
+    'cli/src/native/teaching_revisions.rs',
+  ].includes(file))) {
+    add('pnpm test:taught-guide-discovery', 'verify task-based guide discovery with a candidate binary and a local Ollama chat model');
+  }
+
+  if (files.some((file) => nativeTabExpiryFixtures.has(file) || file.includes("browser_session_runtime/native_tab") || file.endsWith("/chromium_tab_strip.py") || file.endsWith("/workspace_tab_expiry_tests.rs"))) {
+    add("pnpm test:native-tab-expiry", "native tab retirement or its physical fixture changed");
+  }
+
+  for (const file of files) {
+    const check = railRegressionChecks.get(file);
+    if (check) add('pnpm ' + check, 'native rail or viewer regression fixture changed');
   }
 
   // Keep the real hook/cache seam selected even for test- or fixture-only changes.
@@ -326,7 +407,28 @@ function selectRecommendations(files, base) {
     if (files.some((file) => file === 'packages/dashboard/src/components/service-panel.tsx' || file === 'packages/dashboard/src/app/page.tsx')) {
       add('pnpm test:dashboard-inspector-actions', 'dashboard service inspector action wiring changed');
     }
+    if (files.includes('scripts/test-compact-native-workspace.cjs')) {
+      add('pnpm test:compact-native-workspace', 'compact dashboard workspace fixture changed');
+    }
     add('pnpm build:dashboard', 'dashboard package or dashboard UI changed');
+    if (files.some(file => [
+      'packages/dashboard/src/app/page.tsx',
+      'packages/dashboard/src/components/known-desktop-viewport.tsx',
+      'packages/dashboard/src/components/native-task-viewport.tsx',
+      'packages/dashboard/src/components/native-desktop-frame.tsx',
+      'packages/dashboard/src/lib/native-task-focus.ts',
+      'packages/dashboard/scripts/test-known-desktop.mjs',
+    ].includes(file))) {
+      add('pnpm test:known-desktop', 'measure selection and first image with pending inventory and focus');
+    }
+    if (files.some(file => [
+      'packages/dashboard/scripts/install-bootstrap-recovery.mjs',
+      'packages/dashboard/scripts/test-bootstrap-recovery.mjs',
+      'packages/dashboard/src/components/workspace-auth-gate.tsx',
+      'packages/dashboard/package.json',
+    ].includes(file))) {
+      add('pnpm test:dashboard-bootstrap-recovery', 'verify startup script recovery against the built workspace pages');
+    }
     add(
       'pnpm publish:local-dashboard -- --expect-marker <changed-ui-marker>',
       'operator-visible dashboard QA must rebuild the embedded binary, restart the user dashboard service, and prove port 4848 serves the change',
@@ -356,7 +458,7 @@ function selectRecommendations(files, base) {
     add('pnpm test:remote-view-handoff-docs', 'agent and operator remote-view handoff guidance changed');
   }
 
-  if (files.some((file) => file.startsWith('scripts/') || file === '.github/workflows/ci.yml')) {
+  if (files.some((file) => file === 'scripts/dev/select-validation.js' || file.startsWith('scripts/lib/validation-') || file.startsWith('scripts/test-validation-') || file.startsWith('.github/workflows/'))) {
     add('node scripts/dev/select-validation.js --base HEAD --json', 'validation selector or CI scripts changed');
   }
   if (files.some((file) =>
@@ -386,11 +488,8 @@ function isRustWorkspaceSurface(file) {
     file === 'cli/Cargo.toml' ||
     file === 'cli/build.rs' ||
     file.startsWith('cli/src/') ||
-    file.startsWith('crates/agent-browser-candidate/') ||
-    file.startsWith('crates/agent-browser-cdp/') ||
-    file.startsWith('crates/agent-browser-challenge-control/') ||
-    file.startsWith('crates/agent-browser-desktop-services/') ||
-    file.startsWith('crates/agent-browser-lease-authority/')
+    file.startsWith('cli/tests/') ||
+    file.startsWith('crates/')
   );
 }
 
@@ -499,8 +598,9 @@ function isServiceClientSurface(file) {
 }
 
 function isRepositoryToolingSurface(file) {
+  if (['scripts/dev/check-login-workflow.mjs', 'scripts/test-login-validation.mjs', '.husky/pre-push'].includes(file)) return true;
   return (
-    file === 'scripts/dev/run-validation.js' ||
+    file === 'scripts/dev/run-validation.js' || file === 'scripts/dev/validation-plan.mjs' || file === 'scripts/dev/assess-validation.mjs' || file === 'scripts/lib/local-validation.mjs' || file === 'scripts/test-local-validation.mjs' ||
     file === 'scripts/test-validation-runner.js' ||
     file === 'scripts/candidate-build.js' ||
     file.startsWith('scripts/lib/candidate-build-') ||
@@ -614,6 +714,16 @@ function focusedRustTestCommands(files) {
     }
   };
 
+  if (files.some(file => file.startsWith('cli/tests/'))) {
+    add('scripts/ci/rust-tests.sh --compartment cli-integration', 'CLI Rust integration-test behavior changed');
+  }
+
+  for (const name of ['agent-browser-service-model', 'agent-browser-authentication-control', 'agent-browser-challenge-visual-adapter']) {
+    if (files.some(file => file.startsWith(`crates/${name}/`))) {
+      add(`scripts/ci/cargo-safe.sh test --manifest-path Cargo.toml -p ${name} -- --test-threads=1`, `${name} library behavior changed`);
+    }
+  }
+
   if (files.some((file) => file.startsWith('crates/agent-browser-candidate/'))) {
     add(
       'scripts/ci/rust-tests.sh --compartment candidate',
@@ -708,7 +818,8 @@ function mapChecks(checks) {
   }));
 }
 
-function printText({ base, head, changedFiles: files, tier, exclusions, recommendations }) {
+function printText({ base, head, changedFiles: files, tier, exclusions, recommendations, coverage }) {
+  if (!coverage.complete) console.log(`Unresolved coverage: ${coverage.gaps.map(gap => gap.file).join(', ')}`);
   console.log(`Validation base: ${base}`);
   console.log(`Validation head: ${head}`);
   console.log(`Validation tier: ${tier}`);

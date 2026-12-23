@@ -1,3 +1,6 @@
+#[cfg(test)]
+pub(crate) mod test_ingress;
+
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
@@ -14,16 +17,13 @@ pub(crate) use operator_focus::{
     verify_operator_focus_scope, verify_operator_tab_close, OperatorFocusScope,
 };
 
-pub(super) fn require_current_operator_role(username: &str) -> Result<(), String> {
-    if load_auth_store()?
-        .users
-        .iter()
-        .any(|user| user.username == username && user.role == DASHBOARD_ROLE_SUPERUSER)
-    {
-        Ok(())
-    } else {
-        Err("operator_controller_authority_required: current superuser role required".into())
-    }
+/// Validate the exact principal supplied by the owner or a signed request proof.
+/// This is a shape check, not an authentication or local-role lookup.
+fn operator_principal_is_valid(principal: &str) -> bool {
+    !principal.is_empty()
+        && principal.len() <= 1024
+        && principal.trim() == principal
+        && !principal.chars().any(char::is_control)
 }
 
 const AUTH_FILE_ENV: &str = "AGENT_BROWSER_DASHBOARD_AUTH_FILE";
@@ -32,8 +32,8 @@ const AUTH_FILE_NAME: &str = "dashboard-auth.json";
 const BOOTSTRAP_CREDENTIAL_FILE_NAME: &str = "dashboard-auth.env";
 const PBKDF2_ITERATIONS: u32 = 120_000;
 const SESSION_COOKIE: &str = "agent_browser_dashboard_session";
-/// Dashboard sessions persist for thirty days and are renewed by the
-/// authenticated status check that runs whenever the dashboard loads.
+/// Legacy format retained only for regressions proving old cookies are refused.
+#[cfg(test)]
 const SESSION_TTL_SECONDS: u64 = 30 * 24 * 60 * 60;
 pub(super) const DASHBOARD_ROLE_SUPERUSER: &str = "superuser";
 pub(super) const DASHBOARD_ROLE_OBSERVER: &str = "observer";
@@ -62,6 +62,7 @@ struct DashboardAuthUser {
 
 #[derive(Debug, Clone)]
 pub(super) struct DashboardAuthIdentity {
+    ingress: bool,
     pub username: String,
     pub display_name: String,
     pub role: String,
@@ -186,155 +187,43 @@ pub(super) fn ensure_dashboard_auth_config() -> Result<DashboardAuthPaths, Strin
     })
 }
 
+/// Only the shared Authelia owner can establish dashboard authentication.
+/// Native sessions stay disabled until Remote View can interoperate with them.
 pub(super) fn auth_status_response(
     headers: &[(String, String)],
     secure_cookie: bool,
 ) -> DashboardAuthResponse {
-    let paths = match ensure_dashboard_auth_config() {
-        Ok(paths) => paths,
-        Err(err) => {
-            return json_response(
-                "500 Internal Server Error",
-                json!({"success": false, "error": err}),
-            )
-        }
-    };
     let identity = match authenticate_headers(headers) {
         Ok(identity) => identity,
-        Err(err) => {
-            return json_response(
-                "500 Internal Server Error",
-                json!({
-                    "success": false,
-                    "authenticated": false,
-                    "errorCode": "dashboard_auth_verification_failed",
-                    "error": err,
-                }),
-            )
-        }
+        Err(err) => return authentication_error_response(&err),
     };
-    let mut payload = json!({
-        "authenticated": identity.is_some(),
-        "user": identity.as_ref().map(identity_json),
-        "cookieSecure": secure_cookie,
-        "sessionPersistence": {
-            "maxAgeSeconds": SESSION_TTL_SECONDS,
-            "rollingRefresh": true,
-        },
-    });
-    if identity.is_some() {
-        payload["credentialStore"] = json!(paths.auth_file);
-        payload["bootstrapCredentialFile"] = json!(paths.bootstrap_credential_file);
-    }
-    let mut response = json_response("200 OK", payload);
-    if let Some(identity) = identity.as_ref() {
-        let store = match load_auth_store() {
-            Ok(store) => store,
-            Err(err) => {
-                return json_response(
-                    "500 Internal Server Error",
-                    json!({
-                        "success": false,
-                        "authenticated": false,
-                        "errorCode": "dashboard_auth_refresh_failed",
-                        "error": err,
-                    }),
-                )
-            }
-        };
-        let cookie = match create_session_cookie(&store, identity, secure_cookie) {
-            Ok(cookie) => cookie,
-            Err(err) => {
-                return json_response(
-                    "500 Internal Server Error",
-                    json!({
-                        "success": false,
-                        "authenticated": false,
-                        "errorCode": "dashboard_auth_refresh_failed",
-                        "error": err,
-                    }),
-                )
-            }
-        };
-        response.headers.push(("Set-Cookie".to_string(), cookie));
-    }
-    response
+    json_response(
+        "200 OK",
+        json!({
+            "authenticated": identity.is_some(),
+            "user": identity.as_ref().map(identity_json),
+            "cookieSecure": secure_cookie,
+            "nativeAuthenticationEnabled": false,
+            "sessionPersistence": {"maxAgeSeconds": null, "rollingRefresh": false},
+        }),
+    )
 }
 
+/// Refuse native password login even for valid old credentials. Ingress owns
+/// sign-in for both the workspace and its Remote View dependency.
 pub(super) fn login_response(
-    headers: &[(String, String)],
-    body: &str,
-    secure_cookie: bool,
+    _headers: &[(String, String)],
+    _body: &str,
+    _secure_cookie: bool,
 ) -> DashboardAuthResponse {
-    let parsed: serde_json::Value = match serde_json::from_str(body) {
-        Ok(value) => value,
-        Err(_) => {
-            return json_response(
-                "400 Bad Request",
-                json!({"success": false, "authenticated": false, "error": "Invalid login payload"}),
-            )
-        }
-    };
-    let username = parsed
-        .get("username")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("")
-        .trim();
-    let password = parsed
-        .get("password")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("");
-
-    let store = match load_auth_store() {
-        Ok(store) => store,
-        Err(err) => {
-            return json_response(
-                "500 Internal Server Error",
-                json!({"success": false, "error": err}),
-            )
-        }
-    };
-    let Some(user) = store.users.iter().find(|user| user.username == username) else {
-        return json_response(
-            "401 Unauthorized",
-            json!({"success": false, "authenticated": false, "error": "Invalid username or password"}),
-        );
-    };
-    if !verify_password(password, &user.password_hash) {
-        return json_response(
-            "401 Unauthorized",
-            json!({"success": false, "authenticated": false, "error": "Invalid username or password"}),
-        );
-    }
-
-    let identity = DashboardAuthIdentity {
-        username: user.username.clone(),
-        display_name: user.display_name.clone(),
-        role: user.role.clone(),
-    };
-    let cookie = match create_session_cookie(&store, &identity, secure_cookie) {
-        Ok(cookie) => cookie,
-        Err(err) => {
-            return json_response(
-                "500 Internal Server Error",
-                json!({"success": false, "error": err}),
-            )
-        }
-    };
-    let mut response = json_response(
-        "200 OK",
-        json!({"success": true, "authenticated": true, "user": identity_json(&identity)}),
-    );
-    response
-        .headers
-        .push(("Set-Cookie".to_string(), cookie.to_string()));
-
-    if let Some(next) = login_next_path(headers) {
-        response
-            .headers
-            .push(("X-Agent-Browser-Next".to_string(), next));
-    }
-    response
+    json_response(
+        "403 Forbidden",
+        json!({
+            "success": false, "authenticated": false,
+            "errorCode": "native_auth_disabled",
+            "error": "Sign in through the Authelia-protected workspace URL. Native dashboard authentication is disabled until Remote View authentication interoperates.",
+        }),
+    )
 }
 
 pub(super) fn logout_response(secure_cookie: bool) -> DashboardAuthResponse {
@@ -364,30 +253,8 @@ pub(super) fn verify_forward_auth_response(
                 json!({"success": false, "error": err}),
             )
         }),
-        Ok(None) => {
-            let next = forwarded_request_target(headers).unwrap_or_else(|| "/".to_string());
-            let location = forwarded_login_location(headers, &next);
-            DashboardAuthResponse {
-                status: if header_value(headers, "x-forwarded-uri").is_some() {
-                    "302 Found".to_string()
-                } else {
-                    "401 Unauthorized".to_string()
-                },
-                content_type: "application/json; charset=utf-8",
-                headers: vec![("Location".to_string(), location)],
-                body: json!({
-                    "success": false,
-                    "authenticated": false,
-                    "error": "Login required",
-                })
-                .to_string()
-                .into_bytes(),
-            }
-        }
-        Err(err) => json_response(
-            "500 Internal Server Error",
-            json!({"success": false, "error": err}),
-        ),
+        Ok(None) => unauthorized_api_response(false),
+        Err(err) => authentication_error_response(&err),
     }
 }
 
@@ -450,16 +317,13 @@ pub(super) fn forbidden_api_response(message: &str) -> DashboardAuthResponse {
     )
 }
 
+/// Compatibility entry for existing operator routes. Verified Authelia admission
+/// grants workspace access; local account roles cannot add a second gate.
 pub(super) fn require_superuser(
     headers: &[(String, String)],
     secure_cookie: bool,
 ) -> Result<DashboardAuthIdentity, DashboardAuthResponse> {
-    let identity = require_authenticated(headers, secure_cookie)?;
-    if identity.role == DASHBOARD_ROLE_SUPERUSER {
-        Ok(identity)
-    } else {
-        Err(forbidden_api_response("Superuser role required"))
-    }
+    require_authenticated(headers, secure_cookie)
 }
 
 pub(super) fn require_authenticated(
@@ -469,24 +333,155 @@ pub(super) fn require_authenticated(
     match authenticate_headers(headers) {
         Ok(Some(identity)) => Ok(identity),
         Ok(None) => Err(unauthorized_api_response(secure_cookie)),
-        Err(err) => Err(json_response(
-            "500 Internal Server Error",
-            json!({"success": false, "error": err}),
-        )),
+        Err(err) => Err(authentication_error_response(&err)),
     }
 }
 
 pub(super) fn authenticate_headers(
     headers: &[(String, String)],
 ) -> Result<Option<DashboardAuthIdentity>, String> {
-    let Some(cookie_header) = header_value(headers, "cookie") else {
+    // Never accept a native cookie, including a previously valid signed one.
+    // Each protected request must prove the shared dependency-owner session.
+    authenticate_ingress(headers)
+}
+
+/// Preserve authorization failures separately from owner/configuration failures.
+/// Never return owner bodies, cookie values, or verifier URLs to clients.
+pub(super) fn authentication_error_response(error: &str) -> DashboardAuthResponse {
+    if error == "workspace_ingress_access_denied" {
+        return json_response(
+            "403 Forbidden",
+            json!({"success": false, "authenticated": false, "authorized": false, "errorCode": "workspace_access_denied", "error": "Workspace access denied by Authelia. Check the workspace ingress permissions."}),
+        );
+    }
+    json_response(
+        "503 Service Unavailable",
+        json!({"success": false, "authenticated": false, "errorCode": "workspace_auth_unavailable", "error": "Workspace authentication service unavailable. Check the reviewed ingress verifier configuration."}),
+    )
+}
+
+/// Verify the existing ingress owner's session directly. Caller identity and
+/// forwarded headers never establish authority. Authelia admission is the only
+/// workspace access gate; legacy local accounts and roles confer no authority.
+fn authenticate_ingress(
+    headers: &[(String, String)],
+) -> Result<Option<DashboardAuthIdentity>, String> {
+    const VERIFY: &str = "AGENT_BROWSER_DASHBOARD_INGRESS_VERIFY_URL";
+    const WORKSPACE: &str = "AGENT_BROWSER_DASHBOARD_INGRESS_WORKSPACE_URL";
+    let values = [VERIFY, WORKSPACE].map(|key| std::env::var(key).ok());
+    if values.iter().all(Option::is_none) {
+        return Err("workspace_ingress_configuration_missing".into());
+    }
+    let invalid = || "workspace_ingress_configuration_invalid".to_string();
+    let [Some(endpoint), Some(workspace)] = values else {
+        return Err(invalid());
+    };
+    let endpoint = url::Url::parse(&endpoint).map_err(|_| invalid())?;
+    let workspace = url::Url::parse(&workspace).map_err(|_| invalid())?;
+    let loopback = endpoint
+        .host_str()
+        .and_then(|host| host.parse::<std::net::IpAddr>().ok())
+        .is_some_and(|address| address.is_loopback());
+    if !(endpoint.scheme() == "https" || (endpoint.scheme() == "http" && loopback))
+        || endpoint.host_str().is_none()
+        || !endpoint.username().is_empty()
+        || endpoint.password().is_some()
+        || endpoint.path() != "/api/authz/forward-auth"
+        || endpoint.query().is_some()
+        || endpoint.fragment().is_some()
+        || workspace.scheme() != "https"
+        || workspace.host_str().is_none()
+        || !workspace.username().is_empty()
+        || workspace.password().is_some()
+        || workspace.fragment().is_some()
+    {
+        return Err(invalid());
+    }
+    let Some(cookie) = header_value(headers, "cookie") else {
         return Ok(None);
     };
-    let Some(token) = cookie_value(cookie_header, SESSION_COOKIE) else {
+    // Bound concurrent owner requests without caching identities or allowing
+    // unbounded thread creation during an owner outage.
+    static IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    use std::sync::atomic::Ordering;
+    struct Permit;
+    impl Drop for Permit {
+        fn drop(&mut self) {
+            IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    IN_FLIGHT
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+            (count < 8).then_some(count + 1)
+        })
+        .map_err(|_| "workspace_ingress_busy".to_string())?;
+    let _permit = Permit;
+    let cookie = cookie.to_string();
+    let (status, principal) = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| "workspace_ingress_unavailable".to_string())?
+            .block_on(async move {
+                let client = reqwest::Client::builder()
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .connect_timeout(std::time::Duration::from_secs(1))
+                    .read_timeout(std::time::Duration::from_secs(2))
+                    .timeout(std::time::Duration::from_secs(3))
+                    .build()
+                    .map_err(|_| "workspace_ingress_unavailable".to_string())?;
+                let response = client
+                    .get(endpoint)
+                    .header("Cookie", cookie)
+                    .header("X-Forwarded-Method", "GET")
+                    .header("X-Forwarded-Proto", workspace.scheme())
+                    .header(
+                        "X-Forwarded-Host",
+                        &workspace[url::Position::BeforeHost..url::Position::AfterPort],
+                    )
+                    .header(
+                        "X-Forwarded-URI",
+                        &workspace[url::Position::BeforePath..url::Position::AfterQuery],
+                    )
+                    .send()
+                    .await
+                    .map_err(|_| "workspace_ingress_unavailable".to_string())?;
+                let principals = response
+                    .headers()
+                    .get_all("Remote-User")
+                    .iter()
+                    .collect::<Vec<_>>();
+                let principal = if principals.len() == 1 {
+                    principals[0].to_str().ok().map(str::to_string)
+                } else {
+                    None
+                };
+                Ok::<_, String>((response.status().as_u16(), principal))
+            })
+    })
+    .join()
+    .map_err(|_| "workspace_ingress_unavailable".to_string())??;
+    if matches!(status, 401 | 302 | 303) {
         return Ok(None);
-    };
-    let store = load_auth_store()?;
-    verify_session_token(&store, &token)
+    }
+    if status == 403 {
+        return Err("workspace_ingress_access_denied".into());
+    }
+    if status != 200 {
+        return Err("workspace_ingress_unavailable".into());
+    }
+    let principal = principal
+        .filter(|value| operator_principal_is_valid(value))
+        .ok_or_else(|| "workspace_ingress_invalid_response".to_string())?;
+    Ok(Some(DashboardAuthIdentity {
+        ingress: true,
+        username: principal.clone(),
+        display_name: principal,
+        // Compatibility projection for existing operator UI and API consumers.
+        // This value comes from verified ingress admission, never a local role.
+        role: DASHBOARD_ROLE_SUPERUSER.into(),
+    }))
 }
 
 pub(super) fn request_is_secure(headers: &[(String, String)]) -> bool {
@@ -732,6 +727,7 @@ fn hash_password(password: &str) -> Result<String, String> {
     ))
 }
 
+#[cfg(test)]
 fn verify_password(password: &str, encoded: &str) -> bool {
     let parts = encoded.split('$').collect::<Vec<_>>();
     if parts.len() != 4 || parts[0] != "pbkdf2-sha256" {
@@ -770,6 +766,7 @@ fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32]
     output
 }
 
+#[cfg(test)]
 fn create_session_cookie(
     store: &DashboardAuthStore,
     identity: &DashboardAuthIdentity,
@@ -789,6 +786,7 @@ fn expired_session_cookie(secure_cookie: bool) -> String {
     )
 }
 
+#[cfg(test)]
 fn create_session_token(
     store: &DashboardAuthStore,
     identity: &DashboardAuthIdentity,
@@ -807,6 +805,7 @@ fn create_session_token(
     ))
 }
 
+#[cfg(test)]
 fn verify_session_token(
     store: &DashboardAuthStore,
     token: &str,
@@ -850,10 +849,62 @@ fn verify_session_token(
         return Ok(None);
     };
     Ok(Some(DashboardAuthIdentity {
+        ingress: false,
         username: user.username.clone(),
         display_name: user.display_name.clone(),
         role: user.role.clone(),
     }))
+}
+
+/// Carry the authenticated rail click through the daemon socket. Bind the
+/// exact task and browser so a request cannot be widened to browser scope.
+/// The owner allocates a new session sequence on reopen. A delayed delivery
+/// can therefore finish the original close without targeting its successor.
+fn session_close_payload(command: &serde_json::Value) -> Result<Vec<u8>, String> {
+    let field = |name: &str| {
+        command[name]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("session_close_binding_missing")
+    };
+    if command["action"] != "browser_session_close"
+        || command["scope"] != "task"
+        || command["leaveOpen"] != false
+    {
+        return Err("session_close_binding_changed".into());
+    }
+    serde_json::to_vec(&(
+        "operator-session-close-v1",
+        field("sessionId")?,
+        field("browserId")?,
+        field("operator")?,
+    ))
+    .map_err(|e| e.to_string())
+}
+
+pub(super) fn sign_session_close(
+    command: &mut serde_json::Value,
+    username: &str,
+) -> Result<(), String> {
+    command["operator"] = serde_json::json!(username);
+    let signature = sign_payload(&load_auth_store()?, &session_close_payload(command)?)?;
+    command["operatorSessionCloseProof"] = serde_json::json!(URL_SAFE_NO_PAD.encode(signature));
+    Ok(())
+}
+
+pub(crate) fn verify_session_close(command: &serde_json::Value) -> Result<(), String> {
+    let payload = session_close_payload(command)?;
+    let provided = command["operatorSessionCloseProof"]
+        .as_str()
+        .and_then(|s| URL_SAFE_NO_PAD.decode(s).ok())
+        .unwrap_or_default();
+    if !constant_time_eq(&sign_payload(&load_auth_store()?, &payload)?, &provided) {
+        return Err(
+            "session_close_request_changed: refresh the selected session and click Close again"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 fn sign_payload(store: &DashboardAuthStore, payload: &[u8]) -> Result<Vec<u8>, String> {
@@ -866,6 +917,7 @@ fn sign_payload(store: &DashboardAuthStore, payload: &[u8]) -> Result<Vec<u8>, S
     Ok(mac.finalize().into_bytes().to_vec())
 }
 
+#[cfg(test)]
 fn cookie_value(cookie_header: &str, name: &str) -> Option<String> {
     cookie_header.split(';').find_map(|part| {
         let (candidate, value) = part.trim().split_once('=')?;
@@ -885,41 +937,17 @@ fn identity_json(identity: &DashboardAuthIdentity) -> serde_json::Value {
         "username": identity.username.clone(),
         "displayName": identity.display_name.clone(),
         "role": identity.role.clone(),
+        "authenticationSource": if identity.ingress { "ingress" } else { "local" },
     })
 }
 
-fn json_response(status: &str, value: serde_json::Value) -> DashboardAuthResponse {
+pub(super) fn json_response(status: &str, value: serde_json::Value) -> DashboardAuthResponse {
     DashboardAuthResponse {
         status: status.to_string(),
         content_type: "application/json; charset=utf-8",
         headers: Vec::new(),
         body: value.to_string().into_bytes(),
     }
-}
-
-fn forwarded_request_target(headers: &[(String, String)]) -> Option<String> {
-    let uri = header_value(headers, "x-forwarded-uri")?;
-    Some(uri.to_string())
-}
-
-fn forwarded_login_location(headers: &[(String, String)], next: &str) -> String {
-    let path = format!("/login?next={}", urlencoding::encode(next));
-    let Some(host) =
-        header_value(headers, "x-forwarded-host").or_else(|| header_value(headers, "host"))
-    else {
-        return path;
-    };
-    let proto = header_value(headers, "x-forwarded-proto").unwrap_or("http");
-    format!("{proto}://{host}{path}")
-}
-
-fn login_next_path(headers: &[(String, String)]) -> Option<String> {
-    header_value(headers, "referer")
-        .and_then(|referer| url::Url::parse(referer).ok())
-        .and_then(|url| {
-            url.query_pairs()
-                .find_map(|(key, value)| (key == "next").then(|| value.to_string()))
-        })
 }
 
 fn generate_secret(bytes_len: usize) -> Result<String, String> {
@@ -980,6 +1008,283 @@ mod tests {
     use super::*;
 
     #[test]
+    fn authelia_admission_needs_no_local_account_or_role_mapping() {
+        let ingress = test_ingress::TestIngress::start();
+        std::env::remove_var("AGENT_BROWSER_DASHBOARD_INGRESS_USERS");
+        // codex has a legacy observer role; operator has no local account.
+        for principal in ["codex", "operator"] {
+            let headers = vec![("Cookie".into(), ingress.cookie(principal))];
+            let response = auth_status_response(&headers, false);
+            let body: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+            assert_eq!(response.status, "200 OK", "{body}");
+            assert_eq!(body["authenticated"], true, "{body}");
+            assert_eq!(body["user"]["username"], principal);
+            assert_eq!(body["user"]["authenticationSource"], "ingress");
+            assert!(require_superuser(&headers, false).is_ok());
+        }
+        assert!(require_superuser(&[], false).is_err());
+        assert!(require_superuser(&[("Cookie".into(), ingress.cookie("expired"))], false).is_err());
+    }
+
+    #[test]
+    fn ingress_owner_admission_ignores_local_roles_and_spoofed_headers() {
+        use std::io::{Read, Write};
+        let scratch = std::env::temp_dir().join(format!("p524-auth-{}", std::process::id()));
+        fs::create_dir_all(&scratch).unwrap();
+        let original = [
+            AUTH_FILE_ENV,
+            AUTH_DIR_ENV,
+            "AGENT_BROWSER_DASHBOARD_INGRESS_VERIFY_URL",
+            "AGENT_BROWSER_DASHBOARD_INGRESS_WORKSPACE_URL",
+            "AGENT_BROWSER_DASHBOARD_INGRESS_USERS",
+        ]
+        .map(|name| (name, std::env::var_os(name)));
+        struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>, PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                for (name, value) in &self.0 {
+                    match value {
+                        Some(value) => std::env::set_var(name, value),
+                        None => std::env::remove_var(name),
+                    }
+                }
+                let _ = fs::remove_dir_all(&self.1);
+            }
+        }
+        let _restore = Restore(original.to_vec(), scratch.clone());
+        std::env::set_var(AUTH_DIR_ENV, &scratch);
+        std::env::remove_var(AUTH_FILE_ENV);
+        ensure_dashboard_auth_config().unwrap();
+        let owner = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        std::env::set_var(
+            "AGENT_BROWSER_DASHBOARD_INGRESS_VERIFY_URL",
+            format!(
+                "http://{}/api/authz/forward-auth",
+                owner.local_addr().unwrap()
+            ),
+        );
+        std::env::set_var(
+            "AGENT_BROWSER_DASHBOARD_INGRESS_WORKSPACE_URL",
+            "https://workspace.example.test/",
+        );
+        std::env::set_var(
+            "AGENT_BROWSER_DASHBOARD_INGRESS_USERS",
+            r#"{"operator":"admin","reader":"codex"}"#,
+        );
+        let server = std::thread::spawn(move || {
+            for (status, user) in [
+                ("200 OK", "operator"),
+                ("200 OK", "reader"),
+                ("200 OK", "reader"),
+                ("403 Forbidden", "operator"),
+                ("200 OK", "unknown"),
+                ("200 OK", ""),
+                ("302 Found", "operator"),
+                ("401 Unauthorized", ""),
+                ("200 OK", "operator"),
+                ("200 OK", "operator"),
+            ] {
+                let (mut stream, _) = owner.accept().unwrap();
+                let mut bytes = [0; 8192];
+                let n = stream.read(&mut bytes).unwrap();
+                let request = String::from_utf8_lossy(&bytes[..n]).to_ascii_lowercase();
+                assert!(request.contains("cookie: cooper_authelia_session=synthetic"));
+                assert!(request.contains("x-forwarded-proto: https"));
+                assert!(request.contains("x-forwarded-host: workspace.example.test"));
+                assert!(request.contains("x-forwarded-uri: /"));
+                assert!(!request.contains("spoofed"));
+                let principal = if user.is_empty() {
+                    String::new()
+                } else {
+                    format!("Remote-User: {user}\r\n")
+                };
+                let location = if status.starts_with("302") {
+                    "Location: https://spoofed.example/sign-in\r\n"
+                } else {
+                    ""
+                };
+                write!(stream, "HTTP/1.1 {status}\r\n{principal}{location}Content-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            }
+        });
+        fn exchange(path: &str, method: &str, cookie: &str, body: &str) -> String {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let handler = std::thread::spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                        let (stream, _) = listener.accept().await.unwrap();
+                        super::super::dashboard::handle_dashboard_connection(stream).await;
+                    });
+            });
+            let mut client = std::net::TcpStream::connect(address).unwrap();
+            client
+                .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .unwrap();
+            let request = format!("{method} {path} HTTP/1.1\r\nHost: spoofed.example\r\nRemote-User: spoofed\r\nRemote-Groups: superuser\r\nCookie: {cookie}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            client.write_all(request.as_bytes()).unwrap();
+            let mut result = String::new();
+            client.read_to_string(&mut result).unwrap_or_else(|error| {
+                panic!("{method} {path}: {error}; partial response: {result}")
+            });
+            handler.join().unwrap();
+            result
+        }
+        let cookie = "cooper_authelia_session=synthetic";
+        let status = || exchange("/api/dashboard-auth/status", "GET", cookie, "");
+        let response = status();
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        assert!(response.contains(r#""username":"operator""#));
+        assert!(response.contains(r#""authenticationSource":"ingress""#));
+        assert!(
+            !response.contains("Set-Cookie"),
+            "ingress identity must not become a local session"
+        );
+        let admitted = exchange("/api/app-intelligence/operator/turn", "POST", cookie, "{}");
+        assert!(
+            admitted.starts_with("HTTP/1.1 400 Bad Request"),
+            "{admitted}"
+        );
+        assert!(admitted.contains("Missing operator prompt"));
+        assert!(status().starts_with("HTTP/1.1 403 Forbidden"));
+        let unregistered = status();
+        assert!(
+            unregistered.starts_with("HTTP/1.1 200 OK"),
+            "{unregistered}"
+        );
+        assert!(unregistered.contains(r#""username":"unknown""#));
+        assert!(status().starts_with("HTTP/1.1 503 Service Unavailable"));
+        let redirect = status();
+        assert!(
+            redirect.starts_with("HTTP/1.1 200 OK")
+                && redirect.contains(r#""authenticated":false"#)
+        );
+        assert!(!redirect.contains("Location:"));
+        let anonymous = status();
+        assert!(anonymous.starts_with("HTTP/1.1 200 OK"));
+        assert!(anonymous.contains(r#""authenticated":false"#));
+        // An admitted operator reaches request validation without a local role.
+        let operator = exchange("/api/app-intelligence/operator/turn", "POST", cookie, "{}");
+        assert!(
+            operator.starts_with("HTTP/1.1 400 Bad Request")
+                && operator.contains("Missing operator prompt"),
+            "{operator}"
+        );
+        server.join().unwrap();
+        assert!(status().starts_with("HTTP/1.1 503 Service Unavailable"));
+        // Native credentials and a previously signed session cannot bypass a
+        // missing/expired dependency-owner session, including during outage.
+        let store = load_auth_store().unwrap();
+        let identity = DashboardAuthIdentity {
+            ingress: false,
+            username: "admin".into(),
+            display_name: "Default superuser".into(),
+            role: DASHBOARD_ROLE_SUPERUSER.into(),
+        };
+        let local_cookie = create_session_cookie(&store, &identity, true).unwrap();
+        let login = exchange(
+            "/api/dashboard-auth/login",
+            "POST",
+            "",
+            &json!({"username":"admin", "password":fs::read_to_string(scratch.join(BOOTSTRAP_CREDENTIAL_FILE_NAME)).unwrap().lines().find_map(|line| line.strip_prefix("AGENT_BROWSER_DASHBOARD_ADMIN_PASSWORD=\"").and_then(|value|value.strip_suffix('"'))).unwrap()}).to_string(),
+        );
+        assert!(login.starts_with("HTTP/1.1 403 Forbidden"), "{login}");
+        assert!(login.contains("native_auth_disabled"));
+        assert!(!login.contains("Set-Cookie"));
+        let local = exchange("/api/dashboard-auth/status", "GET", &local_cookie, "");
+        assert!(
+            local.starts_with("HTTP/1.1 503 Service Unavailable"),
+            "{local}"
+        );
+        assert!(!local.contains("Set-Cookie"));
+        assert!(
+            authenticate_headers(&[("remote-user".into(), "admin".into())])
+                .unwrap()
+                .is_none()
+        );
+        std::env::remove_var("AGENT_BROWSER_DASHBOARD_INGRESS_WORKSPACE_URL");
+        assert!(status().starts_with("HTTP/1.1 503 Service Unavailable"));
+        std::env::set_var(
+            "AGENT_BROWSER_DASHBOARD_INGRESS_WORKSPACE_URL",
+            "https://workspace.example.test/",
+        );
+        std::env::set_var(
+            "AGENT_BROWSER_DASHBOARD_INGRESS_VERIFY_URL",
+            "http://unreviewed.example/api/authz/forward-auth",
+        );
+        assert!(status().starts_with("HTTP/1.1 503 Service Unavailable"));
+    }
+
+    #[test]
+    fn native_dashboard_auth_cannot_mask_dependency_owner_session() {
+        let scratch =
+            std::env::temp_dir().join(format!("native-auth-disabled-{}", uuid::Uuid::new_v4()));
+        let original = std::env::var_os(AUTH_DIR_ENV);
+        let original_file = std::env::var_os(AUTH_FILE_ENV);
+        std::env::set_var(AUTH_DIR_ENV, &scratch);
+        std::env::remove_var(AUTH_FILE_ENV);
+        let ingress = test_ingress::TestIngress::start();
+        let store = load_auth_store().unwrap();
+        let identity = DashboardAuthIdentity {
+            ingress: false,
+            username: "admin".into(),
+            display_name: "Admin".into(),
+            role: DASHBOARD_ROLE_SUPERUSER.into(),
+        };
+        let legacy = create_session_token(&store, &identity).unwrap();
+        let credentials = fs::read_to_string(scratch.join(BOOTSTRAP_CREDENTIAL_FILE_NAME)).unwrap();
+        let password = credentials
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("AGENT_BROWSER_DASHBOARD_ADMIN_PASSWORD=\"")
+                    .and_then(|value| value.strip_suffix('"'))
+            })
+            .unwrap();
+        let login = login_response(
+            &[],
+            &json!({"username":"admin","password":password}).to_string(),
+            true,
+        );
+        assert_eq!(login.status, "403 Forbidden");
+        assert!(!login.headers.iter().any(|(name, _)| name == "Set-Cookie"));
+        let headers = |cookie: String| vec![("cookie".into(), cookie)];
+        assert!(
+            authenticate_headers(&headers(format!("{SESSION_COOKIE}={legacy}")))
+                .unwrap()
+                .is_none()
+        );
+        assert!(authenticate_headers(&headers(ingress.cookie("expired")))
+            .unwrap()
+            .is_none());
+        let both = headers(format!(
+            "{SESSION_COOKIE}={legacy}; {}",
+            ingress.cookie("codex")
+        ));
+        let observed = authenticate_headers(&both).unwrap().unwrap();
+        assert_eq!(observed.role, DASHBOARD_ROLE_SUPERUSER);
+        assert!(observed.ingress);
+        let status = auth_status_response(&both, true);
+        assert!(status.headers.is_empty());
+        assert!(!String::from_utf8(status.body)
+            .unwrap()
+            .contains("credentialStore"));
+        drop(ingress);
+        match original {
+            Some(value) => std::env::set_var(AUTH_DIR_ENV, value),
+            None => std::env::remove_var(AUTH_DIR_ENV),
+        }
+        match original_file {
+            Some(value) => std::env::set_var(AUTH_FILE_ENV, value),
+            None => std::env::remove_var(AUTH_FILE_ENV),
+        }
+        fs::remove_dir_all(scratch).unwrap();
+    }
+
+    #[test]
     fn isolated_dashboard_auth_directory_does_not_resolve_through_user_home() {
         let isolated = PathBuf::from("/tmp/agent-browser-dashboard-auth-fixture");
         let home = PathBuf::from("/home/operator");
@@ -1016,6 +1321,7 @@ mod tests {
             users: vec![user],
         };
         let identity = DashboardAuthIdentity {
+            ingress: false,
             username: "admin".to_string(),
             display_name: "Default superuser".to_string(),
             role: "superuser".to_string(),
@@ -1045,6 +1351,7 @@ mod tests {
             users: vec![user],
         };
         let identity = DashboardAuthIdentity {
+            ingress: false,
             username: "admin".to_string(),
             display_name: "Default superuser".to_string(),
             role: DASHBOARD_ROLE_SUPERUSER.to_string(),
@@ -1133,42 +1440,23 @@ mod tests {
     }
 
     #[test]
-    fn forwarded_verify_redirects_to_login_when_missing_cookie() {
-        let headers = vec![("x-forwarded-uri".to_string(), "/guacamole/".to_string())];
+    fn forwarded_verify_never_falls_back_to_native_login() {
+        let headers = vec![
+            ("x-forwarded-uri".into(), "/guacamole/".into()),
+            ("x-forwarded-host".into(), "spoofed.example".into()),
+        ];
         let response = verify_forward_auth_response(&headers, false);
-
-        assert_eq!(response.status, "302 Found");
-        assert!(response
-            .headers
-            .iter()
-            .any(|(name, value)| name == "Location" && value == "/login?next=%2Fguacamole%2F"));
+        assert!(!response.is_success());
         assert!(!response
             .headers
             .iter()
-            .any(|(name, _)| name == "Set-Cookie"));
-    }
-
-    #[test]
-    fn forwarded_verify_redirect_uses_forwarded_host() {
-        let headers = vec![
-            ("x-forwarded-uri".to_string(), "/guacamole/".to_string()),
-            (
-                "x-forwarded-host".to_string(),
-                "agent-browser.localhost".to_string(),
-            ),
-            ("x-forwarded-proto".to_string(), "http".to_string()),
-        ];
-        let response = verify_forward_auth_response(&headers, false);
-
-        assert!(response.headers.iter().any(|(name, value)| {
-            name == "Location"
-                && value == "http://agent-browser.localhost/login?next=%2Fguacamole%2F"
-        }));
+            .any(|(name, _)| matches!(name.as_str(), "Location" | "Set-Cookie")));
     }
 
     #[test]
     fn guacamole_forward_auth_uses_provider_principal_and_preserves_dashboard_actor() {
         let identity = DashboardAuthIdentity {
+            ingress: false,
             username: "codex".to_string(),
             display_name: "Codex observer".to_string(),
             role: DASHBOARD_ROLE_OBSERVER.to_string(),
@@ -1195,6 +1483,7 @@ mod tests {
     #[test]
     fn non_guacamole_forward_auth_keeps_dashboard_actor_as_remote_user() {
         let identity = DashboardAuthIdentity {
+            ingress: false,
             username: "codex".to_string(),
             display_name: "Codex observer".to_string(),
             role: DASHBOARD_ROLE_OBSERVER.to_string(),
@@ -1217,6 +1506,7 @@ mod tests {
     #[test]
     fn guacamole_forward_auth_rejects_invalid_provider_principal() {
         let identity = DashboardAuthIdentity {
+            ingress: false,
             username: "codex".to_string(),
             display_name: "Codex observer".to_string(),
             role: DASHBOARD_ROLE_OBSERVER.to_string(),
@@ -1261,11 +1551,13 @@ mod tests {
             users: vec![admin, codex],
         };
         let admin_identity = DashboardAuthIdentity {
+            ingress: false,
             username: "admin".to_string(),
             display_name: "Default superuser".to_string(),
             role: DASHBOARD_ROLE_SUPERUSER.to_string(),
         };
         let observer_identity = DashboardAuthIdentity {
+            ingress: false,
             username: "codex".to_string(),
             display_name: "Codex observer".to_string(),
             role: DASHBOARD_ROLE_OBSERVER.to_string(),

@@ -14,9 +14,43 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+#[path = "browser_task_investigation.rs"]
+pub(crate) mod investigation;
+
 use super::browser_session_store::BrowserSessionSqliteStore;
 
-const MAXIMUM_TASK_OPERATIONS: usize = 256;
+/// Native budgets include archived originals, while ordinary task reads keep a
+/// bounded active working set. Archival never renews an attempt or login budget.
+fn operation_history(
+    state: &BrowserSessionState,
+    task: &str,
+) -> Result<BTreeMap<String, BrowserTaskOperation>, String> {
+    let store = BrowserSessionSqliteStore::open_read_only(
+        &BrowserSessionSqliteStore::default_sqlite_path()?,
+    )?;
+    let mut rows = store.archived_task_operation_history(task)?;
+    rows.extend(
+        state
+            .task_operations
+            .get(task)
+            .into_iter()
+            .flat_map(|rows| rows.iter())
+            .map(|(id, row)| (id.clone(), row.clone())),
+    );
+    if rows
+        .values()
+        .any(|row| row.state == BrowserTaskOperationState::OwnerRefusedNoEffect)
+    {
+        let secret = key(true)?;
+        for row in rows
+            .values()
+            .filter(|row| row.state == BrowserTaskOperationState::OwnerRefusedNoEffect)
+        {
+            verified_no_effect(row, &secret)?;
+        }
+    }
+    Ok(rows)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -52,6 +86,12 @@ pub(crate) enum Admission {
 }
 
 pub(crate) fn valid_request_id(value: &str) -> bool {
+    valid_legacy_id(value)
+        || (value.len() <= 128
+            && super::browser_task_operation_retention::generation(value).is_some())
+}
+
+pub(super) fn valid_legacy_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
         && value
@@ -92,14 +132,25 @@ pub(crate) fn eligible_action(action: &str) -> bool {
 
 /// Opt-in only: generic Native input keeps its existing owner contract.
 pub(crate) fn eligible_native(action: &str, params: &Value) -> bool {
-    action == "native_capture" && params.get("registeredActionId").is_some()
+    action == "native_capture"
+        && (params.get("registeredActionId").is_some() || params.get("loginControls").is_some())
         || action == "native_input"
-            && (params.get("nativeAttempt").is_some() || params.get("imageAttempt").is_some())
+            && (params.get("nativeAttempt").is_some()
+                || params.get("imageAttempt").is_some()
+                || params.get("loginTarget").is_some())
 }
 
 pub(crate) fn begin_native(task_id: &str, command: &mut Value) -> Result<Admission, String> {
     if !eligible_native(command["action"].as_str().unwrap_or_default(), command) {
         return Err("browser_native_original_operation_invalid".into());
+    }
+    if command.get("loginControls").is_some() || command.get("loginTarget").is_some() {
+        if command.get("loginControls").is_some() {
+            super::native_login_perception::validate_request(&command["loginControls"])?;
+        } else {
+            login_target_request(command)?;
+        }
+        return begin_inner(task_id, command, true, false);
     }
     let action_id = if command["action"] == "native_capture" {
         if command["classifyChallenges"] != true {
@@ -132,7 +183,7 @@ pub(crate) fn begin_native(task_id: &str, command: &mut Value) -> Result<Admissi
     }) {
         return Err("browser_native_registered_action_invalid".into());
     }
-    begin_inner(task_id, command, true)
+    begin_inner(task_id, command, true, false)
 }
 
 fn now_ms() -> Result<u64, String> {
@@ -221,8 +272,53 @@ fn read_key(path: &std::path::Path) -> Result<[u8; 32], String> {
     Ok(key)
 }
 
+/// Serialize readers with the complete create, write and durable publication.
+/// The stable private sidecar is never removed while another process may use it.
+fn key_publication_guard(path: &std::path::Path) -> Result<File, String> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options
+        .open(path.with_extension("key.lock"))
+        .map_err(|_| "browser_task_operation_key_publication_failed")?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| "browser_task_operation_key_publication_failed")?;
+    if !metadata.is_file() {
+        return Err("browser_task_operation_key_publication_failed".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no arguments or failure path.
+        if metadata.uid() != unsafe { libc::geteuid() }
+            || metadata.mode() & 0o077 != 0
+            || metadata.nlink() != 1
+        {
+            return Err("browser_task_operation_key_publication_failed".into());
+        }
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Err(_) => return Err("browser_task_operation_key_publication_failed".into()),
+        }
+    }
+}
+
 fn key(has_history: bool) -> Result<[u8; 32], String> {
     let path = key_path()?;
+    let _publication_guard = key_publication_guard(&path)?;
     match std::fs::symlink_metadata(&path) {
         Ok(_) => return read_key(&path),
         Err(error) if error.kind()==std::io::ErrorKind::NotFound && !has_history => {},
@@ -239,6 +335,8 @@ fn key(has_history: bool) -> Result<[u8; 32], String> {
     }
     match options.open(&path) {
         Ok(mut file) => {
+            #[cfg(all(test, target_os = "linux"))]
+            key_tests::after_create(&path)?;
             file.write_all(&key)
                 .and_then(|_| file.sync_all())
                 .map_err(|_| "browser_task_operation_key_publication_failed")?;
@@ -255,6 +353,9 @@ fn key(has_history: bool) -> Result<[u8; 32], String> {
         Err(_) => Err("browser_task_operation_key_publication_failed".into()),
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod key_tests;
 
 fn mac(key: &[u8; 32], command: &Value) -> Result<Hmac<Sha256>, String> {
     let mut mac =
@@ -277,12 +378,205 @@ fn same_request(
     })
 }
 
-/// Admit once against exact current logical/physical scope before daemon ensure.
-pub(crate) fn begin(task_id: &str, command: &mut Value) -> Result<Admission, String> {
-    begin_inner(task_id, command, false)
+pub(crate) fn native_caller_fingerprint(task: &str, command: &Value) -> Result<String, String> {
+    Ok(hex::encode(mac(&key(true)?, &json!({"schemaVersion":"agent-browser.native-caller.v1","taskId":task,"command":command}))?.finalize().into_bytes()))
+}
+pub(crate) fn exact_original(
+    task: &str,
+    request: &str,
+) -> Result<Option<BrowserTaskOperation>, String> {
+    let store = BrowserSessionSqliteStore::open_read_only(
+        &BrowserSessionSqliteStore::default_sqlite_path()?,
+    )?;
+    Ok(store.task_operation_snapshot(task, request)?.1)
 }
 
-fn begin_inner(task_id: &str, command: &mut Value, native: bool) -> Result<Admission, String> {
+fn dispatch_scope(original: &BrowserTaskOperation) -> Value {
+    json!({"schemaVersion":"agent-browser.native-dispatch.v1","requestId":original.request_id,
+        "taskId":original.task_id,"fingerprint":original.fingerprint,"context":RetainedContext::from_operation(original)})
+}
+
+pub(super) const NO_EFFECT_PROOF: &str = "nativeOwnerNoEffectProof";
+const NO_EFFECT_SIGNATURE: &str = "nativeOwnerNoEffectSignature";
+
+/// The unconstructible permit comes only from the actual Native effect boundary.
+/// It is not a public command argument or an interpretation of an error prefix.
+pub(crate) fn record_native_no_effect(
+    command: &Value,
+    refusal: &super::browser_native_control::PreInputRefusal,
+) -> Result<(), String> {
+    store_refusal(
+        command,
+        Some(refusal.process()),
+        refusal.target(),
+        refusal.code(),
+        &refusal.response_error(),
+    )
+}
+
+/// Remote View denied a gesture before Agent Browser activated the CDP target.
+/// Preserve that exact outcome using the ordinary operation's existing dispatch seal.
+pub(crate) fn record_blocked_automation(
+    command: &Value,
+    input: &super::browser_session_remote_view::AutomationInput,
+) -> Result<(), String> {
+    let target = input
+        .blocked_target()
+        .ok_or("browser_automation_refusal_missing")?;
+    store_refusal(
+        command,
+        None,
+        target,
+        "automation_input_blocked",
+        super::browser_session_remote_view::AUTOMATION_INPUT_BLOCKED,
+    )
+}
+
+fn store_refusal(
+    command: &Value,
+    process: Option<&agent_browser_service_model::RecordedProcessIdentity>,
+    target: &agent_browser_service_model::RemoteViewApplicationTarget,
+    code: &str,
+    error: &str,
+) -> Result<(), String> {
+    let secret = key(true)?;
+    let task = command["sessionId"]
+        .as_str()
+        .ok_or("browser_native_no_effect_scope_invalid")?;
+    let request = command["id"]
+        .as_str()
+        .ok_or("browser_native_no_effect_scope_invalid")?;
+    BrowserSessionSqliteStore::default_sqlite()?.mutate_session_state_with_connection(|state, connection| {
+        investigation::with_original(state, connection,task,request, |original, connection| {
+        if !matches!(original.state,BrowserTaskOperationState::Pending | BrowserTaskOperationState::Uncertain) {
+            return Err("browser_native_no_effect_original_missing".into());
+        }
+        let scope = RetainedContext::from_operation(original);
+        let expected_scope: RetainedContext = serde_json::from_value(command["taskOperationExpected"]["context"].clone()).map_err(|_| "browser_native_no_effect_scope_invalid")?;
+        let seal = command["taskOperationExpected"]["dispatchSeal"].as_str().and_then(|seal| hex::decode(seal).ok()).ok_or("browser_native_no_effect_scope_invalid")?;
+        mac(&secret, &dispatch_scope(original))?.verify_slice(&seal).map_err(|_| "browser_native_no_effect_scope_invalid")?;
+        if scope != expected_scope || command["taskOperationExpected"]["requestId"] != request || command["action"] != original.action
+            || process.is_some_and(|process| original.action != "native_input" || original.process_identity.as_ref() != Some(process)) { return Err("browser_native_no_effect_scope_invalid".into()); }
+        let proof = json!({"schemaVersion":"agent-browser.native-no-effect.v1","taskId":task,"requestId":request,
+            "fingerprint":original.fingerprint,"callerFingerprint":original.evidence_references.get("callerCommandFingerprint"),"context":scope,"nativeTarget":target,"effectStatus":"no_effect",
+            "originalResponse":{"success":false,"code":code,"error":error}});
+        let encoded = serde_json::to_string(&proof).map_err(|_| "browser_native_no_effect_proof_invalid")?;
+        if original.evidence_references.get(NO_EFFECT_PROOF).is_some_and(|prior| prior != &encoded) {
+            return Err("browser_native_no_effect_proof_conflict".into());
+        }
+        let signature = hex::encode(mac(&secret, &proof)?.finalize().into_bytes());
+        if original.evidence_references.get(NO_EFFECT_SIGNATURE) == Some(&signature)
+            && original.evidence_references.get(NO_EFFECT_PROOF) == Some(&encoded)
+            && !original.evidence_references.contains_key(investigation::EVIDENCE_ISSUE) {
+            return Ok(());
+        }
+        original.evidence_references.insert(NO_EFFECT_PROOF.into(), encoded);
+        original.evidence_references.insert(NO_EFFECT_SIGNATURE.into(), signature);
+        investigation::new_evidence(original);
+        super::browser_task_operation_retention::record(connection, original)
+        })
+    })
+}
+
+fn verified_no_effect(original: &BrowserTaskOperation, secret: &[u8; 32]) -> Result<Value, String> {
+    let proof: Value = serde_json::from_str(original.evidence_references.get(NO_EFFECT_PROOF)
+        .ok_or("browser_native_no_effect_proof_missing: inspect the original operation; uncertain input cannot be declared no-effect by the caller")?)
+        .map_err(|_| "browser_native_no_effect_proof_invalid")?;
+    let signature = hex::decode(
+        original
+            .evidence_references
+            .get(NO_EFFECT_SIGNATURE)
+            .ok_or("browser_native_no_effect_proof_invalid")?,
+    )
+    .map_err(|_| "browser_native_no_effect_proof_invalid")?;
+    mac(secret, &proof)?
+        .verify_slice(&signature)
+        .map_err(|_| "browser_native_no_effect_proof_invalid")?;
+    if proof["schemaVersion"] != "agent-browser.native-no-effect.v1"
+        || proof["taskId"] != original.task_id
+        || proof["requestId"] != original.request_id
+        || proof["fingerprint"] != original.fingerprint
+        || proof["callerFingerprint"]
+            != serde_json::to_value(original.evidence_references.get("callerCommandFingerprint"))
+                .map_err(|_| "browser_native_no_effect_scope_invalid")?
+        || proof["context"]
+            != serde_json::to_value(RetainedContext::from_operation(original))
+                .map_err(|_| "browser_native_no_effect_scope_invalid")?
+        || proof["effectStatus"] != "no_effect"
+        || proof["originalResponse"]["success"] != false
+    {
+        return Err("browser_native_no_effect_scope_invalid".into());
+    }
+    Ok(proof)
+}
+
+/// Exercise strict proof rejection separately from the public operator
+/// investigation, which can also report an exhausted unknown.
+#[cfg(test)]
+pub(crate) fn reconcile_native_no_effect(
+    task: &str,
+    request: &str,
+) -> Result<BrowserTaskOperation, String> {
+    BrowserSessionSqliteStore::default_sqlite()?.mutate_session_state_with_connection(|state, c| {
+        investigation::with_original(state, c, task, request, |row, c| {
+            verified_no_effect(row, &key(true)?)?;
+            if row.state != BrowserTaskOperationState::OwnerRefusedNoEffect
+                && (row.action != "native_input"
+                    || !matches!(
+                        row.state,
+                        BrowserTaskOperationState::Pending | BrowserTaskOperationState::Uncertain
+                    ))
+            {
+                return Err("browser_native_no_effect_original_not_eligible".into());
+            }
+            investigation::check(row, c)?;
+            Ok(row.clone())
+        })
+    })
+}
+
+pub(crate) fn validate_no_effect_outcome(original: &BrowserTaskOperation) -> Result<(), String> {
+    if original.state == BrowserTaskOperationState::OwnerRefusedNoEffect {
+        verified_no_effect(original, &key(true)?)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn original_no_effect_failure(original: &BrowserTaskOperation) -> Option<String> {
+    (original.state == BrowserTaskOperationState::OwnerRefusedNoEffect).then(|| {
+        original
+            .evidence_references
+            .get(NO_EFFECT_PROOF)
+            .and_then(|encoded| serde_json::from_str::<Value>(encoded).ok())
+            .and_then(|proof| {
+                proof["originalResponse"]["error"]
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "browser_native_input_refused".into())
+    })
+}
+
+/// Admit once against exact current logical/physical scope before daemon ensure.
+pub(crate) fn begin(task_id: &str, command: &mut Value) -> Result<Admission, String> {
+    begin_inner(task_id, command, false, false)
+}
+
+pub(crate) fn begin_fresh(task_id: &str, command: &mut Value) -> Result<Admission, String> {
+    begin_inner(task_id, command, false, true)
+}
+
+fn begin_inner(
+    task_id: &str,
+    command: &mut Value,
+    native: bool,
+    allocate_id: bool,
+) -> Result<Admission, String> {
+    let path = BrowserSessionSqliteStore::default_sqlite_path()?;
+    let reader = BrowserSessionSqliteStore::open_read_only(&path)?;
+    if allocate_id {
+        command["id"] = json!(reader.new_task_request_id()?);
+    }
     let request_id = command["id"]
         .as_str()
         .filter(|id| valid_request_id(id))
@@ -293,44 +587,82 @@ fn begin_inner(task_id: &str, command: &mut Value, native: bool) -> Result<Admis
         .filter(|action| eligible_action(action) || native && eligible_native(action, command))
         .ok_or("browser_task_operation_action_invalid")?
         .to_owned();
-    let path = BrowserSessionSqliteStore::default_sqlite_path()?;
-    let reader = BrowserSessionSqliteStore::open_read_only(&path)?;
-    let state = reader.load_session_state()?;
-    let has_history = state.task_operations.values().any(|rows| !rows.is_empty());
-    if let Some(original) = state
-        .task_operations
-        .get(task_id)
-        .and_then(|rows| rows.get(&request_id))
-    {
+    let (state, original) = reader.task_operation_snapshot(task_id, &request_id)?;
+    let has_history = state.task_operations.values().any(|rows| !rows.is_empty())
+        || reader.has_archived_task_operations()?;
+    if let Some(original) = original {
         if original.task_id != task_id || original.request_id != request_id {
             return Err("browser_task_operation_identity_conflict".into());
         }
-        same_request(&key(true)?, command, original)?;
+        let secret = key(true)?;
+        same_request(&secret, command, &original)?;
+        if original.state == BrowserTaskOperationState::OwnerRefusedNoEffect {
+            verified_no_effect(&original, &secret)?;
+        }
         return Ok(Admission::Existing(original.clone()));
     }
+    // Observe once before acquiring any writer lock. This is admission evidence,
+    // never a substitute for the Native owner's later physical-input check.
+    let native_time = if native && action == "native_input" {
+        Some(crate::connection::stable_time::native_now()?)
+    } else {
+        None
+    };
     // Resolve an original capture before transport or process recovery. Missing
     // evidence is never replaced by a caller timestamp or guessed coordinates.
     let observation = if native && action == "native_input" {
-        if command.get("imageAttempt").is_some() {
-            original_native_image_observation(&state, task_id, command)?;
+        if command.get("loginTarget").is_some() {
+            original_login_observation(&state, task_id, command)?;
+            login_episode_step(&state, task_id, command, None, native_time.as_ref())?;
+        } else if command.get("imageAttempt").is_some() {
+            let observed = original_native_image_observation(&state, task_id, command)?;
+            let current = native_time
+                .as_ref()
+                .ok_or("browser_native_time_evidence_invalid")?;
+            observed.validate_at(&super::browser_native_image::NativeImageClockReading {
+                wall_time_ms: current.earliest_ms(),
+                elapsed: None,
+                service_time: Some(current.clone()),
+            })?;
         } else {
-            original_native_observation(&state, task_id, command)?;
+            let observed = original_native_observation(&state, task_id, command)?;
+            observed
+                .service_time
+                .as_ref()
+                .ok_or("browser_native_time_recapture_required: obtain a fresh native_capture")?
+                .fresh_at(
+                    native_time
+                        .as_ref()
+                        .ok_or("browser_native_time_evidence_invalid")?,
+                    10_000,
+                )?;
         }
         Some(())
     } else {
         None
     };
-    if observation.is_some() {
+    if observation.is_some() && command.get("loginTarget").is_none() {
         image_attempt_budget(&state, task_id, command)?;
     }
     let expected = context(&state, task_id)?;
     let mode = reader.inspect_task_mode(task_id)?;
     if mode["mode"] == "unverified" {
-        return Err("browser_task_operation_process_unverified: inspect current task; do not relaunch to discover an outcome".into());
+        let reason = match mode["reason"].as_str() {
+            Some("original_identity_unavailable") => "original_identity_unavailable",
+            Some("process_unavailable") => "process_unavailable",
+            Some("process_identity_changed") => "process_identity_changed",
+            Some("command_line_unavailable") => "command_line_unavailable",
+            Some("not_browser_root") => "not_browser_root",
+            Some("process_changed_during_observation") => "process_changed_during_observation",
+            Some("owner_changed_during_observation") => "owner_changed_during_observation",
+            Some("retained_debugger_endpoint") => "retained_debugger_endpoint",
+            _ => "observation_unavailable",
+        };
+        return Err(format!("browser_task_operation_process_unverified: reason={reason}; no new effect dispatched; inspect browser_command action=mode for this task, then inspect task_briefing and original operations; missing original proof requires supported explicit mode_convert prepare/confirm recovery, never implicit adoption or replay"));
     }
     let key = key(has_history)?;
     let fingerprint = hex::encode(mac(&key, command)?.finalize().into_bytes());
-    let original = BrowserTaskOperation {
+    let mut original = BrowserTaskOperation {
         request_id: request_id.clone(),
         task_id: task_id.into(),
         profile_id: expected.profile_id.clone(),
@@ -345,7 +677,37 @@ fn begin_inner(task_id: &str, command: &mut Value, native: bool) -> Result<Admis
         state: BrowserTaskOperationState::Pending,
         created_at_ms: now_ms()?,
         completed_at_ms: None,
-        evidence_references: if observation.is_some() {
+        evidence_references: if command.get("loginTarget").is_some() {
+            let login_observation = original_login_observation(&state, task_id, command)?;
+            let qualified_now = super::native_login_perception::qualified_time(
+                &login_observation,
+                native_time
+                    .as_ref()
+                    .ok_or("browser_native_time_evidence_invalid")?,
+            )?;
+            let selected = super::native_login_perception::select_target(
+                &login_observation,
+                command["loginTarget"]["targetRef"]
+                    .as_str()
+                    .ok_or("browser_native_login_target_invalid")?,
+                qualified_now,
+            )?;
+            BTreeMap::from([
+                (
+                    "nativeLoginObservationRequestId".into(),
+                    command["loginTarget"]["observationRequestId"]
+                        .as_str()
+                        .unwrap()
+                        .into(),
+                ),
+                (
+                    "nativeLoginEpisode".into(),
+                    command["loginTarget"]["episodeId"].as_str().unwrap().into(),
+                ),
+                ("nativeLoginTargetRef".into(), selected.target_ref),
+                ("nativeLoginKind".into(), selected.kind),
+            ])
+        } else if observation.is_some() {
             BTreeMap::from([
                 (
                     "nativeObservationRequestId".into(),
@@ -368,18 +730,42 @@ fn begin_inner(task_id: &str, command: &mut Value, native: bool) -> Result<Admis
                     .into(),
                 ),
             ])
+        } else if command.get("loginControls").is_some() {
+            BTreeMap::from([("nativeLoginProfile".into(), "english-chrome-v1".into())])
         } else {
             BTreeMap::new()
         },
     };
+    if let Some(tag) = command["_taskOperationCallerFingerprint"].as_str() {
+        original
+            .evidence_references
+            .insert("callerCommandFingerprint".into(), tag.into());
+    }
     let mut writer = BrowserSessionSqliteStore::default_sqlite()?;
-    let admitted = writer.mutate_session_state(|state| {
-        if let Some(prior) = state
+    let admitted = writer.mutate_session_state_with_connection(|state, connection| {
+        let prior = state
             .task_operations
             .get(task_id)
             .and_then(|rows| rows.get(&request_id))
-        {
-            same_request(&key, command, prior)?;
+            .cloned()
+            .or(
+                super::browser_session_store::task_operation_archive::archived(
+                    connection,
+                    task_id,
+                    &request_id,
+                )?,
+            );
+        super::browser_task_operation_retention::check(
+            connection,
+            task_id,
+            &request_id,
+            prior.is_some(),
+        )?;
+        if let Some(prior) = prior {
+            same_request(&key, command, &prior)?;
+            if prior.state == BrowserTaskOperationState::OwnerRefusedNoEffect {
+                verified_no_effect(&prior, &key)?;
+            }
             return Ok(Admission::Existing(prior.clone()));
         }
         if context(state, task_id)? != expected {
@@ -396,28 +782,51 @@ fn begin_inner(task_id: &str, command: &mut Value, native: bool) -> Result<Admis
             );
         }
         if observation.is_some() {
-            if command.get("imageAttempt").is_some() {
+            if command.get("loginTarget").is_some() {
+                original_login_observation(state, task_id, command)?;
+                let step = login_episode_step(state, task_id, command, None, native_time.as_ref())?;
+                admitted
+                    .evidence_references
+                    .insert("nativeLoginStep".into(), step.to_string());
+            } else if command.get("imageAttempt").is_some() {
                 original_native_image_observation(state, task_id, command)?;
             } else {
                 original_native_observation(state, task_id, command)?;
             }
             super::browser_host_policy::check_state(state, task_id, command)?;
-            image_attempt_budget(state, task_id, command)?;
+            if command.get("loginTarget").is_none() {
+                image_attempt_budget(state, task_id, command)?;
+            }
         }
+        super::browser_session_store::task_operation_archive::make_room(
+            connection, state, task_id,
+        )?;
         let rows = state.task_operations.entry(task_id.into()).or_default();
-        if rows.len() >= MAXIMUM_TASK_OPERATIONS {
-            return Err(
-                "browser_task_operation_capacity_reached: original history retained".into(),
-            );
-        }
+        super::browser_task_operation_retention::record(connection, &admitted)?;
         rows.insert(request_id.clone(), admitted.clone());
         Ok(Admission::Dispatch(admitted))
     })?;
     if let Admission::Dispatch(ref original) = admitted {
-        command["taskOperationExpected"] =
-            json!({"requestId":original.request_id,"context":expected});
+        let dispatch_seal = hex::encode(
+            mac(&key, &dispatch_scope(original))?
+                .finalize()
+                .into_bytes(),
+        );
+        command["taskOperationExpected"] = json!({"requestId":original.request_id,"context":expected,"dispatchSeal":dispatch_seal});
         command["retainedTaskOnly"] = json!(true);
         command["noTransportReplay"] = json!(true);
+        if native && command["action"] == "native_input" && command.get("ownerTimeoutMs").is_some()
+        {
+            // The original MAC and durable admission above exclude this private
+            // observation. Reuse this boundary's qualified observation; the
+            // physical owner still samples fresh time immediately before input.
+            command["_nativeOwnerAdmittedServiceTime"] = serde_json::to_value(
+                native_time
+                    .as_ref()
+                    .ok_or("browser_native_time_evidence_invalid")?,
+            )
+            .map_err(|_| "browser_native_time_evidence_invalid")?;
+        }
     }
     Ok(admitted)
 }
@@ -432,6 +841,7 @@ fn native_kernel_admit(
     command: &Value,
     observation: &super::browser_native_control::NativeChallengeObservation,
     binding: &Value,
+    current_time: &crate::connection::stable_time::Stamp,
 ) -> Result<agent_browser_challenge_control::ChallengePolicy, String> {
     use agent_browser_challenge_control::{
         decide, ChallengeDecision, ChallengeEvent, ChallengePolicy, ChallengeSnapshot,
@@ -442,15 +852,19 @@ fn native_kernel_admit(
         .as_str()
         .ok_or("browser_native_site_policy_provider_missing")?
         .to_owned();
-    let prior = state.task_operations.get(task_id).is_some_and(|rows| {
-        rows.values().any(|row| {
-            row.request_id != command["id"]
-                && row.action == "native_input"
-                && row
-                    .evidence_references
-                    .contains_key("nativeObservationRequestId")
-        })
+    let prior = operation_history(state, task_id)?.values().any(|row| {
+        row.request_id != command["id"]
+            && row.state != BrowserTaskOperationState::OwnerRefusedNoEffect
+            && row.action == "native_input"
+            && row
+                .evidence_references
+                .contains_key("nativeObservationRequestId")
     });
+    let capture_time = observation
+        .service_time
+        .as_ref()
+        .ok_or("browser_native_time_recapture_required: obtain a fresh native_capture")?;
+    capture_time.fresh_at(current_time, 10_000)?;
     let policy = ChallengePolicy {
         policy_digest: binding["digest"]
             .as_str()
@@ -462,7 +876,7 @@ fn native_kernel_admit(
         max_pointer_events: 3,
         max_key_events: 0,
         cooldown_ms: 0,
-        deadline_at_ms: observation.observed_at_ms.saturating_add(10_000),
+        deadline_at_ms: capture_time.earliest_ms().saturating_add(10_000),
     };
     let snapshot = ChallengeSnapshot {
         attempts_started: u8::from(prior),
@@ -474,7 +888,7 @@ fn native_kernel_admit(
         ChallengeEvent::Observed {
             posture: ObservationPosture::Eligible,
             provider_id: provider,
-            now_ms: now_ms()?,
+            now_ms: current_time.latest_ms(),
         },
     )
     .map_err(|_| "browser_native_challenge_admission_refused")?
@@ -486,7 +900,9 @@ fn native_kernel_admit(
         decide(
             &policy,
             &snapshot,
-            ChallengeEvent::StartAttempt { now_ms: now_ms()? }
+            ChallengeEvent::StartAttempt {
+                now_ms: current_time.latest_ms()
+            }
         ),
         Ok(ChallengeDecision::PermitAttempt(_))
     ) {
@@ -506,10 +922,9 @@ fn original_native_observation(
         .as_str()
         .filter(|id| valid_request_id(id))
         .ok_or("browser_native_original_observation_request_invalid")?;
-    let capture = state
-        .task_operations
-        .get(task_id)
-        .and_then(|rows| rows.get(request))
+    let history = operation_history(state, task_id)?;
+    let capture = history
+        .get(request)
         .ok_or("browser_native_original_observation_missing")?;
     let encoded = capture
         .evidence_references
@@ -525,7 +940,7 @@ fn original_native_observation(
     {
         return Err("browser_native_original_observation_context_changed".into());
     }
-    observation.validate(now_ms()?)?;
+    observation.validate_structure()?;
     Ok(observation)
 }
 
@@ -822,6 +1237,9 @@ pub(crate) fn retain_native_site_policy_for_owner(
     let request = command["id"]
         .as_str()
         .ok_or("browser_native_original_operation_invalid")?;
+    // The supported client may wait on I/O; unrelated tasks must never wait
+    // behind that I/O while this process owns the SQLite writer transaction.
+    let qualified_time = crate::connection::stable_time::native_now()?;
     let after = store.mutate_session_state(|state| {
         if state != expected {
             return Err("browser_native_policy_publication_conflict".into());
@@ -842,7 +1260,13 @@ pub(crate) fn retain_native_site_policy_for_owner(
             return Err("browser_native_original_observation_context_changed".into());
         }
         let image_plan = if command.get("imageAttempt").is_some() {
-            Some(native_image_kernel_plan(state, task, command, binding)?)
+            Some(native_image_kernel_plan(
+                state,
+                task,
+                command,
+                binding,
+                &qualified_time,
+            )?)
         } else {
             None
         };
@@ -875,7 +1299,8 @@ pub(crate) fn retain_native_site_policy_for_owner(
             let observation = observation
                 .as_ref()
                 .ok_or("browser_native_original_observation_unqualified")?;
-            let policy = native_kernel_admit(state, task, command, observation, binding)?;
+            let policy =
+                native_kernel_admit(state, task, command, observation, binding, &qualified_time)?;
             (
                 observation.family.clone(),
                 policy.policy_digest,
@@ -1015,6 +1440,20 @@ fn screenshot_produced(response: &crate::connection::Response) -> bool {
         || length >= 12 && &header[..4] == b"RIFF" && &header[8..12] == b"WEBP"
 }
 
+/// A late transport reply can race a background check of a signed refusal.
+fn settled_before_completion(
+    row: &BrowserTaskOperation,
+    original: &BrowserTaskOperation,
+) -> Result<bool, String> {
+    if row.fingerprint == original.fingerprint
+        && row.state == BrowserTaskOperationState::OwnerRefusedNoEffect
+    {
+        validate_no_effect_outcome(row)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// Merge completion into the current owner document, tolerating unrelated task
 /// activity while preserving the original immutable dispatch identity.
 pub(crate) fn finish(
@@ -1030,21 +1469,20 @@ pub(crate) fn finish(
     });
     let mut references = original.evidence_references.clone();
     if original.action == "native_input" && references.contains_key("nativeObservationRequestId") {
-        let state = BrowserSessionSqliteStore::open_read_only(
+        let store = BrowserSessionSqliteStore::open_read_only(
             &BrowserSessionSqliteStore::default_sqlite_path()?,
-        )?
-        .load_session_state()?;
-        references = state
-            .task_operations
-            .get(&original.task_id)
-            .and_then(|rows| rows.get(&original.request_id))
-            .filter(|row| {
-                row.fingerprint == original.fingerprint
-                    && row.state == BrowserTaskOperationState::Pending
-            })
-            .ok_or("browser_native_original_operation_missing")?
-            .evidence_references
-            .clone();
+        )?;
+        let (_, row) = store.task_operation_snapshot(&original.task_id, &original.request_id)?;
+        let row = row.ok_or("browser_native_original_operation_missing")?;
+        if settled_before_completion(&row, original)? {
+            return Ok(row);
+        }
+        if row.fingerprint != original.fingerprint
+            || row.state != BrowserTaskOperationState::Pending
+        {
+            return Err("browser_native_original_operation_missing".into());
+        }
+        references = row.evidence_references.clone();
         if !references.contains_key("nativeSitePolicy")
             || !references.contains_key("nativeProviderId")
         {
@@ -1058,7 +1496,30 @@ pub(crate) fn finish(
             references.insert("artifactId".into(), original.request_id.clone());
             references.insert("artifactKind".into(), "screenshot".into());
         }
+        if original.action == "native_capture"
+            && references.contains_key("nativeLoginProfile")
+            && response
+                .data
+                .as_ref()
+                .and_then(|d| d.get("nativeLoginObservation"))
+                .is_none()
+        {
+            return Err("browser_native_login_producer_contract_unavailable".into());
+        }
         if original.action == "native_capture" {
+            if let Some(observation) = response
+                .data
+                .as_ref()
+                .and_then(|d| d.get("nativeLoginObservation"))
+            {
+                let curated = super::native_login_perception::curate_observation(observation)?;
+                let encoded = serde_json::to_string(&curated)
+                    .map_err(|_| "browser_native_login_observation_invalid")?;
+                if encoded.len() > 32768 {
+                    return Err("browser_native_login_observation_invalid".into());
+                }
+                references.insert("nativeLoginObservation".into(), encoded);
+            }
             if let Some(value) = response
                 .data
                 .as_ref()
@@ -1067,7 +1528,7 @@ pub(crate) fn finish(
                 let observation: super::browser_native_image::NativeImageObservation =
                     serde_json::from_value(value.clone())
                         .map_err(|_| "browser_native_image_observation_invalid")?;
-                observation.validate_current()?;
+                observation.validate_structure()?;
                 references.insert(
                     "nativeImageObservation".into(),
                     serde_json::to_string(&observation)
@@ -1082,7 +1543,7 @@ pub(crate) fn finish(
                 let observation: super::browser_native_control::NativeChallengeObservation =
                     serde_json::from_value(value.clone())
                         .map_err(|_| "browser_native_original_observation_invalid")?;
-                observation.validate(now_ms()?)?;
+                observation.validate_structure()?;
                 references.insert(
                     "nativeObservation".into(),
                     serde_json::to_string(&observation)
@@ -1184,28 +1645,54 @@ pub(crate) fn finish(
         );
     }
     let completed = now_ms()?;
-    BrowserSessionSqliteStore::default_sqlite()?.mutate_session_state(|state| {
-        let current = state
-            .task_operations
-            .get_mut(&original.task_id)
-            .and_then(|rows| rows.get_mut(&original.request_id))
-            .ok_or("browser_task_operation_original_missing")?;
-        if current.fingerprint != original.fingerprint
-            || current.state != BrowserTaskOperationState::Pending
-        {
-            return Err("browser_task_operation_completion_conflict".into());
-        }
-        current.state = if acknowledged {
-            BrowserTaskOperationState::OwnerAcknowledged
-        } else {
-            BrowserTaskOperationState::Uncertain
-        };
-        current.completed_at_ms = Some(completed);
-        // Runtime admission can add an owner policy binding after the pending
-        // marker was returned to MCP. Preserve that evidence on completion.
-        current.evidence_references.extend(references);
-        Ok(current.clone())
-    })
+    BrowserSessionSqliteStore::default_sqlite()?.mutate_session_state_with_connection(
+        |state, connection| {
+            let Some(current) = state
+                .task_operations
+                .get_mut(&original.task_id)
+                .and_then(|rows| rows.get_mut(&original.request_id))
+            else {
+                if let Some(archived) =
+                    super::browser_session_store::task_operation_archive::archived(
+                        connection,
+                        &original.task_id,
+                        &original.request_id,
+                    )?
+                {
+                    if settled_before_completion(&archived, original)? {
+                        return Ok(archived);
+                    }
+                }
+                return Err("browser_task_operation_original_missing".into());
+            };
+            if settled_before_completion(current, original)? {
+                return Ok(current.clone());
+            }
+            if current.fingerprint != original.fingerprint
+                || current.state != BrowserTaskOperationState::Pending
+            {
+                return Err("browser_task_operation_completion_conflict".into());
+            }
+            // Only the dispatch owner can publish this signed, exact-request refusal.
+            let arrow_blocked = !acknowledged
+                && current.evidence_references.contains_key(NO_EFFECT_PROOF)
+                && verified_no_effect(current, &key(true)?)?["originalResponse"]["code"]
+                    == "automation_input_blocked";
+            current.state = if arrow_blocked {
+                BrowserTaskOperationState::OwnerRefusedNoEffect
+            } else if acknowledged {
+                BrowserTaskOperationState::OwnerAcknowledged
+            } else {
+                BrowserTaskOperationState::Uncertain
+            };
+            current.completed_at_ms = Some(completed);
+            // Runtime admission can add an owner policy binding after the pending
+            // marker was returned to MCP. Preserve that evidence on completion.
+            current.evidence_references.extend(references);
+            super::browser_task_operation_retention::record(connection, current)?;
+            Ok(current.clone())
+        },
+    )
 }
 
 fn image_attempt_selection(command: &Value) -> Result<Vec<String>, String> {
@@ -1221,10 +1708,9 @@ fn original_native_image_observation(
     let request = command["imageAttempt"]["observationRequestId"]
         .as_str()
         .ok_or("browser_native_original_observation_request_invalid")?;
-    let capture = state
-        .task_operations
-        .get(task)
-        .and_then(|rows| rows.get(request))
+    let history = operation_history(state, task)?;
+    let capture = history
+        .get(request)
         .ok_or("browser_native_original_observation_missing")?;
     let encoded = capture
         .evidence_references
@@ -1239,7 +1725,7 @@ fn original_native_image_observation(
     {
         return Err("browser_native_original_observation_context_changed".into());
     }
-    observation.validate_current()?;
+    observation.validate_structure()?;
     if observation.registered_action_id != super::browser_native_image::command_profile(command) {
         return Err("browser_native_image_round_changed".into());
     }
@@ -1288,7 +1774,8 @@ pub(crate) fn native_image_attempt_observation(
     if let Some(binding) = original.evidence_references.get("nativeSitePolicy") {
         let binding: Value =
             serde_json::from_str(binding).map_err(|_| "browser_native_site_policy_invalid")?;
-        let plan = native_image_kernel_plan(&state, task, command, &binding)?;
+        let current = crate::connection::stable_time::native_now()?;
+        let plan = native_image_kernel_plan(&state, task, command, &binding, &current)?;
         let retained = original
             .evidence_references
             .get("nativeImageRound")
@@ -1303,6 +1790,7 @@ fn native_image_kernel_plan(
     task: &str,
     command: &Value,
     binding: &Value,
+    qualified_time: &crate::connection::stable_time::Stamp,
 ) -> Result<super::browser_native_image::NativeImagePlan, String> {
     super::browser_host_policy::check_state(state, task, command)?;
     if binding["registeredActionId"] != super::browser_native_image::command_profile(command)
@@ -1312,17 +1800,21 @@ fn native_image_kernel_plan(
     }
     image_attempt_budget(state, task, command)?;
     let observation = original_native_image_observation(state, task, command)?;
+    observation.validate_at(&super::browser_native_image::NativeImageClockReading {
+        wall_time_ms: qualified_time.earliest_ms(),
+        elapsed: None,
+        service_time: Some(qualified_time.clone()),
+    })?;
     let selected = image_attempt_selection(command)?;
     if let Some(prior) = image_attempt_budget(state, task, command)? {
-        let old_capture = state
-            .task_operations
-            .get(task)
-            .and_then(|rows| rows.get(&prior.evidence_references["nativeObservationRequestId"]))
+        let history = operation_history(state, task)?;
+        let old_capture = history
+            .get(&prior.evidence_references["nativeObservationRequestId"])
             .filter(|capture| {
                 capture.action == "native_capture"
                     && capture.state == BrowserTaskOperationState::OwnerAcknowledged
                     && RetainedContext::from_operation(capture)
-                        == RetainedContext::from_operation(prior)
+                        == RetainedContext::from_operation(&prior)
             })
             .ok_or("browser_native_original_observation_missing")?;
         let encoded = old_capture
@@ -1354,7 +1846,7 @@ fn native_image_kernel_plan(
             &observation,
             &selected,
             binding,
-            observation.current_time_ms()?,
+            qualified_time.latest_ms(),
             (&prior.evidence_references["nativeImageRound"], &old),
         );
     }
@@ -1366,23 +1858,23 @@ fn native_image_kernel_plan(
         &observation,
         &selected,
         binding,
-        observation.current_time_ms()?,
+        qualified_time.latest_ms(),
     )
 }
 
 /// Admit at most one continuation of the immutable acknowledged first image row.
-fn image_attempt_budget<'a>(
-    state: &'a BrowserSessionState,
+fn image_attempt_budget(
+    state: &BrowserSessionState,
     task: &str,
     command: &Value,
-) -> Result<Option<&'a BrowserTaskOperation>, String> {
+) -> Result<Option<BrowserTaskOperation>, String> {
     let request = command["id"].as_str().unwrap_or_default();
-    let rows = state.task_operations.get(task);
+    let rows = operation_history(state, task)?;
     let prior = rows
-        .into_iter()
-        .flat_map(|rows| rows.values())
+        .values()
         .filter(|row| {
             row.request_id != request
+                && row.state != BrowserTaskOperationState::OwnerRefusedNoEffect
                 && row.action == "native_input"
                 && row
                     .evidence_references
@@ -1410,8 +1902,199 @@ fn image_attempt_budget<'a>(
             && old.evidence_references.contains_key("nativeImageRound")
             && RetainedContext::from_operation(old) == context(state, task)?
         {
-            return Ok(Some(old));
+            return Ok(Some((**old).clone()));
         }
     }
     Err("browser_native_challenge_attempt_budget_exhausted:human assistance required".into())
+}
+
+fn login_target_request(command: &Value) -> Result<(), String> {
+    let target = command["loginTarget"]
+        .as_object()
+        .filter(|o| o.len() == 3)
+        .ok_or("browser_native_login_target_invalid")?;
+    if command["action"] != "native_input"
+        || ["actions", "nativeAttempt", "imageAttempt", "controlEpoch"]
+            .iter()
+            .any(|k| command.get(k).is_some())
+        || !["observationRequestId", "episodeId"].iter().all(|k| {
+            target
+                .get(*k)
+                .and_then(Value::as_str)
+                .is_some_and(valid_request_id)
+        })
+        || !target
+            .get("targetRef")
+            .and_then(Value::as_str)
+            .is_some_and(|s| {
+                s.len() == 70
+                    && s.starts_with("login:")
+                    && s[6..].bytes().all(|b| b.is_ascii_hexdigit())
+            })
+    {
+        return Err("browser_native_login_target_invalid".into());
+    }
+    Ok(())
+}
+fn original_login_observation(
+    state: &BrowserSessionState,
+    task: &str,
+    command: &Value,
+) -> Result<Value, String> {
+    login_target_request(command)?;
+    let history = operation_history(state, task)?;
+    let capture = history
+        .get(
+            command["loginTarget"]["observationRequestId"]
+                .as_str()
+                .unwrap(),
+        )
+        .ok_or("browser_native_login_observation_missing")?;
+    if capture.action != "native_capture"
+        || capture.state != BrowserTaskOperationState::OwnerAcknowledged
+        || RetainedContext::from_operation(capture) != context(state, task)?
+    {
+        return Err("browser_native_login_context_changed".into());
+    }
+    let encoded = capture
+        .evidence_references
+        .get("nativeLoginObservation")
+        .filter(|v| v.len() <= 32768)
+        .ok_or("browser_native_login_observation_unqualified")?;
+    let observation: Value =
+        serde_json::from_str(encoded).map_err(|_| "browser_native_login_observation_invalid")?;
+    super::native_login_perception::select_target(
+        &observation,
+        command["loginTarget"]["targetRef"].as_str().unwrap(),
+        observation["binding"]["serviceTime"]
+            .as_object()
+            .and_then(|_| {
+                serde_json::from_value::<crate::connection::stable_time::Stamp>(
+                    observation["binding"]["serviceTime"].clone(),
+                )
+                .ok()
+            })
+            .map(|stamp| stamp.earliest_ms())
+            .or_else(|| observation["binding"]["observedAtMs"].as_u64())
+            .ok_or("browser_native_login_observation_invalid")?,
+    )?;
+    Ok(observation)
+}
+/// An episode is a scoped progress sequence, not a permanent task-wide veto.
+/// New episodes require all previous task input settled; every new step still
+/// binds a fresh owner observation and exact current task/process context.
+fn login_episode_step(
+    state: &BrowserSessionState,
+    task: &str,
+    command: &Value,
+    current: Option<&str>,
+    qualified_time: Option<&crate::connection::stable_time::Stamp>,
+) -> Result<usize, String> {
+    let episode = command["loginTarget"]["episodeId"]
+        .as_str()
+        .ok_or("browser_native_login_episode_invalid")?;
+    let history = operation_history(state, task)?;
+    let task_context = context(state, task)?;
+    let mut prior = Vec::new();
+    for row in history.values() {
+        if row.state == BrowserTaskOperationState::OwnerRefusedNoEffect {
+            continue;
+        }
+        let Some(id) = row.evidence_references.get("nativeLoginEpisode") else {
+            continue;
+        };
+        if current == Some(row.request_id.as_str()) {
+            continue;
+        }
+        if row.state != BrowserTaskOperationState::OwnerAcknowledged {
+            return Err(format!("browser_native_login_previous_input_unsettled: requestId={}; inspect browser_command action=task_operation params.requestId for this original and reconcile before continuing any login episode; no input replay", row.request_id));
+        }
+        if id == episode {
+            if RetainedContext::from_operation(row) != task_context {
+                return Err("browser_native_login_context_changed: inspect browser_command action=task_briefing and original task_operation records; after settling prior inputs, begin a new scoped episode with a fresh native_capture".into());
+            }
+            prior.push(row);
+        }
+    }
+    prior.sort_by_key(|row| {
+        row.evidence_references
+            .get("nativeLoginStep")
+            .and_then(|step| step.parse::<usize>().ok())
+            .unwrap_or(usize::MAX)
+    });
+    for (step, row) in prior.iter().enumerate() {
+        if row.evidence_references.get("nativeLoginStep") != Some(&step.to_string())
+            || !matches!(
+                row.evidence_references
+                    .get("nativeLoginKind")
+                    .map(String::as_str),
+                Some("username" | "credential_entry" | "submit")
+            )
+        {
+            return Err("browser_native_login_previous_input_unsettled: inspect original task_operation records before explicit episode continuation; no input replay".into());
+        }
+    }
+    let store = BrowserSessionSqliteStore::open_read_only(
+        &BrowserSessionSqliteStore::default_sqlite_path()?,
+    )?;
+    let maximum = store.login_step_limit(task)?;
+    if prior.len() >= maximum {
+        return Err(format!("browser_native_login_budget_exhausted: completedSteps={};maximumLoginSteps={maximum}; inspect browser_command action=task_operation params={{\"operation\":\"capacity\"}} and increase policy.maximumLoginSteps for this task before continuing the same episode; acknowledged originals are retained", prior.len()));
+    }
+    let observed = original_login_observation(state, task, command)?;
+    if let Some(current) = qualified_time {
+        let now = super::native_login_perception::qualified_time(&observed, current)?;
+        // Shape/order checks above remain under the original custody boundary;
+        // the caller supplies a single service observation acquired outside it.
+        super::native_login_perception::select_target(
+            &observed,
+            command["loginTarget"]["targetRef"].as_str().unwrap(),
+            now,
+        )?;
+    }
+    Ok(prior.len())
+}
+pub(crate) fn native_login_attempt_observation(command: &Value) -> Result<Value, String> {
+    let task = command["sessionId"]
+        .as_str()
+        .ok_or("browser_native_login_original_invalid")?;
+    let request = command["id"]
+        .as_str()
+        .ok_or("browser_native_login_original_invalid")?;
+    let state = BrowserSessionSqliteStore::open_read_only(
+        &BrowserSessionSqliteStore::default_sqlite_path()?,
+    )?
+    .load_session_state()?;
+    check_expected(&state, command)?;
+    let original = state
+        .task_operations
+        .get(task)
+        .and_then(|rows| rows.get(request))
+        .ok_or("browser_native_login_original_missing")?;
+    if original.action != "native_input"
+        || original.state != BrowserTaskOperationState::Pending
+        || RetainedContext::from_operation(original) != context(&state, task)?
+        || original
+            .evidence_references
+            .get("nativeLoginEpisode")
+            .map(String::as_str)
+            != command["loginTarget"]["episodeId"].as_str()
+        || original
+            .evidence_references
+            .get("nativeLoginTargetRef")
+            .map(String::as_str)
+            != command["loginTarget"]["targetRef"].as_str()
+        || original
+            .evidence_references
+            .get("nativeLoginObservationRequestId")
+            .map(String::as_str)
+            != command["loginTarget"]["observationRequestId"].as_str()
+    {
+        return Err("browser_native_login_original_context_changed".into());
+    }
+    let step = login_episode_step(&state, task, command, Some(request), None)?;
+    if original.evidence_references.get("nativeLoginStep") != Some(&step.to_string()) {
+        return Err("browser_native_login_step_invalid".into());
+    }
+    original_login_observation(&state, task, command)
 }

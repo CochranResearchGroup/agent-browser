@@ -1,6 +1,72 @@
 use agent_browser_service_model::*;
 use serde_json::{json, Value};
 
+#[test]
+fn live_handoff_retention_preserves_unknown_close_and_requires_unchanged_original() {
+    let (mut state, provider, prepared) = fixture();
+    state
+        .browsers
+        .get_mut("browser-a")
+        .unwrap()
+        .cdp_endpoint
+        .clear();
+    state.tabs.remove("tab-b");
+    state.tabs.get_mut("tab-a").unwrap().target_id = "manual-window:browser-a".into();
+    let mut intent = BrowserIdleRetirementIntent::new(
+        "11111111-1111-4111-8111-111111111111",
+        provider,
+        &state,
+        &["browser-a".into()],
+    )
+    .unwrap();
+    intent.scopes[0].process_identity = Some(RecordedProcessIdentity {
+        pid: 42,
+        start_token: "synthetic-original".into(),
+        executable_path: Some("/synthetic/chrome".into()),
+        browser_family: None,
+    });
+    let mut record = BrowserIdleRetirementRecord::new(intent).unwrap();
+    record.begin_preparation().unwrap();
+    record.record_prepared(prepared.clone()).unwrap();
+    let effect = BrowserIdleRetirementEffect::CloseBrowser {
+        browser_id: "browser-a".into(),
+    };
+    record.begin_effect(effect.clone()).unwrap();
+    let previous = record.clone();
+    record.retain_live_for_handoff().unwrap();
+    assert!(
+        !record.has_owner_resolution(),
+        "publication is still required"
+    );
+    previous.validate_successor(&record).unwrap();
+    assert!(record.begin_effect(effect.clone()).is_err());
+    assert!(record.settle_effect(&effect).is_err());
+    assert!(!record.has_settled_browser_close("browser-a"));
+    assert_eq!(
+        serde_json::to_value(&record).unwrap()["effects"],
+        serde_json::to_value(&previous).unwrap()["effects"]
+    );
+    let mut closed = state.clone();
+    closed.idle_closed_browsers.insert("browser-a".into(), 2);
+    assert!(record.clone().record_publication(&closed).is_err());
+    let mut changed = state.clone();
+    changed.tabs.get_mut("tab-a").unwrap().target_id = "different".into();
+    assert!(record.clone().record_publication(&changed).is_err());
+    record.record_publication(&state).unwrap();
+    assert!(
+        record.has_owner_resolution(),
+        "Native completion is distinct from original-close confirmation"
+    );
+    let mut completed = serde_json::to_value(prepared).unwrap();
+    completed["state"] = "completed".into();
+    record
+        .record_completed(serde_json::from_value(completed).unwrap())
+        .unwrap();
+    assert!(record.is_terminal());
+    record.validate().unwrap();
+    assert!(!record.has_settled_browser_close("browser-a"));
+}
+
 fn fixture() -> (
     BrowserSessionState,
     RemoteViewIdleRetirementIntent,
@@ -49,6 +115,58 @@ fn fixture() -> (
             "installation_id":"0123456789abcdef","config_hash":"a".repeat(64),"slot":2,"generation":19,
             "operation_id":"5deb7e63650d881f18b5d68f85ec45bcd7523255499618982a3c2995400637cc","revision":1}})).unwrap();
     (state, provider, prepared)
+}
+
+#[test]
+fn audited_occupied_browser_deferral_retries_but_a_new_unknown_dispatch_cannot() {
+    let (state, provider, prepared) = fixture();
+    let intent = BrowserIdleRetirementIntent::new(
+        "11111111-1111-4111-8111-111111111111",
+        provider,
+        &state,
+        &["browser-a".into()],
+    )
+    .unwrap();
+    let mut admitted = BrowserIdleRetirementRecord::new(intent).unwrap();
+    admitted.begin_preparation().unwrap();
+    admitted.record_prepared(prepared).unwrap();
+    let effect = BrowserIdleRetirementEffect::CloseBrowser {
+        browser_id: "browser-a".into(),
+    };
+    assert_eq!(
+        admitted.begin_effect(effect.clone()).unwrap(),
+        BrowserIdleRetirementEffectAdmission::New
+    );
+    assert_eq!(
+        admitted.begin_effect(effect.clone()).unwrap(),
+        BrowserIdleRetirementEffectAdmission::PendingReadback
+    );
+
+    let mut custody = serde_json::to_value(&admitted).unwrap();
+    custody["effects"][0]["browserCloseDeferrals"] = json!(1);
+    custody["effects"][0]["retryable"] = json!(true);
+    let deferred: BrowserIdleRetirementRecord = serde_json::from_value(custody).unwrap();
+    admitted.validate_successor(&deferred).unwrap();
+    assert!(!deferred.has_effect_attempts());
+    let mut unchanged = deferred.clone();
+    unchanged.record_publication(&state).unwrap();
+    assert!(unchanged.has_owner_resolution());
+    assert!(!unchanged.has_settled_browser_close("browser-a"));
+
+    let mut restarted = deferred.clone();
+    assert_eq!(
+        restarted.begin_effect(effect.clone()).unwrap(),
+        BrowserIdleRetirementEffectAdmission::New
+    );
+    deferred.validate_successor(&restarted).unwrap();
+    assert_eq!(
+        restarted.begin_effect(effect).unwrap(),
+        BrowserIdleRetirementEffectAdmission::PendingReadback
+    );
+    assert_eq!(
+        serde_json::to_value(restarted).unwrap()["effects"][0]["browserCloseDeferrals"],
+        1
+    );
 }
 
 #[test]

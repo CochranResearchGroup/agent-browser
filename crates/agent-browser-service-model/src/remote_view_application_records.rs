@@ -63,8 +63,10 @@ pub struct RemoteViewApplicationPool {
     pub desktop_members: Vec<String>,
 }
 
+/// The pool consumes lifecycle facts. Remote View can attach diagnostics, such
+/// as readinessError, when one desktop is temporarily unhealthy.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct RemoteViewApplicationDesktopLifecycle {
     pub generation: u64,
     pub state: RemoteViewResourceState,

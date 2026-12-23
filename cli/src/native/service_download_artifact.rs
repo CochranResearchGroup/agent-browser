@@ -98,6 +98,56 @@ impl DownloadObservation {
         Ok(observation)
     }
 
+    /// A lost click acknowledgement can race with a successful download.
+    /// Use the original subscription and deadline, including events already
+    /// queued when the deadline elapsed. Never click again to obtain evidence.
+    pub(crate) async fn complete(
+        &mut self,
+        rx: &mut tokio::sync::broadcast::Receiver<agent_browser_cdp::types::CdpEvent>,
+        deadline: tokio::time::Instant,
+        click_timed_out: bool,
+    ) -> Result<(), String> {
+        use tokio::sync::broadcast::error::RecvError;
+        use tokio::time::{timeout_at, Instant};
+
+        let mut queued = None;
+        loop {
+            if Instant::now() >= deadline {
+                // Snapshot once so unrelated traffic cannot extend the wait.
+                let left = queued.get_or_insert_with(|| rx.len());
+                if *left == 0 {
+                    break;
+                }
+                *left -= 1;
+            }
+            match timeout_at(deadline, rx.recv()).await {
+                Ok(Ok(event)) => {
+                    if self.observe(&event.method, &event.params)? {
+                        return Ok(());
+                    }
+                }
+                Ok(Err(RecvError::Lagged(_))) => {
+                    return Err("download_event_unproven: download observation lost events".into());
+                }
+                Ok(Err(RecvError::Closed)) => {
+                    return Err("download_event_unproven: event stream closed".into());
+                }
+                Err(_) => break,
+            }
+        }
+        let reason = if click_timed_out {
+            "download_click_uncertain: click deadline elapsed"
+        } else if self.guid.is_some() {
+            "download_events_unavailable: download started but completion was not observed"
+        } else {
+            "download_events_unavailable: no matching download start observed"
+        };
+        Err(format!(
+            "{reason}. {}",
+            agent_browser_service_model::DOWNLOAD_RETRY_WARNING
+        ))
+    }
+
     /// Browser events are global. Only a begin event from this target's frame
     /// tree can establish the GUID accepted by subsequent progress events.
     pub fn observe(&mut self, method: &str, params: &Value) -> Result<bool, String> {
@@ -720,6 +770,73 @@ mod tests {
         assert!(mapped_source(Path::new("/tmp/file.csv"), &browser, &shadowed).is_err());
         assert!(mapped_source(Path::new("/tmp/../file.csv"), &browser, &local).is_err());
         assert!(mounts("malformed").is_err());
+    }
+
+    #[tokio::test]
+    async fn download_recovers_queued_completion_after_click_timeout_without_accepting_a_peer() {
+        use agent_browser_cdp::types::CdpEvent;
+        let (tx, mut rx) = tokio::sync::broadcast::channel(8);
+        let mut capture =
+            DownloadObservation::from_frame_tree(&json!({"frameTree":{"frame":{"id":"owned"}}}))
+                .unwrap();
+        let send = |method: &str, params| {
+            tx.send(CdpEvent {
+                method: method.into(),
+                params,
+                session_id: None,
+            })
+            .unwrap();
+        };
+        send(
+            "Browser.downloadWillBegin",
+            json!({"frameId":"peer","guid":"other"}),
+        );
+        send(
+            "Browser.downloadProgress",
+            json!({"guid":"other","state":"completed","filePath":"/private"}),
+        );
+        let deadline = tokio::time::Instant::now();
+        let warning = capture.complete(&mut rx, deadline, true).await.unwrap_err();
+        assert!(warning.starts_with("download_click_uncertain:"));
+        assert!(warning.contains("retry the download now"));
+        assert!(capture.path.is_none());
+        send(
+            "Browser.downloadWillBegin",
+            json!({"frameId":"owned","guid":"mine"}),
+        );
+        send(
+            "Browser.downloadProgress",
+            json!({"guid":"mine","state":"completed","filePath":"/report.csv"}),
+        );
+        capture.complete(&mut rx, deadline, true).await.unwrap();
+        assert_eq!(capture.path.as_deref(), Some("/report.csv"));
+    }
+
+    #[tokio::test]
+    async fn download_missing_completion_warns_and_reports_only_observed_progress() {
+        let (tx, mut rx) = tokio::sync::broadcast::channel(2);
+        let mut capture =
+            DownloadObservation::from_frame_tree(&json!({"frameTree":{"frame":{"id":"owned"}}}))
+                .unwrap();
+        let deadline = tokio::time::Instant::now();
+        let missing = capture
+            .complete(&mut rx, deadline, false)
+            .await
+            .unwrap_err();
+        assert!(missing.contains("no matching download start"));
+        tx.send(agent_browser_cdp::types::CdpEvent {
+            method: "Browser.downloadWillBegin".into(),
+            params: json!({"frameId":"owned","guid":"mine","url":"private-url"}),
+            session_id: None,
+        })
+        .unwrap();
+        let partial = capture
+            .complete(&mut rx, deadline, false)
+            .await
+            .unwrap_err();
+        assert!(partial.starts_with("download_events_unavailable: download started"));
+        assert!(partial.contains("retry the download now"));
+        assert!(!partial.contains("private-url"));
     }
 
     #[test]

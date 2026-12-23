@@ -60,6 +60,7 @@ export type WorkspaceNodeActionId =
   | "screenshot"
   | "view"
   | "control"
+  | "take-im-receipts-control"
   | "launch"
   | "seed"
   | "resume"
@@ -237,6 +238,34 @@ export type WorkspaceNode = {
   inventoryPlacement?: WorkspaceInventoryPlacement;
 };
 
+/** The native rail displays the current owner inventory independently of
+ * diagnostic lifecycle, stream capabilities, and operator action decisions. */
+export type NativeRailBrowser = Pick<WorkspaceNode, 'id' | 'browserId' | 'profileId' | 'live' | 'label' | 'browserMode'>;
+
+export function nativeRailBrowsers(browsers: WorkspaceServiceBrowser[], tabs: WorkspaceServiceTab[], sessions: WorkspaceServiceSession[]): NativeRailBrowser[] {
+  const tabsByBrowser = new Map<string, WorkspaceServiceTab[]>();
+  for (const tab of tabs) {
+    if (!tab.browserId) continue;
+    const group = tabsByBrowser.get(tab.browserId) ?? [];
+    group.push(tab);
+    tabsByBrowser.set(tab.browserId, group);
+  }
+  const sessionsByBrowser = new Map<string, WorkspaceServiceSession[]>();
+  for (const session of sessions) {
+    for (const id of session.browserIds ?? []) {
+      const group = sessionsByBrowser.get(id) ?? [];
+      group.push(session);
+      sessionsByBrowser.set(id, group);
+    }
+  }
+  return browsers.map(browser => {
+    const relatedSessions = sessionsByBrowser.get(browser.id) ?? [];
+    const label = browserWorkspaceLabel({browser, sessions: relatedSessions, ownership: firstOwnership(relatedSessions),
+      primaryTab: primaryServiceTab(tabsByBrowser.get(browser.id) ?? []), displayName: browser.displayName, fallback: browser.id});
+    return {id: `browser:${browser.id}`, browserId: browser.id, profileId: browser.profileId, live: isLiveBrowser(browser), label, browserMode: browser.browserMode};
+  });
+}
+
 type WorkspaceNodeWithPlacement = WorkspaceNode & {
   inventoryPlacement: WorkspaceInventoryPlacement;
 };
@@ -330,11 +359,23 @@ export type WorkspaceServiceSession = {
   expiresAt?: string | null;
 };
 
+export type TabExpiry = {
+  inactivityMs?: number | null;
+  activityObservedAtMs?: number | null;
+  deadlineAtMs?: number | null;
+  holdReason?: string | null;
+  canUseNormalExpiry?: boolean;
+  holds?: {reason:string;untilMs:number|null}[];
+};
+
 export type WorkspaceServiceTab = {
+  lifetime?: TabExpiry | null;
   /** Owner-published managed task; operator close still needs current server authority. */
   managedTask?: boolean;
   /** Observed browser/tab presence is separate from retained task identity. */
   presence?: { state: "live" | "absent" | "unknown" };
+  /** Timestamp of the most recent live observation when the current read is incomplete. */
+  lastSeenAtMs?: number;
   /** Owner-supplied provenance; absent values must remain unknown. */
   taskMetadata?: Record<string, unknown> | null;
   createdAtMs?: number;
@@ -2632,10 +2673,14 @@ function profileActions(
 ): WorkspaceNodeAction[] {
   const needsSeeding = Boolean(profileAttentionReason(allocation));
   const blocked = Boolean(profileBlockedReason(allocation));
-  return [
+  const actions: WorkspaceNodeAction[] = [
     { id: "launch", label: "Open browser", enabled: !needsSeeding && !blocked, reason: needsSeeding || blocked ? reason : null },
     { id: "seed", label: "Seed", enabled: needsSeeding, reason: needsSeeding ? null : "Profile readiness does not require manual seeding." },
   ];
+  if (allocation.profileId.startsWith("im-receipts-google-")) {
+    actions.push({ id: "take-im-receipts-control", label: "Take control", enabled: true });
+  }
+  return actions;
 }
 
 function jobMatches({

@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
 import { currentHealth, overallHealth, runtimeHealthRow, nativeHealthRow } from "../packages/dashboard/src/lib/subsystem-health.ts";
 const now = 100_000;
-assert.equal(nativeHealthRow([{ slot: 1, state: "unavailable" }], now).state, "failed");
-assert.equal(nativeHealthRow([{ slot: 1, state: "ready" }, { slot: 8, state: "unavailable" }], now).state, "attention");
-assert.equal(nativeHealthRow([{ slot: 1, state: "ready" }], now).state, "healthy");
+const readySlot = { slot: 1, requestedState: "ready", observedState: "ready" };
+const stoppedSlot = { slot: 2, requestedState: "stopped", observedState: "absent" };
+const capacity = Array.from({length: 64}, (_,index) => ({ ...(index < 33 ? readySlot : stoppedSlot), slot: index + 1 }));
+assert.deepEqual(nativeHealthRow(capacity, now), {id:"native", label:"Remote View desktops", checkedAt:now, state:"healthy", detail:"33 ready · 31 stopped."});
+const failed = nativeHealthRow([...capacity, {slot:65, requestedState:"ready", observedState:"absent"}], now);
+assert.equal(failed.state, "attention");
+assert.match(failed.detail, /Desktop 65 failed to start. Retry Start/);
+assert.match(nativeHealthRow([{slot:8,requestedState:"ready",observedState:"unknown"}],now).detail, /Desktop 8 failed native verification/);
 for (const invalid of [[], {}, null, [{ slot: 1 }]]) assert.equal(nativeHealthRow(invalid, now).state, "unknown");
 assert.equal(runtimeHealthRow({ ready: true, state: "ready" }, now).state, "unknown", "a ready flag without dated evidence is not health");
 assert.equal(runtimeHealthRow({ ready: true, state: "ready", observedAtEpochMs: now - 30_000 }, now).state, "unknown");

@@ -5,8 +5,9 @@ import {
   assertIncidentSummaryFilteredResponse,
   assertIncidentSummarySmokeShape,
   closeSession,
-  createSmokeContext,
+  createNoLaunchSmokeContext,
   httpJson,
+  httpJsonResult,
   incidentSummarySmokeFilterCases,
   parseJsonOutput,
   runCli,
@@ -17,7 +18,7 @@ import {
   loadServiceRecordSchema,
 } from './smoke-schema-utils.js';
 
-const context = createSmokeContext({
+const context = createNoLaunchSmokeContext({
   prefix: 'ab-incident-summary-http-',
   sessionPrefix: 'incident-summary-http',
 });
@@ -57,17 +58,35 @@ async function enableStream() {
 }
 
 function seedIncidentEvents() {
+  seedIncidentSummarySmokeEvents(context, { serviceName, agentName, taskName });
   const statusResult = runCli(context, ['--json', '--session', session, 'service', 'status']);
   return statusResult.then((result) => {
     const status = parseJsonOutput(result.stdout, 'service status');
     assert(status.success === true, `service status failed before seed: ${result.stdout}${result.stderr}`);
-    seedIncidentSummarySmokeEvents(context, { serviceName, agentName, taskName });
   });
 }
 
 try {
   await seedIncidentEvents();
   const port = await enableStream();
+  const refused = await httpJsonResult(port, 'POST', '/api/service/request', {
+    action: 'synthetic_unsupported_action',
+    serviceName, agentName, taskName,
+  });
+  assert(refused.statusCode === 400, `Expected pre-dispatch HTTP refusal: ${JSON.stringify(refused)}`);
+  const rejection = refused.body;
+  assert(rejection.success === false && !rejection.job, 'Refusal must not create a job');
+  assert(rejection.failure?.effectState === 'no_effect', JSON.stringify(rejection));
+  assert(rejection.failure?.code === 'unsupported_action', JSON.stringify(rejection));
+  assert(rejection.failure?.executableNextAction, 'Refusal lost executable recourse');
+  const occurrenceId = rejection.failure?.occurrenceId;
+  assert(typeof occurrenceId === 'string', 'Refusal lost occurrence correlation');
+  const logged = await httpJson(port, 'GET', `/api/service/failures?occurrenceId=${encodeURIComponent(occurrenceId)}`);
+  assert(logged.data.records.length === 1 && logged.data.records[0].occurrenceId === occurrenceId,
+    `HTTP failure lookup did not preserve the producer occurrence: ${JSON.stringify(logged)}`);
+  const afterJobs = await httpJson(port, 'GET', '/api/service/jobs');
+  assert(!afterJobs.data.jobs.some(job => job.id === rejection.id || job.action === 'synthetic_unsupported_action'),
+    'Rejected request created a job for its original request ID');
   const incidents = await httpJson(
     port,
     'GET',

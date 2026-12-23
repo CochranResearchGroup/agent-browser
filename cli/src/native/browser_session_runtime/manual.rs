@@ -1,10 +1,24 @@
 //! Managed CDP-free windows. Native control belongs to the Remote View owner.
 use super::*;
-use agent_browser_service_model::{BrowserLaunchCustodyStore, RecordedProcessIdentity};
+use agent_browser_service_model::{
+    BrowserIdleRetirementCustodyStore, BrowserLaunchCustodyStore, RecordedProcessIdentity,
+};
 use serde_json::json;
+
+// Connection inputs stay process-local and are never included in public or
+// durable browser records. The Native owner refreshes them before every effect.
+#[derive(Clone)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct NativeX11Context {
+    pid: u32,
+    desktop: RemoteViewFixedDesktop,
+    display: String,
+    authority: std::path::PathBuf,
+}
 
 #[derive(Default)]
 pub(super) struct ManualBrowsers {
+    native_contexts: HashMap<String, NativeX11Context>,
     owned: HashMap<
         String,
         (
@@ -14,27 +28,210 @@ pub(super) struct ManualBrowsers {
     >,
 }
 
+/// A valid retained Native handoff may recover its conclusively ended browser.
+/// This classification grants no launch authority: the existing Native recovery
+/// coordinator still proves profile absence and admits the exact replacement.
+/// Tasks without a valid handoff and mode-conversion authority remain separate.
+pub(super) fn retained_handoff_recovery_authorized(
+    profile: &BrowserProfileCatalogEntry,
+    browser: &ManagedBrowserInstance,
+) -> Result<bool, String> {
+    if profile.manual_login_url.is_none() || profile.id != browser.profile_id || !is_manual(browser)
+    {
+        return Ok(false);
+    }
+    let unavailable = || "manual_login_recovery_readback_required".to_owned();
+    let path =
+        super::super::browser_session_store::BrowserSessionSqliteStore::default_sqlite_path()?;
+    let mut store =
+        super::super::browser_session_store::BrowserSessionSqliteStore::open_read_only(&path)?;
+    let state = store.load_session_state()?;
+    if state.browsers.get(&browser.id) != Some(browser)
+        || state.shared_browser_ids.contains(&browser.id)
+        || state.app_browser_attachments.contains_key(&browser.id)
+        || state.profile_operation_ids.contains_key(&profile.id)
+        || state
+            .browsers
+            .values()
+            .any(|other| other.id != browser.id && other.profile_id == profile.id)
+    {
+        return Ok(false);
+    }
+    let catalog = store
+        .load_profile_catalog()
+        .map_err(|_| unavailable())?
+        .catalog;
+    let published = catalog.profiles.get(&profile.id).or_else(|| {
+        state
+            .disposable_profiles
+            .get(&profile.id)
+            .map(|allocation| &allocation.profile)
+    });
+    if published != Some(profile) {
+        return Ok(false);
+    }
+    let Some(identity) = store
+        .published_launch_process_identity(browser)
+        .map_err(|_| unavailable())?
+    else {
+        return Ok(false);
+    };
+    let records = store.idle_retirement_records().map_err(|_| unavailable())?;
+    if records.iter().any(|record| {
+        !record.is_terminal()
+            && record
+                .intent
+                .scopes
+                .iter()
+                .any(|scope| scope.browser.profile_id == profile.id)
+    }) {
+        return Ok(false);
+    }
+    if state.idle_closed_browsers.contains_key(&browser.id) {
+        let completed = records
+            .iter()
+            .filter(|record| {
+                record.completed.is_some()
+                    && record.published_state_digest.is_some()
+                    && record.has_settled_browser_close(&browser.id)
+                    && record.intent.scopes.len() == 1
+                    && record.intent.scopes[0].browser == *browser
+                    && record.intent.scopes[0].process_identity.as_ref() == Some(&identity)
+            })
+            .collect::<Vec<_>>();
+        let [record] = completed.as_slice() else {
+            return Ok(false);
+        };
+        let scope = &record.intent.scopes[0];
+        if scope.tabs.len()
+            != state
+                .tabs
+                .values()
+                .filter(|tab| tab.browser_id == browser.id)
+                .count()
+            || scope.tabs.iter().any(|tab| {
+                state.tabs.get(&tab.id).is_none_or(|current| {
+                    let mut expected = tab.clone();
+                    expected.last_activity_at_ms = current.last_activity_at_ms;
+                    expected != *current
+                })
+            })
+        {
+            return Ok(false);
+        }
+    }
+    let mut valid_link = false;
+    for link in state.remote_view_tab_handoffs.values().filter(|link| {
+        agent_browser_service_model::resolve_remote_view_tab_handoff(&state, &link.id)
+            .is_ok_and(|target| target.browser == *browser)
+    }) {
+        match super::super::browser_session_remote_view::check_handoff_time(link) {
+            Ok(()) => {
+                valid_link = true;
+                break;
+            }
+            Err(error) if error == "remote_view_handoff_expired" => (),
+            Err(error) => return Err(error),
+        }
+    }
+    if !valid_link {
+        return Ok(false);
+    }
+    Ok(matches!(
+        crate::process_identity::observe_process(identity.pid),
+        crate::process_identity::ProcessObservation::Missing
+    ))
+}
+
 impl ManualBrowsers {
-    #[cfg(target_os = "linux")]
-    fn display(&mut self, browser: &ManagedBrowserInstance) -> Result<String, String> {
-        // The exact owned child retains the provider's trusted launch display.
-        // Sandboxed Chrome may make environ unreadable after launch. Adopted
-        // paths without that owned child must still establish current context.
-        let owned = self
+    pub(super) fn refresh_native_context(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+        desktop: &RemoteViewFixedDesktop,
+        environment: std::collections::BTreeMap<String, String>,
+    ) -> Result<(), String> {
+        // A failed refresh revokes stale inputs before any further local effect.
+        self.native_contexts.remove(&browser.id);
+        if !is_manual(browser)
+            || browser.desktop.as_ref().is_none_or(|actual| {
+                actual.desktop_id != desktop.desktop_id || actual.generation != desktop.generation
+            })
+        {
+            return Err("manual_login_native_assignment_changed".into());
+        }
+        if !self.verify(browser)? {
+            return Err("manual_login_process_exited".into());
+        }
+        let display = environment
+            .get("DISPLAY")
+            .filter(|value| {
+                !value.is_empty() && !value.chars().any(|c| c.is_control() || c.is_whitespace())
+            })
+            .cloned()
+            .ok_or("manual_login_native_context_unavailable")?;
+        let authority = environment
+            .get("XAUTHORITY")
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .ok_or("manual_login_native_context_unavailable")?;
+        if self
             .owned
             .get(&browser.id)
-            .map(|(child, _)| child.display_name().map(str::to_owned));
-        resolve_display(
-            owned.as_ref().map(|value| value.as_deref()),
-            || self.verify(browser),
-            || process_display(browser),
-        )
+            .is_some_and(|(child, _)| child.display_name() != Some(display.as_str()))
+        {
+            return Err("manual_login_native_display_changed".into());
+        }
+        self.native_contexts.insert(
+            browser.id.clone(),
+            NativeX11Context {
+                pid: browser.pid,
+                desktop: desktop.clone(),
+                display,
+                authority,
+            },
+        );
+        Ok(())
     }
+
+    #[cfg(target_os = "linux")]
+    fn native_context(&self, browser: &ManagedBrowserInstance) -> Result<NativeX11Context, String> {
+        self.native_contexts
+            .get(&browser.id)
+            .filter(|context| {
+                context.pid == browser.pid
+                    && browser.desktop.as_ref().is_some_and(|desktop| {
+                        desktop.desktop_id == context.desktop.desktop_id
+                            && desktop.generation == context.desktop.generation
+                    })
+            })
+            .cloned()
+            .ok_or_else(|| "manual_login_native_context_unavailable".into())
+    }
+
     /// Reap only retained owned children during idle runtime polling. A zombie
     /// must not survive because no later task command happens to verify it.
     pub(super) fn poll_owned_exits(&mut self) {
         for (child, _) in self.owned.values_mut() {
             let _ = child.poll_exit();
+        }
+    }
+
+    pub(super) fn acknowledge_idle_exit(
+        &mut self,
+        scope: &agent_browser_service_model::BrowserIdleRetirementScope,
+    ) {
+        let ended = self
+            .owned
+            .get_mut(&scope.browser.id)
+            .is_some_and(|(child, identity)| {
+                scope.process_identity.as_ref() == Some(identity)
+                    && child
+                        .poll_exit()
+                        .is_some_and(|exit| exit.poll_error.is_none())
+            });
+        if ended {
+            self.owned.remove(&scope.browser.id);
+            self.native_contexts.remove(&scope.browser.id);
         }
     }
 
@@ -71,6 +268,15 @@ impl ManualBrowsers {
             cdp_endpoint: String::new(),
             desktop,
         };
+        if !options
+            .args
+            .iter()
+            .any(|arg| arg == "--restore-last-session")
+        {
+            if let Some(environment) = options.private_launch_environment.as_ref() {
+                super::native_tab::capture(&id, &profile.id, identity.clone(), environment);
+            }
+        }
         self.owned.insert(id, (process, identity));
         Ok(launch)
     }
@@ -85,6 +291,9 @@ impl ManualBrowsers {
             .remove(physical_id)
             .ok_or("mode_operation_launched_child_missing")?;
         self.owned.insert(logical_id.into(), child);
+        if let Some(context) = self.native_contexts.remove(physical_id) {
+            self.native_contexts.insert(logical_id.into(), context);
+        }
         Ok(())
     }
 
@@ -160,9 +369,9 @@ impl ManualBrowsers {
         }
         #[cfg(target_os = "linux")]
         {
-            // Read only this verified process's launch display. Remote View then
+            // Use only freshly owner-bound connection inputs. Remote View then
             // independently verifies the assignment and foreground window.
-            let display = self.display(browser)?;
+            let context = self.native_context(browser)?;
             if !self.verify(browser)? {
                 return Err("manual_login_process_exited".into());
             }
@@ -170,7 +379,8 @@ impl ManualBrowsers {
             loop {
                 match super::super::browser::focus_viewable_x11_browser_window(
                     browser.pid,
-                    &display,
+                    &context.display,
+                    &context.authority,
                 ) {
                     Ok(_) => return Ok(()),
                     Err(reason)
@@ -189,28 +399,60 @@ impl ManualBrowsers {
         Err("manual_login_native_focus_unsupported".into())
     }
 
+    /// Positive normal-close acknowledgement only. Unlike ordinary idempotent
+    /// close, an already absent original cannot produce a dispatch receipt.
+    pub(super) fn dispatch_graceful_close(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+    ) -> Result<(), String> {
+        if !self.verify(browser)? {
+            return Err("manual_login_process_exited".into());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let context = self.native_context(browser)?;
+            if !self.verify(browser)? {
+                return Err("manual_login_process_exited".into());
+            }
+            super::super::browser::close_x11_browser_windows(
+                browser.pid,
+                &context.display,
+                &context.authority,
+            )
+            .map_err(|_| "manual_login_native_close_unavailable".into())
+        }
+        #[cfg(not(target_os = "linux"))]
+        Err("manual_login_close_unsupported".into())
+    }
+
     pub(super) fn close(&mut self, browser: &ManagedBrowserInstance) -> Result<(), String> {
         if !self.verify(browser)? {
             self.owned.remove(&browser.id);
+            self.native_contexts.remove(&browser.id);
             return Ok(());
         }
         #[cfg(target_os = "linux")]
         {
-            let display = self.display(browser)?;
+            let context = self.native_context(browser)?;
             if !self.verify(browser)? {
                 self.owned.remove(&browser.id);
                 return Ok(());
             }
             // SIGTERM can discard buffered cookies. WM_DELETE_WINDOW follows
             // normal Chrome shutdown, without CDP or a forced-close fallback.
-            super::super::browser::close_x11_browser_windows(browser.pid, &display)
-                .map_err(|_| "manual_login_native_close_unavailable")?;
+            super::super::browser::close_x11_browser_windows(
+                browser.pid,
+                &context.display,
+                &context.authority,
+            )
+            .map_err(|_| "manual_login_native_close_unavailable")?;
             let until = Instant::now() + Duration::from_secs(5);
             if let Some((mut process, identity)) = self.owned.remove(&browser.id) {
                 loop {
                     if let Some(exit) = process.poll_exit() {
                         if exit.poll_error.is_none() {
                             process.relinquish_for_handoff();
+                            self.native_contexts.remove(&browser.id);
                             return Ok(());
                         }
                         self.owned.insert(browser.id.clone(), (process, identity));
@@ -225,6 +467,7 @@ impl ManualBrowsers {
             }
             loop {
                 if !self.verify(browser)? {
+                    self.native_contexts.remove(&browser.id);
                     return Ok(());
                 }
                 if Instant::now() >= until {
@@ -245,18 +488,11 @@ impl ManualBrowsers {
         if !self.verify(browser)? {
             return Err("manual_login_process_exited".into());
         }
-        use super::super::browser_session_host::BrowserSessionPersistence;
         let path =
             super::super::browser_session_store::BrowserSessionSqliteStore::default_sqlite_path()?;
-        let catalog =
+        let requested =
             super::super::browser_session_store::BrowserSessionSqliteStore::open_read_only(&path)?
-                .load_or_import_profile_catalog(Path::new(""))?
-                .catalog;
-        let requested = catalog
-            .profiles
-            .get(&browser.profile_id)
-            .and_then(|profile| profile.manual_login_url.as_deref())
-            .ok_or("manual_login_profile_mode_missing")?;
+                .manual_login_requested_url(&browser.profile_id)?;
         let data = match command["action"].as_str() {
             Some("url") => json!({"url":requested,"urlObserved":false,"mode":"manual_login","authentication":"not_verified"}),
             Some("navigate") if command["url"] == requested =>
@@ -265,39 +501,6 @@ impl ManualBrowsers {
         };
         Ok(json!({"id":command["id"],"success":true,"data":data}))
     }
-}
-
-#[cfg(target_os = "linux")]
-fn resolve_display(
-    owned: Option<Option<&str>>,
-    verify: impl FnOnce() -> Result<bool, String>,
-    read: impl FnOnce() -> Result<String, String>,
-) -> Result<String, String> {
-    if !verify()? {
-        return Err("manual_login_process_exited".into());
-    }
-    match owned {
-        Some(Some(display))
-            if !display.is_empty()
-                && !display.chars().any(char::is_whitespace)
-                && !display.chars().any(char::is_control) =>
-        {
-            Ok(display.into())
-        }
-        Some(_) => Err("manual_login_owned_display_unavailable".into()),
-        None => read(),
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn process_display(browser: &ManagedBrowserInstance) -> Result<String, String> {
-    let env = fs::read(format!("/proc/{}/environ", browser.pid))
-        .map_err(|_| "manual_login_display_unavailable")?;
-    env.split(|byte| *byte == 0)
-        .find_map(|entry| entry.strip_prefix(b"DISPLAY="))
-        .and_then(|value| std::str::from_utf8(value).ok())
-        .map(str::to_owned)
-        .ok_or_else(|| "manual_login_display_unavailable".into())
 }
 
 pub(super) fn is_manual(browser: &ManagedBrowserInstance) -> bool {
@@ -315,29 +518,6 @@ pub(super) fn window_tab(browser: &ManagedBrowserInstance) -> BrowserTabAcquisit
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn owned_manual_display_survives_unreadable_process_environment() {
-        let result = resolve_display(
-            Some(Some(":6850")),
-            || Ok(true),
-            || Err("environ_unreadable".into()),
-        );
-        assert_eq!(result.unwrap(), ":6850");
-        for owned in [Some(Some(":6850")), None] {
-            assert_eq!(
-                resolve_display(
-                    owned,
-                    || Err("original_context_changed".into()),
-                    || panic!("must not borrow display")
-                )
-                .unwrap_err(),
-                "original_context_changed"
-            );
-        }
-        assert!(resolve_display(Some(None), || Ok(true), || Ok(":9999".into())).is_err());
-    }
 
     #[test]
     fn manual_login_guard_rejects_debugging_arguments_before_spawn() {
@@ -369,14 +549,39 @@ pub(super) fn reconcile_mode(
     let records = store
         .unpublished_launch_records()
         .map_err(|_| "mode_operation_launch_readback_required")?;
-    let candidates = records
-        .into_iter()
-        .filter(|record| {
-            record.intent.profile_id == profile.id
-                && record.observed_browser_id.as_deref() == Some(&browser.id)
-                && record.observed_process_identity.is_some()
-        })
-        .collect::<Vec<_>>();
+    let mut candidates = Vec::new();
+    for record in records.into_iter().filter(|record| {
+        record.intent.profile_id == profile.id
+            && record.observed_browser_id.as_deref() == Some(&browser.id)
+            && record.observed_process_identity.is_some()
+    }) {
+        let original = record
+            .observed_process_identity
+            .as_ref()
+            .expect("filtered identity");
+        match crate::process_identity::observe_process(original.pid) {
+            crate::process_identity::ProcessObservation::Missing => continue,
+            crate::process_identity::ProcessObservation::Observed(current)
+                if current
+                    .start_token
+                    .as_deref()
+                    .is_some_and(|token| token != original.start_token)
+                    || current
+                        .executable_path
+                        .as_ref()
+                        .is_some_and(|path| Some(path) != original.executable_path.as_ref()) =>
+            {
+                continue
+            }
+            crate::process_identity::ProcessObservation::Observed(current)
+                if current.start_token.as_deref() == Some(original.start_token.as_str())
+                    && current.executable_path == original.executable_path =>
+            {
+                candidates.push(record)
+            }
+            _ => return Err("mode_operation_launch_readback_required".into()),
+        }
+    }
     let [record] = candidates.as_slice() else {
         return if candidates.is_empty() {
             Ok(None)

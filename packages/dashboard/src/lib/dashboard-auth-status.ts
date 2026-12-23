@@ -1,3 +1,10 @@
+import {dashboardLocalFailure} from "./response-failure.ts";
+declare global {
+  interface Window {
+    agentBrowserInitialAuth?: Promise<Response | null>;
+  }
+}
+
 export type DashboardAuthStatusFetchOptions = {
   attempts?: number;
   timeoutMs?: number;
@@ -9,7 +16,7 @@ const DEFAULT_TIMEOUT_MS = 5_000;
 const DEFAULT_RETRY_DELAY_MS = 250;
 
 /**
- * Read the signed dashboard session without allowing a starved transport
+ * Read the shared Authelia session without allowing a starved transport
  * request to hold the authentication gate open indefinitely.
  */
 export async function fetchDashboardAuthStatus(
@@ -20,27 +27,35 @@ export async function fetchDashboardAuthStatus(
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
   if (!Number.isInteger(attempts) || attempts < 1) {
-    throw new Error("Dashboard authentication status attempts must be a positive integer");
+    throw dashboardLocalFailure(new Error("Dashboard authentication status attempts must be a positive integer"),"dashboard_argument_invalid","packages/dashboard/src/lib/dashboard-auth-status.ts","fetchDashboardAuthStatus");
   }
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    throw new Error("Dashboard authentication status timeout must be positive");
+    throw dashboardLocalFailure(new Error("Dashboard authentication status timeout must be positive"),"dashboard_argument_invalid","packages/dashboard/src/lib/dashboard-auth-status.ts","fetchDashboardAuthStatus");
   }
   if (!Number.isFinite(retryDelayMs) || retryDelayMs < 0) {
-    throw new Error("Dashboard authentication status retry delay cannot be negative");
+    throw dashboardLocalFailure(new Error("Dashboard authentication status retry delay cannot be negative"),"dashboard_argument_invalid","packages/dashboard/src/lib/dashboard-auth-status.ts","fetchDashboardAuthStatus");
   }
 
-  let lastError: unknown = new Error("Dashboard authentication status request failed");
+  let lastError: unknown = dashboardLocalFailure(new Error("Dashboard authentication status request failed"),"dashboard_auth_status_unavailable","packages/dashboard/src/lib/dashboard-auth-status.ts","fetchDashboardAuthStatus");
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     const controller = new AbortController();
     const timeout = globalThis.setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const response = await fetchImpl("/api/dashboard-auth/status", {
+      const initial = attempt === 1 && typeof window !== "undefined" && fetchImpl === globalThis.fetch
+        ? window.agentBrowserInitialAuth : undefined;
+      if (initial) delete window.agentBrowserInitialAuth;
+      const response = (await initial) ?? await fetchImpl("/api/dashboard-auth/status", {
         cache: "no-store",
         credentials: "same-origin",
         signal: controller.signal,
+        redirect: "manual",
       });
-      if (response.ok) return response;
-      lastError = new Error(`Dashboard authentication status returned HTTP ${response.status}`);
+      if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)
+        || response.headers.get("content-type")?.includes("text/html")) {
+        throw dashboardLocalFailure(new Error("Workspace sign-in redirect: reopen this workspace through its authenticated public URL."),"dashboard_auth_redirect","packages/dashboard/src/lib/dashboard-auth-status.ts","fetchDashboardAuthStatus");
+      }
+      if (response.ok || response.status === 401 || response.status === 403) return response;
+      lastError = dashboardLocalFailure(new Error(`Dashboard authentication status returned HTTP ${response.status}`),"dashboard_auth_status_unavailable","packages/dashboard/src/lib/dashboard-auth-status.ts","fetchDashboardAuthStatus");
     } catch (error) {
       lastError = error;
     } finally {
@@ -51,5 +66,5 @@ export async function fetchDashboardAuthStatus(
     }
   }
 
-  throw lastError;
+  throw dashboardLocalFailure(lastError as Error,"dashboard_auth_status_unavailable","packages/dashboard/src/lib/dashboard-auth-status.ts","fetchDashboardAuthStatus");
 }

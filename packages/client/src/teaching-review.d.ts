@@ -9,6 +9,7 @@ export interface TeachingEvidenceAvailability {
   id:string;artifact:string;sha256:string;state:'available'|'unavailable'|'unchecked';reason?:string;
 }
 export interface TeachingSourceState {
+ clientRecovery?:import('./client-recovery.js').ClientRecovery;failure?:Record<string,unknown>;
   recordingId: string; videoSha256: string; sourceTaskId: string;
   state: 'available' | 'unavailable' | 'unchecked'; reason?: string;
   evidence?:TeachingEvidenceAvailability[];
@@ -60,10 +61,11 @@ export interface TeachingReviewView extends TeachingVersionReference {
 }
 /** Existing private candidate directory; receiver-owned authenticated ports stay outside model request data. */
 export interface TeachingReviewOptions {
+  teachingCapacity?:import('./teaching-capacity.js').TeachingCapacityPolicy|import('./teaching-capacity.js').TeachingCapacityControl;
   candidateDirectory:string;
   browser:Pick<ReturnType<typeof createPlaybookClient>,'inspectTeachingDraft'|'validateTeachingCandidate'>;
   acceptedVersion?:TeachingRetainedVersion;
-  sourceStatus?:(request:Pick<TeachingSourceState,'recordingId'|'videoSha256'|'sourceTaskId'> & {evidence:TeachingEvidenceReference[]})=>Promise<TeachingSourceState>;
+  sourceStatus?:(request:Pick<TeachingSourceState,'recordingId'|'videoSha256'|'sourceTaskId'> & {evidence:TeachingEvidenceReference[];rootGuideId?:string})=>Promise<TeachingSourceState>;
   /** Read an existing explicit operator decision, not create an approval from a role label. */
   readOperatorDecision?:(request:TeachingDecisionRequest)=>Promise<TeachingOperatorReview>;
   /** Existing exact report/content evidence from the receiving application, never caller success labels. */
@@ -72,6 +74,7 @@ export interface TeachingReviewOptions {
   readOperatorAnswer?:TeachingGrillingOptions['readOperatorAnswer'];
 }
 export interface TeachingReviewClient {
+  capacity:import('./teaching-capacity.js').TeachingCapacityControl;
   open(input:{taskId:string;guideId:string}):Promise<TeachingReviewView>;
   save(input:TeachingReviewInput & {guide:TeachingSiteGuide}):Promise<TeachingSaveResult>;
   recordDecision(input:TeachingReviewInput & {decisionRef:string}):Promise<TeachingSaveResult>;
@@ -80,3 +83,5 @@ export interface TeachingReviewClient {
   lookupOperation(input:{rootGuideId:string;operationId:string}):Promise<(TeachingVersionReference & {status:'saved';recoveredOriginal:true;ordinaryReuseAllowed:false})|{status:'not_observed';operationId:string;retryAuthority:'not_inferred'}>;
 }
 export function createTeachingReviewClient(options:TeachingReviewOptions):TeachingReviewClient;
+/** Bind an existing scoped owner procedure to the actual immutable file digest. */
+export function resolveTeachingAcceptedBaseline(options:{candidateDirectory:string;browser:{inspectGuide:(taskId:string,guideId:string)=>Promise<any>};taskId:string;guideId:string;allowedOrigins:string[];review?:TeachingReviewClient}):Promise<{guideId:string;sha256:string}>;

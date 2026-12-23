@@ -18,11 +18,9 @@ use std::time::{Duration, Instant};
 
 mod development_doctor;
 
-const LAST_KNOWN_GOOD_URL: &str =
-    "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json";
 const STEALTHCDP_CHROMIUM_RELEASE_TAG: &str = "v150.0.7835.0-stealthcdp.6b6558b55a1d";
 const STEALTHCDP_CHROMIUM_RELEASE_ASSET: &str =
-    "chromium-stealthcdp_150.0.7835.0+stealthcdp.6b6558b55a1d_win64.zip";
+    "chromiumQ_150.0.7835.0+stealthcdp.6b6558b55a1d_win64.zip";
 const STEALTHCDP_CHROMIUM_RELEASE_ASSET_SHA256: &str =
     "1e3878f270b383acdc99d0e6b82c687f1ffc4f8d27b86cc4bba1dd334946fae3";
 const STEALTHCDP_CHROMIUM_EXECUTABLE_SHA256: &str =
@@ -55,225 +53,6 @@ enum InstallDoctorCommandResult {
     Output(Output),
     Timeout { stdout: String, stderr: String },
     SpawnError(String),
-}
-
-pub fn get_browsers_dir() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".agent-browser")
-        .join("browsers")
-}
-
-pub fn find_installed_chrome() -> Option<PathBuf> {
-    let browsers_dir = get_browsers_dir();
-    let debug = std::env::var("AGENT_BROWSER_DEBUG").is_ok();
-
-    if debug {
-        let _ = writeln!(
-            io::stderr(),
-            "[chrome-search] home_dir={:?} browsers_dir={}",
-            dirs::home_dir(),
-            browsers_dir.display()
-        );
-    }
-
-    if !browsers_dir.exists() {
-        if debug {
-            let _ = writeln!(io::stderr(), "[chrome-search] browsers_dir does not exist");
-        }
-        return None;
-    }
-
-    let entries = match fs::read_dir(&browsers_dir) {
-        Ok(entries) => entries,
-        Err(e) => {
-            let _ = writeln!(
-                io::stderr(),
-                "Warning: cannot read Chrome cache directory {}: {}",
-                browsers_dir.display(),
-                e
-            );
-            return None;
-        }
-    };
-
-    let mut versions: Vec<_> = entries
-        .filter_map(|e| e.ok())
-        .filter(|e| {
-            let matches = e
-                .file_name()
-                .to_str()
-                .is_some_and(|n| n.starts_with("chrome-"));
-            if debug {
-                let _ = writeln!(
-                    io::stderr(),
-                    "[chrome-search] entry {:?} matches={}",
-                    e.file_name(),
-                    matches
-                );
-            }
-            matches
-        })
-        .collect();
-
-    versions.sort_by_key(|b| std::cmp::Reverse(b.file_name()));
-
-    for entry in versions {
-        let dir = entry.path();
-        if let Some(bin) = chrome_binary_in_dir(&dir) {
-            let exists = bin.exists();
-            if debug {
-                let _ = writeln!(
-                    io::stderr(),
-                    "[chrome-search] candidate {} exists={}",
-                    bin.display(),
-                    exists
-                );
-            }
-            if exists {
-                return Some(bin);
-            }
-        } else if debug {
-            let _ = writeln!(
-                io::stderr(),
-                "[chrome-search] no binary found in {}",
-                dir.display()
-            );
-        }
-    }
-
-    if debug {
-        let _ = writeln!(io::stderr(), "[chrome-search] no installed Chrome found");
-    }
-    None
-}
-
-fn chrome_binary_in_dir(dir: &Path) -> Option<PathBuf> {
-    #[cfg(target_os = "macos")]
-    {
-        let app =
-            dir.join("Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
-        if app.exists() {
-            return Some(app);
-        }
-        let inner = dir.join("chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
-        if inner.exists() {
-            return Some(inner);
-        }
-        let inner_x64 = dir.join(
-            "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-        );
-        if inner_x64.exists() {
-            return Some(inner_x64);
-        }
-        None
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        let bin = dir.join("chrome");
-        if bin.exists() {
-            return Some(bin);
-        }
-        let inner = dir.join("chrome-linux64/chrome");
-        if inner.exists() {
-            return Some(inner);
-        }
-        None
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let bin = dir.join("chrome.exe");
-        if bin.exists() {
-            return Some(bin);
-        }
-        let inner = dir.join("chrome-win64/chrome.exe");
-        if inner.exists() {
-            return Some(inner);
-        }
-        None
-    }
-
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    {
-        None
-    }
-}
-
-fn platform_key() -> &'static str {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    {
-        "mac-arm64"
-    }
-    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-    {
-        "mac-x64"
-    }
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    {
-        "linux64"
-    }
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    {
-        "win64"
-    }
-    #[cfg(not(any(
-        all(target_os = "macos", target_arch = "aarch64"),
-        all(target_os = "macos", target_arch = "x86_64"),
-        all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "windows", target_arch = "x86_64"),
-    )))]
-    {
-        // Compiles on unsupported platforms (e.g. linux aarch64) so the binary
-        // can still be used for other commands like `connect`. The install path
-        // guards against this at runtime before calling platform_key().
-        panic!("Unsupported platform for Chrome for Testing download")
-    }
-}
-
-async fn fetch_download_url() -> Result<(String, String), String> {
-    let client = http_client()?;
-    let resp = client
-        .get(LAST_KNOWN_GOOD_URL)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to fetch version info: {}", format_reqwest_error(&e)))?;
-
-    let body: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Failed to parse version info: {}", e))?;
-
-    let channel = body
-        .get("channels")
-        .and_then(|c| c.get("Stable"))
-        .ok_or("No Stable channel found in version info")?;
-
-    let version = channel
-        .get("version")
-        .and_then(|v| v.as_str())
-        .ok_or("No version string found")?
-        .to_string();
-
-    let platform = platform_key();
-
-    let url = channel
-        .get("downloads")
-        .and_then(|d| d.get("chrome"))
-        .and_then(|c| c.as_array())
-        .and_then(|arr| {
-            arr.iter().find_map(|entry| {
-                if entry.get("platform")?.as_str()? == platform {
-                    Some(entry.get("url")?.as_str()?.to_string())
-                } else {
-                    None
-                }
-            })
-        })
-        .ok_or_else(|| format!("No download URL found for platform: {}", platform))?;
-
-    Ok((version, url))
 }
 
 fn format_reqwest_error(e: &reqwest::Error) -> String {
@@ -466,12 +245,14 @@ fn sha256_bytes(bytes: &[u8]) -> String {
 
 fn stealthcdp_chromium_release_url() -> String {
     format!(
-        "https://github.com/CochranResearchGroup/chromium-stealthcdp/releases/download/{STEALTHCDP_CHROMIUM_RELEASE_TAG}/{STEALTHCDP_CHROMIUM_RELEASE_ASSET}"
+        "https://github.com/CochranResearchGroup/chromiumQ/releases/download/{STEALTHCDP_CHROMIUM_RELEASE_TAG}/{STEALTHCDP_CHROMIUM_RELEASE_ASSET}"
     )
 }
 
 fn stealthcdp_chromium_install_root() -> Result<PathBuf, String> {
-    if let Ok(root) = std::env::var("AGENT_BROWSER_STEALTHCDP_CHROMIUM_INSTALL_ROOT") {
+    if let Ok(root) = std::env::var("AGENT_BROWSER_CHROMIUMQ_INSTALL_ROOT")
+        .or_else(|_| std::env::var("AGENT_BROWSER_STEALTHCDP_CHROMIUM_INSTALL_ROOT"))
+    {
         let trimmed = root.trim();
         if !trimmed.is_empty() {
             return Ok(PathBuf::from(trimmed));
@@ -481,18 +262,18 @@ fn stealthcdp_chromium_install_root() -> Result<PathBuf, String> {
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
         let trimmed = local_app_data.trim();
         if !trimmed.is_empty() {
-            return Ok(PathBuf::from(trimmed).join("chromium-stealthcdp"));
+            return Ok(PathBuf::from(trimmed).join("chromiumQ"));
         }
     }
 
     if let Some(local_app_data) = find_wsl_windows_local_app_data() {
-        return Ok(local_app_data.join("chromium-stealthcdp"));
+        return Ok(local_app_data.join("chromiumQ"));
     }
 
     dirs::data_local_dir()
-        .map(|path| path.join("chromium-stealthcdp"))
+        .map(|path| path.join("chromiumQ"))
         .ok_or_else(|| {
-            "could not determine an install root; set AGENT_BROWSER_STEALTHCDP_CHROMIUM_INSTALL_ROOT"
+            "could not determine an install root; set AGENT_BROWSER_CHROMIUMQ_INSTALL_ROOT"
                 .to_string()
         })
 }
@@ -546,7 +327,7 @@ fn write_stealthcdp_manifest(artifact_dir: &Path, executable_relative: &str) -> 
     fs::write(
         &manifest_path,
         serde_json::to_vec_pretty(&json!({
-            "schema": "chromium-stealthcdp.artifact.v1",
+            "schema": "chromiumQ.artifact.v1",
             "artifactName": STEALTHCDP_CHROMIUM_ARTIFACT_NAME,
             "chromeVersion": format!("Chromium {STEALTHCDP_CHROMIUM_VERSION}"),
             "chromium": {
@@ -558,7 +339,7 @@ fn write_stealthcdp_manifest(artifact_dir: &Path, executable_relative: &str) -> 
                 "patchQueueSha256": STEALTHCDP_CHROMIUM_PATCH_QUEUE_SHA256
             },
             "release": {
-                "repo": "CochranResearchGroup/chromium-stealthcdp",
+                "repo": "CochranResearchGroup/chromiumQ",
                 "tag": STEALTHCDP_CHROMIUM_RELEASE_TAG,
                 "asset": STEALTHCDP_CHROMIUM_RELEASE_ASSET,
                 "assetSha256": STEALTHCDP_CHROMIUM_RELEASE_ASSET_SHA256
@@ -583,10 +364,13 @@ fn flatten_stealthcdp_artifact_root(extracted_dir: &Path) -> Result<(), String> 
         return Ok(());
     }
 
-    let nested_dir = extracted_dir.join("chromium-stealthcdp");
-    if !nested_dir.join("chrome.exe").is_file() {
+    let Some(nested_dir) = ["chromiumQ", "chromium-stealthcdp"]
+        .into_iter()
+        .map(|name| extracted_dir.join(name))
+        .find(|path| path.join("chrome.exe").is_file())
+    else {
         return Ok(());
-    }
+    };
 
     let entries = fs::read_dir(&nested_dir)
         .map_err(|err| format!("Failed to read {}: {err}", nested_dir.display()))?;
@@ -731,7 +515,7 @@ fn install_stealthcdp_chromium_archive_bytes(
 }
 
 pub fn run_install_stealthcdp_chromium(force: bool) {
-    println!("{}", color::cyan("Installing chromium-stealthcdp..."));
+    println!("{}", color::cyan("Installing chromiumQ..."));
 
     let install_root = match stealthcdp_chromium_install_root() {
         Ok(path) => path,
@@ -743,7 +527,7 @@ pub fn run_install_stealthcdp_chromium(force: bool) {
     let current = install_root.join("current");
     if current.join("chrome.exe").is_file() && current.join("manifest.json").is_file() && !force {
         println!(
-            "{} chromium-stealthcdp is already installed",
+            "{} chromiumQ is already installed",
             color::success_indicator()
         );
         println!("  Location: {}", current.display());
@@ -783,7 +567,7 @@ pub fn run_install_stealthcdp_chromium(force: bool) {
     ) {
         Ok(current) => {
             println!(
-                "{} chromium-stealthcdp installed successfully",
+                "{} chromiumQ installed successfully",
                 color::success_indicator()
             );
             println!("  Location: {}", current.display());
@@ -804,19 +588,7 @@ const REMOTE_VIEW_PRIVILEGE_INSTALLER: &str =
 const REMOTE_VIEW_PRIVILEGED_HELPER: &str =
     include_str!("../../scripts/libexec/agent-browser-privileged-helper");
 
-pub fn run_install(with_deps: bool, with_remote_view_privileges: bool) {
-    if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
-        eprintln!(
-            "{} Chrome for Testing does not provide Linux ARM64 builds.",
-            color::error_indicator()
-        );
-        eprintln!("  Install Chromium from your system package manager instead:");
-        eprintln!("    sudo apt install chromium-browser   # Debian/Ubuntu");
-        eprintln!("    sudo dnf install chromium            # Fedora");
-        eprintln!("  Then use: agent-browser --executable-path /usr/bin/chromium");
-        exit(1);
-    }
-
+pub fn run_install(flags: &Flags, with_deps: bool, with_remote_view_privileges: bool) {
     let is_linux = cfg!(target_os = "linux");
 
     if is_linux {
@@ -845,73 +617,23 @@ pub fn run_install(with_deps: bool, with_remote_view_privileges: bool) {
         exit(1);
     }
 
-    println!("{}", color::cyan("Installing Chrome..."));
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap_or_else(|e| {
-            eprintln!(
-                "{} Failed to create runtime: {}",
-                color::error_indicator(),
-                e
-            );
-            exit(1);
-        });
-
-    let (version, url) = match rt.block_on(fetch_download_url()) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("{} {}", color::error_indicator(), e);
-            exit(1);
-        }
-    };
-
-    let dest = get_browsers_dir().join(format!("chrome-{}", version));
-
-    if let Some(bin) = chrome_binary_in_dir(&dest) {
-        if bin.exists() {
-            println!(
-                "{} Chrome {} is already installed",
-                color::success_indicator(),
-                version
-            );
-            return;
-        }
-    }
-
-    println!("  Downloading Chrome {} for {}", version, platform_key());
-    println!("  {}", url);
-
-    let bytes = match rt.block_on(download_bytes(&url)) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("{} {}", color::error_indicator(), e);
-            exit(1);
-        }
-    };
-
-    match extract_zip(bytes, &dest) {
-        Ok(()) => {
-            println!(
-                "{} Chrome {} installed successfully",
-                color::success_indicator(),
-                version
-            );
-            println!("  Location: {}", dest.display());
-
-            if is_linux && !with_deps {
-                println!();
-                println!(
-                    "{} If you see \"shared library\" errors when running, use:",
-                    color::yellow("Note:")
-                );
-                println!("  agent-browser install --with-deps");
-            }
-        }
-        Err(e) => {
-            let _ = fs::remove_dir_all(&dest);
-            eprintln!("{} {}", color::error_indicator(), e);
+    let stealth_ready = flags
+        .browser_build_manifest_status
+        .get("chromiumQ")
+        .and_then(|status| status["ready"].as_bool())
+        == Some(true);
+    match crate::native::cdp::chrome::find_chrome() {
+        Some(path) => println!(
+            "{} Stock Chrome found at {}",
+            color::success_indicator(),
+            path.display()
+        ),
+        None if stealth_ready => println!(
+            "{} Configured Chromium StealthCDP build is ready",
+            color::success_indicator()
+        ),
+        None => {
+            eprintln!("{} Install Stock Google Chrome through your operating system, or configure Chromium StealthCDP with its build manifest.", color::error_indicator());
             exit(1);
         }
     }
@@ -1299,6 +1021,15 @@ fn install_doctor_report(flags: &Flags) -> serde_json::Value {
         runtime_inventory: &runtime_inventory,
         daemon_listener_inventory: &daemon_listener_inventory,
     });
+    if let Err(error) =
+        crate::dashboard_ingress::validate_dashboard_asset_manifest(&dashboard_runtime)
+    {
+        issues.push(json!({
+            "code": "dashboard_build_incomplete",
+            "message": error,
+            "nextAction": "rebuild_dashboard_and_candidate",
+        }));
+    }
     if let Some(Err(reason)) = &binding {
         issues.push(json!({
             "code":"development_install_binding_unavailable",
@@ -1845,7 +1576,7 @@ fn install_doctor_issues(inputs: InstallDoctorIssueInputs<'_>) -> Vec<serde_json
     if stealth_required && !stealth_ready {
         issues.push(json!({
             "code": "launch_config_not_ready",
-            "message": "configured stealthcdp_chromium launch posture is not ready"
+            "message": "configured chromiumQ launch posture is not ready"
         }));
     }
 
@@ -3365,11 +3096,16 @@ fn service_status_probe() -> serde_json::Value {
     let mut command = Command::new(&current_exe);
     command
         .args(["--json", "--session", &probe_session, "service", "status"])
-        .env("AGENT_BROWSER_HOME", &temp_home)
+        .env("HOME", &temp_home)
+        .env("USERPROFILE", &temp_home)
+        .env("AGENT_BROWSER_HOME", temp_home.join(".agent-browser"))
         .env("AGENT_BROWSER_ARGS", "--no-sandbox");
     let output =
         run_install_doctor_command_with_timeout(command, INSTALL_DOCTOR_SERVICE_STATUS_TIMEOUT);
-    let state_path = temp_home.join("service").join("state.json");
+    let state_path = temp_home
+        .join(".agent-browser")
+        .join("service")
+        .join("state.json");
 
     let result = match output {
         InstallDoctorCommandResult::Output(output) => {
@@ -3447,7 +3183,9 @@ fn service_status_probe() -> serde_json::Value {
     let mut close_command = Command::new(&current_exe);
     close_command
         .args(["--json", "--session", &probe_session, "close"])
-        .env("AGENT_BROWSER_HOME", &temp_home)
+        .env("HOME", &temp_home)
+        .env("USERPROFILE", &temp_home)
+        .env("AGENT_BROWSER_HOME", temp_home.join(".agent-browser"))
         .env("AGENT_BROWSER_ARGS", "--no-sandbox");
     let _ = run_install_doctor_command_with_timeout(
         close_command,
@@ -6458,7 +6196,7 @@ EOF
         let manifest: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(current.join("manifest.json")).unwrap())
                 .unwrap();
-        assert_eq!(manifest["schema"], "chromium-stealthcdp.artifact.v1");
+        assert_eq!(manifest["schema"], "chromiumQ.artifact.v1");
         assert_eq!(manifest["executable"]["relativePath"], "chrome.exe");
         assert_eq!(fs::read(current.join("smoke.json")).unwrap(), smoke);
 

@@ -1,8 +1,8 @@
 # Native browser inventory access guidance
 
 Product lane: PL-BUGFIX
-Disposition: source-qualified repair; installation remains separate
-Work item: #506
+Disposition: accepted-evidence
+Owning plan or work item: CochranResearchGroup/agent-browser#506
 Source checkpoint: `0d91ab569e2a20adc2e4bebf16a9bc2e4f38d4fd`
 Baseline: `41b71202dce08b48bafdcaedca7d8ceb12d63c6b`
 
@@ -52,7 +52,36 @@ unchanged dashboard source at the baseline. It is not repaired by this scope.
 This is passing targeted validation, not a claim that every dashboard test passes.
 
 No production installation, authentication-policy change, browser launch recovery,
-profile reset, ingress change or shared skill publication occurred. The running
-dashboard does not yet contain this repair. Work moved to its own checkout after
-a separate local-validation session took custody of the canonical checkout;
-that session's files and the Auth-retention checkout were preserved.
+profile reset, ingress change or shared skill publication occurred. At the
+October checkpoint, the running dashboard did not contain this repair. The
+source then moved to a dedicated branch checkout while the canonical checkout
+was in use for separate validation.
+
+## December 23 integration
+
+PR508 head `a34aa6a9c775bdf08ec07838625cab1f8034a800` was integrated with main
+`986e228f64603becff416b90bcb9336774c44584` in an isolated clone. The merge kept
+main's last-observed windows, selected viewer connection, observation diagnostics
+and launch-row handling. The Remote View failure guidance remains visible above
+the workspace when the rail is collapsed. A successful refresh clears the
+guidance and restores current observation status without a new activation.
+Main's authentication changes from PR1004 are included.
+
+The integrated mounted inventory fixture passes HTTP 401, HTTP 403, unexpected
+HTML, transport failure, HTTP 503, collapsed visibility and recovery. Assertions
+verify preserved selection and viewer connection, unchanged last-observed time
+on failed reads, and no replacement activation. The broader compact-workspace
+fixture passes on this integrated source. Its October baseline failure above
+remains historical evidence.
+
+The production dashboard and documentation builds, native inventory and rail
+checks, dashboard inspector and toolbar fixtures, policy wiring, service/API/MCP
+parity, handoff documentation and changed links pass locally. Rustfmt and strict
+workspace Clippy pass through `cargo-safe`. The 59-case login workflow and its
+TypeScript check pass. The provider-free CLI core compartment reports 1,235
+passes, eight MCP failures and one ignored test. All 40 output tests pass. The
+same eight failures reproduce in isolation on both trees, with the same panic
+locations and diagnostic signatures and identical embedded dashboard assets.
+The legacy active-plan audit reports the same five findings for Plans 0296 and
+0303 on both trees. These are source checks with synthetic browser fixtures. Installed dashboard and
+live Remote View validation remain outside this issue.

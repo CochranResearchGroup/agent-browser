@@ -88,9 +88,11 @@ export type ServiceBrowserHealthState =
 export type ServiceFailureAxis = 'request' | 'service_state' | 'lifecycle_owner' | 'profile_lease' | 'profile_access' | 'presentation' | 'unknown';
 export type ServiceFailurePhase = 'ingress_validation' | 'process_mutex_wait' | 'file_lock_wait' | 'launch_admission' | 'child_admission' | 'commit' | 'finalize' | 'unknown';
 export type ServiceEffectState = 'no_effect' | 'effect_uncertain' | 'verified_effect';
-export type ServiceRetryDisposition = 'do_not_retry' | 'inspect_before_retry' | 'retry_same_request' | 'refresh_access_plan';
+export type ServiceRetryDisposition = 'do_not_retry' | 'inspect_before_retry' | 'retry_download_with_warning' | 'retry_same_request' | 'refresh_access_plan';
 
 export interface ServiceFailureRecourse {
+  occurrenceId?: string;
+  logging?: { state: "durable_pending" | "failed"; projection?: string; code?: string };
   schemaVersion: 'agent-browser.service-failure-recourse.v1' | string;
   code: string;
   axis: ServiceFailureAxis;
@@ -105,6 +107,7 @@ export interface ServiceFailureRecourse {
   waitMs?: number | null;
   holderOperation?: string | null;
   recoveryPlan?: Record<string, unknown> | null;
+  recoveryRegistry?: Record<string, unknown> | null;
   jobId?: string | null;
   traceId?: string | null;
   safeNextActions?: string[];
@@ -199,6 +202,7 @@ export interface ServiceJobRecord {
   result: unknown;
   error: string | null;
   failure?: ServiceFailureRecourse | null;
+  deadlineEvidence?: {state: "unqualified_legacy_start"; automaticTerminalization: false; nextAction: Record<string, unknown>; resumeCondition: string};
   [key: string]: unknown;
 }
 
@@ -210,11 +214,14 @@ export interface ServiceProfileRecord {
   origins: string[];
   loginIds: string[];
   accountLabels: string[];
+  /** Intended metadata, never login verification. */
+  siteAssociations: { sitePolicyId: string; account: string; organization: string }[];
+  siteAssociationsUpdatedAt: string | null;
   profileOrigin: 'agent_browser_owned' | 'external_byop' | 'external_observed' | string;
   profileClass: 'default' | 'managed_one_time' | 'durable_named' | 'operator_supplied' | string;
   accessPolicy: ServiceProfileAccessPolicy | null;
   userDataDir: string | null;
-  browserBuild: 'stock_chrome' | 'stealthcdp_chromium' | 'cdp_free_headed' | string | null;
+  browserBuild: 'stock_chrome' | 'chromiumQ' | 'cdp_free_headed' | string | null;
   targetServiceIds: string[];
   authenticatedServiceIds: string[];
   accountIds: string[];
@@ -237,7 +244,7 @@ export interface ServiceProfileRegistration {
 
 export interface ServiceProfileBrowserCompatibilityEvidence {
   browserFamily: string | null;
-  browserBuild: 'stock_chrome' | 'stealthcdp_chromium' | 'cdp_free_headed' | string | null;
+  browserBuild: 'stock_chrome' | 'chromiumQ' | 'cdp_free_headed' | string | null;
   browserVersion: string | null;
   evidence: string;
   observedAt: string | null;
@@ -283,7 +290,7 @@ export interface ServiceProfileAllocation {
   profileClass: 'default' | 'managed_one_time' | 'durable_named' | 'operator_supplied' | string;
   allocation: string;
   keyring: string;
-  browserBuild: 'stock_chrome' | 'stealthcdp_chromium' | 'cdp_free_headed' | string | null;
+  browserBuild: 'stock_chrome' | 'chromiumQ' | 'cdp_free_headed' | string | null;
   targetServiceIds: string[];
   authenticatedServiceIds: string[];
   accountIds: string[];
@@ -340,7 +347,7 @@ export interface ServiceProfileAllocationBrowserHealthSummary {
 }
 
 export interface ServiceAccessPlanBrowserBuildSelectionSummary {
-  browserBuild: 'stock_chrome' | 'stealthcdp_chromium' | 'cdp_free_headed' | string | null;
+  browserBuild: 'stock_chrome' | 'chromiumQ' | 'cdp_free_headed' | string | null;
   source:
     | 'request'
     | 'site_policy'
@@ -365,7 +372,7 @@ export interface ServiceAccessPlanBrowserBuildSelectionSummary {
   selectedProfileId: string | null;
   selectedProfileBrowserBuild:
     | 'stock_chrome'
-    | 'stealthcdp_chromium'
+    | 'chromiumQ'
     | 'cdp_free_headed'
     | string
     | null;
@@ -427,7 +434,7 @@ export interface ServiceDisplayAllocationRecord {
   ownerBrowserId: string | null;
   ownerSessionId: string | null;
   profileId: string | null;
-  browserBuild: 'stock_chrome' | 'stealthcdp_chromium' | 'cdp_free_headed' | string | null;
+  browserBuild: 'stock_chrome' | 'chromiumQ' | 'cdp_free_headed' | string | null;
   host: 'local_headless' | 'local_headed' | 'docker_headed' | 'remote_headed' | 'cloud_provider' | 'attached_existing' | string;
   state: 'allocating' | 'ready' | 'degraded' | 'released' | 'orphaned' | 'failed' | string;
   routeIds?: string[];
@@ -525,7 +532,7 @@ export interface ServiceProfileLeaseRecord {
   cleanupObligation: string | null;
   blockingIdentityAxes: string[];
   authorizedActions: string[];
-  recourse: 'continue_with_active_claim' | 'rejoin_owned_browser' | 'replace_stale_same_principal_session' | 'wait_for_foreign_principal' | 'reconcile_principal_identity';
+  recourse: 'acquire_profile' | 'continue_with_active_claim' | 'rejoin_owned_browser' | 'replace_stale_same_principal_session' | 'wait_for_foreign_principal' | 'reconcile_principal_identity';
   observationOnly: boolean;
   [key: string]: unknown;
 }
@@ -996,7 +1003,9 @@ export interface ServiceManagedHandoff {
   browserId: string | null;
   createdAtMs: number | null;
   expiresAtMs: number | null;
-  linkState: 'active' | 'expired';
+  expired?: boolean | null;
+  retentionTime?: { origin: { schemaVersion: string; epoch: string; earliestUtcMs: number; latestUtcMs: number }; lifetimeMs: number } | null;
+  linkState: 'active' | 'expired' | 'time_unqualified';
   targetState: 'reported' | 'expired' | 'ended';
   taskMetadata: Record<string, unknown> | null;
   tabLifetime: Record<string, unknown> | null;
@@ -1032,6 +1041,8 @@ export interface ServiceManagedWorkspace {
   observationAgeMs?: number;
   /** Absent on older owners; empty means no retained links. */
   handoffs?: Record<string, ServiceManagedHandoff>;
+  /** Live page targets in owned browsers without a managed task record. */
+  observedTabs?: Record<string, { id: string; browserId: string; targetId: string; title: string | null; url: string | null }>;
   browsers: Record<string, {
     id: string; profileId: string; pid: number;
     desktop: { desktop_id: string; generation: number; friendly_route_label: string } | null;
@@ -1079,7 +1090,7 @@ export interface ServiceBrowserRuntimeOperationalStatus {
     databaseBytes: number;
     backupState: 'missing' | 'verified' | 'gap';
     backupSha256: string | null;
-    terminalHistory?: { activeLimit: number; archivedSessionCount: number; archivedTabCount: number; retention: 'durable_no_expiry' };
+    terminalHistory?: { activeLimit: number; archivedSessionCount: number; archivedTabCount: number; retention: 'durable_no_expiry' | 'diagnostic_retention_policy' };
   };
   migration?: {
     importedSourceCount: number;
@@ -2003,7 +2014,7 @@ export interface ServiceTraceBrowserCapabilityLaunch {
   sessionId: string | null;
   applied: boolean;
   reason: string | null;
-  browserBuild: 'stock_chrome' | 'stealthcdp_chromium' | 'cdp_free_headed' | string | null;
+  browserBuild: 'stock_chrome' | 'chromiumQ' | 'cdp_free_headed' | string | null;
   bindingId: string | null;
   hostId: string | null;
   executableId: string | null;
@@ -2450,7 +2461,7 @@ export interface ServiceLoginProfileRegistrationOptions extends ServiceObservabi
   name?: string;
   allocation?: string;
   keyring?: string;
-  browserBuild?: 'stock_chrome' | 'stealthcdp_chromium' | 'cdp_free_headed' | string;
+  browserBuild?: 'stock_chrome' | 'chromiumQ' | 'cdp_free_headed' | string;
   persistent?: boolean;
   authenticated?: boolean;
   userDataDir?: string;
@@ -2472,7 +2483,7 @@ export interface ServiceExternalProfileRegistrationOptions extends ServiceObserv
   profileOrigin?: 'external_byop' | 'external_observed' | string;
   allocation?: string;
   keyring?: string;
-  browserBuild?: 'stock_chrome' | 'stealthcdp_chromium' | 'cdp_free_headed' | string;
+  browserBuild?: 'stock_chrome' | 'chromiumQ' | 'cdp_free_headed' | string;
   browserFamily?: string;
   browserVersion?: string;
   compatibilityEvidence?: string;
@@ -2771,7 +2782,7 @@ export interface ServiceAccessPlanBrowserCapabilityPreflight {
     | 'browser_build_unavailable'
     | string;
   selectedProfileId: string | null;
-  browserBuild: 'stock_chrome' | 'stealthcdp_chromium' | 'cdp_free_headed' | string | null;
+  browserBuild: 'stock_chrome' | 'chromiumQ' | 'cdp_free_headed' | string | null;
   request: ServiceBrowserCapabilityPreflightOptions;
   http: {
     method: 'GET';
@@ -2954,7 +2965,7 @@ export interface ServiceAccessPlanProfileReuse {
 
 export interface ServiceAccessPlanLaunchPosture {
   browserHost: string;
-  browserBuild: 'stock_chrome' | 'stealthcdp_chromium' | 'cdp_free_headed' | string;
+  browserBuild: 'stock_chrome' | 'chromiumQ' | 'cdp_free_headed' | string;
   browserBuildSource:
     | 'request'
     | 'site_policy'
@@ -2993,7 +3004,7 @@ export interface ServiceAccessPlanLaunchPosture {
 }
 
 export interface ServiceAccessPlanBrowserBuildSelection {
-  browserBuild: 'stock_chrome' | 'stealthcdp_chromium' | 'cdp_free_headed' | string;
+  browserBuild: 'stock_chrome' | 'chromiumQ' | 'cdp_free_headed' | string;
   source:
     | 'request'
     | 'site_policy'
@@ -3014,7 +3025,7 @@ export interface ServiceAccessPlanBrowserBuildSelection {
   operatorOverride: boolean;
   requiresCdpFree: boolean;
   selectedProfileId: string | null;
-  selectedProfileBrowserBuild: 'stock_chrome' | 'stealthcdp_chromium' | 'cdp_free_headed' | string | null;
+  selectedProfileBrowserBuild: 'stock_chrome' | 'chromiumQ' | 'cdp_free_headed' | string | null;
   selectedPreferenceBindingId: string | null;
   selectedPreferenceBindingReason: string | null;
   profileCompatibility: {
@@ -3069,7 +3080,7 @@ export interface ServiceProfileIdentityMatchOptions {
   /** Desired account identity within a target site, for example an email address, tenant slug, or username. */
   accountId?: string;
   /** Optional browser-build preference for profile selection and launch routing. */
-  browserBuild?: 'stock_chrome' | 'stealthcdp_chromium' | 'cdp_free_headed' | string;
+  browserBuild?: 'stock_chrome' | 'chromiumQ' | 'cdp_free_headed' | string;
   /** Target URL used to derive a site policy and target-service identity when possible. */
   url?: string;
   /** Additional desired login identities. */
@@ -3220,7 +3231,7 @@ export interface ServiceProfileLookupQuery {
   accountIds: string[];
   url: string | null;
   readinessProfileId: string | null;
-  browserBuild: 'stock_chrome' | 'stealthcdp_chromium' | 'cdp_free_headed' | string | null;
+  browserBuild: 'stock_chrome' | 'chromiumQ' | 'cdp_free_headed' | string | null;
   profileIds: string[];
   profileNames: string[];
   hostnames: string[];
@@ -3339,8 +3350,8 @@ export interface ServiceAccessPlanBrowserCapabilityEvidence {
   routingApplied: boolean;
   routingScope: 'none' | 'access_plan_recommendation';
   source: 'service.browserCapabilityRegistry';
-  browserBuild: 'stock_chrome' | 'stealthcdp_chromium' | 'cdp_free_headed' | null;
-  browserBuildLabel: 'stock_chrome' | 'stealthcdp_chromium' | 'cdp_free_headed' | null;
+  browserBuild: 'stock_chrome' | 'chromiumQ' | 'cdp_free_headed' | null;
+  browserBuildLabel: 'stock_chrome' | 'chromiumQ' | 'cdp_free_headed' | null;
   selectedProfileId: string | null;
   selectedPreferenceBinding: Record<string, unknown> | null;
   targetServiceIds: string[];
@@ -3414,7 +3425,7 @@ export interface ServiceAccessPlanResponse {
 export interface ServiceBrowserCapabilityLaunchDecision {
   applied: boolean;
   reason: string;
-  browserBuild: 'stock_chrome' | 'stealthcdp_chromium' | 'cdp_free_headed' | string | null;
+  browserBuild: 'stock_chrome' | 'chromiumQ' | 'cdp_free_headed' | string | null;
   profileId: string | null;
   bindingId?: string | null;
   hostId?: string | null;
@@ -3428,7 +3439,7 @@ export interface ServiceBrowserCapabilityLaunchDecision {
 }
 
 export interface ServiceBrowserCapabilityPreflightRequestEcho {
-  browserBuild: 'stock_chrome' | 'stealthcdp_chromium' | 'cdp_free_headed' | string | null;
+  browserBuild: 'stock_chrome' | 'chromiumQ' | 'cdp_free_headed' | string | null;
   profileId: string | null;
   headless: boolean;
   cdpFree: boolean;
@@ -3472,7 +3483,7 @@ export interface ServiceBrowserPreferenceBindingOptions extends ServiceQueryOpti
   /** Optional binding ID. When omitted, the helper derives one from build, filters, and executable. */
   id?: string;
   /** Browser build selected by this preference. */
-  browserBuild: 'stock_chrome' | 'stealthcdp_chromium' | 'cdp_free_headed' | string;
+  browserBuild: 'stock_chrome' | 'chromiumQ' | 'cdp_free_headed' | string;
   /** Preferred executable ID from service.browserCapabilityRegistry.browserExecutables. */
   preferredExecutableId: string;
   /** Optional preferred host ID. The launch gate can also derive this from the executable record. */
@@ -3508,7 +3519,7 @@ export interface ServiceBrowserPreferenceBindingOptions extends ServiceQueryOpti
 }
 
 export interface ServiceBrowserPreferenceCommandOptions {
-  browserBuild?: 'stock_chrome' | 'stealthcdp_chromium' | 'cdp_free_headed' | string;
+  browserBuild?: 'stock_chrome' | 'chromiumQ' | 'cdp_free_headed' | string;
   targetServiceId?: string;
   siteId?: string;
   loginId?: string;
@@ -3557,7 +3568,7 @@ export interface ServiceBrowserPreferenceCommandSummary {
 
 export interface ServiceBrowserCapabilityPreflightOptions extends ServiceAccessPlanOptions {
   /** Requested browser build to preflight. */
-  browserBuild: 'stock_chrome' | 'stealthcdp_chromium' | 'cdp_free_headed' | string;
+  browserBuild: 'stock_chrome' | 'chromiumQ' | 'cdp_free_headed' | string;
   /** Explicit managed runtime profile id. */
   runtimeProfile?: string;
   /** Explicit custom user-data directory. */

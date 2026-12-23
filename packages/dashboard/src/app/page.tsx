@@ -1,7 +1,11 @@
 "use client";
+import {dashboardResponseFailureError} from "@/lib/response-failure";
+import {reportDashboardComponentFailure} from "@/lib/failure-observation";
+
 
 import { managedWorkspaceViewport } from "@/lib/managed-workspace";
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import dynamic from "next/dynamic";
+import { useEffect, useState } from "react";
 import { useAtomValue } from "jotai/react";
 import { activePortAtom } from "@/store/sessions";
 import { useSessionsSync } from "@/store/sessions";
@@ -11,17 +15,16 @@ import { activeExtensionsAtom } from "@/store/sessions";
 import { useChatStatusSync } from "@/store/chat";
 import { useSelectedWorkspaceContext } from "@/hooks/use-selected-workspace-context";
 import { useWorkspaceViewPreferences } from "@/hooks/use-workspace-view-preferences";
-import { Viewport } from "@/components/viewport";
-import { WorkspaceRemoteViewport } from "@/components/workspace-remote-viewport";
 import { WorkspaceSelectionPanel } from "@/components/workspace-selection-panel";
 import { ActivityFeed } from "@/components/activity-feed";
-import { ChatPanel } from "@/components/chat-panel";
 import { ConsolePanel } from "@/components/console-panel";
 import { StoragePanel } from "@/components/storage-panel";
 import { ExtensionsPanel } from "@/components/extensions-panel";
 import { NetworkPanel } from "@/components/network-panel";
 import { NativeTaskViewport } from "@/components/native-task-viewport";
+import { selectedRailTab } from "@/lib/native-rail";
 import { NativeWindowViewport } from "@/components/native-window-viewport";
+import { nativeWindowRows } from "@/lib/native-window-inventory";
 import { useNativeBrowserWindows } from "@/hooks/use-native-browser-windows";
 import { CompactNativeWorkspace } from "@/components/compact-native-workspace";
 import type { DashboardSection } from "@/components/app-shell";
@@ -31,26 +34,25 @@ import {
   readDashboardWorkspaceUrlSelection,
 } from "@/lib/workspace-url-selection";
 import {
-  hashOpaqueIdentifier,
   installDashboardFetchFailureInstrumentation,
-  reportDashboardFailure,
 } from "@/lib/failure-observation";
-import { fetchDashboardAuthStatus } from "@/lib/dashboard-auth-status";
-import { fetchSharedRuntimeHealth } from "@/lib/dashboard-api";
+import { WorkspaceAuthGate } from "@/components/workspace-auth-gate";
+import { fetchSharedRuntimeHealth, fetchWorkspaceHandoffs } from "@/lib/dashboard-api";
 import { startCompletionDrivenDashboardPoll } from "@/lib/dashboard-read-coordinator";
 import { summarizeRuntimeAccess } from "@/lib/runtime-health-summary";
-import {
-  ServiceDetailInspector,
-  ServicePanel,
-  type ServiceInspectorActions,
-  type ServiceInspectorSelection,
-} from "@/components/service-panel";
+import type { ServiceInspectorActions, ServiceInspectorSelection } from "@/components/service-panel";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import {
   AlertTriangle,
   ShieldCheck,
 } from "lucide-react";
+
+const Viewport = dynamic(() => import("@/components/viewport").then(module => module.Viewport));
+const WorkspaceRemoteViewport = dynamic(() => import("@/components/workspace-remote-viewport").then(module => module.WorkspaceRemoteViewport));
+const ChatPanel = dynamic(() => import("@/components/chat-panel").then(module => module.ChatPanel));
+const ServicePanel = dynamic(() => import("@/components/service-panel").then(module => module.ServicePanel));
+const ServiceDetailInspector = dynamic(() => import("@/components/service-panel").then(module => module.ServiceDetailInspector));
 
 const SECTION_PATHS: Record<DashboardSection, string> = {
   overview: "/",
@@ -62,11 +64,7 @@ type DashboardAuthUser = {
   username: string;
   displayName?: string;
   role?: string;
-};
-
-type DashboardAuthStatus = {
-  authenticated: boolean;
-  user?: DashboardAuthUser | null;
+  authenticationSource?: "ingress" | "local";
 };
 
 type RuntimeManifest = {
@@ -331,7 +329,7 @@ function remoteViewHandoffIdFromPath(pathname: string): string | null {
   if (!match?.[1]) return null;
   try {
     return decodeURIComponent(match[1]);
-  } catch {
+  } catch (error) {void reportDashboardComponentFailure(error,"page.tsx");
     return null;
   }
 }
@@ -363,70 +361,7 @@ export default function DashboardPage({
 }
 
 function DashboardAuthGate({ initialSection }: { initialSection: DashboardSection }) {
-  const [checking, setChecking] = useState(true);
-  const [user, setUser] = useState<DashboardAuthUser | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    async function checkAuth() {
-      try {
-        const response = await fetchDashboardAuthStatus();
-        const payload = (await response.json()) as DashboardAuthStatus;
-        if (cancelled) return;
-        setUser(payload.authenticated ? payload.user ?? null : null);
-      } catch {
-        if (!cancelled) setUser(null);
-      } finally {
-        if (!cancelled) setChecking(false);
-      }
-    }
-    void checkAuth();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const handleLogin = useCallback((nextUser: DashboardAuthUser) => {
-    setUser(nextUser);
-    if (typeof window === "undefined") return;
-    const next = new URLSearchParams(window.location.search).get("next");
-    if (next?.startsWith("/") && !next.startsWith("//")) {
-      if (next.startsWith("/guacamole/")) {
-        window.location.assign(next);
-        return;
-      }
-      window.history.replaceState({ dashboardAuth: true }, "", next);
-    } else if (window.location.pathname === "/login") {
-      window.history.replaceState({ dashboardAuth: true }, "", "/");
-    }
-  }, []);
-
-  const handleLogout = useCallback(async () => {
-    await fetch("/api/dashboard-auth/logout", {
-      method: "POST",
-      credentials: "same-origin",
-    }).catch(() => undefined);
-    setUser(null);
-    if (typeof window !== "undefined") {
-      window.history.replaceState({ dashboardAuth: false }, "", "/login");
-    }
-  }, []);
-
-  if (checking) {
-    return <DashboardSessionRestoreScreen />;
-  }
-
-  if (!user) {
-    return <DashboardLoginScreen onAuthenticated={handleLogin} />;
-  }
-
-  return (
-    <RemoteViewHandoffGate
-      initialSection={initialSection}
-      user={user}
-      onLogout={handleLogout}
-    />
-  );
+  return <WorkspaceAuthGate>{(user, onLogout) => <RemoteViewHandoffGate initialSection={initialSection} user={user} onLogout={onLogout} />}</WorkspaceAuthGate>;
 }
 
 /** Navigate an authenticated durable handoff directly to the provider viewer. */
@@ -472,88 +407,6 @@ function DashboardSessionRestoreScreen({
             <p className="dashboard-login-subtitle">{message}</p>
           </div>
         </section>
-      </main>
-    </div>
-  );
-}
-
-function DashboardLoginScreen({
-  onAuthenticated,
-}: {
-  onAuthenticated?: (user: DashboardAuthUser) => void;
-}) {
-  const [username, setUsername] = useState("admin");
-  const [password, setPassword] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (submitting || !onAuthenticated) return;
-    setSubmitting(true);
-    setError(null);
-    try {
-      const response = await fetch("/api/dashboard-auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "same-origin",
-        body: JSON.stringify({ username, password }),
-      });
-      const payload = await response.json() as DashboardAuthStatus & { error?: string };
-      if (!response.ok || !payload.authenticated || !payload.user) {
-        setError(payload.error || "Invalid username or password.");
-        return;
-      }
-      onAuthenticated(payload.user);
-    } catch {
-      setError("Dashboard auth is not reachable.");
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  return (
-    <div className="dashboard-root dashboard-login-root">
-      <div className="dashboard-aurora dashboard-aurora-one" />
-      <div className="dashboard-aurora dashboard-aurora-two" />
-      <main className="dashboard-login-main">
-        <form className="dashboard-login-panel" onSubmit={submit}>
-          <div className="dashboard-login-mark">
-            <ShieldCheck className="size-5" />
-          </div>
-          <div className="dashboard-login-heading">
-            <p className="dashboard-login-title">Agent Browser</p>
-            <p className="dashboard-login-subtitle">Superuser access required</p>
-          </div>
-          <label className="dashboard-login-field">
-            <span>Username</span>
-            <input
-              autoComplete="username"
-              disabled={submitting}
-              value={username}
-              onChange={(event) => setUsername(event.target.value)}
-            />
-          </label>
-          <label className="dashboard-login-field">
-            <span>Password</span>
-            <input
-              autoComplete="current-password"
-              disabled={submitting}
-              type="password"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-            />
-          </label>
-          {error && <p className="dashboard-login-error">{error}</p>}
-          <Button
-            type="submit"
-            className="dashboard-primary-action dashboard-login-submit"
-            disabled={submitting || !username || !password}
-          >
-            <ShieldCheck className="size-4" />
-            {submitting ? "Signing in" : "Sign in"}
-          </Button>
-        </form>
       </main>
     </div>
   );
@@ -705,21 +558,26 @@ function NativeBrowserWorkspace({ user, onLogout }: {
   const activePort = useAtomValue(activePortAtom);
   const inventory = selectedWorkspace.managedWorkspace;
   const native = useNativeBrowserWindows();
-  const managedPids = new Set(Object.values(inventory?.browsers ?? {})
-    .filter(browser => selectedWorkspace.presenceCurrent && browser.presence?.state === "live").map(browser => browser.pid));
-  const nativeWindows = native.windows.filter(window => window.key === native.selectedKey || window.pid === null || !managedPids.has(window.pid));
+  const nativeWindows = nativeWindowRows(native.windows, native.selectedKey, inventory, selectedWorkspace.presenceCurrent);
   const browserId = selectedWorkspace.context.selection.browserId;
   const tabId = selectedWorkspace.context.selection.tabId?.replace(/^target:/, "");
-  const viewport = managedWorkspaceViewport(inventory, browserId, tabId ?? null,
+  const tab = selectedRailTab(inventory, browserId, tabId ?? null);
+  const browser = tab ? inventory?.browsers[tab.browserId] : undefined;
+  // The pool lifecycle generation differs from the native viewing generation.
+  // Match the running browser on its assigned desktop; the native census
+  // preserves that window across partial reads and removes confirmed closures.
+  const knownWindow = browser?.desktop && native.windows.find(window =>
+    window.desktopId === browser.desktop?.desktop_id && window.pid === browser.pid);
+  const viewport = managedWorkspaceViewport(inventory, browserId, tab?.id ?? tabId ?? null,
     selectedWorkspace.projection.selected?.browser.id === browserId && selectedWorkspace.projection.selected.canView, selectedWorkspace.presenceCurrent);
   useStreamSync(activePort, Boolean(selectedWorkspace.context.node) && !viewport.useNativeViewport && !readWorkspaceViewportRoute());
-  return <CompactNativeWorkspace runtimeEnvironment={runtimeEnvironment} nodes={selectedWorkspace.nodes} tabs={selectedWorkspace.tabs}
-    handoffs={inventory?.handoffs ? Object.values(inventory.handoffs) : undefined}
+  return <CompactNativeWorkspace runtimeEnvironment={runtimeEnvironment} nodes={selectedWorkspace.railNodes} tabs={selectedWorkspace.tabs}
+    loadHandoffs={fetchWorkspaceHandoffs}
     selection={native.selectedKey ? { browserId: null, tabId: null } : selectedWorkspace.context.selection} userLabel={user.displayName || user.username}
     nativeWindows={nativeWindows} nativeSelection={native.selectedKey} nativeIssue={native.issue} onSelectNativeWindow={native.select}
-    onLogout={onLogout} onRefresh={async () => { await Promise.all([selectedWorkspace.refresh(), native.refresh(true)]); }} loading={selectedWorkspace.loading || native.loading} error={selectedWorkspace.error}
+    onLogout={onLogout} canEndLocalSession={user.authenticationSource !== "ingress"} onRefresh={async () => { await Promise.all([selectedWorkspace.refresh(), native.refresh(true)]); }} loading={selectedWorkspace.loading || native.loading} error={selectedWorkspace.error}
     diagnosticsHref={dashboardSectionUrl("service")}>
-    {native.selectedKey ? <NativeWindowViewport target={native.windows.find(window => window.key === native.selectedKey) ?? null} loading={native.loading} /> : viewport.useNativeViewport ? <NativeTaskViewport target={viewport.target} unverifiedTarget={viewport.unverifiedTarget} desktopUnavailable={viewport.desktopUnavailable} presenceUnavailable={viewport.presenceUnavailable} hasSelection={Boolean(tabId)} loading={selectedWorkspace.loading} onRefresh={selectedWorkspace.refresh} /> : <WorkspaceRemoteViewport fallback={<Viewport />} selectedWorkspaceContext={selectedWorkspace.context}
+    {native.selectedKey ? <NativeWindowViewport target={native.windows.find(window => window.key === native.selectedKey) ?? null} loading={native.loading} /> : knownWindow || viewport.useNativeViewport ? <NativeTaskViewport nativeInventoryIncomplete={Boolean(native.issue)} refreshNativeWindows={native.refresh} knownWindow={knownWindow} confirmedAbsentTarget={viewport.confirmedAbsentTarget} target={viewport.target} unverifiedTarget={viewport.unverifiedTarget} desktopUnavailable={viewport.desktopUnavailable} presenceUnavailable={viewport.presenceUnavailable} hasSelection={Boolean(tabId)} loading={selectedWorkspace.loading} onRefresh={selectedWorkspace.refresh} /> : <WorkspaceRemoteViewport fallback={<Viewport />} selectedWorkspaceContext={selectedWorkspace.context}
       projection={selectedWorkspace.projection} onRefresh={selectedWorkspace.refresh} onSelectStream={workspaceViewPreferences.write} />}
   </CompactNativeWorkspace>;
 }
@@ -756,14 +614,14 @@ function DashboardDiagnostics({ section, user, onLogout }: {
       try {
         const response = await fetchSharedRuntimeHealth();
         if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
+          throw dashboardResponseFailureError(await response.clone().json().catch(()=>({success:false})),"dashboard_runtime_read_unavailable",{source:"packages/dashboard/src/app/page.tsx",owningFunction:"checkRuntimeHealth",...{}});
         }
         const health = await response.json() as RuntimeHealth;
         const issue = workstationConvergenceIssue(health);
         if (!cancelled) {
           setRuntimeHealth({ loading: false, health, issue });
         }
-      } catch (error) {
+      } catch (error) {void reportDashboardComponentFailure(error,"page.tsx");
         if (!cancelled) {
           const message = error instanceof Error ? error.message : String(error);
           setRuntimeHealth({
@@ -786,7 +644,7 @@ function DashboardDiagnostics({ section, user, onLogout }: {
       try {
         const response = await fetch("/api/runtime/manifest", { cache: "no-store" });
         if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
+          throw dashboardResponseFailureError(await response.clone().json().catch(()=>({success:false})),"dashboard_runtime_read_unavailable",{source:"packages/dashboard/src/app/page.tsx",owningFunction:"DashboardDiagnostics",...{}});
         }
         const manifest = await response.json() as RuntimeManifest;
         if (!cancelled) {
@@ -796,7 +654,7 @@ function DashboardDiagnostics({ section, user, onLogout }: {
             issue: runtimeManifestIssue(manifest),
           });
         }
-      } catch (error) {
+      } catch (error) {void reportDashboardComponentFailure(error,"page.tsx");
         if (!cancelled) {
           const message = error instanceof Error ? error.message : String(error);
           setRuntimeManifest({
@@ -817,7 +675,7 @@ function DashboardDiagnostics({ section, user, onLogout }: {
       <h1>Diagnostics</h1>
       <a href={dashboardSectionUrl("overview")}>Browsers</a>
       <span className="native-workspace-user">{user.displayName || user.username}</span>
-      <Button variant="ghost" size="sm" onClick={onLogout}>Sign out</Button>
+      {user.authenticationSource !== "ingress" && <Button variant="ghost" size="sm" onClick={onLogout}>End local session</Button>}
     </header>
     <RuntimeManifestNotice state={runtimeManifest} />
     <RuntimeHealthNotice state={runtimeHealth} />

@@ -21,6 +21,9 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
         {
             return Err("browser_native_target_changed:refresh task".into());
         }
+        if command["action"] == "native_paste_target" && !target.browser.cdp_endpoint.is_empty() {
+            return Err("browser_native_paste_mode_changed:refresh task".into());
+        }
         let original = if let Some(attachment) =
             self.state.app_browser_attachments.get(&target.browser.id)
         {
@@ -73,13 +76,10 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
         super::super::browser_host_control::check_state(&self.state, &target.session.name, &focus)?;
         let native_origin = std::env::var("AGENT_BROWSER_REMOTE_VIEW_ORIGIN")
             .map_err(|_| "browser_native_owner_unconfigured")?;
-        let mut http = super::super::remote_view_application_http::RemoteViewApplicationHttp::new(
-            &native_origin,
-            std::time::Duration::from_secs(10),
-        )
-        .map_err(|_| "browser_native_owner_configuration_invalid")?;
-        let control=http.native_request("control",&json!({"desktopId":assignment.viewing_desktop_id,"expectedGeneration":assignment.viewing_generation,"operation":"status"}))
-            .map_err(|_| "browser_native_original_observation_control_unverified")?;
+        let mut http = super::super::remote_view_application_http::RemoteViewApplicationHttp::for_native_command(&native_origin, command)
+        ?;
+        let control=http.native_control_status(&json!({"desktopId":assignment.viewing_desktop_id,"expectedGeneration":assignment.viewing_generation,"operation":"status"}))
+            ?;
         if control["desktopId"] != observation.desktop_id
             || control["generation"] != observation.generation
             || control["owner"] != "agent"
@@ -118,23 +118,27 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
         )
     }
 
-    /// A private launched-process proof can be qualified before publication.
-    /// Callers retain the exact launch claim; this grants no additional access.
-    pub(crate) fn native_process_command(
-        &self,
-        original: &agent_browser_service_model::RecordedProcessIdentity,
-        assignment: &agent_browser_service_model::RemoteViewApplicationTarget,
-        command: &Value,
+    /// Observe the exact retained browser window for lifecycle completion. This
+    /// grants no input readiness: its owner adapter accepts observation only.
+    pub(crate) fn native_browser_window_ready(
+        &mut self,
+        target: &RemoteViewTabHandoffTarget,
     ) -> Result<Value, String> {
-        run_native_owner(
-            &self.persistence,
-            &self.persisted_state,
-            original,
-            assignment,
-            command,
-            None,
-            None,
-        )
+        if self.persistence.load_session_state()? != self.persisted_state
+            || self.state.browsers.get(&target.browser.id) != Some(&target.browser)
+            || self.state.sessions.get(&target.session.id) != Some(&target.session)
+            || self.state.tabs.get(&target.tab.id) != Some(&target.tab)
+        {
+            return Err("browser_native_target_changed:refresh task".into());
+        }
+        let original =
+            BrowserSessionSqliteStore::open_read_only(&self.persistence.runtime_database_path()?)?
+                .published_launch_process_identity(&target.browser)
+                .map_err(|_| "browser_native_original_identity_unavailable")?
+                .ok_or("browser_native_original_identity_missing")?;
+        self.effects.begin_operation(&self.persisted_state)?;
+        let assignment = self.effects.native_handoff_assignment_target(target)?;
+        self.native_process_window_ready(&original, &assignment)
     }
 
     pub(super) fn execute_native_task(
@@ -172,6 +176,69 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
         Ok(Some(
             json!({"success":true,"data":data,"browserSession":{"sessionId":target.session.id,"browserId":target.browser.id,"profileId":target.session.profile_id,"tabId":target.tab.id}}),
         ))
+    }
+}
+
+// This adapter uses persistence and the existing Native owner only; browser
+// lifecycle effects are deliberately absent from this process-control boundary.
+impl<P: BrowserSessionPersistence, E> BrowserSessionHost<P, E> {
+    /// Observe an exactly claimed launched process without requiring input policy.
+    /// The caller owns launch custody; this adapter permits only observation and
+    /// verifies the exact process and Native window without a global state fence.
+    pub(crate) fn native_process_window_ready(
+        &self,
+        original: &agent_browser_service_model::RecordedProcessIdentity,
+        assignment: &agent_browser_service_model::RemoteViewApplicationTarget,
+    ) -> Result<Value, String> {
+        let origin = std::env::var("AGENT_BROWSER_REMOTE_VIEW_ORIGIN")
+            .map_err(|_| "browser_native_owner_unconfigured")?;
+        let http = super::super::remote_view_application_http::RemoteViewApplicationHttp::new(
+            &origin,
+            std::time::Duration::from_secs(10),
+        )
+        .map_err(|_| "browser_native_owner_configuration_invalid")?;
+        struct WindowOwner {
+            http: super::super::remote_view_application_http::RemoteViewApplicationHttp,
+        }
+        impl super::super::browser_native_control::NativeOwner for WindowOwner {
+            fn request(&mut self, operation: &str, body: &Value) -> Result<Value, String> {
+                if operation != "observe" {
+                    return Err("browser_native_window_observation_only".into());
+                }
+                // Readiness observes the exact kernel process and Native window;
+                // unrelated owner activity must not invalidate that observation.
+                // Publication and effectful commands retain their own state fences.
+                self.http
+                    .native_request(operation, body)
+                    .map_err(|_| "browser_native_window_observation_unavailable".into())
+            }
+        }
+        let mut owner = WindowOwner { http };
+        super::super::browser_native_control::execute(
+            original,
+            assignment,
+            &json!({"action":"native_ready"}),
+            &mut owner,
+        )
+    }
+
+    /// A private launched-process proof can be qualified before publication.
+    /// Callers retain the exact launch claim; this grants no additional access.
+    pub(crate) fn native_process_command(
+        &self,
+        original: &agent_browser_service_model::RecordedProcessIdentity,
+        assignment: &agent_browser_service_model::RemoteViewApplicationTarget,
+        command: &Value,
+    ) -> Result<Value, String> {
+        run_native_owner(
+            &self.persistence,
+            &self.persisted_state,
+            original,
+            assignment,
+            command,
+            None,
+            None,
+        )
     }
 }
 
@@ -273,13 +340,56 @@ fn run_native_owner<'a, P: BrowserSessionPersistence>(
     admission: Option<&'a mut NativeAttemptAdmission<'a>>,
     image_admission: Option<&'a mut NativeImageAttemptAdmission<'a>>,
 ) -> Result<Value, String> {
-    let origin = std::env::var("AGENT_BROWSER_REMOTE_VIEW_ORIGIN")
-        .map_err(|_| "browser_native_owner_unconfigured")?;
-    let http = super::super::remote_view_application_http::RemoteViewApplicationHttp::new(
-        &origin,
-        std::time::Duration::from_secs(10),
-    )
-    .map_err(|_| "browser_native_owner_configuration_invalid")?;
+    let initialized = (|| {
+        let origin = std::env::var("AGENT_BROWSER_REMOTE_VIEW_ORIGIN")
+            .map_err(|_| "browser_native_owner_unconfigured")?;
+        let mut http =
+            super::super::remote_view_application_http::RemoteViewApplicationHttp::for_native_command(
+                &origin, command,
+            )
+            ?;
+        let input_readiness = if command["action"] == "native_ready" {
+            Some(super::super::browser_native_readiness::qualify_readiness(
+                &mut http, assignment,
+            )?)
+        } else {
+            None
+        };
+        Ok::<_, String>((http, input_readiness))
+    })();
+    let (http, input_readiness) = match initialized {
+        Ok(initialized) => initialized,
+        Err(error) => {
+            // No Native input request exists yet: config/client construction
+            // cannot have emitted physical events. Route the refusal through
+            // the same opaque boundary instead of guessing from its error code.
+            struct BootstrapRefusal(String);
+            impl super::super::browser_native_control::NativeOwner for BootstrapRefusal {
+                fn image_observation_clock(
+                    &mut self,
+                ) -> Result<super::super::browser_native_image::NativeImageClockReading, String>
+                {
+                    Err(self.0.clone())
+                }
+                fn request(&mut self, _: &str, _: &Value) -> Result<Value, String> {
+                    Err(self.0.clone())
+                }
+                fn record_pre_input_refusal(
+                    &mut self,
+                    command: &Value,
+                    refusal: &super::super::browser_native_control::PreInputRefusal,
+                ) -> Result<(), String> {
+                    super::super::browser_task_operations::record_native_no_effect(command, refusal)
+                }
+            }
+            return super::super::browser_native_control::execute(
+                original,
+                assignment,
+                command,
+                &mut BootstrapRefusal(error),
+            );
+        }
+    };
     struct Owner<'a, P> {
         command: &'a Value,
         admission: Option<&'a mut NativeAttemptAdmission<'a>>,
@@ -287,6 +397,7 @@ fn run_native_owner<'a, P: BrowserSessionPersistence>(
         http: super::super::remote_view_application_http::RemoteViewApplicationHttp,
         persistence: &'a P,
         expected: &'a BrowserSessionState,
+        target: agent_browser_service_model::RemoteViewApplicationTarget,
     }
     impl<P: BrowserSessionPersistence> super::super::browser_native_control::NativeOwner
         for Owner<'_, P>
@@ -319,6 +430,13 @@ fn run_native_owner<'a, P: BrowserSessionPersistence>(
             check(command)
         }
 
+        fn native_login_attempt(&mut self, command: &Value) -> Result<Value, String> {
+            if self.persistence.load_session_state()? != *self.expected {
+                return Err("browser_native_target_changed:refresh task".into());
+            }
+            super::super::browser_task_operations::native_login_attempt_observation(command)
+        }
+
         fn native_image_attempt(
             &mut self,
             command: &Value,
@@ -333,11 +451,28 @@ fn run_native_owner<'a, P: BrowserSessionPersistence>(
             )
         }
 
+        fn record_pre_input_refusal(
+            &mut self,
+            command: &Value,
+            refusal: &super::super::browser_native_control::PreInputRefusal,
+        ) -> Result<(), String> {
+            super::super::browser_task_operations::record_native_no_effect(command, refusal)
+        }
         fn request(&mut self, operation: &str, body: &Value) -> Result<Value, String> {
             if self.persistence.load_session_state()? != *self.expected {
                 return Err("browser_native_target_changed:refresh task".into());
             }
-            if operation == "input" && self.command.get("imageAttempt").is_some() {
+            self.http.native_operation(operation, body)
+        }
+        fn dispatch_input(
+            &mut self,
+            body: &Value,
+            attempt: &mut super::super::browser_native_control::InputAttempt,
+        ) -> Result<Value, String> {
+            if self.persistence.load_session_state()? != *self.expected {
+                return Err("browser_native_target_changed:refresh task".into());
+            }
+            if self.command.get("imageAttempt").is_some() {
                 self.image_admission
                     .as_deref_mut()
                     .ok_or("browser_native_site_policy_origin_unverified")?(
@@ -347,18 +482,31 @@ fn run_native_owner<'a, P: BrowserSessionPersistence>(
                     return Err("browser_native_target_changed:refresh task".into());
                 }
             }
-            if operation == "input" && self.command.get("nativeAttempt").is_some() {
-                let check = self
-                    .admission
+            if self.command.get("nativeAttempt").is_some() {
+                self.admission
                     .as_deref_mut()
-                    .ok_or("browser_native_site_policy_origin_unverified")?;
-                check(self.command)?;
+                    .ok_or("browser_native_site_policy_origin_unverified")?(
+                    self.command
+                )?;
                 if self.persistence.load_session_state()? != *self.expected {
                     return Err("browser_native_target_changed:refresh task".into());
                 }
             }
-            self.http.native_request(operation, body)
-                    .map_err(|error| format!("browser_native_owner_request:{error:?}:observe before retry; input may have been delivered"))
+            if self.command.get("loginTarget").is_some() {
+                super::super::browser_task_operations::native_login_attempt_observation(
+                    self.command,
+                )?;
+            }
+            super::super::browser_native_readiness::require_input_ready(
+                &mut self.http,
+                &self.target,
+            )?;
+            if self.persistence.load_session_state()? != *self.expected {
+                return Err("browser_native_target_changed:refresh task".into());
+            }
+            // Everything above is local/read-only qualification. Any loss after
+            // this exact point may have emitted physical input and stays uncertain.
+            attempt.submit(|| self.http.native_operation("input", body))
         }
     }
     let mut owner = Owner {
@@ -368,9 +516,20 @@ fn run_native_owner<'a, P: BrowserSessionPersistence>(
         command,
         admission,
         image_admission,
+        target: assignment.clone(),
     };
-    super::super::browser_native_control::execute(original, assignment, command, &mut owner)
+    let mut result =
+        super::super::browser_native_control::execute(original, assignment, command, &mut owner)?;
+    if let Some(readiness) = input_readiness {
+        result["ready"] = json!(result["ready"] == true && readiness["inputReady"] == true);
+        result["inputReadiness"] = readiness;
+    }
+    Ok(result)
 }
 
 #[path = "browser_native_host_image.rs"]
 mod image;
+
+#[cfg(test)]
+#[path = "browser_native_host_tests.rs"]
+mod tests;

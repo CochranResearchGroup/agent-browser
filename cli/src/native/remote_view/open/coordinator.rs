@@ -30,6 +30,11 @@ use super::shared::*;
 use super::target::route_bound_open_acquire_target;
 use crate::native::action_runtime::runtime::terminate_runtime_browser;
 use crate::native::remote_view::RemoteViewOpenIntent;
+use crate::native::remote_view_handoff::{
+    current_handoff_presentation_route_matches, current_handoff_process_owner,
+    final_route_bound_handoff_route_binding, require_current_handoff,
+    runtime_owner_controls_browser,
+};
 use crate::native::service_config::{
     record_profile_seeding_handoff_launch, update_profile_seeding_handoff,
     ProfileSeedingHandoffUpdate,
@@ -378,6 +383,11 @@ pub(crate) fn rolled_back_outcome(
 /// Project the same managed-owner result for direct existing-tab selection and
 /// queued acquisition. An owner refusal never becomes an embeddable success.
 pub(crate) fn managed_remote_view_open_result(response: Value) -> Result<Value, String> {
+    if let Some(readback) = response.get("initialOpenReadback") {
+        let mut result = readback.clone();
+        result["status"] = json!("launch_readback");
+        return Ok(result);
+    }
     if response.get("success").and_then(Value::as_bool) != Some(true) {
         return Err(response
             .get("error")
@@ -442,6 +452,9 @@ pub(crate) async fn handle_remote_view_open(
         .await?
         .ok_or("browser_session_managed_open_not_selected")?;
         return managed_remote_view_open_result(response);
+    }
+    if cmd.get("openRequestId").is_some() {
+        return Err("Open replay is available for the Native application pool. Inspect the requested route before continuing.".into());
     }
     let invocation =
         RouteBoundOpenInvocation::direct(RouteBoundDirectOpenRequest::from_compatibility_command(
@@ -709,8 +722,15 @@ pub(crate) async fn execute_direct_open<R: RouteBoundOpenRuntime, P: RouteBoundO
     let mut initial_browser = supervisor
         .forward("observe_browser", runtime.observe_browser())
         .await?;
+    // Routed owner sessions may change after a proven runtime transfer. Keep
+    // the original row for the publication fence and use the routed session
+    // only to verify current browser effects.
+    let mut effect_handoff = retained_handoff.clone();
+    if let Some(handoff) = effect_handoff.as_mut() {
+        handoff.session_name.clone_from(&intent.session_name);
+    }
     if require_retained_browser && !initial_browser.browser_present {
-        let source_session = retained_handoff
+        let source_session = effect_handoff
             .as_ref()
             .and_then(|handoff| handoff.session_name.clone())
             .ok_or_else(|| {
@@ -743,7 +763,7 @@ pub(crate) async fn execute_direct_open<R: RouteBoundOpenRuntime, P: RouteBoundO
     }
     if require_retained_browser {
         let handoff =
-            retained_handoff
+            effect_handoff
                 .as_ref()
                 .ok_or_else(|| RouteBoundRuntimeIssue::EffectFailed {
                     operation: "validate_retained_browser",
@@ -789,8 +809,33 @@ pub(crate) async fn execute_direct_open<R: RouteBoundOpenRuntime, P: RouteBoundO
             &session_id,
             &service_state,
         );
+    let retained_owner = if require_retained_browser {
+        let (owner, process) =
+            current_handoff_process_owner(&service_state, &browser_id, &session_id)
+                .filter(|(_, process)| {
+                    reuse_durable_browser
+                        && initial_browser.browser_pid == Some(process.pid)
+                        && runtime.retained_process_is_live(process)
+                })
+                .ok_or_else(|| {
+                    RouteBoundRuntimeIssue::EffectFailed {
+            operation: "validate_retained_browser",
+            message: "durable_handoff_owner_unverified: the current process and owner do not match"
+                .into(),
+        }
+                })?;
+        Some((owner.clone(), process.clone()))
+    } else {
+        None
+    };
+    if let Some(handoff) = retained_handoff.as_ref() {
+        require_current_handoff(&service_state, handoff)?;
+    }
+    if require_retained_browser && dashboard_deployment_generation.is_none() {
+        return Err("durable_handoff_proof_incomplete: dashboard generation is unverified".into());
+    }
     if reuse_durable_browser {
-        if let Some(retained_handoff) = retained_handoff.as_ref() {
+        if let Some(retained_handoff) = effect_handoff.as_ref() {
             if apply_available_retained_remote_view_route(
                 &service_state,
                 retained_handoff,
@@ -847,6 +892,9 @@ pub(crate) async fn execute_direct_open<R: RouteBoundOpenRuntime, P: RouteBoundO
         tab_command,
         checkout_command,
     } = route_bound_handoff_plan(&effective_cmd, &acquisition_plan, &browser_id, &session_id);
+    let expected_presentation_url = (!require_retained_browser)
+        .then(|| tab_command.get("url").and_then(Value::as_str))
+        .flatten();
     let one_time_profile_warning =
         remote_view_open_one_time_profile_warning(&intent, &service_state);
     if dry_run {
@@ -856,7 +904,7 @@ pub(crate) async fn execute_direct_open<R: RouteBoundOpenRuntime, P: RouteBoundO
             &session_id,
             None,
             None,
-            tab_command.get("url").and_then(Value::as_str),
+            expected_presentation_url,
         );
         let mut planned =
             planned_route_bound_handoff_response(RouteBoundHandoffPlannedResponseInput {
@@ -1290,7 +1338,7 @@ pub(crate) async fn execute_direct_open<R: RouteBoundOpenRuntime, P: RouteBoundO
             &session_id,
             Some(&visible_window_proof),
             Some(&tab),
-            tab_command.get("url").and_then(Value::as_str),
+            expected_presentation_url,
         )
     };
     if let Some(handoff_failure) = route_bound_handoff_operator_visible_failure_if_not_ready(
@@ -1299,7 +1347,7 @@ pub(crate) async fn execute_direct_open<R: RouteBoundOpenRuntime, P: RouteBoundO
         &session_id,
         &operator_visible,
         Some(&tab),
-        tab_command.get("url").and_then(Value::as_str),
+        expected_presentation_url,
     ) {
         let failure = remote_view_open_rollback_failure_after_cleanup(
             runtime,
@@ -1361,6 +1409,52 @@ pub(crate) async fn execute_direct_open<R: RouteBoundOpenRuntime, P: RouteBoundO
             ));
         }
     };
+    let mut final_visible_window_proof = visible_window_proof.clone();
+    let mut final_operator_access = route_binding
+        .readiness
+        .as_ref()
+        .and_then(|readiness| readiness.get("operatorAccess"))
+        .cloned();
+    if let (Some(handoff), Some((_, process))) = (&effect_handoff, &retained_owner) {
+        let final_binding = final_route_bound_handoff_route_binding(&route_binding, &checkout);
+        final_operator_access = Some(
+            supervisor
+                .forward(
+                    "observe_final_operator_access",
+                    runtime.observe_operator_access(OperatorAccessRequest {
+                        binding: final_binding.clone(),
+                    }),
+                )
+                .await
+                .ok()
+                .flatten()
+                .map(OperatorAccessResult::into_value)
+                .unwrap_or_else(|| json!({"state": "not_checked"})),
+        );
+        final_visible_window_proof = supervisor
+            .forward(
+                "observe_final_visible_window",
+                runtime.observe_visible_window(VisibleWindowRequest {
+                    binding: final_binding,
+                    browser_pid: Some(process.pid),
+                }),
+            )
+            .await
+            .map(VisibleWindowResult::into_value)
+            .unwrap_or_else(|_| json!({"state": "not_checked"}));
+        let target_still_current = supervisor
+            .forward("observe_final_retained_target", runtime.refresh_targets())
+            .await
+            .is_ok_and(|observation| {
+                durable_handoff_observation_matches(&observation, handoff)
+                    && observation.browser_pid == Some(process.pid)
+                    && observation.active_target_id.as_deref() == handoff.target_id.as_deref()
+            })
+            && runtime.retained_process_is_live(process);
+        if !target_still_current {
+            final_visible_window_proof = json!({"state": "retained_target_unverified"});
+        }
+    }
     let post_checkout = route_bound_handoff_post_checkout_proof(
         RouteBoundHandoffPostCheckoutProofInput {
             planned_route_binding: &route_binding,
@@ -1369,18 +1463,12 @@ pub(crate) async fn execute_direct_open<R: RouteBoundOpenRuntime, P: RouteBoundO
             session_name: &session_id,
             pre_checkout_operator_visible: &operator_visible,
             tab: (!manual_seeding).then_some(&tab),
-            expected_url: (!manual_seeding)
-                .then(|| tab_command.get("url").and_then(Value::as_str))
-                .flatten(),
+            expected_url: expected_presentation_url,
         },
         |final_route_binding| {
             let final_route_binding = route_binding_with_operator_access(
                 final_route_binding.clone(),
-                route_binding
-                    .readiness
-                    .as_ref()
-                    .and_then(|readiness| readiness.get("operatorAccess"))
-                    .cloned(),
+                final_operator_access,
             );
             if manual_seeding {
                 route_bound_manual_seeding_operator_visible(
@@ -1388,16 +1476,16 @@ pub(crate) async fn execute_direct_open<R: RouteBoundOpenRuntime, P: RouteBoundO
                     &browser_id,
                     &session_id,
                     launched_browser_pid,
-                    Some(&visible_window_proof),
+                    Some(&final_visible_window_proof),
                 )
             } else {
                 route_bound_handoff_operator_visible(
                     &final_route_binding,
                     &browser_id,
                     &session_id,
-                    Some(&visible_window_proof),
+                    Some(&final_visible_window_proof),
                     Some(&tab),
-                    tab_command.get("url").and_then(Value::as_str),
+                    expected_presentation_url,
                 )
             }
         },
@@ -1434,6 +1522,8 @@ pub(crate) async fn execute_direct_open<R: RouteBoundOpenRuntime, P: RouteBoundO
                 |repository| {
                     complete_route_bound_handoff_open(CompleteRouteBoundHandoffOpenInput {
                         handoff_id: handoff_id.as_deref(),
+                        retained_handoff: retained_handoff.as_ref(),
+                        retained_owner: retained_owner.as_ref().map(|(owner, _)| owner),
                         intent: &intent,
                         planned_route_binding: &route_binding,
                         acquisition_plan: &acquisition_plan,
@@ -1453,7 +1543,7 @@ pub(crate) async fn execute_direct_open<R: RouteBoundOpenRuntime, P: RouteBoundO
                         checkout: &checkout,
                         display_access_grant: &display_access_grant,
                         reused_current_browser,
-                        visible_window_proof: &visible_window_proof,
+                        visible_window_proof: &final_visible_window_proof,
                         dashboard_deployment_generation: dashboard_deployment_generation.as_deref(),
                     })
                 },
@@ -1498,12 +1588,7 @@ pub(crate) async fn execute_durable_resolution<
         )
         .await?;
     let Some(handoff) = service_state.remote_view_handoffs.get(&handoff_id).cloned() else {
-        return Ok(RouteBoundOpenOutcome::NotFound {
-            result: RouteBoundOpenDocument::from_compatibility(json!(
-            { "status" : "not_found", "resolved" : false, "handoffId" : handoff_id,
-            "message" : "Remote-view handoff was not found", }
-            ))?,
-        });
+        return Ok(durable_resolution_not_found(&handoff_id)?);
     };
     let service_state = &service_state;
     if !allow_reopen_closed && remote_view_handoff_was_explicitly_closed(service_state, &handoff) {
@@ -1512,7 +1597,9 @@ pub(crate) async fn execute_durable_resolution<
             { "status" : "closed", "resolved" : false, "reopenRequired" : true,
             "handoffId" : handoff.id, "handoffUrl" : handoff.handoff_url, "browserId"
             : handoff.browser_id, "sessionName" : handoff.session_name, "tabId" :
-            handoff.tab_id, "targetId" : handoff.target_id, "viewStreamProvider" :
+            handoff.tab_id, "targetId" : handoff.target_id, "presentationReceipt":
+            handoff.presentation_receipt, "operatorVisible": {"state": "not_ready", "reason": "target_closed"},
+            "viewStreamProvider" :
             handoff.view_stream_provider, "controlInput" : handoff.control_input,
             "message" :
             "The retained tab was deliberately closed. Reopen requires an explicit operator action.",
@@ -1547,7 +1634,7 @@ pub(crate) async fn execute_durable_resolution<
         Some(handoff.id.clone()),
         attribution,
     )?
-    .prefer_existing_browser(effective_handoff.clone());
+    .prefer_existing_browser(handoff.clone());
     if !allow_reopen_closed {
         direct_request = direct_request.require_retained_browser();
     }
@@ -1592,19 +1679,35 @@ pub(crate) async fn execute_durable_resolution<
                 )
             }) =>
         {
-            return Ok(RouteBoundOpenOutcome::Converging {
-                result: RouteBoundOpenDocument::from_compatibility(json!({
-                    "status": "converging",
-                    "resolved": false,
-                    "handoffId": handoff.id,
-                    "handoffUrl": handoff.handoff_url,
-                    "browserId": handoff.browser_id,
-                    "sessionName": handoff.session_name,
-                    "message": error.message,
-                    "retryable": true,
-                    "requiredViewStreamProvider": handoff.view_stream_provider,
-                }))?,
-            });
+            let reason = if error
+                .message
+                .starts_with("durable_handoff_owner_unverified:")
+            {
+                "retained_owner_unverified"
+            } else {
+                "retained_target_unverified"
+            };
+            return Ok(durable_resolution_converging(
+                &handoff,
+                reason,
+                &error.message,
+            )?);
+        }
+        Err(error) if error.message.starts_with("durable_handoff_deleted:") => {
+            return Ok(durable_resolution_not_found(&handoff_id)?);
+        }
+        Err(error)
+            if error.message.starts_with("durable_handoff_changed:")
+                || error.message.starts_with("durable_handoff_owner_changed:")
+                || error
+                    .message
+                    .starts_with("durable_handoff_proof_incomplete:") =>
+        {
+            return Ok(durable_resolution_converging(
+                &handoff,
+                "presentation_unverified",
+                &error.message,
+            )?);
         }
         Err(error) => return Err(error),
     };
@@ -1614,53 +1717,77 @@ pub(crate) async fn execute_durable_resolution<
             repository.snapshot(supervisor.forward_repository_lock_timeout()),
         )
         .await?;
-    let resolved_handoff = presentation_state.remote_view_handoffs.get(&handoff.id);
-    let presentation = resolved_handoff.and_then(|handoff| handoff.presentation_receipt.clone());
-    let presentation_owner_matches = presentation.as_ref().is_some_and(|receipt| {
-        presentation_state
-            .runtime_owner_registry
-            .owners()
-            .values()
-            .any(|owner| {
-                owner.state == ProfileOwnerState::Ready
-                    && owner.browser_id == receipt.logical_browser_id
-                    && owner.daemon_session_route
-                        == effective_handoff
-                            .session_name
-                            .as_deref()
-                            .unwrap_or_default()
-                    && Some(owner.owner_generation) == receipt.daemon_owner_generation
-                    && receipt.process_instance_digest.as_deref()
-                        == Some(owner.process_instance_digest.as_str())
+    let Some(resolved_handoff) = presentation_state.remote_view_handoffs.get(&handoff.id) else {
+        return Ok(durable_resolution_not_found(&handoff_id)?);
+    };
+    let presentation = resolved_handoff.presentation_receipt.clone();
+    let presentation_matches = presentation.as_ref().is_some_and(|receipt| {
+        let owner_matches_receipt = |owner: &crate::runtime_owner_transfer::ProfileOwner| {
+            owner.state == ProfileOwnerState::Ready
+                && owner.daemon_session_route
+                    == effective_handoff
+                        .session_name
+                        .as_deref()
+                        .unwrap_or_default()
+                && Some(owner.owner_generation) == receipt.daemon_owner_generation
+                && receipt.process_instance_digest.as_deref()
+                    == Some(owner.process_instance_digest.as_str())
+                && runtime_owner_controls_browser(
+                    &presentation_state,
+                    owner,
+                    &receipt.logical_browser_id,
+                )
+        };
+        let owner_matches = if allow_reopen_closed {
+            presentation_state
+                .runtime_owner_registry
+                .owners()
+                .values()
+                .any(owner_matches_receipt)
+        } else {
+            current_handoff_process_owner(
+                &presentation_state,
+                &receipt.logical_browser_id,
+                effective_handoff
+                    .session_name
+                    .as_deref()
+                    .unwrap_or_default(),
+            )
+            .is_some_and(|(owner, process)| {
+                owner_matches_receipt(owner)
+                    && runtime.retained_process_is_live(process)
+                    && !remote_view_handoff_was_explicitly_closed(
+                        &presentation_state,
+                        resolved_handoff,
+                    )
             })
+        };
+        owner_matches
+            && current_handoff_presentation_route_matches(
+                &presentation_state,
+                receipt,
+                resolved_handoff.session_name.as_deref(),
+            )
+            && receipt.state == "ready"
+            && receipt.generation > previous_presentation_generation
+            && required_dashboard_generation.as_deref()
+                == Some(receipt.dashboard_deployment_generation.as_str())
+            && Some(receipt.logical_browser_id.as_str()) == handoff.browser_id.as_deref()
+            && (allow_reopen_closed
+                || Some(receipt.target_id.as_str()) == handoff.target_id.as_deref())
+            && Some(receipt.required_stream_provider) == handoff.view_stream_provider
+            && receipt.observed_stream_provider == receipt.required_stream_provider
+            && opened["operatorVisible"]["state"] == "ready"
+            && opened["operatorVisible"]["routeId"] == receipt.route_id
+            && opened["operatorVisible"]["displayAllocationId"] == receipt.display_allocation_id
+            && opened["operatorVisible"]["target"]["targetId"] == receipt.target_id
     });
-    let presentation_matches = presentation_owner_matches
-        && presentation.as_ref().is_some_and(|receipt| {
-            receipt.state == "ready"
-                && receipt.generation > previous_presentation_generation
-                && required_dashboard_generation.as_deref()
-                    == Some(receipt.dashboard_deployment_generation.as_str())
-                && Some(receipt.logical_browser_id.as_str()) == handoff.browser_id.as_deref()
-                && (allow_reopen_closed
-                    || Some(receipt.target_id.as_str()) == handoff.target_id.as_deref())
-                && Some(receipt.required_stream_provider) == handoff.view_stream_provider
-                && receipt.observed_stream_provider == receipt.required_stream_provider
-        });
     if !presentation_matches {
-        return Ok(RouteBoundOpenOutcome::Converging {
-            result: RouteBoundOpenDocument::from_compatibility(json!({
-                "status": "converging",
-                "resolved": false,
-                "handoffId": handoff.id,
-                "handoffUrl": handoff.handoff_url,
-                "browserId": handoff.browser_id,
-                "sessionName": handoff.session_name,
-                "message": "The retained browser is attached, but its authenticated presentation generation is still converging.",
-                "retryable": true,
-                "requiredViewStreamProvider": handoff.view_stream_provider,
-                "presentationReceipt": presentation,
-            }))?,
-        });
+        return Ok(durable_resolution_converging(
+            resolved_handoff,
+            "presentation_unverified",
+            "The retained browser is attached, but its authenticated presentation generation is still converging.",
+        )?);
     }
     let presentation_generation = presentation
         .as_ref()
@@ -1672,7 +1799,7 @@ pub(crate) async fn execute_durable_resolution<
         .or_else(|| handoff.target_id.clone());
     let (resolved_tab_id, resolved_target_id) = durable_resolution_response_identity(
         &opened,
-        resolved_handoff,
+        Some(resolved_handoff),
         presentation_target_id.as_deref(),
     );
     let opened = RouteBoundOpenDocument::from_compatibility(json!(
@@ -1685,13 +1812,45 @@ pub(crate) async fn execute_durable_resolution<
         "viewStreamProvider" : handoff.view_stream_provider,
         "requiredViewStreamProvider" : handoff.view_stream_provider,
         "controlInput" : handoff.control_input, "presentationGeneration":
-        presentation_generation, "presentationReceipt": presentation, "open" : opened, }
+        presentation_generation, "presentationReceipt": presentation,
+        "operatorVisible": opened.get("operatorVisible"), "open" : opened, }
     ))?;
     if allow_reopen_closed {
         Ok(RouteBoundOpenOutcome::Reopened { opened })
     } else {
         Ok(RouteBoundOpenOutcome::Opened { opened })
     }
+}
+
+fn durable_resolution_not_found(handoff_id: &str) -> Result<RouteBoundOpenOutcome, String> {
+    Ok(RouteBoundOpenOutcome::NotFound {
+        result: RouteBoundOpenDocument::from_compatibility(json!({
+            "status": "not_found", "resolved": false, "handoffId": handoff_id,
+            "message": "Remote-view handoff was not found",
+        }))?,
+    })
+}
+
+fn durable_resolution_converging(
+    handoff: &RemoteViewHandoff,
+    reason: &str,
+    message: &str,
+) -> Result<RouteBoundOpenOutcome, String> {
+    Ok(RouteBoundOpenOutcome::Converging {
+        result: RouteBoundOpenDocument::from_compatibility(json!({
+            "status": "converging",
+            "resolved": false,
+            "handoffId": handoff.id,
+            "handoffUrl": handoff.handoff_url,
+            "browserId": handoff.browser_id,
+            "sessionName": handoff.session_name,
+            "message": message,
+            "retryable": true,
+            "requiredViewStreamProvider": handoff.view_stream_provider,
+            "presentationReceipt": handoff.presentation_receipt,
+            "operatorVisible": {"state": "not_ready", "reason": reason},
+        }))?,
+    })
 }
 
 pub(crate) fn durable_resolution_response_identity(
@@ -1737,19 +1896,6 @@ pub(crate) fn durable_handoff_observation_matches(
                 .iter()
                 .any(|page| page.target_id == target_id)
     });
-    let intent_target_matches = handoff
-        .desired_url
-        .as_deref()
-        .or_else(|| handoff.intent.get("url").and_then(Value::as_str))
-        .is_some_and(|desired_url| {
-            observation.pages.iter().any(|page| {
-                !is_blank_url(page.url.as_str())
-                    && route_bound_handoff_target_url_readiness(
-                        Some(desired_url),
-                        Some(page.url.as_str()),
-                    ) == "ready"
-            })
-        });
     observation.browser_present
         && handoff.browser_id.as_deref() == Some(observation.browser_id.as_str())
         && handoff.session_name.as_deref() == Some(observation.session_id.as_str())
@@ -1757,5 +1903,5 @@ pub(crate) fn durable_handoff_observation_matches(
             .profile_id
             .as_deref()
             .is_none_or(|profile_id| observation.runtime_profile.as_deref() == Some(profile_id))
-        && (retained_target_matches || intent_target_matches)
+        && retained_target_matches
 }

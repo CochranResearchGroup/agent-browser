@@ -4,6 +4,8 @@
 //! retains the previously accepted backend for bounded fallback, and changes
 //! selection only after a manifest-bound authenticated presentation proof.
 
+pub(crate) mod native_journey;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
@@ -17,6 +19,8 @@ use tokio::time::timeout;
 
 pub(crate) const DASHBOARD_INGRESS_SCHEMA_VERSION: &str = "agent-browser.dashboard-ingress.v1";
 const DASHBOARD_INGRESS_FIRST_RESPONSE_TIMEOUT: Duration = Duration::from_secs(2);
+// The workspace launcher waits 60 seconds; allow delivery of its owner's reply.
+const DASHBOARD_INGRESS_WORKSPACE_LAUNCH_TIMEOUT: Duration = Duration::from_secs(65);
 // PrimaryTask::ready bounds startup at 16 seconds; retain five seconds for delivery.
 const DASHBOARD_INGRESS_PRIMARY_FIRST_RESPONSE_TIMEOUT: Duration = Duration::from_secs(21);
 const DASHBOARD_INGRESS_SERVICE_STATUS_FIRST_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -663,11 +667,14 @@ pub(crate) fn dashboard_ingress_status_for_path(path: &Path) -> serde_json::Valu
     let repository = DashboardIngressRepository::new(path);
     match repository.load() {
         Ok(registry) => {
-            let receipt_ready = registry.last_presentation_receipt().is_some_and(|receipt| {
-                receipt.state == crate::runtime_adoption::PresentationState::Ready
-                    && receipt.dashboard_deployment_generation
-                        == registry.selected_backend().generation_id
-            });
+            let native_receipt =
+                native_journey::selected_receipt(path, registry.selected_backend());
+            let receipt_ready = native_receipt.is_some()
+                || registry.last_presentation_receipt().is_some_and(|receipt| {
+                    receipt.state == crate::runtime_adoption::PresentationState::Ready
+                        && receipt.dashboard_deployment_generation
+                            == registry.selected_backend().generation_id
+                });
             serde_json::json!({
                 "schemaVersion": registry.schema_version,
                 "revision": registry.revision,
@@ -681,7 +688,7 @@ pub(crate) fn dashboard_ingress_status_for_path(path: &Path) -> serde_json::Valu
                 "selectedBackend": registry.selected_backend(),
                 "candidateBackend": registry.candidate_backend(),
                 "fallbackBackend": registry.fallback_backend(),
-                "presentationReceipt": registry.last_presentation_receipt(),
+                "presentationReceipt": native_receipt.or_else(|| serde_json::to_value(registry.last_presentation_receipt()).ok()),
             })
         }
         Err(error) => serde_json::json!({
@@ -780,12 +787,14 @@ pub(crate) fn commit_dashboard_candidate_from_handoff(
     expected_revision: u64,
     handoff_id: &str,
 ) -> Result<serde_json::Value, String> {
-    use crate::native::service_store::{JsonServiceStateStore, ServiceStateStore};
+    use crate::native::service_store::JsonServiceStateStore;
 
     let repository = DashboardIngressRepository::new(DashboardIngressRepository::default_path());
     let registry = repository.load()?;
     require_revision(&registry, expected_revision)?;
-    let state = JsonServiceStateStore::new(JsonServiceStateStore::default_path()?).load()?;
+    let state = crate::native::service_state_source::load_existing(
+        &JsonServiceStateStore::default_path()?,
+    )?;
     let evidence = presentation_evidence_from_durable_handoff(&registry, &state, handoff_id)?;
     commit_dashboard_candidate(expected_revision, evidence)
 }
@@ -815,11 +824,9 @@ fn commit_authenticated_dashboard_candidate_from_handoff_at_paths(
     dashboard_generation: &str,
     handoff_id: &str,
 ) -> Result<bool, String> {
-    use crate::native::service_store::{JsonServiceStateStore, ServiceStateStore};
-
     let repository = DashboardIngressRepository::new(ingress_path);
     let registry = repository.load()?;
-    let state = JsonServiceStateStore::new(service_state_path).load()?;
+    let state = crate::native::service_state_source::load_existing(service_state_path)?;
     if let Some(evidence) = authenticated_candidate_handoff_evidence(
         &registry,
         &state,
@@ -1474,6 +1481,12 @@ fn dashboard_ingress_request_identity(request: &[u8]) -> (String, String, String
             "service_browser_capability_registry".to_string(),
         ),
         "/api/service/request" => (raw_path.to_string(), "service_request".to_string()),
+        "/api/service/im-receipts/live-view" => {
+            (raw_path.to_string(), "im_receipts_live_view".to_string())
+        }
+        "/api/service/im-receipts/take-control" => {
+            (raw_path.to_string(), "im_receipts_take_control".to_string())
+        }
         "/api/session-tabs" => (raw_path.to_string(), "session_tabs".to_string()),
         "/api/sessions" => (raw_path.to_string(), "sessions_read".to_string()),
         "/api/models" => (raw_path.to_string(), "models_read".to_string()),
@@ -1502,6 +1515,39 @@ fn dashboard_ingress_request_identity(request: &[u8]) -> (String, String, String
 /// timeout plus a small response grace so a committed request is not reported
 /// as a retryable backend failure.
 fn dashboard_ingress_first_response_timeout(request: &[u8]) -> Duration {
+    let workspace_lifecycle = request.starts_with(b"POST ")
+        && std::str::from_utf8(request)
+            .ok()
+            .and_then(|request| request.lines().next()?.split_whitespace().nth(1))
+            .is_some_and(|path| {
+                matches!(
+                    path.split('?').next(),
+                    Some("/api/dashboard/browser-launch" | "/api/dashboard/session-close")
+                )
+            });
+    if workspace_lifecycle {
+        return DASHBOARD_INGRESS_WORKSPACE_LAUNCH_TIMEOUT;
+    }
+    let browser_command = request.starts_with(b"POST ")
+        && std::str::from_utf8(request)
+            .ok()
+            .and_then(|request| request.lines().next()?.split_whitespace().nth(1))
+            .is_some_and(|path| path.split('?').next() == Some("/api/command"));
+    if browser_command {
+        // The authenticated command handler bounds owner mode relaunches at
+        // 90 seconds. Leave room for its response and the client's 95 seconds.
+        // A delivered mutation still cannot replay to a fallback generation.
+        return Duration::from_secs(100);
+    }
+    if request.starts_with(b"POST /api/service/im-receipts/live-view ") {
+        // Leave time for the authenticated backend to deliver the app's reply.
+        return crate::native::stream::IM_RECEIPTS_OPEN_APP_TIMEOUT
+            + DASHBOARD_INGRESS_SERVICE_RESPONSE_GRACE;
+    }
+    if request.starts_with(b"POST /api/service/im-receipts/take-control ") {
+        // The selected app owner can drain before starting the control browser.
+        return Duration::from_secs(145);
+    }
     let native_handoff = request.starts_with(b"GET ")
         && std::str::from_utf8(request)
             .ok()
@@ -1510,13 +1556,15 @@ fn dashboard_ingress_first_response_timeout(request: &[u8]) -> Duration {
                 let path = path.split('?').next().unwrap_or(path);
                 path.starts_with("/api/remote-view/") && path.ends_with("/presentation")
             });
-    let native_resume = request.starts_with(b"POST ")
+    let native_owner_callback = request.starts_with(b"POST ")
         && std::str::from_utf8(request)
             .ok()
             .and_then(|request| request.lines().next()?.split_whitespace().nth(1))
             .and_then(|path| {
-                path.strip_prefix("/api/native-remote-view/")?
+                let relative = path.strip_prefix("/api/native-remote-view/")?;
+                relative
                     .strip_suffix("/resume")
+                    .or_else(|| relative.strip_suffix("/mode"))
             })
             .is_some_and(|id| {
                 !id.is_empty()
@@ -1525,8 +1573,8 @@ fn dashboard_ingress_first_response_timeout(request: &[u8]) -> Duration {
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
             });
-    if native_handoff || native_resume {
-        // Both handoff paths can prepare the owner before their first response.
+    if native_handoff || native_owner_callback {
+        // Handoff and mode callbacks can consult the owner before their first response.
         // Preserve the existing 20-second preparation and 90-second resolution
         // budget. POST delivery still cannot replay to a fallback backend.
         return Duration::from_secs(120);
@@ -1585,6 +1633,30 @@ fn request_with_connection_close(request: &[u8]) -> Vec<u8> {
     rewritten.extend_from_slice(b"\r\nConnection: close");
     rewritten.extend_from_slice(&request[header_end..]);
     rewritten
+}
+
+/// A Next export needs HTML and script assets. Rust-only builds may retain a
+/// single fallback page, but that is not an installable dashboard. Keep this
+/// content gate separate from executable identity and Native journey proof.
+pub(crate) fn validate_dashboard_asset_manifest(
+    manifest: &serde_json::Value,
+) -> Result<(), String> {
+    let count = manifest
+        .pointer("/dashboard/assetCount")
+        .and_then(serde_json::Value::as_u64);
+    let bytes = manifest
+        .pointer("/dashboard/totalBytes")
+        .and_then(serde_json::Value::as_u64);
+    let explicitly_incomplete = manifest
+        .pointer("/dashboard/built")
+        .is_some_and(|built| built.as_bool() != Some(true));
+    if explicitly_incomplete
+        || count.is_none_or(|value| value <= 1)
+        || bytes.is_none_or(|value| value == 0)
+    {
+        return Err("dashboard_build_incomplete: build the dashboard with pnpm build:dashboard, then recompile the candidate (pnpm build:development-candidate includes both steps)".into());
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_dashboard_backend(backend: &DashboardBackend) -> Result<(), String> {
@@ -1672,6 +1744,7 @@ fn read_dashboard_runtime_manifest(
     {
         return Err("dashboard candidate runtime manifest schema is invalid".to_string());
     }
+    validate_dashboard_asset_manifest(&manifest)?;
     Ok(manifest)
 }
 
@@ -1942,6 +2015,51 @@ mod tests {
     }
 
     #[test]
+    fn native_journey_receipt_qualifies_only_its_exact_selected_backend() {
+        let root = std::env::temp_dir().join(format!("native-journey-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("dashboard-ingress.json");
+        let backend = DashboardBackend::new("selected-native", 4849, "selected-manifest");
+        let repository = DashboardIngressRepository::new(&path);
+        repository.initialize(backend.clone()).unwrap();
+        let before = fs::read(&path).unwrap();
+        let receipt = serde_json::json!({
+            "schemaVersion":"agent-browser.native-operator-journey.v1",
+            "receiptId":"native-handoff-proof", "dashboardDeploymentGeneration":"selected-native",
+            "backend":backend, "state":"ready", "handoffId":"handoff-native",
+            "targetDigest":"a".repeat(64), "processInstanceDigest":"b".repeat(64),
+            "providerTarget":{"assignmentId":"assignment","registrationId":"registration",
+                "desktopId":"desktop","lifecycleGeneration":2,"viewingDesktopId":"view","viewingGeneration":3},
+            "correlationId":"c".repeat(64), "viewerConnectionDigest":"d".repeat(64),
+            "frameSync":7, "observedAtMs":150
+        });
+        let receipt_path = path.with_extension("native-journey.json");
+        fs::write(&receipt_path, receipt.to_string()).unwrap();
+        let status = dashboard_ingress_status_for_path(&path);
+        assert_eq!(
+            status["operatorJourneyReady"], true,
+            "qualified Native use must satisfy selected-generation acceptance: {status}"
+        );
+        assert_eq!(
+            status["presentationReceipt"]["receiptId"],
+            "native-handoff-proof"
+        );
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            before,
+            "Native acceptance must not rewrite legacy selection custody"
+        );
+        let mut stale = receipt;
+        stale["backend"]["runtimeManifestSha256"] = serde_json::json!("changed");
+        fs::write(&receipt_path, stale.to_string()).unwrap();
+        assert_eq!(
+            dashboard_ingress_status_for_path(&path)["operatorJourneyReady"],
+            false
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn ready_operator_journey_commits_the_candidate_and_derives_a_presentation_receipt() {
         let old = DashboardBackend::new("generation-old", 4850, "old-manifest");
         let candidate = DashboardBackend::new("generation-new", 4851, "new-manifest");
@@ -2112,6 +2230,7 @@ mod tests {
         let manifest = serde_json::json!({
             "schemaVersion": "agent-browser.runtime-manifest.v1",
             "generationId": "generation-new",
+            "dashboard": {"assetCount": 82, "totalBytes": 3252390},
         });
         let manifest_body = manifest.to_string();
         let manifest_sha256 = format!("{:x}", Sha256::digest(manifest_body.as_bytes()));
@@ -3242,11 +3361,174 @@ mod tests {
         assert!(response.ends_with(b"committed"));
     }
 
+    #[test]
+    fn workspace_lifecycle_deadline_matches_only_owned_posts() {
+        for path in [
+            "/api/dashboard/browser-launch",
+            "/api/dashboard/browser-launch?source=toolbar",
+            "/api/dashboard/session-close",
+        ] {
+            assert_eq!(
+                dashboard_ingress_first_response_timeout(
+                    format!("POST {path} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes()
+                ),
+                Duration::from_secs(65)
+            );
+        }
+        for request in [
+            "POST /api/dashboard/browser-launch/other HTTP/1.1\r\n\r\n",
+            "POST /api/dashboard/session-close-extra HTTP/1.1\r\n\r\n",
+            "POST /api/dashboard/browser-launch-extra HTTP/1.1\r\n\r\n",
+            "PUT /api/dashboard/browser-launch HTTP/1.1\r\n\r\n",
+            "POST /api/other HTTP/1.1\r\n\r\n",
+        ] {
+            assert_eq!(
+                dashboard_ingress_first_response_timeout(request.as_bytes()),
+                DASHBOARD_INGRESS_FIRST_RESPONSE_TIMEOUT
+            );
+        }
+        assert_eq!(
+            dashboard_ingress_first_response_timeout(
+                b"GET /api/dashboard/browser-launch HTTP/1.1\r\n\r\n"
+            ),
+            DASHBOARD_INGRESS_SERVICE_STATUS_FIRST_RESPONSE_TIMEOUT
+        );
+    }
+
     #[tokio::test]
-    async fn native_resume_waits_for_owner_without_replaying_to_fallback() {
+    async fn workspace_launch_waits_for_owner_without_replaying_to_fallback() {
+        assert_owner_reply_without_fallback("/api/dashboard/browser-launch").await;
+    }
+
+    #[tokio::test]
+    async fn session_close_waits_for_owner_without_replaying_to_fallback() {
+        assert_owner_reply_without_fallback("/api/dashboard/session-close").await;
+    }
+
+    #[tokio::test]
+    async fn browser_mode_command_waits_for_owner_without_replaying_to_fallback() {
+        assert_owner_reply_without_fallback("/api/command").await;
+    }
+
+    #[test]
+    fn browser_command_deadline_matches_only_the_command_post() {
+        for path in ["/api/command", "/api/command?source=workspace"] {
+            assert_eq!(
+                dashboard_ingress_first_response_timeout(
+                    format!("POST {path} HTTP/1.1\r\n\r\n").as_bytes()
+                ),
+                Duration::from_secs(100)
+            );
+        }
+        for path in ["/api/command/other", "/api/command-extra", "/api/other"] {
+            assert_eq!(
+                dashboard_ingress_first_response_timeout(
+                    format!("POST {path} HTTP/1.1\r\n\r\n").as_bytes()
+                ),
+                DASHBOARD_INGRESS_FIRST_RESPONSE_TIMEOUT
+            );
+        }
+        assert_eq!(
+            dashboard_ingress_first_response_timeout(b"GET /api/command HTTP/1.1\r\n\r\n"),
+            DASHBOARD_INGRESS_SERVICE_STATUS_FIRST_RESPONSE_TIMEOUT
+        );
+        assert_eq!(
+            dashboard_ingress_first_response_timeout(b"PUT /api/command HTTP/1.1\r\n\r\n"),
+            DASHBOARD_INGRESS_FIRST_RESPONSE_TIMEOUT
+        );
+    }
+
+    #[test]
+    fn im_receipts_viewer_respects_the_app_owner_deadline() {
+        assert_eq!(
+            dashboard_ingress_first_response_timeout(
+                b"POST /api/service/im-receipts/live-view HTTP/1.1\r\n\r\n",
+            ),
+            Duration::from_secs(80)
+        );
+        assert_eq!(
+            dashboard_ingress_first_response_timeout(
+                b"POST /api/service/im-receipts/take-control HTTP/1.1\r\n\r\n",
+            ),
+            Duration::from_secs(145)
+        );
+    }
+
+    async fn assert_owner_reply_without_fallback(path: &'static str) {
+        let selected_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let fallback_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let mut registry = DashboardIngressRegistry::new(DashboardBackend::new(
+            "generation-old",
+            fallback_listener.local_addr().unwrap().port(),
+            "old-manifest",
+        ));
+        registry
+            .stage_candidate(DashboardBackend::new(
+                "generation-new",
+                selected_listener.local_addr().unwrap().port(),
+                "new-manifest",
+            ))
+            .unwrap();
+        registry
+            .commit_candidate(CandidateOperatorJourney::ready(ready_evidence(
+                "generation-new",
+            )))
+            .unwrap();
+        let backend = tokio::spawn(async move {
+            let (mut connection, _) = selected_listener.accept().await.unwrap();
+            let request = read_initial_http_request(&mut connection).await.unwrap();
+            assert!(request.starts_with(format!("POST {path} ").as_bytes()));
+            tokio::time::sleep(Duration::from_millis(2_100)).await;
+            // A late backend reply may fail to write on the RED baseline.
+            let _ = connection
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nowner-ready")
+                .await;
+        });
+        let ingress_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let ingress_port = ingress_listener.local_addr().unwrap().port();
+        let ingress = tokio::spawn(async move {
+            let (mut connection, _) = ingress_listener.accept().await.unwrap();
+            proxy_ingress_request(&mut connection, &registry).await;
+        });
+        let mut client = TcpStream::connect(("127.0.0.1", ingress_port))
+            .await
+            .unwrap();
+        client
+            .write_all(
+                format!("POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{{}}")
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        client.shutdown().await.unwrap();
+        let mut response = Vec::new();
+        timeout(Duration::from_secs(5), client.read_to_end(&mut response))
+            .await
+            .unwrap()
+            .unwrap();
+        backend.await.unwrap();
+        ingress.await.unwrap();
+        assert!(
+            timeout(Duration::from_millis(50), fallback_listener.accept())
+                .await
+                .is_err(),
+            "a delivered owner command was replayed to fallback"
+        );
+        assert!(
+            response.starts_with(b"HTTP/1.1 200"),
+            "owner command was cut off before owner acknowledgement: {}",
+            String::from_utf8_lossy(&response)
+        );
+        assert!(response.ends_with(b"owner-ready"));
+    }
+
+    #[tokio::test]
+    async fn native_owner_callbacks_wait_without_replaying_to_fallback() {
         for (path, ready) in [
             ("/api/native-remote-view/opaque-a/resume", true),
+            ("/api/native-remote-view/opaque-a/mode", true),
             ("/api/native-remote-view/opaque-a/nested/resume", false),
+            ("/api/native-remote-view/opaque-a/nested/mode", false),
         ] {
             let backend_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
             let backend_port = backend_listener.local_addr().unwrap().port();
@@ -3451,12 +3733,70 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_asset_gate_rejects_missing_empty_and_placeholder_metadata() {
+        for manifest in [
+            serde_json::json!({}),
+            serde_json::json!({"dashboard":{"assetCount":0,"totalBytes":0}}),
+            serde_json::json!({"dashboard":{"assetCount":1,"totalBytes":118}}),
+            serde_json::json!({"dashboard":{"assetCount":82}}),
+            serde_json::json!({"dashboard":{"assetCount":82,"totalBytes":0}}),
+            serde_json::json!({"dashboard":{"assetCount":82,"totalBytes":3252390,"built":false}}),
+            serde_json::json!({"dashboard":{"assetCount":82,"totalBytes":3252390,"built":"unknown"}}),
+        ] {
+            assert!(validate_dashboard_asset_manifest(&manifest)
+                .unwrap_err()
+                .contains("dashboard_build_incomplete"));
+        }
+        // Earlier complete runtimes need no new manifest field to qualify.
+        validate_dashboard_asset_manifest(&serde_json::json!({
+            "dashboard":{"assetCount":82,"totalBytes":3252390}
+        }))
+        .unwrap();
+    }
+
+    #[test]
+    fn candidate_manifest_probe_rejects_placeholder_dashboard() {
+        let listener = StdTcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // Exact asset shape served by the incident binary. Its identity hash
+        // matches, so only a dashboard-content gate can reject this candidate.
+        let manifest = serde_json::json!({
+            "schemaVersion": "agent-browser.runtime-manifest.v1",
+            "packageVersion": "0.28.0",
+            "dashboard": {"assetCount": 1, "totalBytes": 118,
+                "sha256": "51964a227bb7863bffdc601bcb75a2ca8f93925c7975de1cc4569e96d3d3bff1"}
+        });
+        let body = manifest.to_string();
+        let expected = format!("{:x}", Sha256::digest(body.as_bytes()));
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 512];
+            let _ = stream.read(&mut request).unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
+        });
+        let result = validate_dashboard_backend(&DashboardBackend::new("incident", port, expected));
+        server.join().unwrap();
+        assert!(
+            result.is_err(),
+            "matching binary identity must not qualify the dashboard placeholder"
+        );
+        assert!(result.unwrap_err().contains("dashboard_build_incomplete"));
+    }
+
+    #[test]
     fn candidate_manifest_probe_binds_the_staged_generation_to_live_bytes() {
         let listener = StdTcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let manifest = serde_json::json!({
             "schemaVersion": "agent-browser.runtime-manifest.v1",
-            "packageVersion": "0.28.0"
+            "packageVersion": "0.28.0",
+            "dashboard": {"assetCount": 82, "totalBytes": 3252390}
         });
         let body = manifest.to_string();
         let expected_sha256 = format!("{:x}", Sha256::digest(body.as_bytes()));
@@ -3498,6 +3838,8 @@ mod tests {
             },
             "dashboard": {
                 "sha256": "candidate-embedded-assets",
+                "assetCount": 82,
+                "totalBytes": 3252390,
             }
         });
         let body = manifest.to_string();

@@ -1,4 +1,8 @@
 "use client";
+import { imReceiptsBrowserViewError, requestImReceiptsBrowserView } from "@/lib/im-receipts-browser";
+import {dashboardConfirmationFailure,dashboardResponseFailureError,responseFailureMetadata} from "@/lib/response-failure";
+import {reportDashboardComponentFailure} from "@/lib/failure-observation";
+
 
 import { startTransition, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useAtom, useAtomValue, useSetAtom } from "jotai/react";
@@ -640,7 +644,7 @@ function processIndicatorItems(node: WorkspaceNode): Array<{ label: string; valu
 }
 
 function actionIcon(actionId: WorkspaceNodeActionId) {
-  if (actionId === "control") return <MousePointer2 className="size-3.5" />;
+  if (actionId === "control" || actionId === "take-im-receipts-control") return <MousePointer2 className="size-3.5" />;
   if (actionId === "view" || actionId === "stream") return <Eye className="size-3.5" />;
   if (actionId === "inspect") return <Search className="size-3.5" />;
   if (actionId === "screenshot") return <MonitorDot className="size-3.5" />;
@@ -1257,6 +1261,7 @@ function WorkspaceNodeDetail({
     "inspect",
     "stream",
     "screenshot",
+    "take-im-receipts-control",
     "control",
     "view",
     "focus",
@@ -1408,7 +1413,7 @@ export function WorkspaceNavigator() {
         fetchSharedBrowserCapabilityRegistry().catch(() => null),
       ]);
       const json = (await statusResp.json()) as ApiResponse<ServiceStatusData>;
-      if (!json.success) throw new Error(json.error || "Service status failed");
+      if ((!json.success) || responseFailureMetadata(json)) throw dashboardResponseFailureError(json,"dashboard_workspace_owner_failure",{source:"packages/dashboard/src/components/workspace-navigator.tsx",owningFunction:"WorkspaceNavigator",...{}});
       const contractsJson = contractsResp?.ok
         ? ((await contractsResp.json()) as ApiResponse<ServiceContractsData>)
         : null;
@@ -1423,7 +1428,7 @@ export function WorkspaceNavigator() {
         setServiceError("");
       });
       return json.data ?? null;
-    } catch (err) {
+    } catch (err) {void reportDashboardComponentFailure(err,"workspace-navigator.tsx");
       setServiceError(err instanceof Error ? err.message : "Service status unavailable");
       return null;
     } finally {
@@ -1472,8 +1477,8 @@ export function WorkspaceNavigator() {
     void fetchWithTimeout(`${serviceBase(activePort)}/profiles/lookup?${params.toString()}`)
       .then(async (response) => {
         const json = (await response.json()) as ApiResponse<ProfileDiscoveryResponse>;
-        if (!json.success || !json.data) {
-          throw new Error(json.error || "Profile discovery failed");
+        if ((!json.success || !json.data) || responseFailureMetadata(json)) {
+          throw dashboardResponseFailureError(json,"dashboard_workspace_owner_failure",{source:"packages/dashboard/src/components/workspace-navigator.tsx",owningFunction:"WorkspaceNavigator",...{}});
         }
         if (!cancelled) setProfileDiscovery(json.data);
       })
@@ -1574,6 +1579,7 @@ export function WorkspaceNavigator() {
     setLauncherLaunchResult(null);
     try {
       const params = new URLSearchParams();
+      params.set("runtimeProfile", row.profileId);
       params.set("readinessProfileId", row.profileId);
       if (row.browserBuild && row.browserBuild !== "service default") params.set("browserBuild", row.browserBuild);
       if (row.targetServiceIds[0]) params.set("targetServiceId", row.targetServiceIds[0]);
@@ -1596,7 +1602,7 @@ export function WorkspaceNavigator() {
       }
       const resp = await fetchWithTimeout(`${serviceBase(activePort)}/access-plan?${params.toString()}`);
       const json = (await resp.json()) as ApiResponse<LauncherAccessPlanPreview>;
-      if (!json.success) throw new Error(json.error || "Access plan failed");
+      if ((!json.success) || responseFailureMetadata(json)) throw dashboardResponseFailureError(json,"dashboard_workspace_owner_failure",{source:"packages/dashboard/src/components/workspace-navigator.tsx",owningFunction:"WorkspaceNavigator",...{}});
       const plannedAccessPlan = {
         ...(json.data ?? {}),
         comboId: row.id,
@@ -1611,7 +1617,7 @@ export function WorkspaceNavigator() {
       if (posture?.url && (!launcherTargetUrl || launcherTargetUrl === DEFAULT_LAUNCH_TARGET_URL)) {
         setLauncherTargetUrl(posture.url);
       }
-    } catch (err) {
+    } catch (err) {void reportDashboardComponentFailure(err,"workspace-navigator.tsx");
       setLauncherPlanError(err instanceof Error ? err.message : "Access plan unavailable");
     } finally {
       setLauncherPlanLoadingId(null);
@@ -1670,8 +1676,8 @@ export function WorkspaceNavigator() {
         jobTimeoutMs: 60000,
       });
       const result = await execCommand(args);
-      if (!result.success) {
-        throw new Error(result.stderr || result.stdout || "Workspace launch process failed.");
+      if ((!result.success) || responseFailureMetadata(result)) {
+        throw dashboardResponseFailureError(result,"dashboard_workspace_owner_failure",{source:"packages/dashboard/src/components/workspace-navigator.tsx",owningFunction:"WorkspaceNavigator",...{}});
       }
       const launchedBrowserId = `session:${sessionName}`;
       const identity = extractServiceRequestWorkspaceIdentity({
@@ -1699,7 +1705,7 @@ export function WorkspaceNavigator() {
       } else {
         pushServiceJobsView(identity.jobId);
       }
-    } catch (err) {
+    } catch (err) {void reportDashboardComponentFailure(err,"workspace-navigator.tsx");
       setLauncherLaunchError(err instanceof Error ? err.message : "Service launch request failed");
     } finally {
       setLauncherLaunchLoadingId(null);
@@ -1786,6 +1792,53 @@ export function WorkspaceNavigator() {
   const performNodeAction = useCallback(async (node: WorkspaceNode, actionId: WorkspaceNodeActionId) => {
     const action = node.actions.find((candidate) => candidate.id === actionId);
     if (!action?.enabled) return;
+    if (action.id === "take-im-receipts-control" && node.profileId) {
+      setWorkspaceActionLoadingId(`${node.id}:take-im-receipts-control`);
+      setServiceError("");
+      try {
+        const response = await fetchWithTimeout(`${serviceBase(activePort)}/im-receipts/take-control`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ profileId: node.profileId, operationId: crypto.randomUUID() }),
+        }, 150000);
+        const result = await response.json() as { success: boolean; data?: { url: string }; error?: string; code?: string };
+        if (!response.ok || !result.success || !result.data?.url) {
+          throw dashboardResponseFailureError(
+            { ...result, code: result.code ?? result.error, error: imReceiptsBrowserViewError(result.error) },
+            "dashboard_workspace_owner_failure",
+          );
+        }
+        const viewer = new URL(result.data.url);
+        if (viewer.protocol !== "https:" || !/^\/view\/[a-z0-9-]+$/i.test(viewer.pathname)) {
+          throw dashboardConfirmationFailure(
+            { ...result, error: "The Remote View address is invalid." },
+            "native_handoff_url_invalid",
+          );
+        }
+        window.location.assign(viewer.href);
+      } catch (error) {
+        setServiceError(error instanceof Error ? error.message : "The browser control handoff failed.");
+      } finally {
+        setWorkspaceActionLoadingId(null);
+      }
+      return;
+    }
+    if (action.id === "launch" && node.profileId?.startsWith("im-receipts-google-")) {
+      setWorkspaceActionLoadingId(`${node.id}:launch`);
+      setServiceError("");
+      try {
+        const viewer = await requestImReceiptsBrowserView(node.profileId);
+        if (viewer) {
+          window.location.assign(viewer);
+          return;
+        }
+      } catch (error) {
+        setServiceError(error instanceof Error ? error.message : "The assigned Google browser view is unavailable.");
+        return;
+      } finally {
+        setWorkspaceActionLoadingId(null);
+      }
+    }
     if (action.id === "launch" && node.profileId) {
       setLauncherRequestedProfileId(node.profileId);
       setProfileDiscoveryQuery("");
@@ -1811,7 +1864,7 @@ export function WorkspaceNavigator() {
           body: JSON.stringify(request),
         });
         const json = (await resp.json()) as ApiResponse<unknown>;
-        if (!json.success) throw new Error(json.error || "Service add-tab request failed");
+        if ((!json.success) || responseFailureMetadata(json)) throw dashboardResponseFailureError(json,"dashboard_workspace_owner_failure",{source:"packages/dashboard/src/components/workspace-navigator.tsx",owningFunction:"WorkspaceNavigator",...{}});
         const identity = extractServiceRequestWorkspaceIdentity(json.data);
         const freshStatus = await fetchServiceStatus();
         const browser = identity.browserId
@@ -1836,7 +1889,7 @@ export function WorkspaceNavigator() {
         } else {
           selectNode(node);
         }
-      } catch (err) {
+      } catch (err) {void reportDashboardComponentFailure(err,"workspace-navigator.tsx");
         setServiceError(err instanceof Error ? err.message : "Service add-tab request failed");
       } finally {
         setWorkspaceActionLoadingId(null);
@@ -1878,7 +1931,7 @@ export function WorkspaceNavigator() {
         document.body.appendChild(link);
         link.click();
         link.remove();
-      } catch (err) {
+      } catch (err) {void reportDashboardComponentFailure(err,"workspace-navigator.tsx");
         setServiceError(err instanceof Error ? err.message : "Foreign CDP capture failed");
       } finally {
         setWorkspaceActionLoadingId(null);
@@ -1948,9 +2001,9 @@ export function WorkspaceNavigator() {
         }),
       });
       const json = (await resp.json()) as ApiResponse<unknown>;
-      if (!json.success) throw new Error(json.error || "Service browser close request failed");
+      if ((!json.success) || responseFailureMetadata(json)) throw dashboardResponseFailureError(json,"dashboard_workspace_owner_failure",{source:"packages/dashboard/src/components/workspace-navigator.tsx",owningFunction:"WorkspaceNavigator",...{}});
       await fetchServiceStatus();
-    } catch (err) {
+    } catch (err) {void reportDashboardComponentFailure(err,"workspace-navigator.tsx");
       setServiceError(err instanceof Error ? err.message : "Service browser close request failed");
     } finally {
       setWorkspaceActionLoadingId(null);

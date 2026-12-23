@@ -1011,6 +1011,87 @@ fn retained_profile_is_named_or_persistent_for_browser(
 /// Qualify an orphan disposable allocation against profile authority and a
 /// current process census. The caller retains Service State exclusion through
 /// deletion; this does not exclude independent provider or foreign OS launches.
+/// Explicit disposal of a completed Native copy has its own lineage authority;
+/// persistent/disposable retention eligibility is deliberately not reused.
+/// Caller holds the existing Service effect snapshot and exact Native fence.
+pub(super) fn prove_copy_profile_unoccupied(
+    state: &ServiceState,
+    profile_id: &str,
+    paths: &[PathBuf],
+    now: &str,
+) -> Result<(), String> {
+    let overlaps = |path: &Path| {
+        paths.iter().any(|expected| {
+            path == expected
+                || path.starts_with(expected)
+                || expected.starts_with(path)
+                || fs::canonicalize(path)
+                    .ok()
+                    .zip(fs::canonicalize(expected).ok())
+                    .is_some_and(|(left, right)| {
+                        left == right || left.starts_with(&right) || right.starts_with(&left)
+                    })
+        })
+    };
+    if state.profiles.contains_key(profile_id)
+        || state.profiles.values().any(|profile| {
+            profile
+                .user_data_dir
+                .as_deref()
+                .is_some_and(|path| overlaps(Path::new(path)))
+        })
+    {
+        return Err("profile_duplicate_disposal_service_projection_present".into());
+    }
+    if state
+        .current_lease_claim(
+            &agent_browser_lease_authority::LeaseResourceKey::profile(profile_id),
+            now,
+        )
+        .is_some()
+        || state.jobs.values().any(|job| {
+            matches!(&job.target, super::service_model::JobTarget::Profile(id) if id == profile_id)
+                && matches!(
+                    job.state,
+                    super::service_model::JobState::Queued
+                        | super::service_model::JobState::WaitingProfileLease
+                        | super::service_model::JobState::Running
+                )
+        })
+        || state
+            .browsers
+            .values()
+            .any(|browser| browser.profile_id.as_deref() == Some(profile_id))
+    {
+        return Err("profile_duplicate_disposal_service_reference_active".into());
+    }
+    let processes = profile_cleanup_process_census()?;
+    for process in processes {
+        if crate::process_identity::command_line_option_value(&process.command, "--user-data-dir")
+            .is_some_and(|path| overlaps(Path::new(path)))
+        {
+            return Err("profile_duplicate_disposal_process_present".into());
+        }
+        if process.command.is_empty()
+            && process.executable.as_deref().is_some_and(|executable| {
+                let name = executable.to_ascii_lowercase();
+                name.contains("chrome") || name.contains("chromium")
+            })
+        {
+            return Err("profile_duplicate_disposal_process_unverified".into());
+        }
+    }
+    for path in paths {
+        for marker in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
+            match fs::symlink_metadata(path.join(marker)) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return Err("profile_duplicate_disposal_profile_locked".into()),
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn permits_disposable_profile_cleanup(
     state: &ServiceState,
     allocation: &agent_browser_service_model::ManagedDisposableProfile,
@@ -1312,28 +1393,147 @@ pub(crate) fn permits_managed_browser_idle_retirement(
     browser: &agent_browser_service_model::ManagedBrowserInstance,
     now: &str,
 ) -> Result<bool, String> {
-    let mut observed = state.clone();
-    if let Some(existing) = observed.browsers.get(&browser.id) {
+    Ok(managed_browser_idle_retention_holds(state, browser, now)?.is_empty())
+}
+
+pub(crate) fn managed_browser_idle_retention_holds(
+    state: &ServiceState,
+    browser: &agent_browser_service_model::ManagedBrowserInstance,
+    now: &str,
+) -> Result<Vec<agent_browser_service_model::BrowserRetentionHold>, String> {
+    let observed;
+    let process = if let Some(existing) = state.browsers.get(&browser.id) {
         if existing.pid != Some(browser.pid)
             || existing.cdp_endpoint.as_deref() != Some(browser.cdp_endpoint.as_str())
             || existing.profile_id.as_deref() != Some(browser.profile_id.as_str())
         {
             return Err("browser_session_idle_activity_identity_conflict".into());
         }
+        existing
     } else {
-        observed.browsers.insert(
-            browser.id.clone(),
-            super::service_model::BrowserProcess {
-                id: browser.id.clone(),
-                pid: Some(browser.pid),
-                cdp_endpoint: Some(browser.cdp_endpoint.clone()),
-                profile_id: Some(browser.profile_id.clone()),
-                active_session_ids: browser.active_session_ids.clone(),
-                ..Default::default()
-            },
-        );
+        observed = super::service_model::BrowserProcess {
+            id: browser.id.clone(),
+            pid: Some(browser.pid),
+            cdp_endpoint: Some(browser.cdp_endpoint.clone()),
+            profile_id: Some(browser.profile_id.clone()),
+            active_session_ids: browser.active_session_ids.clone(),
+            ..Default::default()
+        };
+        &observed
+    };
+    Ok(browser_resource_lane_activity(state, &browser.id, process, now)
+        .reasons
+        .into_iter()
+        .map(|reason| {
+            let (code, id) = reason.split_once(':').unwrap_or((&reason, ""));
+            let (scope, target, expiry, recovery) = match code {
+                "active_lease" => ("session", id, state.sessions.get(id).and_then(|session| session.expires_at.as_deref()), "Release the session lease or wait until its expiry."),
+                "explicit_session_retention" | "lease_observation_invalid" | "session_missing" =>
+                    ("session", id, None, "Inspect the original session and reconcile its ownership record."),
+                "active_tab_work_lease" =>
+                    ("tab", id, state.tabs.get(id).and_then(|tab| tab.work_lease_expires_at.as_deref()), "Release the tab work lease or wait until its expiry."),
+                "active_job" => ("job", id, None, "Inspect the active job and let it finish or cancel it through its owner."),
+                "active_viewer_lease" | "unresolved_viewer_lease" | "explicit_view_retention" =>
+                    ("browser", browser.id.as_str(), None, "Inspect current viewer leases and disconnect obsolete viewer sessions through the owner."),
+                "active_profile_claim" => ("browser", browser.id.as_str(),
+                    state.current_lease_claim(
+                        &agent_browser_lease_authority::LeaseResourceKey::profile(browser.profile_id.as_str()), now
+                    ).map(|claim| claim.expires_at()),
+                    "Release the original profile claim or wait until its expiry."),
+                _ => ("browser", browser.id.as_str(), None, "Inspect the original operation and retry after custody settles."),
+            };
+            let mut hold = agent_browser_service_model::BrowserRetentionHold::browser(browser, code, recovery);
+            hold.scope = scope.into();
+            hold.target_id = target.into();
+            hold.evidence_id = (!id.is_empty()).then(|| id.to_owned());
+            hold.expires_at_ms = expiry.and_then(|expiry| chrono::DateTime::parse_from_rfc3339(expiry).ok())
+                .and_then(|expiry| u64::try_from(expiry.timestamp_millis()).ok());
+            hold
+        }).collect())
+}
+
+/// A current service claim that protects this target. Browser and profile
+/// retirement have their own checks for broader work.
+pub(crate) fn exact_tab_expiry_claim(
+    state: &ServiceState,
+    tab: &agent_browser_service_model::ManagedBrowserTab,
+    now_ms: u64,
+) -> Option<agent_browser_service_model::BrowserRetentionHold> {
+    use super::service_model::{JobState, JobTarget, TabLifecycle};
+    use agent_browser_service_model::BrowserRetentionHold;
+
+    let timestamp_ms = |value: Option<&str>| {
+        value
+            .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+            .and_then(|value| u64::try_from(value.timestamp_millis()).ok())
+    };
+    let expiry = |value| timestamp_ms(value).filter(|deadline| now_ms < *deadline);
+    let hold = |reason: &str, evidence: &str, expires_at_ms, recovery: &str| BrowserRetentionHold {
+        scope: "tab".into(),
+        target_id: tab.id.clone(),
+        browser_id: tab.browser_id.clone(),
+        reason_code: reason.into(),
+        evidence_id: Some(evidence.into()),
+        expires_at_ms,
+        recovery: recovery.into(),
+    };
+    let boot = crate::process_identity::current_boot_epoch();
+    if let Some(session) = state.sessions.get(&tab.session_id).filter(|session| {
+        session.browser_ids.contains(&tab.browser_id)
+            && !session.lease.is_inactive()
+            && session
+                .boot_epoch
+                .as_ref()
+                .is_none_or(|epoch| Some(epoch) == boot.as_ref())
+    }) {
+        if let Some(deadline) = expiry(session.expires_at.as_deref()) {
+            return Some(hold(
+                "active_lease",
+                &session.id,
+                Some(deadline),
+                "Release the session lease or wait for its expiry.",
+            ));
+        }
     }
-    Ok(!resource_lane_activity_at(&observed, &browser.id, now).active)
+
+    for row in state.tabs.values().filter(|row| {
+        row.browser_id == tab.browser_id
+            && row.target_id.as_deref() == Some(tab.target_id.as_str())
+            && !matches!(row.lifecycle, TabLifecycle::Closed | TabLifecycle::Crashed)
+    }) {
+        if let Some((id, deadline)) = row
+            .work_lease_id
+            .as_deref()
+            .zip(expiry(row.work_lease_expires_at.as_deref()))
+        {
+            return Some(hold(
+                "active_tab_work_lease",
+                id,
+                Some(deadline),
+                "Release the tab work lease or wait for its expiry.",
+            ));
+        }
+        if let Some((job, deadline)) = state.jobs.values().find_map(|job| {
+            if job.state != JobState::Running
+                || job.completed_at.is_some()
+                || !matches!(&job.target, JobTarget::Tab(id) if id == &row.id)
+            {
+                return None;
+            }
+            let started = timestamp_ms(job.started_at.as_deref())?;
+            let timeout = job.timeout_ms.filter(|timeout| *timeout > 0)?;
+            let deadline = started.checked_add(timeout)?;
+            (started <= now_ms && now_ms < deadline).then_some((job, deadline))
+        }) {
+            return Some(hold(
+                "active_job",
+                &job.id,
+                Some(deadline),
+                "Wait for the active job's deadline or cancel it through its owner.",
+            ));
+        }
+    }
+    None
 }
 
 fn resource_lane_activity_at(
@@ -1341,7 +1541,6 @@ fn resource_lane_activity_at(
     browser_id: &str,
     now: &str,
 ) -> ResourceLaneActivity {
-    let mut reasons = BTreeSet::new();
     let Some(browser) = state.browsers.get(browser_id) else {
         return ResourceLaneActivity {
             active: true,
@@ -1350,6 +1549,16 @@ fn resource_lane_activity_at(
             ..ResourceLaneActivity::default()
         };
     };
+    browser_resource_lane_activity(state, browser_id, browser, now)
+}
+
+fn browser_resource_lane_activity(
+    state: &ServiceState,
+    browser_id: &str,
+    browser: &super::service_model::BrowserProcess,
+    now: &str,
+) -> ResourceLaneActivity {
+    let mut reasons = BTreeSet::new();
     let session_ids = state
         .sessions
         .iter()
@@ -1515,7 +1724,19 @@ fn resource_lane_activity_at(
             stream.controller_lease_id.as_deref().unwrap_or("none"),
             stream.viewer_lease_ids.join(","),
         ));
-        if stream.controller_lease_id.is_some() || !stream.viewer_lease_ids.is_empty() {
+        if stream
+            .viewer_lease_ids
+            .iter()
+            .chain(stream.controller_lease_id.iter())
+            .any(|id| {
+                state.viewer_leases.get(id).is_none_or(|lease| {
+                    !matches!(
+                        lease.state.as_str(),
+                        "disconnected" | "expired" | "failed" | "released"
+                    )
+                })
+            })
+        {
             reasons.insert(format!("explicit_view_retention:{}", stream.id));
         }
     }
@@ -1879,9 +2100,11 @@ fn classify_process(
             disposition = ResourceDisposition::Protected;
             reasons.push("retained_named_or_persistent_profile".to_string());
         } else if kind == ResourceKind::RemoteDisplay && correlation.browser_id.is_none() {
-            disposition = ResourceDisposition::Candidate;
-            reasons.push("orphaned_remote_display_process".to_string());
-            gc_action = Some("terminate_process".to_string());
+            // Absence from our state proves neither launch ownership nor exit
+            // of a foreign display owner. Keep it outside both GC and readiness
+            // candidate counts until a positive ownership contract exists.
+            disposition = ResourceDisposition::Protected;
+            reasons.push("remote_display_ownership_unproven".to_string());
         } else if correlation.browser_id.is_none() && kind == ResourceKind::AgentBrowser {
             reasons.push("agent_browser_process_unowned_by_service_state".to_string());
         } else if temporary_profile_path(correlation.profile_path.as_deref()) {
@@ -3505,6 +3728,63 @@ fn linux_clock_ticks() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exact_tab_expiry_ignores_peer_and_expired_work_leases() {
+        use super::super::service_model::{
+            BrowserTab, JobState, JobTarget, ServiceJob, ServiceState, TabLifecycle,
+        };
+        use agent_browser_service_model::ManagedBrowserTab;
+
+        let tab = ManagedBrowserTab {
+            id: "managed-tab".into(),
+            target_id: "target".into(),
+            browser_id: "browser".into(),
+            session_id: "session".into(),
+            created_at_ms: 0,
+            last_activity_at_ms: 0,
+        };
+        let mut state = ServiceState::default();
+        for (id, target, expiry) in [
+            ("peer", "peer-target", "1970-01-01T00:00:03Z"),
+            ("service-tab", "target", "1970-01-01T00:00:01Z"),
+        ] {
+            state.tabs.insert(
+                id.into(),
+                BrowserTab {
+                    id: id.into(),
+                    browser_id: tab.browser_id.clone(),
+                    target_id: Some(target.into()),
+                    lifecycle: TabLifecycle::Ready,
+                    work_lease_id: Some(format!("{id}-lease")),
+                    work_lease_expires_at: Some(expiry.into()),
+                    ..Default::default()
+                },
+            );
+        }
+        assert_eq!(super::exact_tab_expiry_claim(&state, &tab, 1_000), None);
+        let hold = super::exact_tab_expiry_claim(&state, &tab, 999).unwrap();
+        assert_eq!(hold.reason_code, "active_tab_work_lease");
+        assert_eq!(hold.target_id, tab.id);
+        assert_eq!(hold.evidence_id.as_deref(), Some("service-tab-lease"));
+        assert_eq!(hold.expires_at_ms, Some(1_000));
+        assert!(hold.recovery.contains("Release the tab work lease"));
+        state.jobs.insert(
+            "running".into(),
+            ServiceJob {
+                id: "running".into(),
+                target: JobTarget::Tab("service-tab".into()),
+                state: JobState::Running,
+                started_at: Some("1970-01-01T00:00:01Z".into()),
+                timeout_ms: Some(50),
+                ..Default::default()
+            },
+        );
+        let job_hold = super::exact_tab_expiry_claim(&state, &tab, 1_049).unwrap();
+        assert_eq!(job_hold.reason_code, "active_job");
+        assert_eq!(job_hold.expires_at_ms, Some(1_050));
+        assert_eq!(super::exact_tab_expiry_claim(&state, &tab, 1_050), None);
+    }
+
     use super::super::service_model::{
         BrowserHost, BrowserProcess, BrowserProfile, BrowserSession, DisplayAllocation, LeaseState,
         ServiceBrowserProcessIdentity,
@@ -3950,6 +4230,20 @@ mod tests {
         assert!(matches!(
             decision(&controlled_view, &root),
             AbandonedBrowserLaneDecision::Protected { .. }
+        ));
+
+        controlled_view.viewer_leases.insert(
+            "controller-active".into(),
+            super::super::service_model::ViewerLease {
+                id: "controller-active".into(),
+                browser_id: Some(browser_id.clone()),
+                state: "released".into(),
+                ..Default::default()
+            },
+        );
+        assert!(matches!(
+            decision(&controlled_view, &root),
+            AbandonedBrowserLaneDecision::Candidate(_)
         ));
 
         let mut leased_tab = idle_open_tab;
@@ -4606,12 +4900,71 @@ mod tests {
         assert_eq!(response["resources"][0]["disposition"], "protected");
         assert_eq!(
             response["resources"][0]["reasons"][0],
-            "runtime_environment_ownership_unproven"
+            "remote_display_ownership_unproven"
         );
     }
 
     #[test]
-    fn production_resources_preserve_orphan_remote_display_candidate_behavior() {
+    fn foreign_remote_display_never_reaches_gc_terminator() {
+        struct NoForeignTermination;
+        impl ProcessTerminator for NoForeignTermination {
+            fn terminate(&self, _: &ServiceState, _: &Value) -> Value {
+                panic!("foreign display reached a termination effect");
+            }
+        }
+        for age in [None, Some(0), Some(3600)] {
+            let display = sample(507, &["/usr/bin/Xvfb"], age);
+            let mut state = ServiceState::default();
+            let response = service_gc_apply_response_from_samples(
+                &mut state,
+                vec![display.clone()],
+                Vec::new(),
+                None,
+                true,
+                &FakeInspector {
+                    sample: Some(display.clone()),
+                },
+                &NoForeignTermination,
+            );
+            assert_eq!(response["candidateCount"], 0);
+            let response = service_gc_unattended_response_from_samples(
+                &mut state,
+                vec![display.clone()],
+                Vec::new(),
+                &FakeInspector {
+                    sample: Some(display),
+                },
+                &NoForeignTermination,
+            );
+            assert_eq!(response["candidateCount"], 0);
+            assert_eq!(state.events.len(), 2);
+            assert!(state.events.iter().all(|event| event
+                .details
+                .as_ref()
+                .is_some_and(|details| details["resourceGc"]["candidateCount"] == 0
+                    && details["resourceGc"]["counts"]["terminated"] == 0)));
+        }
+    }
+
+    #[test]
+    fn foreign_remote_display_is_not_a_production_cleanup_candidate() {
+        let response = service_resources_response_from_samples_for_environment(
+            &ServiceState::default(),
+            vec![sample(507, &["/usr/bin/Xvfb", ":193"], Some(3600))],
+            Vec::new(),
+            ResourceRuntimeEnvironment::Production,
+        );
+        assert_eq!(
+            response["summary"]["candidateCount"], 0,
+            "absence from Agent Browser state does not establish display ownership"
+        );
+        assert_eq!(response["resources"][0]["disposition"], "protected");
+        assert!(response["resources"][0]["gcAction"].is_null());
+        assert!(response["resources"][0]["candidateIdentity"].is_null());
+    }
+
+    #[test]
+    fn production_resources_do_not_claim_uncorrelated_remote_display() {
         let response = service_resources_response_from_samples_for_environment(
             &ServiceState::default(),
             vec![sample(
@@ -4622,11 +4975,11 @@ mod tests {
             Vec::new(),
             ResourceRuntimeEnvironment::Production,
         );
-        assert_eq!(response["summary"]["candidateCount"], 1);
-        assert_eq!(response["resources"][0]["disposition"], "candidate");
+        assert_eq!(response["summary"]["candidateCount"], 0);
+        assert_eq!(response["resources"][0]["disposition"], "protected");
         assert_eq!(
             response["resources"][0]["reasons"][0],
-            "orphaned_remote_display_process"
+            "remote_display_ownership_unproven"
         );
     }
 
@@ -5079,11 +5432,11 @@ pub(crate) mod service_commands {
                     "browserBuild": "stock_chrome"
                 },
                 "serviceState": {
-                    "defaultBrowserBuild": "stealthcdp_chromium",
+                    "defaultBrowserBuild": "chromiumQ",
                     "sitePolicies": {
                         "google": {
                             "id": "google",
-                            "browserBuild": "stealthcdp_chromium"
+                            "browserBuild": "chromiumQ"
                         }
                     }
                 }
@@ -5107,7 +5460,7 @@ pub(crate) mod service_commands {
             let command = json!({
                 "targetServiceId": "google",
                 "params": {
-                    "browserBuild": "stealthcdp_chromium"
+                    "browserBuild": "chromiumQ"
                 },
                 "serviceState": {
                     "profiles": {
@@ -5132,7 +5485,7 @@ pub(crate) mod service_commands {
             assert_eq!(plan["selectedProfile"]["id"], "google-login");
             assert_eq!(
                 plan["decision"]["launchPosture"]["browserBuild"],
-                "stealthcdp_chromium"
+                "chromiumQ"
             );
             assert_eq!(plan["readinessSummary"]["manualSeedingRequired"], false);
             assert_eq!(

@@ -24,21 +24,53 @@
     "code": {
       "type": "string"
     },
+    "providerCause": {
+      "type": "string",
+      "description": "An explicitly recognized cause from the provider response, such as desktop_provisioning_failed."
+    },
     "axis": {
       "type": "string",
-      "enum": ["request", "service_state", "lifecycle_owner", "profile_lease", "profile_access", "presentation", "unknown"]
+      "enum": [
+        "request",
+        "service_state",
+        "lifecycle_owner",
+        "profile_lease",
+        "profile_access",
+        "presentation",
+        "unknown"
+      ]
     },
     "phase": {
       "type": "string",
-      "enum": ["ingress_validation", "process_mutex_wait", "file_lock_wait", "launch_admission", "child_admission", "commit", "finalize", "unknown"]
+      "enum": [
+        "ingress_validation",
+        "process_mutex_wait",
+        "file_lock_wait",
+        "launch_admission",
+        "child_admission",
+        "commit",
+        "finalize",
+        "unknown"
+      ]
     },
     "effectState": {
       "type": "string",
-      "enum": ["no_effect", "effect_uncertain", "verified_effect"]
+      "enum": [
+        "no_effect",
+        "effect_uncertain",
+        "verified_effect"
+      ]
     },
     "retryDisposition": {
+      "description": "retry_download_with_warning allows an explicit new download even when the first outcome is unknown. Warn about duplicate files. Never automatically replay a combined upload and download.",
       "type": "string",
-      "enum": ["do_not_retry", "inspect_before_retry", "retry_same_request", "refresh_access_plan"]
+      "enum": [
+        "do_not_retry",
+        "inspect_before_retry",
+        "retry_download_with_warning",
+        "retry_same_request",
+        "refresh_access_plan"
+      ]
     },
     "recommendedAction": {
       "type": "string"
@@ -47,13 +79,22 @@
       "type": "boolean"
     },
     "subject": {
-      "type": ["object", "null"]
+      "type": [
+        "object",
+        "null"
+      ]
     },
     "missingPermission": {
-      "type": ["string", "null"]
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "executableNextAction": {
-      "type": ["object", "null"]
+      "type": [
+        "object",
+        "null"
+      ]
     },
     "waitMs": {
       "type": "integer",
@@ -83,7 +124,33 @@
         "type": "string"
       },
       "uniqueItems": true
-    }
+    },
+    "occurrenceId": {
+      "type": "string",
+      "description": "Private journal occurrence for this refusal."
+    },
+    "logging": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "enum": [
+            "durable_pending",
+            "failed"
+          ]
+        },
+        "projection": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "recoveryRegistry": {}
   },
   "additionalProperties": true
 }

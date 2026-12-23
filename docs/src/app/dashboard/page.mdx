@@ -2,6 +2,49 @@
 
 Select, inspect, share and continue browser tasks in one native workspace. Its compact browser/tab rail keeps the owned Remote View desktop central; Handoffs and diagnostics open when needed.
 
+In **Open browser**, expand **Custom browser** to browse folders on the browser host or paste an absolute executable path. Inspect the browser and version, then open it. A fresh disposable launch skips migration review. In **Choose browser build**, compare the current configuration and selected build, check the affected tabs, and choose **Test with a copy** or **Use original profile**.
+
+Hover or focus a tab in the rail to see its remaining inactivity time or hold reason. Timed tabs have a thin green countdown line. Use the timer-reset control beside a held tab, or select several held tabs together, to preview which are overdue. **Apply to selected tabs** restores their normal expiry. If any tab’s eligibility is unknown, choose **Refresh preview** after the owner has a current time and activity observation.
+
+Use the code-brackets control to choose CDP at launch or inspect the selected running browser. **Relaunch with CDP** and **Relaunch without CDP** show the affected tabs and unsaved-state risk. A verified relaunch returns to the selected tab on the same desktop. The desktop’s automation-input control remains independent.
+
+## Open a manual browser
+
+Agents can find learned instructions through `browser_discover` with `category: "playbooks"`, a `site` URL and a `task` description. Each result includes the current revision, steps and expected results. An agent can discover a guide before opening the site.
+
+In **SiteGuides**, select **Inspect instructions** to change a step or restore an earlier revision. To demonstrate a replacement, select **Reteach this procedure** and use **Reteach** on that site's browser rail. Agents can keep using the current revision while the replacement is processed. Clear changes publish automatically. When a demonstration leaves two conflicting instructions, choose **Keep working instructions** or **Use recorded instructions**. If the recording does not identify the site, enter its URL once.
+
+The browser rail header provides **Open browser**, **SiteGuides**, profiles and health. Select a tab for Teach and CDP controls. Click the X beside a session name to close its tabs and keep sibling sessions usable.
+
+Use **Open browser** in the rail header. The default is a disposable,
+CDP-free browser on a blank page. Set the profile and CDP mode, then select a
+browser icon to launch that installed build. Brave appears when installed.
+Expand the browser's other builds to select an alternate version. Known
+browsers stay selectable while saved profiles load. If a build disappears,
+the picker identifies it and refreshes the available choices. An optional starting URL is restricted to HTTP, HTTPS
+or <code>about:blank</code>. The workspace shows the opening browser in the rail. Retry checks the original launch after a lost response. Manual tabs follow the configured inactivity lifetime, including while the dashboard is closed. Select **Keep open after inactivity** to retain the task until explicit closure.
+
+Compatible connected profiles use an independent task/tab. A CDP-free browser
+has one owned window: return to the existing task or choose another profile.
+Use Profile Lab for an independent copy. A build change on an original closed
+profile requires explicit migration/sign-in risk confirmation.
+
+A lost reply retains the original operation. **Inspect original launch** reads
+its result without replaying creation. Only a confirmed refusal with no effects
+permits revised choices. A successful allocation selects the exact task; the
+existing native consumer independently qualifies desktop visibility and keeps
+Remote View's native input, recording and narration controls.
+
+## Profiles and intended identities
+
+The rail wrench opens **Profiles and SiteGuides**. Profiles can have several
+intended site/account/organization associations. Search names, account labels
+and site context. Intended use, observed identity and authentication freshness
+are separate evidence. Saving intended associations never verifies login.
+Explicit profiles remain selected. Automatic choice requires a unique,
+compatible exact intended identity; ambiguity and conflicts require a choice.
+Public profile policy controls read, use and association updates.
+
 Dashboard failures are postmortem evidence. The dashboard observes failed
 mutating HTTP actions without changing their behavior, reports unusable
 Guacamole frames and durable handoffs, and runs a watchdog for CDP feeds that
@@ -11,8 +54,8 @@ can be reviewed through <code>GET /api/service/failures?limit=100</code>. The
 reporter never sends the current page URL, iframe URL, raw handoff ID,
 credentials, headers, bearer material, or page content.
 
-The operator workspace retains its own login, authenticated session checks and
-logout. Native Remote View retains its existing viewer authentication.
+The operator workspace reuses trusted ingress sign-in and retains supported
+local API sessions. Native Remote View retains its existing viewer authentication.
 Native workspace embedding requires the dashboard and Remote View to share a
 public origin. An iframe handoff selects Remote View's existing workspace mode;
 Remote View enforces its same-origin framing policy. Opening the durable link
@@ -49,31 +92,30 @@ shows its opaque native link in Handoffs. It preserves the selected peer and
 does not navigate the task. Use the small Handoffs rail control to reopen the
 panel, then copy or open the same link through existing Remote View authentication.
 
-Handoffs lists retained owner records even after target expiry, with supplied
-origin, creation/use status and separate link/tab policies. Inspect shows task
-context; Copy and Open reuse the opaque link. A failed refresh retains the last
-reported records. Unavailable inventory is distinct from an empty list.
+Handoffs shows compact task, profile and link-status rows. Search at the top
+filters instantly by task, profile, session, creator or link ID, ignoring case.
+Inspect expands full context, timestamps and independent link/tab lifetimes;
+Copy and Open reuse the opaque link. A failed refresh retains the last reported
+records. Unavailable inventory is distinct from an empty list.
 The drawer expands on wide screens. Sort by task name, creation time or link
 expiry using the column controls. Inactive links are amber and hidden until
 Show inactive is enabled; an expired task can still have an active link.
 Icon controls expose hover help. A task without a native desktop uses its
 available browser stream; otherwise it reports desktop availability separately
 from a missing tab.
-The rail joins Remote View application windows with live browser process and
-exact tab observations. It also lists current native browser windows from other
-applications, including hidden groups, without inventing managed task ownership.
-These windows use Remote View’s existing connection and window controls; managed
-task actions remain available only for owned tasks. Legacy daemon history is
-confined to diagnostics rather than treated as native browser presence. Empty desktops, ended tabs and unverified managed records
-are excluded. Failed or stale observations preserve selection and retained links;
-a later successful refresh can restore the same tab without recreating it.
-The native rail reads the dedicated workspace projection and polls three seconds
-after each completed read. On startup only, wholly unknown tab presence gets up
-to three catch-up reads after delays of 250, 500 and 1000 milliseconds, ending on live, absent or failed
-evidence. Catch-up revalidates the shared response cache. Both HTTP listeners read the current owner snapshot
-directly, without the diagnostic transport, CLI fallback or one-second status cache.
-Service reconciliation and workstation diagnostics run only on diagnostic surfaces. Observation freshness expires
-independently after 30 seconds using elapsed time, even if the next read stalls.
+The browser rail lists current browsers and their tabs. Session labels arrive
+independently. A partial inventory keeps previously observed windows and shows
+their observation time. A confirmed closure removes the row. The daemon owns
+session attachment and tab expiry.
+The dashboard reads the rail projection on startup and again three seconds
+after each completed read. Opening Handoffs loads retained links separately.
+Selecting a browser with a known desktop starts its native Remote View
+connection immediately. Exact tab focus runs independently on that desktop.
+If its signed request expires, the dashboard retries once while the same tab is selected.
+If the route is missing, the dashboard requests the selected task's handoff.
+Use Reconnect to desktop on a failed tile. It retries the selected connection
+and shows Connecting while the viewer loads. Refresh browsers in the toolbar
+updates the rail inventory.
 Search matches displayed tab labels and URLs, excluding embedded document payloads.
 
 
@@ -250,17 +292,31 @@ evidence.
 See [Open and reconnect an RDP browser](/remote-view) for the exact agent and
 operator workflow, takeover behavior, and troubleshooting steps.
 
-## Dashboard login
+## Workspace sign-in
 
-The dashboard protects its operator APIs with an app-owned login screen. On
-first start it creates `~/.agent-browser/dashboard-auth.json` with hashed
-superuser credentials and writes bootstrap credentials to the mode-0600 file
-`~/.agent-browser/dashboard-auth.env`.
+The ordinary workspace reuses ingress sign-in without another password form.
+Backend configuration requires the reviewed verifier and workspace URLs:
 
-The default `admin` account is a superuser. A `codex` superuser is also created
-for agent observation through trusted ingress. The dashboard records
-`AGENT_BROWSER_DASHBOARD_AUTH_FILE` in `~/.agent-browser/.env` so foreground
-runs and the user-scoped service use the same auth store.
+<table>
+<thead><tr><th>Environment variable</th><th>Contract</th></tr></thead>
+<tbody>
+<tr><td><code>AGENT_BROWSER_DASHBOARD_INGRESS_VERIFY_URL</code></td><td>Trusted Authelia owner endpoint with exact path <code>/api/authz/forward-auth</code>. HTTPS or numeric-loopback HTTP only.</td></tr>
+<tr><td><code>AGENT_BROWSER_DASHBOARD_INGRESS_WORKSPACE_URL</code></td><td>Fixed public HTTPS workspace URL checked with GET. Review the owner ACL and verifier peer-IP semantics; caller Host and forwarded headers cannot select the target.</td></tr>
+<tr><td><code>AGENT_BROWSER_DASHBOARD_INGRESS_USERS</code></td><td>Obsolete setting, ignored. Actor attribution uses the exact verified Authelia principal; local accounts and roles do not gate access.</td></tr>
+</tbody>
+</table>
+
+The backend sends the cookie directly to the owner with metadata derived from
+the reviewed URL. Only owner HTTP200 with one valid <code>Remote-User</code>
+establishes identity. The exact principal is retained for attribution; local
+accounts, roles and the obsolete mapping cannot grant or deny workspace access.
+Caller identity headers never authenticate. Redirects are not followed.
+Owner302/303/401 requires sign-in; owner-denied users receive403; malformed or
+unavailable verification receives503. Partial or invalid configuration fails closed. Recovery
+preserves the selected browser URL and distinguishes sign-in, access denial,
+redirected content and service failure.
+
+Native dashboard password login and signed sessions are disabled until Agent Browser and Remote View support compatible authentication. Both require the same Authelia guard. Existing native cookies cannot authenticate or renew, and the login API returns <code>native_auth_disabled</code>. Every protected request verifies the shared Authelia session. Authelia admission grants workspace operator access without local dashboard enrollment or roles. Missing configuration and verifier failures deny access. Sign-in and sign-out belong to Authelia. The private auth store retains request-proof signing; existing auth-file and auth-directory overrides remain supported. Website account authentication remains separate.
 
 ### Custom stream port
 
@@ -285,7 +341,7 @@ workspace. Collapse or resize its rail, select a tab and use Properties, Copy
 URL, Share or scoped Close Tab. Handoffs opens retained records and their
 independent policies on demand.
 
-The toolbar Subsystem health SVG opens a side drawer with separate inventory, browser runtime, Native desktop readiness and selected viewer evidence. Gray means unverified or stale, amber means attention, red means unavailable and green means the reported checks pass. Detailed read-only checks run only when opening or refreshing the drawer, expire after 30 seconds and time out after eight seconds. They add no recurring diagnostic polling or automatic repair. A reachable service or prepared handoff does not prove a connected Native display.
+The toolbar Subsystem health SVG opens a side drawer with separate inventory, browser runtime, Native desktop readiness and selected viewer evidence. The drawer counts ready and intentionally stopped desktops separately. A failed start or verification names the desktop and gives a recovery action. Gray means unverified or stale, amber means attention, red means unavailable and green means the reported checks pass. Detailed read-only checks run only when opening or refreshing the drawer, expire after 30 seconds and time out after eight seconds. They add no recurring diagnostic polling or automatic repair. A reachable service or prepared handoff does not prove a connected Native display.
 
 Use Diagnostics at <code>/service</code> for Service inspection, Selection,
 Activity, Chat, Console, Network, Storage, Extensions and runtime health.
@@ -359,6 +415,8 @@ access-plan preflight. Every live service-owned browser provides
 <strong>Close</strong> in the workspace tree and Service browser table.
 Detected non-owned browsers retain screenshot, watch, and borrowed-input
 controls without lifecycle ownership.
+
+Open browser on an enrolled Im Receipts Google profile opens its verified live window directly in Remote View with view-only access. Select **Take control** in the profile details or after choosing an existing profile in the Open browser dialog. Remote View enables input after Im Receipts verifies the ownership transfer.
 
 <table>
   <thead>

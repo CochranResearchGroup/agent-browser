@@ -42,6 +42,7 @@ def main():
     parser.add_argument('--runtime-managed-recovery', action='store_true', help='Recover the same retained handoff after real task expiry and source host restart')
     parser.add_argument('--runtime-managed-recovery-last-browser', action='store_true', help='Recover after expiry closes the last owned browser')
     parser.add_argument('--runtime-managed-operator', action='store_true', help='Exercise authenticated native selection, existing handoff, compact UI and queued authority fencing')
+    parser.add_argument('--runtime-human-handoff', action='store_true', help='Exercise public MCP human assistance and private owner return')
     parser.add_argument('--runtime-managed-replay', action='store_true', help='Observe a managed tab creation replay after last task closure')
     parser.add_argument('--runtime-cross-client-focus', nargs='?', const='ordering', choices=['ordering','authority','effect-authority','timeout','cancel','independent'], help='Select one desktop through actual HTTP clients during renderer work')
     parser.add_argument('--chrome', required=True)
@@ -64,6 +65,7 @@ def main():
     assert not args.runtime_bootstrap or (args.runtime_cli and not (args.runtime_eof or args.runtime_controller_fence or args.runtime_ui_bundle or args.runtime_peer_read)), 'CLI bootstrap has separate source runtime setup'
     assert not args.runtime_public_background or (args.runtime_cli and not (args.runtime_eof or args.runtime_controller_fence or args.runtime_ui_bundle or args.runtime_peer_read or args.runtime_bootstrap)), 'Public background has separate source runtime setup'
     assert not args.runtime_managed_session or (args.runtime_cli and not (args.runtime_eof or args.runtime_controller_fence or args.runtime_ui_bundle or args.runtime_peer_read or args.runtime_bootstrap or args.runtime_public_background)), 'Managed session has separate source runtime setup'
+    assert not args.runtime_human_handoff or args.runtime_managed_session, 'Human handoff requires managed session setup'
     assert not args.runtime_managed_replay or args.runtime_managed_session, 'Managed replay requires managed session setup'
     assert not args.runtime_managed_operator or args.runtime_managed_session, 'Managed operator proof requires managed session setup'
     assert not args.runtime_managed_restart or args.runtime_managed_session, 'Managed restart requires managed session setup'
@@ -119,6 +121,8 @@ def main():
             command.append('--runtime-public-background')
         if args.runtime_managed_session:
             command.append('--runtime-managed-session')
+        if args.runtime_human_handoff:
+            command.append('--runtime-human-handoff')
         if args.runtime_managed_replay:
             command.append('--runtime-managed-replay')
         if args.runtime_managed_operator:
@@ -185,6 +189,19 @@ def main():
         env.update({'P237_NATIVE_SELECTION_ROOT': str(root),
                     'P237_NATIVE_SELECTION_CHROME': args.chrome,
                     'RUST_MIN_STACK': '16777216'})
+        xauth_args = []
+        if env.get('P904_MODE_RELAUNCH') == '1':
+            # Xvfb assigns the display number. A wildcard record binds this
+            # ephemeral cookie to clients in the fixture's private namespace.
+            authority = root / 'mode-xauthority'
+            fields = [b'', b'', b'MIT-MAGIC-COOKIE-1', os.urandom(16)]
+            with authority.open('xb') as output:
+                authority.chmod(0o600)
+                output.write(b'\xff\xff')
+                for field in fields:
+                    output.write(len(field).to_bytes(2, 'big') + field)
+            env['XAUTHORITY'] = str(authority)
+            xauth_args = ['-auth', str(authority)]
         if args.multi_window:
             env['P237_NATIVE_SELECTION_MULTI_WINDOW'] = '1'
         if args.ui_runner:
@@ -204,7 +221,7 @@ def main():
                     read_fd, write_fd = os.pipe()
                     try:
                         xvfb = spawn(['Xvfb', '-displayfd', str(write_fd), '-screen', '0',
-                                      '1280x800x24', '-nolisten', 'tcp'],
+                                      '1280x800x24', '-nolisten', 'tcp', *xauth_args],
                                      pass_fds=(write_fd,), stdout=desktop_log, stderr=desktop_log)
                         os.close(write_fd)
                         write_fd = None
@@ -253,7 +270,7 @@ def main():
                     runtime_started = time.monotonic()
                     run_runtime_host_fixture(spawn, env, root, artifacts,
                                              args.runtime_cli, args.chrome, workflow_log,
-                                             args.runtime_ui_bundle, args.runtime_controller_fence, args.runtime_eof, args.runtime_peer_read, args.runtime_bootstrap, args.runtime_public_background, args.runtime_managed_session, args.runtime_managed_replay, args.runtime_cross_client_focus, args.runtime_managed_operator, args.runtime_managed_restart)
+                                             args.runtime_ui_bundle, args.runtime_controller_fence, args.runtime_eof, args.runtime_peer_read, args.runtime_bootstrap, args.runtime_public_background, args.runtime_managed_session, args.runtime_managed_replay, args.runtime_cross_client_focus, args.runtime_managed_operator, args.runtime_managed_restart, args.runtime_human_handoff)
                     result = 0
                     (artifacts / 'test-result.json').write_text(json.dumps({
                         'mode':'source-runtime-host','returncode':0,

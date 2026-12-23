@@ -4,7 +4,134 @@ Agents and software can run a shared routine against an existing browser task.
 A SiteGuide describes website states and receiving identity checks. A playbook
 composes routines while preserving that task.
 
+## Discover an application capability
+
+The installed Agent Browser skill includes a local catalog helper for requests
+that name an application and an outcome. From the skill directory, this example
+uses the bundled synthetic records.
+
+```sh
+node scripts/discover-family.mjs --catalog templates/automation-family.synthetic.json -- 'Find a design in Poster Studio'
+```
+
+Review the matched capability, identity options, methods, guides and
+readiness references before choosing a route. For local routing use a reviewed
+private catalog. Resolve ambiguity and verify the receiving identity and current
+method readiness through the linked owners. The synthetic example demonstrates
+the discovery response. Use `browser_discover` with category `playbooks`
+when you already know the site and want an existing website routine.
+
+For a named identity, resolve the explicit request before project preferences
+or the application default. If the chosen workspace is unavailable, preserve
+the selection and report what is missing. Confirm the active workspace before
+acting. Check for peer tasks before any change to shared state.
+
+Use the skill’s method selection guide to choose among eligible routes.
+For example, a request to use a browser subscription requires that product
+experience. When coverage is missing, the family development workflow turns
+an inventory into a candidate and reports remaining gaps. A demonstration
+through Teach is optional.
+
+## Inspect a family in the dashboard
+
+Open **Profiles and SiteGuides**, then **Automation Families**. Choose the
+catalog files for the application. Supply the corresponding preference file
+and, when available, the assessment and readiness inputs used by the skill.
+Check the profile references, workspace and evidence behind the proposed
+route. Resolve an ambiguous identity before starting work.
+
+Choose **Save preferences to file** to write and read back the preferences
+where the browser supports it. Otherwise use **Download preferences**.
+Keep the file private and reopen it with the same catalog to verify the
+result. A preference does not change the active account on the website.
+
+Open **Maintenance** in Automation Families. Import the **Maintenance packet**
+used as input to the report command. Match its scope to the loaded catalog.
+Inspect the owner, failure group and evidence for each affected check.
+
+Save the JSON from `schedule-read` privately and import it as **Current schedule readback**.
+Edit the schedule and download `family-schedule-update.json`. To restore a
+previous schedule, also import **Earlier schedule readback** from the same
+private directory and download `family-schedule-restore.json`. Check the
+directory yourself because readbacks contain no directory identifier.
+
+Pass the chosen file to `schedule-write` on standard input in that directory.
+Read again and reload the current file to confirm the new revision. The
+dashboard shows the imported revision until you reload it. Downloading a
+file leaves the schedule unchanged. No check runs during this workflow.
+
+## Check coverage and repair a procedure
+
+Use the installed skill’s family readiness guide to compare observations for
+the same profile, workspace, procedure revision and method. A change in any
+of those inputs can make earlier evidence inapplicable. Keep private receipts
+with the owner. Use maintenance reports to group recurring failures and
+prioritize work without sending incident data externally.
+
+For a changed read-only control, preserve the working revision, capture the
+proposed locator and verify it against the original assertions. Treat a change
+in permissions or effects as a separate review. If submission was interrupted,
+reconcile the original before another attempt.
+
+## Discover a ChatGPT conversation procedure
+
+In a single-user setup, keep `catalog.json` and `preferences.json` in
+`$HOME/.local/state/agent-browser/automation-families/chatgpt/` or your
+designated private directory. Pass each path explicitly to its helper.
+Check the active account and workspace separately from Project titles.
+
+For ChatGPT plugins, use **Inspect connectors** for connection status.
+Use the skill’s `references/chatgpt-plugins.md` for **Install a plugin**
+or **Qualify a plugin**. The latter requires permission to send a test prompt.
+The advanced synthetic catalog documents both procedures for discovery tests.
+
+For a previous submission, follow `references/chatgpt-recovery.md` in the
+skill. Match the conversation and original turn before collecting a report.
+For a critique, use `references/chatgpt-artifacts.md`. Confirm permission
+for the document and destination, then verify the downloaded file independently.
+A missing acknowledgment alone does not justify repeating an upload or Send.
+
+For a named GPT or Project, use the skill’s `references/chatgpt-resources.md`
+procedure first. Confirm the workspace, resource type and current access.
+When names collide, ask for a stable reference from the visible candidates.
+A request to list resources ends before starting a conversation.
+
+From the Agent Browser skill directory, try the synthetic catalog.
+
+```sh
+node scripts/discover-family.mjs --catalog templates/chatgpt.synthetic.json -- 'Start a new conversation in ChatGPT'
+```
+
+This checks routing without opening a browser. For a live task, resolve the
+intended profile and workspace from private settings. Use an independent tab
+for each conversation and check the requested model before sending. Recover
+an interrupted turn by inspecting its original conversation and operation.
+An approval message or tool result alone cannot establish a complete answer.
+
 ## Verify an existing login
+
+For same-tab Google or Microsoft sign-in, a client host can pass
+`createProviderAccessReader` from `@agent-browser/client/provider-access`
+as the `verifyAccess` callback to `verifyLoginAccess`. Configure the provider
+(`google` or `microsoft`), application origin, pinned SiteGuide ID and digest,
+MCP transport (`callTool`), independent current target reader (`readTarget`)
+and private evidence recorder (`recordEvidence`). The recorder must return
+the same evidence reference used for owner completion. Supply both account
+and organization in the verification request. This read-only check requires
+the original target to return to the application. Separate popup targets
+and federated issuer origins need their own verifier.
+
+For a login request, use the `agent-browser-auth` skill or the sign-in
+section of `agent-browser`. Start with the existing browser task. Select the
+Google or Microsoft guide for the current provider, then the credentials or
+MFA guide for the challenge shown. For example, a Google sign-in can succeed
+while the requesting app still displays its login page. Check the app in
+another owned tab before starting any new sign-in. Verify the intended
+account and workspace independently of the provider receipt.
+If the opener closes during the return, recheck the original task without
+replaying the callback. Resume the same login episode after intervention.
+A changed failure component or code can trigger a new <code>onUpdate</code>
+notification. Repeated observations of the same cause stay quiet.
 
 Discover the focused metadata with `browser_discover` category `playbooks`.
 Request the `verify_login` operation for its schema, then use `browser_command`:
@@ -65,6 +192,34 @@ private `AUTH_RECEIPTS_DISCOVERY_FILE` discovery and connection rotation. Missin
 unsafe or incompatible SDKs fail explicitly rather than using legacy credentials.
 Installed/source/provider qualification remains separate.
 
+For an ordinary browser login, read Auth's `auth-receipts://guides/login-orchestration` resource before asking for a phone number or mailbox address already held by connected services. Both connected Auth helpers expose `discoverLoginChannels({tenant, smsSuffix, emailHint, im, mail})`, forwarding only to the verified Auth SDK. It composes read-only IM/Mail MCP account metadata and bounded source evidence into destination proposals with provenance; it cannot authorize, arm, send, consume or submit input. Keep the original task/request, qualify fresh receiving state and use Auth's normal owner decision. Missing SDK support reports `auth_channel_discovery_unavailable` and requires installation repair, without an alternate client or private-store fallback.
+
+
+Current owner login uses capability-aware `discover_credentials({ query,
+accountHint })`. Empty legacy scopes do not describe vault contents. Missing
+discovery authority, unavailable or partial source, completed no-match and
+personal/company choice remain distinct holds. Recover source availability
+through Auth Receipts' supported owner workflow; no source unlock or enrollment
+is implied. Saved-password fallback first requires the exact owned Native task,
+owner authentication and consumer input readiness. The public SDK/helper fixture
+qualifies these examples without proving installed real-login acceptance.
+
+### Explicitly enrolled applications
+
+A genuine Codex caller uses `connectHostedAuthHelper`. An unattended application
+uses `connectEnrolledAuthHelper` from the same
+`@agent-browser/client/hosted-auth-helper` module, passing an explicit discovery
+file and operation context. The context binds operationId/recoveryId UUIDs and
+exact taskId/browserId/profileId/tabId/origin/controlGeneration. Auth's verified
+async `createEnrolledAuthClient` validates the enrolled consumer and current
+browser binding. It does not use CODEX_THREAD_ID or fall back to Codex discovery.
+
+Both helpers expose the same private owner-login methods, current capability
+checks and original-attempt handling. Unknown input never authorizes replay.
+Missing enrolled SDK support or authority requires producer setup; do not read
+connection contents, borrow a caller identity or export credentials. This source
+adapter does not itself install or enroll an application.
+
 ## Owner-authority login and factors
 
 Import `createOwnerLoginPlaybook`, `createOwnerTotpContinuation` and
@@ -88,6 +243,8 @@ creates policy. Unknown input is retained without a new credential request.
 Owner login `reconcile: true` only reads an existing checkpoint/request.
 
 Before private use is attempted, owner login may renew a typed `plan_stale` hold caused by owner-review delay. Renewal requires complete, unchanged guide, control, expected-state and task/profile/browser/tab bindings with the same receiving generation. The fresh plan is validated and durably saved against the original request before dispatch intent. Missing or changed proof stays held; attempted or unknown input never renews a plan or creates replacement approval.
+
+After durable owner waiting, the playbook receives the Auth decision before private use. An Auth-issued approved unused permission may start a new use window for the same request and scope. The helper saves that permission reference and deadline, then freshly validates the original receiving plan before input. The original caller intent stays unchanged; attempted, uncertain, changed or unpersisted authority remains held.
 
 Optional `browserActionEvidence` v1 describes protected input and submission
 acknowledgement for the exact request/attempt/generation. Dispatch is not server
@@ -217,3 +374,29 @@ pages and partial output have distinct reasons. Coverage includes pagesUsed,
 scrollsUsed and observations; partial records do not establish complete coverage.
 The Reddit guide is a starter and the owned fixture is the qualified target.
 Research/ranking policy stays downstream; no live social requests are included.
+
+## ScienceDirect SiteGuide
+
+Use this workflow to download an article PDF through an institutional library
+session in an authorized browser profile.
+
+1. Open the ScienceDirect article page and match its DOI to the requested
+   document. On an article preview, look near the DOI for **Access through
+   [institution]**. The publisher can truncate this label. Select the button
+   for the intended institution.
+2. Observe the resulting page. An existing library session can take you
+   directly to the article. Look for the institution in the **Brought to you
+   by** banner, the **Full text access** indicator, and **View PDF**. If the
+   publisher opens an organization chooser, select the exact institution.
+   Use the authorized sign-in flow if an actual sign-in screen appears.
+3. Select the article's **View PDF** once. Chrome may open a separate blank
+   tab while downloading. Check the browser's download list before clicking
+   again. Avoid the adjacent **Download full issue** and **Purchase PDF**
+   actions.
+4. Verify a new completed PDF against the requested DOI and title. Check that
+   the final page is readable. If the publisher interrupts with a verification
+   screen, record that observed state separately from sign-in or access denial.
+
+The direct path from a ScienceDirect preview through an existing library
+session to a complete PDF was verified in a live browser. The organization
+chooser and fresh sign-in branches require their own validation.

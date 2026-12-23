@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { request } from 'node:http';
 import { createConnection } from 'node:net';
 import {
@@ -9,6 +10,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,6 +18,51 @@ import { join } from 'node:path';
 
 export const rootDir = new URL('..', import.meta.url).pathname;
 const cargoSafeCommand = join(rootDir, 'scripts', 'ci', 'cargo-safe.sh');
+
+// Inspect the fixture directly so the assertion itself cannot submit work.
+export function readLaunchRecords(statePath) {
+  if (!statSync(statePath).isDirectory()) {
+    return JSON.parse(readFileSync(statePath, 'utf8'));
+  }
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+  const db = new DatabaseSync(join(statePath, 'service.sqlite3'), { readOnly: true });
+  try {
+    const records = {
+      jobs: Object.create(null),
+      browsers: Object.create(null),
+      sessions: Object.create(null),
+      tabs: Object.create(null),
+    };
+    const rows = db.prepare(
+      "SELECT family,id,body FROM service_records WHERE family IN ('jobs','browsers','sessions','tabs')",
+    ).all();
+    for (const { family, id, body } of rows) records[family][id] = JSON.parse(body);
+    return records;
+  } finally {
+    db.close();
+  }
+}
+
+// A session close can leave the fixture runtime host alive. Bind cleanup to
+// this home, a per-run nonce and the pinned executable before starting it.
+export function createNoLaunchSmokeContext(options) {
+  const context = createSmokeContext(options);
+  const binary = context.env.AGENT_BROWSER_SMOKE_AGENT_BROWSER_CMD;
+  if (process.platform !== 'linux' || !binary) return context;
+
+  const nonce = randomUUID();
+  const digest = execFileSync('sha256sum', ['--', binary], { encoding: 'utf8' }).slice(0, 64);
+  context.env.AGENT_BROWSER_FIXTURE_RUN_ID = nonce;
+  const removeHome = context.cleanupTempHome;
+  context.cleanupTempHome = () => {
+    execFileSync('/usr/bin/python3', [
+      '-I', join(rootDir, 'scripts', 'lib', 'fixture-runtime-cleanup.py'),
+      context.tempHome, nonce, digest,
+    ], { timeout: 30000 });
+    removeHome();
+  };
+  return context;
+}
 
 export function createSmokeContext({ prefix, session, sessionPrefix, socketDir: customSocketDir, socketSubdir = 's' }) {
   const tempHome = mkdtempSync(join(tmpdir(), prefix));

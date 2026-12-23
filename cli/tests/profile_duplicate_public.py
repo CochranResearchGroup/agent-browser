@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import select
+import secrets
 import signal
 import shutil
 import sqlite3
@@ -22,8 +23,28 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def read_display_number(fd):
+    deadline = time.monotonic() + 10
+    number = bytearray()
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+            raise TimeoutError('Xvfb readiness deadline')
+        chunk = os.read(fd, 64)
+        if not chunk:
+            raise ValueError('Xvfb closed its pipe before publishing a display')
+        number.extend(chunk)
+        if len(number) > 32:
+            raise ValueError('Invalid Xvfb display number')
+        if number.endswith(b'\n'):
+            digits = number[:-1]
+            if not digits.isdigit():
+                raise ValueError('Invalid Xvfb display number')
+            return digits.decode('ascii')
+
+
+def main(scenario_factory=None, worker_script=__file__):
+    parser = argparse.ArgumentParser(description=scenario_factory.__doc__ if scenario_factory else __doc__)
     parser.add_argument('--binary', required=True)
     parser.add_argument('--chrome', required=True)
     parser.add_argument('--public-build-adapters',action='store_true')
@@ -48,7 +69,7 @@ def main():
         os.close(write_fd)
         try:
             result = subprocess.run(['unshare', '--user', '--map-current-user', '--keep-caps', '--mount', '--net',
-                '--propagation', 'private', 'python3', str(Path(__file__).resolve()),
+                '--propagation', 'private', 'python3', str(Path(worker_script).resolve()),
                 '--binary', str(Path(args.binary).resolve()), '--chrome', str(Path(args.chrome).resolve()),
                 '--namespace-worker', '--parent-proof-fd', str(read_fd), *(['--public-build-adapters'] if args.public_build_adapters else []), *(['--dashboard-commands'] if args.dashboard_commands else []), *(['--dashboard-ui-probe', str(Path(args.dashboard_ui_probe).resolve())] if args.dashboard_ui_probe else []), *(['--build-target',str(Path(args.build_target).resolve()),'--target-mode',args.target_mode] if args.build_target else []), *(['--delayed-close'] if args.delayed_close else []), *(['--borrowed-source'] if args.borrowed_source else []), *(['--launch-failure', args.launch_failure] if args.launch_failure else []), *(['--restart-owner'] if args.restart_owner else []), *(['--lost-launch-reply'] if args.lost_launch_reply else [])], pass_fds=(read_fd,)).returncode
         finally:
@@ -114,8 +135,19 @@ def main():
             Path(env[key]).mkdir(mode=0o700)
         Path(env['AGENT_BROWSER_SOCKET_DIR']).mkdir(mode=0o700)
         (root / 'Xauthority').touch(mode=0o600)
+        control_token = root / 'provider.token'
+        control_token.touch(mode=0o600)
+        control_token.write_text(secrets.token_hex(32))
+        env['AGENT_BROWSER_REMOTE_VIEW_CONTROL_TOKEN_FILE'] = str(control_token)
+        env['AGENT_BROWSER_DASHBOARD_AUTH_DIR'] = str(root / 'dashboard-auth')
         env['AGENT_BROWSER_HOSTS_FILE'] = str(root / 'hosts.json')
         (root / 'hosts.json').write_text(json.dumps(dict(version=1, hosts={'fixture':{'origin':'https://browser.fixture.invalid','providerApplication':'agent-browser'}} if args.borrowed_source else {})))
+        scenario = scenario_factory(wire, wire2) if scenario_factory else None
+        if hasattr(scenario, "configure_environment"):
+            scenario.configure_environment(root, env)
+        if getattr(scenario, 'exercise_background_maintenance', False):
+            env.pop('AGENT_BROWSER_HOSTS_FILE')
+            env['AGENT_BROWSER_SERVICE_RECONCILE_INTERVAL_MS'] = '1500'
         children, registered, operations = [], {}, []
         native_observed_pids=set()
         close_dispatches=[]
@@ -167,6 +199,24 @@ def main():
             def log_message(self, *_):
                 pass
             def do_GET(self):
+                if hasattr(scenario, "serve_page") and scenario.serve_page(self):
+                    return
+                if self.path == '/api/authz/forward-auth':
+                    ok = self.headers.get('Cookie') == 'cooper_authelia_session=synthetic'
+                    self.send_response(200 if ok else 401)
+                    if ok: self.send_header('Remote-User','admin')
+                    self.end_headers()
+                    return
+                if self.path.startswith('/v1/desktops/'):
+                    assert self.headers.get('Authorization') == 'Bearer ' + control_token.read_text()
+                    assignment = next(w['assignment'] for w in (wire, wire2) if self.path == '/v1/desktops/' + w['assignment']['desktopId'])
+                    data = json.dumps({'schemaVersion':1,'desktop':{'desktopId':assignment['desktopId'],
+                        'generation':assignment['generation'],'state':'ready'},'inputCapability':{'policyState':'enabled'}}).encode()
+                    self.send_response(200)
+                    self.send_header('Content-Length',str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 if self.path=='/copy-login':
                     get_requests.append(dict(path=self.path,cookie=''))
                     self.send_response(200);self.send_header('Content-Type','text/html');self.end_headers()
@@ -185,20 +235,45 @@ def main():
                     assert self.rfile.read(int(self.headers['Content-Length']))==b'proof=synthetic-proof'
                     self.send_response(303);self.send_header('Set-Cookie','ab403_session=fresh-copy; Max-Age=3600; Path=/; HttpOnly; SameSite=Lax');self.send_header('Location','/copy-auth');self.end_headers();return
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                if self.path.startswith('/v1/desktops/') and self.path.endswith('/join'):
+                    assert self.headers.get('Authorization') == 'Bearer ' + control_token.read_text()
+                    for slot, owner in enumerate((wire, wire2), start=1):
+                        target = owner['assignmentObservation']['target']
+                        if self.path != f"/v1/desktops/{target['desktopId']}/join":
+                            continue
+                        assert body == dict(expectedGeneration=target['lifecycleGeneration'])
+                        result = dict(schemaVersion=1, operation='desktop.join', desktopId=target['desktopId'],
+                                      generation=target['lifecycleGeneration'], viewingDesktopId=target['viewingDesktopId'],
+                                      viewingGeneration=target['viewingGeneration'], publicRoute=f'/{slot}',
+                                      publicUrl=f'https://native.fixture.invalid/{slot}')
+                        self.send_response(200)
+                        self.send_header('Content-Type','application/json')
+                        self.end_headers()
+                        self.wfile.write(json.dumps(result).encode())
+                        return
+                    self.send_error(404)
+                    return
                 if self.path.startswith('/v1/agent-desktop/'):
                     operation=self.path.rsplit('/',1)[1]
                     selected=wire if body['desktopId']==wire['assignmentObservation']['target']['viewingDesktopId'] else wire2
                     assert body['desktopId']==selected['assignmentObservation']['target']['viewingDesktopId'] and body['expectedGeneration']==19
                     display=displays[0 if selected is wire else 1]
                     current=windows(display)
-                    if operation=='observe':
+                    if operation=='control' and body.get('operation') in ('automation_status','status'):
+                        value=dict(desktopId=body['desktopId'],generation=19,automationInputEnabled=True,owner='agent',epoch=0)
+                    elif operation=='observe':
                         native_observed_pids.update(window['pid'] for window in current)
                         value=dict(desktopId=body['desktopId'],generation=19,geometry=dict(current=dict(width=1280,height=800)),windows=dict(windows=current))
                     else:
                         window=next(w for w in current if w['id']==body['windowId'])
                         assert window['processIdentity']==body['expectedProcessIdentity'], 'Native process fence changed'
                         if operation=='window':
-                            assert body['action']=='activate'; result=run(['xdotool','windowactivate','--sync',str(window['id'])],display); assert result.returncode==0,result.stderr
+                            assert body['action'] in ('activate', 'close')
+                            result=run(['xdotool','windowactivate','--sync',str(window['id'])],display)
+                            assert result.returncode==0,result.stderr
+                            if body['action']=='close':
+                                result=run(['xdotool','key','--clearmodifiers','alt+F4'],display)
+                                assert result.returncode==0,result.stderr
                         elif operation=='input':
                             assert window['active'], 'Native input target must be active'
                             assert body['expectedWidth']==1280 and body['expectedHeight']==800
@@ -228,6 +303,8 @@ def main():
                         else: raise AssertionError('unsupported synthetic Native operation')
                         operations.append('native.'+operation)
                         value=dict(delivery='dispatched',taskCompleted=False)
+                        if operation == 'window' and body['action'] == 'close':
+                            value.update(operation='window.close',generation=19,windowId=window['id'])
                     self.send_response(200);self.send_header('Content-Type','application/json');self.end_headers();self.wfile.write(json.dumps(value).encode());return
                 request = body['request']
                 operation = request['operation']
@@ -235,6 +312,8 @@ def main():
                 display=displays[0 if selected is wire else 1]
                 operations.append(operation)
                 value = None
+                if scenario and scenario.respond(self, body, selected):
+                    return
                 if operation == 'inventory':
                     value = copy.deepcopy(selected['inventory'])
                     value['policy']['pools']['main']['maximum_reserved'] = 2
@@ -257,16 +336,16 @@ def main():
                     value = copy.deepcopy(selected['windows'])
                     value['windows'] = [{key:value for key,value in window.items() if key!='processIdentity'} for window in windows(display)]
                 elif operation == 'register_native_handoff_observation':
-                    key = request['idempotencyKey']
+                    key = request['idempotency_key']
                     application = body['application'].encode()
                     digest = hashlib.sha256(len(application).to_bytes(8, 'big') + application + key.encode()).hexdigest()
                     registered[key] = dict(correlationId=hashlib.sha256(key.encode()).hexdigest(),
                                            requestDigest=digest, application=body['application'],
-                                           target=selected['assignmentObservation']['target'], targetDigest=request['targetDigest'],
-                                           clock=dict(bootId='synthetic-boot', elapsedMs=100), lifetimeMs=request['lifetimeMs'], used=None)
+                                           target=selected['assignmentObservation']['target'], targetDigest=request['target_digest'],
+                                           clock=dict(bootId='synthetic-boot', elapsedMs=100), lifetimeMs=request['lifetime_ms'], used=None)
                     value = dict(schemaVersion=1, observation=registered[key])
                 elif operation == 'observe_native_handoff_use':
-                    record = next(v for v in registered.values() if v['correlationId'] == request['correlationId'])
+                    record = next(v for v in registered.values() if v['correlationId'] == request['correlation_id'])
                     value = dict(schemaVersion=1, state='pending', observation=record)
                 elif operation == 'read_idle_retirement':
                     value = dict(schemaVersion=1, target=selected['assignmentObservation']['target'],
@@ -285,25 +364,27 @@ def main():
         env['AGENT_BROWSER_REMOTE_VIEW_ORIGIN'] = 'http://127.0.0.1:' + str(provider.server_port)
         mcp, task = None, None
         seq = 0
-        def rpc(method, params):
+        def rpc(method, params, allow_error=False):
             nonlocal seq
             seq += 1
             mcp.stdin.write(json.dumps(dict(jsonrpc='2.0', id=seq, method=method, params=params)) + '\n')
             mcp.stdin.flush()
-            deadline = time.monotonic() + 30
+            deadline = time.monotonic() + (120 if scenario else 30)
             while time.monotonic() < deadline:
                 assert select.select([mcp.stdout], [], [], deadline - time.monotonic())[0], 'MCP response deadline'
                 line = mcp.stdout.readline()
                 assert line, 'MCP exited before response'
                 reply = json.loads(line)
                 if reply.get('id') == seq:
+                    if allow_error and 'error' in reply:
+                        return reply['error']
                     assert 'error' not in reply, reply.get('error')
                     return reply['result']
             raise AssertionError('MCP response deadline')
         dashboard = None
         dashboard_commands = []
         dashboard_mode_close_count = 0
-        def dashboard_command(command):
+        def dashboard_command(command, path="/api/command"):
             nonlocal dashboard
             if dashboard is None:
                 # This worker already proved private user/mount/network namespaces.
@@ -314,6 +395,7 @@ def main():
                     reserve.bind(('127.0.0.1', 0)); port = reserve.getsockname()[1]
                 auth_dir = root / 'dashboard-auth'
                 dashboard_env = dict(env, AGENT_BROWSER_DASHBOARD='1', AGENT_BROWSER_DASHBOARD_BACKEND_ONLY='1', AGENT_BROWSER_DASHBOARD_PORT=str(port), AGENT_BROWSER_DASHBOARD_BACKEND_PORT=str(backend_port), AGENT_BROWSER_DASHBOARD_AUTH_DIR=str(auth_dir))
+                dashboard_env.update(AGENT_BROWSER_DASHBOARD_INGRESS_VERIFY_URL=env['AGENT_BROWSER_REMOTE_VIEW_ORIGIN']+'/api/authz/forward-auth', AGENT_BROWSER_DASHBOARD_INGRESS_WORKSPACE_URL='https://fixture.example/', AGENT_BROWSER_DASHBOARD_INGRESS_USERS='{"admin":"admin"}')
                 server = spawn([str(Path(args.binary).resolve())], env=dashboard_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 origin = 'http://127.0.0.1:' + str(port)
                 deadline = time.monotonic() + 30
@@ -325,21 +407,21 @@ def main():
                     except (OSError, ValueError):
                         assert server.poll() is None and time.monotonic() < deadline, 'private dashboard readiness failed'
                         time.sleep(.02)
-                credentials = dict(line.split('=', 1) for line in (auth_dir / 'dashboard-auth.env').read_text().splitlines() if line.startswith('AGENT_BROWSER_DASHBOARD_'))
-                password = credentials['AGENT_BROWSER_DASHBOARD_ADMIN_PASSWORD'].strip('"')
-                opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-                login = urllib.request.Request(origin + '/api/dashboard-auth/login', data=json.dumps(dict(username='admin', password=password)).encode(), headers={'Content-Type':'application/json'})
-                with opener.open(login, timeout=10) as response: assert response.status == 200
+                opener = urllib.request.build_opener()
+                opener.addheaders = [('Cookie','cooper_authelia_session=synthetic')]
                 dashboard = (origin, opener)
             origin, opener = dashboard
-            request = urllib.request.Request(origin + '/api/command', data=json.dumps(command).encode(), headers={'Content-Type':'application/json'})
+            if path == "ready": return True
+            request = urllib.request.Request(origin + path, data=json.dumps(command).encode(), headers={'Content-Type':'application/json'})
             with opener.open(request, timeout=60) as response:
                 assert response.headers.get_content_type() == 'application/json', 'dashboard command returned HTML'
                 payload = json.load(response)
             assert payload['success'], payload
-            dashboard_commands.append(dict(action=command['action'], choice=command['choice']))
+            if path == '/api/command': dashboard_commands.append(dict(action=command['action'], choice=command['choice']))
             return payload['data']
         def call(name, arguments):
+            if name == 'dashboard_ready': return dashboard_command({}, 'ready')
+            if name == 'dashboard_service_request': return dashboard_command(arguments, '/api/service/request')
             if args.dashboard_commands and name == 'browser_command' and arguments['action'] in ['profile_duplicate', 'browser_build']:
                 command = dict(arguments.get('params', {}), action={'profile_duplicate':'browser_session_profile_duplicate', 'browser_build':'browser_session_build_select'}[arguments['action']])
                 return dashboard_command(command)
@@ -348,7 +430,7 @@ def main():
             payload = json.loads(result['content'][0]['text'])
             assert payload['success'], payload
             return payload['data']
-        def restart_owner():
+        def restart_owner(before_start=None):
             nonlocal mcp
             mcp.terminate(); mcp.wait(timeout=10)
             manifest = json.loads((Path(env['AGENT_BROWSER_SOCKET_DIR']) / 'runtime-host.json').read_text())
@@ -360,7 +442,17 @@ def main():
             identity = process_identity(owner_pid)
             assert identity['executable'] == str(Path(args.binary).resolve()), 'exact fixture owner executable required'
             assert process_identity(owner_pid) == identity
-            os.kill(owner_pid, signal.SIGTERM)
+            restart_signal = getattr(scenario, 'owner_restart_signal', signal.SIGTERM)
+            if restart_signal == signal.SIGTERM:
+                os.kill(owner_pid, signal.SIGTERM)
+            else:
+                assert restart_signal == signal.SIGKILL, 'unsupported fixture restart signal'
+                pidfd = os.pidfd_open(owner_pid)
+                try:
+                    assert process_identity(owner_pid) == identity
+                    signal.pidfd_send_signal(pidfd, restart_signal)
+                finally:
+                    os.close(pidfd)
             deadline = time.monotonic() + 10
             while True:
                 try:
@@ -369,6 +461,11 @@ def main():
                     break
                 assert time.monotonic() < deadline, 'fixture runtime owner did not exit'
                 time.sleep(.02)
+            if before_start:
+                for child in children:
+                    if child.pid == owner_pid:
+                        child.wait(timeout=10)
+                before_start()
             with mcp_log.open('a') as diagnostics:
                 mcp = spawn([str(Path(args.binary).resolve()), 'mcp', 'serve'], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=diagnostics, text=True)
@@ -382,8 +479,7 @@ def main():
                     xvfb = spawn(['Xvfb', '-displayfd', str(write_fd), '-screen', '0', '1280x800x24', '-nolisten', 'tcp', '-noreset'],
                                  pass_fds=(write_fd,), stdout=subprocess.DEVNULL, stderr=diagnostics)
                 os.close(write_fd)
-                assert select.select([read_fd], [], [], 10)[0], 'Xvfb readiness deadline'
-                display_number = os.read(read_fd, 64).decode().strip()
+                display_number = read_display_number(read_fd)
                 assert display_number.isdecimal() and xvfb.poll() is None, 'Xvfb exited before publishing a display'
                 env['DISPLAY'] = ':' + display_number
             finally:
@@ -403,8 +499,9 @@ def main():
             try:
                 with (root/'xvfb-second.log').open('w') as diagnostics:
                     second=spawn(['Xvfb','-displayfd',str(write2),'-screen','0','1280x800x24','-nolisten','tcp','-noreset'],pass_fds=(write2,),stdout=subprocess.DEVNULL,stderr=diagnostics)
-                os.close(write2);assert select.select([read2],[],[],10)[0],'second display readiness deadline'
-                number=os.read(read2,64).decode().strip();assert number.isdecimal() and second.poll() is None
+                os.close(write2)
+                number = read_display_number(read2)
+                assert second.poll() is None, 'second Xvfb exited before publishing a display'
                 displays.append(':'+number)
             finally:os.close(read2)
             deadline = time.monotonic() + 10
@@ -433,6 +530,18 @@ def main():
             mcp.stdin.flush()
             request = dict(profile='manual-fixture', profileMode='persistent', mode='automation' if args.dashboard_commands else 'manual_login', taskKey='source-work',
                            url=env['AGENT_BROWSER_REMOTE_VIEW_ORIGIN']+'/seed', serviceName='fixture', agentName='fixture', taskName='Source work')
+            if scenario:
+                # Start the private runtime host before the scenario uses its public MCP or SQLite.
+                token = secrets.token_hex(32)
+                token_file = Path(env['AGENT_BROWSER_SOCKET_DIR']) / 'runtime-host.token'
+                token_file.touch(mode=0o600)
+                token_file.write_text(token)
+                host_env = dict(env, AGENT_BROWSER_RUNTIME_HOST_PROCESS='1',
+                                AGENT_BROWSER_DAEMON_AUTH_TOKEN=token, AGENT_BROWSER_SESSION='default')
+                with (root / 'bootstrap-host.log').open('w') as diagnostics:
+                    spawn([str(Path(args.binary).resolve())], env=host_env, stdout=diagnostics, stderr=diagnostics)
+                scenario.exercise(root, dict(request, mode='automation'), rpc, call, restart_owner, browsers, get_requests)
+                return
             if args.borrowed_source:
                 with (root/'borrowed-chrome.log').open('w') as diagnostics:
                     borrowed=spawn([str(Path(args.chrome).resolve()),'--no-sandbox','--no-first-run','--no-default-browser-check','--disable-dev-shm-usage','--disable-sync','--remote-debugging-port=0','--user-data-dir='+str(profile),env['AGENT_BROWSER_REMOTE_VIEW_ORIGIN']+'/seed'],stdout=subprocess.DEVNULL,stderr=diagnostics)
@@ -727,6 +836,10 @@ def main():
                     break
                 assert time.monotonic() < deadline, 'fixture process residue: ' + str(residue)
                 time.sleep(.02)
+            if hasattr(scenario, 'prepare_fixture_disposal'):
+                scenario.prepare_fixture_disposal(root)
+            if scenario and scenario.receipt:
+                print(json.dumps(dict(scenario.receipt, cleanupVerified=True)), flush=True)
         print(json.dumps(dict(passed=True,dashboardCommands=dashboard_commands,dashboardModeCloseCount=dashboard_mode_close_count,dashboardUiVerified=bool(args.dashboard_ui_probe),scope='public MCP profile_duplicate, real Chrome/X11, synthetic Native owner',
             nativeGracefulClose=True,independentProfiles=True,concurrentBrowsers=not args.launch_failure and not args.lost_launch_reply,sourcePreserved=True,
             syntheticCookieContinuity=copy_cookie_preserved,buildPair=build_pair,targetMode=args.target_mode if args.build_target else None,copyLoginRemediated=copy_auth_remediated,credentialEncryptionModified=False,divergentWrites=not args.launch_failure and not args.lost_launch_reply,replayPreserved=True,cleanupVerified=True,

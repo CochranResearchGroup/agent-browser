@@ -30,8 +30,15 @@ An intervening takeover marks pending work uncertain. The effect may finish;
 its later outcome is retained. No website effect is automatically replayed.
 If a dispatcher exits with a pending request, return remains blocked until an
 explicit `reconcile` request identifies that `requestId`, epoch, actor and reason,
-and freshly observes the same retained target. Reconciliation refuses a still-live
-same-generation dispatcher. It records observed uncertainty without replay.
+and freshly observes the same retained target. Reconciliation refuses a still-live same-generation dispatcher or missing owner
+identity. A terminal uncertain request also reconciles after control has already
+returned, without manufacturing another human return. The exact owned standalone
+task may use this operation; other standalone control mutations remain unsupported.
+Before and after a fresh retained-target observation, original browser process
+custody must match the live process. Stale epoch, changed task/target/process and
+human ownership are refused. The original request and owner remain, with an
+attributed observed_uncertain_no_replay outcome and unchanged epoch. No replay
+or original-effect success is implied.
 
 The CLI adapter uses the identical contract:
 
@@ -61,3 +68,8 @@ identity and current epoch; the attestation grants no effect authority or viewer
 access. Missing or unusable provenance disables only the optimization and retains
 the legacy return lane. The control JSON schema is unchanged. No user sign-in or
 additional viewer-grant ceremony is introduced.
+
+
+## Standalone human handoff return
+
+Ordinary managed tasks support explicit `browser_control` return with current epoch, actor and reason. The adapter verifies the original process, retains human control during the same-target observation, then rechecks identity and commits the release once. Failed or non-live observations keep the hold. Takeover and override still require a hosted binding. Passive viewing is separate and never releases a human hold; original pending mode operations and uncertain effects remain explicit.

@@ -338,6 +338,13 @@ pub async fn run_daemon(session: &str) {
         .and_then(|s| s.parse::<u64>().ok())
         .filter(|&ms| ms > 0);
 
+    if let Err(error) = super::service_health::reconcile_service_boot_at_startup().await {
+        let _ = writeln!(
+            std::io::stderr(),
+            "Service boot reconciliation error: {error}"
+        );
+    }
+
     let result = run_socket_server(
         #[cfg(unix)]
         socket_listener,
@@ -429,11 +436,34 @@ struct RuntimeLane {
     configuration_committed: bool,
 }
 
+impl RuntimeLane {
+    fn restore_stream_metadata(&self) -> Result<(), String> {
+        let (Some(server), Some(path)) = (&self.stream_server, &self.stream_file) else {
+            return Ok(());
+        };
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(path);
+        match file {
+            Ok(mut file) => write!(file, "{}", server.port())
+                .map_err(|error| format!("runtime_host_stream_metadata_write_failed: {error}")),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(error) => Err(format!(
+                "runtime_host_stream_metadata_write_failed: {error}"
+            )),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct RuntimeHostRouter {
     lanes: Arc<crate::runtime_host::RuntimeLaneRegistry<RuntimeLane>>,
-    browser_sessions:
-        Arc<std::sync::Mutex<Option<super::browser_session_host::DefaultBrowserSessionHost>>>,
+    browser_sessions: super::browser_session_host::SharedBrowserSessionHost,
     creation_lock: Arc<Mutex<()>>,
     socket_dir: PathBuf,
     service_reconcile_interval_ms: Option<u64>,
@@ -467,9 +497,10 @@ impl RuntimeHostRouter {
                     .map(|(_, config)| config)
             });
         let lanes = Arc::new(crate::runtime_host::RuntimeLaneRegistry::new(
-            crate::runtime_host::DEFAULT_MAX_RUNTIME_LANES,
+            crate::runtime_host::current_lane_capacity()?.0,
         ));
-        let browser_sessions = Arc::new(std::sync::Mutex::new(None));
+        let browser_sessions =
+            Arc::new(super::browser_session_host::BrowserSessionHosts::default());
         let initial_state = match initial_config.as_ref() {
             Some(config) => DaemonState::new_for_runtime_lane_with_stream(
                 initial_session,
@@ -518,6 +549,25 @@ impl RuntimeHostRouter {
         if !crate::runtime_host::admission_enabled() {
             return Ok(());
         }
+        // Run before admitting requests. A failed observation preserves the
+        // original tasks and must not block unrelated profiles at startup.
+        #[cfg(target_os = "linux")]
+        if !matches!(
+            tokio::task::spawn_blocking(|| {
+                use super::browser_session_store::BrowserSessionSqliteStore;
+                if !BrowserSessionSqliteStore::default_sqlite_path()?
+                    .try_exists()
+                    .map_err(|_| "startup_inventory_unavailable")?
+                {
+                    return Ok::<(), String>(());
+                }
+                BrowserSessionSqliteStore::default_sqlite()?.reconcile_startup_tasks()
+            })
+            .await,
+            Ok(Ok(()))
+        ) {
+            eprintln!("Browser startup could not verify retained task ownership. Inspect retained tasks before relaunch.");
+        }
         for (session, config) in crate::session_supervisor::runtime_host_supervised_lane_configs()?
         {
             if session != initial_session {
@@ -534,6 +584,9 @@ impl RuntimeHostRouter {
     ) -> Result<RuntimeLane, String> {
         if let Some(lane) = self.lanes.get(session) {
             if lane.configuration_committed || config.is_none() {
+                if config.is_some() {
+                    lane.restore_stream_metadata()?;
+                }
                 return Ok(lane);
             }
         }
@@ -545,6 +598,7 @@ impl RuntimeHostRouter {
         if let Some(lane) = self.lanes.get(session) {
             if !lane.configuration_committed {
                 if let Some(config) = config.as_ref() {
+                    let admission = self.lanes.admit_existing_lane(session)?;
                     let old = self
                         .lanes
                         .remove(session)
@@ -562,8 +616,8 @@ impl RuntimeHostRouter {
                         config.service_job_timeout_ms,
                         config.service_monitor_interval_ms,
                     );
-                    return self.lanes.insert(
-                        session.to_string(),
+                    return self.lanes.insert_admitted(
+                        admission,
                         RuntimeLane {
                             control_plane,
                             stream_client: old.stream_client,
@@ -575,9 +629,16 @@ impl RuntimeHostRouter {
                     );
                 }
             }
+            if config.is_some() {
+                lane.restore_stream_metadata()?;
+            }
             return Ok(lane);
         }
 
+        // Creation is serialized. Read current system defaults before starting
+        // a stream/control-plane; keep this admission through later lowering.
+        let (limit, source) = crate::runtime_host::current_lane_capacity()?;
+        let admission = self.lanes.admit_new_lane(session, limit, source)?;
         let configuration_committed = config.is_some();
         let config = config.unwrap_or_else(|| crate::runtime_host::RuntimeLaneConfig {
             service_reconcile_interval_ms: self.service_reconcile_interval_ms,
@@ -625,7 +686,7 @@ impl RuntimeHostRouter {
             config,
             configuration_committed,
         };
-        self.lanes.insert(session.to_string(), lane)
+        self.lanes.insert_admitted(admission, lane)
     }
 
     async fn close_lane(&self, session: &str) {
@@ -652,8 +713,11 @@ impl RuntimeHostRouter {
         }
         let browser_sessions = self.browser_sessions.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            if let Ok(mut host) = browser_sessions.lock() {
-                host.take();
+            // Drop each retained adapter independently; never hold both locks.
+            for owner in [&browser_sessions.requests, &browser_sessions.maintenance] {
+                if let Ok(mut host) = owner.lock() {
+                    host.take();
+                }
             }
         })
         .await;
@@ -663,6 +727,7 @@ impl RuntimeHostRouter {
         let browser_sessions = self.browser_sessions.clone();
         match tokio::task::spawn_blocking(move || {
             let mut host = browser_sessions
+                .requests
                 .lock()
                 .map_err(|_| "browser_session_host_lock_poisoned".to_string())?;
             if host.is_none() {
@@ -688,10 +753,10 @@ impl RuntimeHostRouter {
             let mut focus = command.clone();
             focus["action"] = serde_json::json!("view_focus");
             let result = async {
-                // Use the existing operator display queue and recheck its proof
-                // after waiting, before taking shared browser ownership.
+                // The host rechecks the binding after acquiring both the display
+                // queue and shared browser ownership.
                 let _selection =
-                    super::desktop_control_coordinator::begin_service_operator_selection(&focus)
+                    super::desktop_control_coordinator::reserve_service_operator_selection(&focus)
                         .await?;
                 let name = command["sessionName"]
                     .as_str()
@@ -742,12 +807,13 @@ impl RuntimeHostRouter {
     }
 
     async fn try_handle_browser_session_focus(&self, command: Value) -> Option<Value> {
+        let started = std::time::Instant::now();
         let _selection = if command["operatorFocus"] == true
             && command["browserId"]
                 .as_str()
                 .is_some_and(|id| id.starts_with("browser:"))
         {
-            match super::desktop_control_coordinator::begin_service_operator_selection(&command)
+            match super::desktop_control_coordinator::reserve_service_operator_selection(&command)
                 .await
             {
                 Ok(guard) => Some(guard),
@@ -760,16 +826,20 @@ impl RuntimeHostRouter {
         } else {
             None
         };
+        let reserved = started.elapsed();
         let browser_sessions = self.browser_sessions.clone();
         match tokio::task::spawn_blocking(move || -> Result<Option<Value>, String> {
+            let scheduled = started.elapsed();
             let mut host = browser_sessions
+                .requests
                 .lock()
                 .map_err(|_| "browser_session_host_lock_poisoned".to_string())?;
+            let locked = started.elapsed();
             if host.is_none() {
-                let store =
-                    super::browser_session_store::BrowserSessionSqliteStore::default_sqlite()?;
-                let state = store.load_session_state()?;
-                if browser_session_focus_command(&command, &state).is_none() {
+                let Some(browser_id) = command["browserId"].as_str() else {
+                    return Ok(None);
+                };
+                if !super::browser_session_store::BrowserSessionSqliteStore::default_has_focus_browser(browser_id)? {
                     return Ok(None);
                 }
             } else if host
@@ -778,13 +848,14 @@ impl RuntimeHostRouter {
             {
                 return Ok(None);
             }
-            // Keep the original view_focus action while checking its signed
-            // operator binding. Rewriting it first would bypass that admission.
+            let owner_routed = started.elapsed();
+            // Admit the signed scope before routing. The child rechecks the
+            // live provider generation under its fence immediately before focus.
             if command.get("operatorFocus").and_then(Value::as_bool) == Some(true) {
-                use super::service_store::{LockedServiceStateRepository, ServiceStateRepository};
+                use super::service_store::LockedServiceStateRepository;
                 let admission = LockedServiceStateRepository::default_json()
-                    .and_then(|repository| repository.load_snapshot())
-                    .and_then(|snapshot| super::stream::verify_operator_focus(&snapshot, &command));
+                    .and_then(|repository| repository.load_operator_focus_context(&command))
+                    .and_then(|snapshot| super::stream::verify_operator_focus_scope(&snapshot, &command));
                 if let Err(error) = admission {
                     return Ok(Some(serde_json::json!({
                         "id": command["id"].as_str().unwrap_or(""),
@@ -793,15 +864,29 @@ impl RuntimeHostRouter {
                     })));
                 }
             }
+            let policy_verified = started.elapsed();
             if host.is_none() {
                 *host = Some(super::browser_session_host::load_default_browser_session_host()?);
             }
             if command.get("operatorFocus").and_then(Value::as_bool) == Some(true) {
-                return host
+                let admitted = started.elapsed();
+                let mut response = host
                     .as_mut()
                     .ok_or("browser_session_host_missing")?
-                    .execute_operator_focus(&command)
-                    .map(Some);
+                    .execute_operator_focus(&command)?;
+                if command["focusTiming"] == true {
+                    response["focusStagesMs"]["reserve"] = serde_json::json!(reserved.as_millis());
+                    response["focusStagesMs"]["schedule"] =
+                        serde_json::json!((scheduled - reserved).as_millis());
+                    response["focusStagesMs"]["hostLock"] =
+                        serde_json::json!((locked - scheduled).as_millis());
+                    response["focusStagesMs"]["ownerRouting"] = serde_json::json!((owner_routed - locked).as_millis());
+                    response["focusStagesMs"]["verifyOperator"] = serde_json::json!((policy_verified - owner_routed).as_millis());
+                    response["focusStagesMs"]["initializeHost"] = serde_json::json!((admitted - policy_verified).as_millis());
+                    response["focusStagesMs"]["admission"] =
+                        serde_json::json!((admitted - locked).as_millis());
+                }
+                return Ok(Some(response));
             }
             let command = browser_session_focus_command(
                 &command,
@@ -832,7 +917,7 @@ impl RuntimeHostRouter {
             let reaped = super::browser_session_reaper::run_pass(&receipt, started_at_ms, || {
                 super::browser_session_host::reap_shared_browser_sessions(browser_sessions)
             });
-            // Provider provisioning runs after the shared host lock is released.
+            // Provider provisioning runs after the maintenance owner lock is released.
             // Even a failed reap must not suppress independent spare maintenance.
             let replenished =
                 super::browser_session_remote_view::replenish_configured_remote_view_pool();
@@ -923,6 +1008,7 @@ async fn run_socket_server(
     )?;
     router.preload_supervised_lanes(session).await?;
     let browser_session_reaper = spawn_browser_session_reaper(router.clone());
+    let history_retention = super::browser_diagnostic_retention::spawn_worker();
 
     let (reset_tx, mut reset_rx) = mpsc::channel::<()>(64);
     let reset_tx = idle_timeout_ms.map(|_| Arc::new(reset_tx));
@@ -984,6 +1070,7 @@ async fn run_socket_server(
     }
 
     browser_session_reaper.abort();
+    history_retention.abort();
     let _ = browser_session_reaper.await;
 
     Ok(())
@@ -1043,6 +1130,7 @@ async fn run_socket_server(
     )?;
     router.preload_supervised_lanes(session).await?;
     let browser_session_reaper = spawn_browser_session_reaper(router.clone());
+    let history_retention = super::browser_diagnostic_retention::spawn_worker();
 
     let (reset_tx, mut reset_rx) = mpsc::channel::<()>(64);
     let reset_tx = idle_timeout_ms.map(|_| Arc::new(reset_tx));
@@ -1101,6 +1189,7 @@ async fn run_socket_server(
     }
 
     browser_session_reaper.abort();
+    history_retention.abort();
     let _ = browser_session_reaper.await;
 
     Ok(())
@@ -1135,8 +1224,7 @@ async fn handle_connection<S>(
         }
         let _ = disconnect_tx.send(true);
     });
-    let connection_instance_id = super::service_connection_lifetime::new_connection_id();
-    let _disconnect_guard = ProfileConnectionDisconnectGuard(&connection_instance_id);
+    let mut profile_connection = ProfileConnectionDisconnectGuard(None);
 
     'connection: loop {
         match line_rx.recv().await {
@@ -1181,6 +1269,20 @@ async fn handle_connection<S>(
                 }
                 if let Some(obj) = cmd.as_object_mut() {
                     obj.remove(DAEMON_AUTH_FIELD);
+                }
+
+                if let Some(response) = super::service_store::sqlite_maintenance_refusal(
+                    cmd["action"].as_str().unwrap_or_default(),
+                    cmd["id"].as_str(),
+                    false,
+                ) {
+                    let mut serialized =
+                        serialize_daemon_response(serde_json::json!(response)).await;
+                    serialized.push('\n');
+                    if writer.write_all(serialized.as_bytes()).await.is_err() {
+                        break;
+                    }
+                    continue;
                 }
 
                 let lane_session = match crate::runtime_host::take_lane(&mut cmd, fallback_session)
@@ -1378,7 +1480,7 @@ async fn handle_connection<S>(
                             .await
                     } else {
                         control_plane
-                            .submit_from_connection(cmd, &connection_instance_id)
+                            .submit_from_connection(cmd, profile_connection.id_for_submission())
                             .await
                     }
                 };
@@ -1433,15 +1535,24 @@ async fn serialize_daemon_response(response: Value) -> String {
         })
 }
 
-struct ProfileConnectionDisconnectGuard<'a>(&'a str);
+// Only commands submitted to the control plane can bind profile children to
+// this transport. Empty readiness probes and direct focus requests own none.
+struct ProfileConnectionDisconnectGuard(Option<String>);
 
-impl Drop for ProfileConnectionDisconnectGuard<'_> {
+impl ProfileConnectionDisconnectGuard {
+    fn id_for_submission(&mut self) -> &str {
+        self.0
+            .get_or_insert_with(super::service_connection_lifetime::new_connection_id)
+    }
+}
+
+impl Drop for ProfileConnectionDisconnectGuard {
     fn drop(&mut self) {
-        if let Err(error) = super::control_plane::persist_profile_connection_disconnected(self.0) {
+        let Some(id) = self.0.as_deref() else { return };
+        if let Err(error) = super::control_plane::persist_profile_connection_disconnected(id) {
             let _ = writeln!(
                 std::io::stderr(),
-                "Could not mark service connection {} disconnected: {error}",
-                self.0
+                "Could not mark service connection {id} disconnected: {error}"
             );
         }
     }
@@ -1662,6 +1773,54 @@ mod tests {
                 .starts_with("operator_focus_"),
             "the direct owner must still refuse an invalid signed focus: {response}"
         );
+    }
+
+    #[tokio::test]
+    async fn existing_runtime_lane_republishes_missing_stream_metadata() {
+        let guard = crate::test_utils::EnvGuard::new(&[
+            "HOME",
+            "AGENT_BROWSER_HOME",
+            "AGENT_BROWSER_RUNTIME_HOST",
+            "AGENT_BROWSER_SESSION_SUPERVISOR_ROOT",
+        ]);
+        let home =
+            std::env::temp_dir().join(format!("ab-stream-recovery-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&home).unwrap();
+        guard.set("HOME", home.to_str().unwrap());
+        guard.set(
+            "AGENT_BROWSER_HOME",
+            home.join("agent-home").to_str().unwrap(),
+        );
+        guard.set("AGENT_BROWSER_RUNTIME_HOST", "1");
+        guard.set(
+            "AGENT_BROWSER_SESSION_SUPERVISOR_ROOT",
+            home.join("supervisor").to_str().unwrap(),
+        );
+        let router = RuntimeHostRouter::new(
+            home.clone(),
+            "initial",
+            None,
+            None,
+            None,
+            RuntimeHostWorkerOptions {
+                service_reconcile_interval_ms: None,
+                service_job_timeout_ms: None,
+                service_monitor_interval_ms: None,
+            },
+        )
+        .unwrap();
+        let config = crate::runtime_host::RuntimeLaneConfig::default();
+        router.lane("stream", Some(config.clone())).await.unwrap();
+        let metadata = home.join("stream.stream");
+        let port = fs::read_to_string(&metadata).unwrap();
+        fs::remove_file(&metadata).unwrap();
+
+        router.lane("stream", Some(config)).await.unwrap();
+        let restored = fs::read_to_string(&metadata).ok();
+        router.shutdown().await;
+        fs::remove_dir_all(home).unwrap();
+
+        assert_eq!(restored.as_deref(), Some(port.as_str()));
     }
 
     #[tokio::test]

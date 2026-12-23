@@ -58,6 +58,8 @@ installCommandShim('sudo');
 
 try {
   assertWorkstationInterface();
+  assert.ok(!existsSync(join(home, '.agent-browser/service/state.json')),
+    'help must not initialize Service State');
   const beforeLive = liveStateManifest();
   const live = runInstaller(installRoot, ['live', '--json']);
   assert.equal(live.status, 0, live.stderr);
@@ -760,6 +762,7 @@ try {
     'selector-committed',
   ];
   for (const [index, phase] of failurePhases.entries()) {
+    const beforeTransactions = new Set(readdirSync(transactionStore));
     const failedUpgrade = runInstaller(
       installRoot,
       ['--apply', '--dashboard-port', String(4800 + index), '--json'],
@@ -791,12 +794,15 @@ try {
       3 + index,
       `${phase} failure must write exactly one durable transaction`,
     );
-    assertTransactionTerminal(transactionStore, 'failed_preserved_old_generation');
+    const addedTransactions = readdirSync(transactionStore).filter((name) => !beforeTransactions.has(name));
+    assert.equal(addedTransactions.length, 1, `${phase} failure must publish one attributable transaction`);
+    assertTransactionTerminal(transactionStore, 'failed_preserved_old_generation', addedTransactions[0]);
   }
 
   const previousMcp = await startFixtureMcp(join(baselineGenerationRoot, 'bin', 'agent-browser'));
   const beforeUpgradeClients = JSON.parse(runInstaller(installRoot, ['--dry-run', '--json']).stdout);
   assert.equal(beforeUpgradeClients.installedMcpClients.clients.some((client) => client.identity.pid === previousMcp.child.pid), true);
+  const transactionsBeforeUpgrade = new Set(readdirSync(transactionStore));
   const upgradedApply = runInstaller(
     installRoot,
     ['--apply', '--dashboard-port', '4999', '--json'],
@@ -809,8 +815,17 @@ try {
   assertJsonSuccess(upgradedApply.stdout, 'changed payload apply');
   await waitFixtureMcpExit(previousMcp);
   const acceptedStatus = JSON.parse(runInstaller(installRoot, ['status', '--json']).stdout);
-  assert.equal(acceptedStatus.latestTransaction.mcpClientRetirement.state, 'ready');
-  assert.equal(acceptedStatus.latestTransaction.mcpClientRetirement.reconnectRequired, true);
+  // The preceding failure injections share the ledger. Bind the retirement
+  // receipt to this apply and the selected generation, independent of clock order.
+  const added = readdirSync(transactionStore).filter((name) => !transactionsBeforeUpgrade.has(name));
+  assert.equal(added.length, 1);
+  const upgradePath = JSON.parse(upgradedApply.stdout).runtimeCensusTransaction;
+  assert.equal(upgradePath, join(transactionStore, added[0]));
+  const upgrade = JSON.parse(readFileSync(upgradePath, 'utf8'));
+  assert.equal(upgrade.state, 'accepted');
+  assert.equal(upgrade.candidateGenerationId, acceptedStatus.selectedGenerationId);
+  assert.equal(upgrade.mcpClientRetirement.state, 'ready');
+  assert.equal(upgrade.mcpClientRetirement.reconnectRequired, true);
   const freshMcp = await startFixtureMcp(stableBinary);
   assert.notEqual(freshMcp.child.pid, previousMcp.child.pid);
   const currentClients = JSON.parse(runInstaller(installRoot, ['--dry-run', '--json']).stdout).installedMcpClients;
@@ -1000,10 +1015,15 @@ try {
     'a failed apply must not activate systemd units',
   );
 
+  const failedWriterTransactionStore = join(failedInstallRoot, '.agent-browser/runtime-adoption/transactions');
+  const beforeRecoveryTransactions = new Set(readdirSync(failedWriterTransactionStore));
   const afterFailedWriter = runInstaller(failedInstallRoot, ['--apply', '--json']);
   assert.equal(afterFailedWriter.status, 0, afterFailedWriter.stderr);
   assertJsonSuccess(afterFailedWriter.stdout, 'apply after failed writer exit');
-  assertTransactionTerminal(join(failedInstallRoot, '.agent-browser/runtime-adoption/transactions'), 'accepted');
+  const recoveryTransactions = readdirSync(failedWriterTransactionStore)
+    .filter(name => !beforeRecoveryTransactions.has(name));
+  assert.equal(recoveryTransactions.length, 1, 'writer recovery must publish one attributable transaction');
+  assertTransactionTerminal(failedWriterTransactionStore, 'accepted', recoveryTransactions[0]);
 
   const staleDrainPath = join(
     drainBlockedRoot,
@@ -1311,8 +1331,9 @@ function assertGenerationStoreHealthy(generationStore) {
   }
 }
 
-function assertTransactionTerminal(transactionStore, expectedState) {
+function assertTransactionTerminal(transactionStore, expectedState, transactionName) {
   const transactions = readdirSync(transactionStore)
+    .filter((name) => transactionName === undefined || name === transactionName)
     .map((name) => {
       const path = join(transactionStore, name);
       return {

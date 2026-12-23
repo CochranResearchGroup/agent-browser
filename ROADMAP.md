@@ -1,4 +1,38 @@
+[P316 reusable automation families](docs/dev/plans/0316-2026-12-20-automation-families.md) tracks application discovery, shared profiles and installed workflow acceptance under spec #945. PL-RECIPES.
+
+[P314 responsive workspace and teaching](docs/dev/plans/0314-2026-12-11-workspace-teaching.md) tracks tab expiry, desktop health, browser launch and agent SiteGuide workflows.
+
+[Terminal request619](docs/dev/maintenance/terminal-request619.md) qualifies completed DOM-click reconciliation from producer provenance; candidate-backed original-consumer acceptance remains separate.
+
+[Terminal reconciliation611](docs/dev/maintenance/terminal-control-reconcile611.md) restores owned-task continuation after terminal uncertainty; source and live acceptance remain distinct.
+
+[Native deterministic saved login596](docs/dev/maintenance/native-saved-login596.md), PL-AUTH: build pinned pixel/OCR perception, guarded opaque selection and one retained three-click episode. Source and sealed-candidate qualification pass; preserving installation and actual configured-profile Overleaf104 acceptance remain separate.
+
+[Interactive invitation recovery583](docs/dev/maintenance/recovered-interactive-invitation-583.md) preserves the original human invitation only through an attributable per-tab recovery mapping. Legacy unrecorded mappings remain fenced. Source qualification and installed consumer acceptance stay separate; [RUNBOOK](RUNBOOK.md) owns current progress.
+
+[#579 retained Native handoff recovery](docs/dev/maintenance/retained-handoff-retirement-579.md), PL-BUGFIX: qualify the retained-scope counterpart of #570 through original settled close publication and same-task recovery. [RUNBOOK](RUNBOOK.md) owns current source/runtime evidence. No shared runtime effect in the source packet.
+
 # Roadmap
+
+[Application sign-in initiative #988](https://github.com/CochranResearchGroup/agent-browser/issues/988),
+PL-AUTH, implements [ADR 0019](docs/adr/0019-make-sign-in-part-of-application-work.md).
+Acceptance proceeds through Canva via Google, institutional Microsoft sign-in,
+and Google CLI authorization. Peer survival, restart recovery, and skill
+discovery from three fresh installed seats each require their own evidence.
+
+[Overleaf97 dependency integration](docs/dev/maintenance/overleaf97-dependencies579580.md)
+combines [retained handoff579](docs/dev/maintenance/retained-handoff-retirement-579.md)
+and [enrolled Auth580](docs/dev/maintenance/enrolled-auth-helper-overleaf97.md).
+Serial local qualification owns source readiness; root owns matching installation
+and original-consumer acceptance. No shared runtime effect in this packet.
+
+[Publication reconciliation repair](docs/dev/maintenance/operator-profile-diagnostic.md), #558: CLOSED, installed accepted through PR557/560, sourceffd3432d7/mainc2a8b879a and sealed binaryacd74b124577.97 regressions, strict workspace Clippy, exact-binary install fixture and installed doctor pass. The original calendar task continues through ready handoff and normal keep-open; both original uncertain requests and both coordinated browser processes are preserved. [Installed receipt](docs/dev/notes/2026-11-07-publication-reconciliation-installed.json). P300/530 and calendar acceptance remain separate.
+
+P300/530 checkpoint: workspace delivery and PR543 cleanup repair are integrated and installed. [Three actual portability rows](docs/dev/notes/2026-11-04-profile-copy-disposal-census.md) pass usability, storage isolation and exact cleanup. The fourth awaits human donor readiness;529 narrated acceptance and principal mapping remain open. Final review/remediation remain0. [Native control](docs/dev/maintenance/native-control-proof-798.md) is installed accepted; eight same-browser cycles, reconnect, continued automation and cleanup pass.
+
+[Native operator-journey acceptance](docs/dev/notes/2026-10-31-native-journey-receipt.md), #512 / PR513, is installed accepted on sealed binary5a9f1250acef. Authenticated Native input, same-link reconnect, continued same-task automation and exact cleanup pass; operatorJourneyReady is now true. The idle profile-lease advisory remains separate.
+
+[P299 local validation](docs/dev/plans/0299-2026-10-31-local-validation-502.md), spec502 and all four children CLOSED through PR509/main9d1a18522; initial source readiness/reuse pass. The single final review and bounded TDD pass are complete through PR510/mainc738fb694; two Spec blockers and one redundant-suite finding are resolved. No hosted CI or runtime effects.
 
 [P296 dependable browser journeys and narrated teaching](docs/dev/plans/0296-2026-10-26-browser-journeys-teaching.md), #466, PL-RECIPES, has merged its approved source graph through PR480 and qualified the isolated development candidate. Narrated acceptance #478 remains deferred. Preserve standalone Auth P295 and historical Stage1 #453/draft454. See [current execution](RUNBOOK.md).
 
@@ -100,3 +134,7 @@ The four-profile governance MCP policy pilot landed through PR #206. Use its com
 ## Historical material
 
 [Legacy planning archive](docs/history/2026-10-05-legacy-planning/README.md) preserves earlier roadmaps, runbooks, plans, identifiers, and evidence. It is reference-only and does not define current direction. Archival does not close unrelated issues or PRs. Do not reinstate old requirements from an archived OPEN state.
+
+Native login #596 successor: [bounded full-window SDK coverage](docs/dev/maintenance/native-login596-coverage.md) repairs lower chooser discovery; installed saved-login acceptance remains open.
+
+- [Native login outline repair621](docs/dev/maintenance/native-login-outlines621.md) — source-only same-widget perception qualification; runtime acceptance remains separate.

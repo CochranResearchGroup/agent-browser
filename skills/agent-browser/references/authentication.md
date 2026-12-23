@@ -6,7 +6,9 @@ Login flows, session persistence, OAuth, 2FA, and authenticated browsing.
 
 ## Contents
 
+- [Choose an authentication path](#choose-an-authentication-path)
 - [Standalone Auth Receipts](#standalone-auth-receipts)
+- [Recover a login](#recover-a-login)
 
 - [Managed Runtime Profiles](#managed-runtime-profiles)
 - [Import Auth from Your Browser](#import-auth-from-your-browser)
@@ -22,15 +24,110 @@ Login flows, session persistence, OAuth, 2FA, and authenticated browsing.
 - [Token Refresh Handling](#token-refresh-handling)
 - [Security Best Practices](#security-best-practices)
 
+## Choose an authentication path
+
+Start with `~/.local/share/agent-skills/store/agent-browser-auth/current/SKILL.md`
+for the method selection and recovery workflow. In source, use
+`skills/agent-browser-auth/SKILL.md` from the repository root. Return here
+for the service-specific controls and private receiver requirements.
+
+Follow explicit user instructions and service-specific authentication guidance.
+Use an available authorized stored credential through its supported private
+channel. Auth Receipts is the generic path when an agent needs credential
+discovery, owner approval or private login orchestration and no more specific
+authorized path is available. It is not required for every browser login.
+
+Keep the username and password from the same credential source together. A
+service account name selects its matching credential pair; it does not replace
+the username belonging to another saved password. Do not mix pairs based on an
+account hint or discovery ranking. An explicitly requested alternative mapping
+must remain explicit rather than becoming an inferred default.
+
+Preserve account, realm, browser ownership and private-input checks for every
+path. Read secret files only inside the authorized login process; never put
+secrets in model context, command arguments, logs, screenshots or Git. An
+already-authorized credential file or saved login does not need migration into
+Auth before use.
+
+Examples: use a service skill's dedicated agent username with its matching private password file; use a password manager's saved username with that saved password; retain an existing authenticated session; or follow an explicit user-directed SSO/manual flow. Use Auth for generic discovery and owner-reviewed login when those paths do not already resolve the task. A failure in Auth does not cancel a separately authorized path, and a source-specific permission or actual rejected login still needs its own resolution.
+
 ## Standalone Auth Receipts
 
-Website credential use belongs to standalone Auth Receipts; Bots is another
-consumer. The Node `connectHostedAuthHelper()` adapter discovers Auth's verified
-SDK at its data-directory `auth-receipts/client/current` selector. Missing SDK or
-capabilities require Auth installation/enrollment diagnostics, not direct vault
-access or a legacy auth fallback. Private discovery and bearer material stay in
-the SDK. Owner decisions, required delivery and exact browser binding still gate
-input. Never repeat an unknown credential attempt.
+The public Auth helper exposes `inspectLoginProgress({loginId})` or `inspectLoginProgress({requestId})` for read-only, evidence-backed progress. `summarizeLoginProgress` projects an existing public observation without effects. Selection, request submission, confirmed actionable delivery, expiry, denial and unknown input remain distinct; a review state or URL alone never means the operator received a request. Native operator ownership is metadata, not proof of human activity. Follow the returned read-only next operation; the summary grants no credential or Native input authority.
+
+After durable owner waiting, the playbook receives the Auth decision before private use. An Auth-issued approved unused permission may start a new use window for the same request and scope. The helper saves that permission reference and deadline, then freshly validates the original receiving plan before input. The original caller intent stays unchanged; attempted, uncertain, changed or unpersisted authority remains held.
+
+When using Auth for a browser login, read Auth's `auth-receipts://guides/login-orchestration` resource before asking for a phone number or mailbox address already held by connected services. Both connected Auth helpers expose `discoverLoginChannels({tenant, smsSuffix, emailHint, im, mail})`, forwarding only to the verified Auth SDK. It composes read-only IM/Mail MCP account metadata and bounded source evidence into destination proposals with provenance; it cannot authorize, arm, send, consume or submit input. Keep the original task/request, qualify fresh receiving state and use Auth's normal owner decision. Missing SDK support reports `auth_channel_discovery_unavailable` and requires installation repair, without an alternate client or private-store fallback.
+
+Auth provides the generic discovery, owner-review and private-delivery workflow;
+Bots is another consumer. Credentials selected from Auth remain subject to its
+SDK and approval policy. The Node `connectHostedAuthHelper()` adapter discovers
+Auth's verified SDK at its data-directory `auth-receipts/client/current` selector.
+Missing Auth SDK capabilities require diagnostics for that path; they do not
+forbid a separately authorized stored credential or service-specific path.
+Do not read an Auth-managed vault directly to bypass its policy. Private
+discovery and bearer material stay in the SDK. Owner decisions, required
+delivery and exact browser binding still gate Auth input. Never repeat an
+unknown credential attempt.
+
+### Recover a login
+
+1. On `auth_unavailable`, preserve the task and any request or attempt ID.
+   Check the enrolled caller with `auth-receipts status` and
+   `auth-receipts call auth_capabilities </dev/null`. Diagnose the failed
+   transport or source using the installed Auth Receipts guide. Retry safe
+   reads when service returns. Report a persistent outage with the failing
+   operation and the recovery attempted. It proves neither password rejection
+   nor absence of a stored login.
+2. When an exact host misses, run `discover_credentials` with the service
+   name or domain as `query` and the intended account as `accountHint`.
+   Check source coverage. A login saved for a service's main site can be
+   relevant on its identity provider. Verify the provider through the
+   application's sign-in flow. Never choose by rank alone.
+3. For a new login with multiple candidates or different hosts, use
+   `prepare_credential_login` through the enrolled Auth caller. Supply the
+   observed HTTPS origin, original task as `targetId`, service and account
+   hints, stable idempotency key, expiry in epoch milliseconds and purpose
+   in `requestContext`. Preserve the saved origin. Require Auth approval
+   for the exact credential and destination before private use. Honor denial.
+4. For a prior attempt, inspect and reconcile its original request. Never
+   repeat uncertain input. Verify the signed-in application account and
+   workspace independently. If the completion report fails, inspect
+   `inspect_authentication_completion` and retry only the unacknowledged
+   `complete_authentication` report with identical arguments and key.
+   Ask the operator only for the remaining decision or human challenge.
+
+
+For an explicitly enrolled unattended application, use the separate
+`connectEnrolledAuthHelper({discoveryFile, operationContext})` export from
+`@agent-browser/client/hosted-auth-helper`. Context includes canonical UUID
+operationId/recoveryId and exactly taskId/browserId/profileId/tabId/origin/
+controlGeneration, with a canonical HTTPS origin. The verified Auth SDK's async
+`createEnrolledAuthClient` owns discovery, consumer identity and live binding
+validation. No Codex caller or environment discovery fallback is used. A missing
+factory or rejected enrollment is a producer/installation prerequisite; do not
+copy thread IDs, inspect connection files or export browser credentials.
+Both entry points share owner-capability checks and the original private attempt
+handling. This source API does not install or enroll a service consumer.
+Use current `auth_capabilities` before the owner login example in
+[playbooks.md](playbooks.md#private-login-composition). Current credential discovery
+is `discover_credentials({query, accountHint})`; legacy `list_accounts` only lists
+configured caller scopes. An empty legacy list is not an empty vault. Missing
+discovery authority (`auth_not_authorized`), `partial` source searches, completed
+`not_found` searches and `choice_required` account selection are separate outcomes.
+Partial searches with unavailable sources do not identify whether a source is
+locked, expired or absent. Auth's owner inspects source health and recovers its
+configured service-owned source session; caller enrollment is a different concern.
+The public owner playbook preserves these distinctions without creating a request
+or selecting the first available candidate. Personal/company intent must be exact.
+
+For a supported saved-password fallback, retain the exact owned browser and
+account/origin. Qualify Native owner authentication, consumer input capability and
+private capture/input guards before selection or submission. A visible viewer
+alone is insufficient; source recovery is not authority to borrow another desktop,
+change enrollment or replay uncertain input. SDK/example qualification does not
+establish installed provider login acceptance.
+
 Before private use is attempted, owner login may renew a typed `plan_stale` hold caused by owner-review delay. Renewal requires complete, unchanged guide, control, expected-state and task/profile/browser/tab bindings with the same receiving generation. The fresh plan is validated and durably saved against the original request before dispatch intent. Missing or changed proof stays held; attempted or unknown input never renews a plan or creates replacement approval.
 
 Use `createOwnerLoginPlaybook` with trusted browser routines, connected `auth` and
@@ -40,6 +137,19 @@ original attempt with `createOwnerNumberMatchingContinuation`. Exact generation,
 privacy and identity evidence are required. Unsupported paths hold. Owner
 `reconcile: true` cannot create or repeat credential use. Legacy checkpoints keep
 their original issuer. Input/submission acknowledgement never proves login.
+
+## Managed task receiving
+
+Agent Browser and the Auth Receipts service own the receiving integration.
+Agents pass the existing opaque browser task target through the supported login
+flow; operators do not maintain per-task receiving files. The Auth host resolves
+retained task metadata, checks live physical ownership and cooperative control,
+and obtains dashboard or Slack-via-Receipts approval before private input.
+Task-briefing process IDs are retained evidence and never authorize input alone.
+A missing service adapter or unsupported task control is an integration failure
+with the original request preserved. Do not request a redundant operator login,
+read vault values, substitute targets or replay an unknown input attempt.
+Installed workflow qualification remains separate from source support.
 
 ## Managed Runtime Profiles
 
@@ -371,3 +481,64 @@ fi
    # ... login and perform actions ...
    agent-browser close  # Session ends, nothing persisted
    ```
+
+
+## Iowa State Outlook sign-in
+
+Keep the same Iowa State Outlook task on its dedicated desktop. Use a fresh
+observation at each transition and preserve the task if the screen changes
+unexpectedly.
+
+1. If Chrome shows **Use your security key with login.microsoft.com**, verify the
+   focused window belongs to the Outlook profile. Dismiss the native dialog
+   once with its **Cancel** button or Native **Esc**. Reobserve the same tab.
+   In the live Outlook check, the Microsoft page's **Back** button left the
+   native dialog in place. Native **Esc** returned to the account chooser.
+2. If Microsoft shows both account types for the Net-ID, choose **Work or
+   school account**. If the method chooser appears first, select **Use my
+   password**. On the trusted Microsoft **Enter password** screen, verify the
+   intended Iowa State account and submit its authorized private password once.
+3. After Microsoft accepts the password and shows the verification choices,
+   open **Show more verification methods**. Choose the enrolled **Text** option
+   whose masked destination matches the account's enrolled phone. Use the
+   account-specific suffix from the operator or private configuration. Check
+   the selected account before requesting an SMS.
+4. If a code was already sent, reobserve the same tab and look for **Enter
+   code** before requesting another message. Use only a code tied to the current
+   challenge and selected phone through the authorized private receiving flow.
+   Keep the code out of chat, guide text and logs.
+5. Confirm the Outlook mailbox opened for the intended Iowa State account.
+   Report the actual stage if password entry, method selection, SMS entry or
+   mailbox verification is still pending.
+
+The password and SMS transitions are grounded in Scrapaper's Iowa State
+sign-in implementation at commit `1854f2b`, `src/scrapaper/isu_signin.py`.
+
+## Native input and control ownership
+
+Before saved-password Native input, use `native_ready`: owner authentication and
+consumer input policy must be ready for the exact target; viewer readiness alone
+is insufficient. Public `ready` and legacy `local_ready` desktop states require
+matching lifecycle identity and enabled input policy; Native control remains separate. Owner decisions, delivery and exact browser binding gate input. Managed-task receiving is product-owned: do not ask operators to create per-task enrollment or read vault secrets as a fallback. Approval comes through the Auth dashboard or Slack via Receipts. `browser_control` status/view inspect ordinary managed tasks; explicit return also supports standalone handoffs after exact-process and fresh same-target verification. Takeover/override keep hosted-app requirements. Passive view does not return a human hold. Signed return uses an exact read scope; pending mode changes and peer bindings stay intact. Activity drift is tolerated; mode relaunch retains handoff control. Task-briefing PIDs need live verification. Keep unknown
+attempts on their original requests; never replay private use.
+
+
+`helper.loginRecovery.reconcile({requestId})` observes and reconciles the same original owner attempt without dispatching credentials. `recordFailure` forwards qualified caller observations to Auth completion and independently reads the settlement; it preserves unknown input history and never grants retry permission. `prepareFresh` may ask Auth to prepare a distinct challenge only after a settled business failure, with the same explicit account and receiving scope; Auth still owns current target readiness, permission and any subsequent private use. A running or changed original remains held. No clock is synthesized by this helper.
+
+
+`verifyLoginAccess` composes the existing independent application readback with original Auth request and completion reads. The intended account and any required organization must match the exact addressed browser binding. Receiving-provider origin and application origin remain distinct. Auth completion is caller-observed bookkeeping, not independent identity proof; receiver settlement is reported separately. Closed source tickets, filled fields and provider sign-in cannot complete the workflow. No verification call writes credentials or completion.
+
+
+`discoverLoginReadiness` checks supported Auth capabilities and source metadata before manual unlock. A signed-out extension does not imply unavailable private-source recovery. Credential readiness means uniquely selected metadata, never private-use authority. A hidden owner permission view is visibility unavailable, not an absent grant. Trusted host compositions may use `createLoginDiscovery` with an already authorized scoped owner reader; this neither broadens access nor renews an expired request.
+
+
+`resumeLoginContinuation` extends only an existing private record’s `loginContinuation` namespace, through the existing store lock/load/save interface. Preserve its Native episode, exact caller and browser bindings, requested account/organization and unresolved attempts. Fresh Auth reads and independent verification decide the outcome; a stored success flag never does. Equivalent progress is coalesced across resumes. Notification intent is persisted before the optional callback, and callback acknowledgement is not human delivery; an unknown notification is not blindly resent. An injected trusted Wake reader normalizes its supported receipt: registered/held is not ready, readiness requires the exact armed intent and ready monitor, and cancellation remains a separate cleanup obligation.
+
+
+The local pre-push gate uses the existing validation selector to run the public login workflow checks for relevant committed changes. It requires clean current source and rejects unknown coverage or failed checks. Enable it for one checkout with `git config --local extensions.worktreeConfig true` and `git config --worktree core.hooksPath .husky`; peer checkout settings and hosted CI remain unchanged. This focused source check does not replace full required validation or grant merge/install authority.
+
+
+For a Native control observation, pass the addressed browser task ID rather than the Auth caller ID: the progress summary returns a read-only `browser_command` / `task_briefing` action. Missing binding is explicit as `addressed_browser_task_required`. Continuation preserves sanitized incomplete verifier categories, evidence, qualification and supported next reads. Broad executable, dependency and selector changes select the workflow and gate checks as well; the gate is not duplicated inside the tooling aggregate.
+
+
+Approval transport failure (`auth_parent_unavailable`) is not an authorization denial. Inspect the original Auth request and its `approvalDelivery` cause through the existing authenticated helper. Repair its operator notification connection, then call `receive_credential_approval` with the same `requestId`. Auth retains idempotent notification delivery and the operator decision; valid current permission does not require reapproval because transport failed. Preserve pending and uncertain input without creating a replacement request.

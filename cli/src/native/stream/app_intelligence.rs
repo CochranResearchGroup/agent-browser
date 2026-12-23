@@ -1034,14 +1034,14 @@ fn operator_prompt_actions(prompt: &str) -> Vec<OperatorPromptAction> {
             url: url.clone(),
             selector: None,
             request_fields: vec![
-                ("browserBuild", json!("stealthcdp_chromium")),
+                ("browserBuild", json!("chromiumQ")),
                 ("displayIsolation", json!("private_virtual_display")),
                 ("profileLeasePolicy", json!("wait")),
                 ("profileLeaseWaitTimeoutMs", json!(30_000)),
             ],
             extra_params: vec![
                 ("headless", json!(false)),
-                ("browserBuild", json!("stealthcdp_chromium")),
+                ("browserBuild", json!("chromiumQ")),
                 ("displayIsolation", json!("private_virtual_display")),
                 ("viewStreamProvider", json!("cdp")),
                 ("controlInputProvider", json!("cdp")),
@@ -1524,6 +1524,12 @@ fn write_operator_ledger(run_id: &str, value: &Value) -> Result<(), String> {
     fs::write(&path, bytes).map_err(|err| format!("Failed to write {}: {err}", path.display()))
 }
 
+/// Existing authenticated confirmation owner; teaching binds purpose and exact
+/// content when reading, rather than introducing a second approval ledger.
+pub(super) fn operator_confirmation_directory() -> Option<PathBuf> {
+    app_intelligence_run_root().map(|root| root.join("operator-confirmations"))
+}
+
 fn write_operator_confirmation_ledger(confirmation_id: &str, value: &Value) -> Result<(), String> {
     let root = app_intelligence_run_root()
         .ok_or_else(|| "Cannot resolve app intelligence run root.".to_string())?
@@ -1891,10 +1897,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(launch_action["kind"], "service_request");
-        assert_eq!(
-            launch_action["request"]["browserBuild"],
-            "stealthcdp_chromium"
-        );
+        assert_eq!(launch_action["request"]["browserBuild"], "chromiumQ");
         assert_eq!(
             launch_action["request"]["displayIsolation"],
             "private_virtual_display"

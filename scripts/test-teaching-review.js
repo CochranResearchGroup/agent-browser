@@ -119,6 +119,9 @@ try {
  const repeatedView=await createTeachingReviewClient(repeatOptions).open({taskId:'fresh-report-task',guideId:repeated.guideId});
  assert.equal(repeatedView.validation.state,'verified');assert.equal(repeatedView.ordinaryReuseAllowed,false);
  assert.equal(await readFile(join(directory,accepted.guideId+'.json'),'utf8'),acceptedBytes,'repeat evidence alone never replaces accepted bytes');
+ await writeFile(join(directory,accepted.guideId+'.json'),acceptedBytes+' ');
+ await assert.rejects(repeatClient.promote({taskId:'fresh-report-task',guideId:repeated.guideId,expectedSha256:repeatedView.sha256,operationId:'stale-baseline-promotion'}),/teaching_accepted_version_changed/);
+ await writeFile(join(directory,accepted.guideId+'.json'),acceptedBytes);
  const promoted=await repeatClient.promote({taskId:'fresh-report-task',guideId:repeated.guideId,expectedSha256:repeatedView.sha256,operationId:'promote-repeat-1'});
  assert.equal(promoted.status,'promoted');assert.equal(promoted.ordinaryReuseAllowed,true);
  const promotedView=await createTeachingReviewClient(repeatOptions).open({taskId:'fresh-report-task',guideId:promoted.guideId});
@@ -162,6 +165,7 @@ try {
  const questionView=await grilling.open({taskId:'task',guideId:preparedQuestion.guideId}),question=questionView.round[0];
  const answer=await (await fetch(origin+'/answers',{method:'POST',headers:{authorization:'Bearer synthetic-human',origin:'https://operator.test'},body:JSON.stringify({questionId:question.id,questionSha256:question.questionSha256,answer:'Keep refunds as the explicit caller choice for each report.',taskId:'task',rootGuideId:questionView.rootGuideId,answeredGuideId:questionView.guideId,answeredSha256:questionView.sha256,contentSha256:questionView.contentSha256})})).json();
  const revised=structuredClone(questionView.guide);revised.teaching.parameters.find(parameter=>parameter.id==='includeRefunds').meaning='Use the explicit caller refunds choice confirmed by the operator, rather than adopting the example as a business default.';
+ const verifiedContext=await grilling.readAnswerContext({taskId:'task',guideId:questionView.guideId,expectedSha256:questionView.sha256,questionId:question.id,answerRef:answer.answerRef});assert.equal(verifiedContext.authenticatedAnswer.answer,answer.answer);assert.equal(verifiedContext.question.questionSha256,question.questionSha256);
  const answered=await grilling.answer({taskId:'task',guideId:questionView.guideId,expectedSha256:questionView.sha256,operationId:'apply-authenticated-answer',questionId:question.id,answerRef:answer.answerRef,revisedGuide:revised});
  const answeredView=await clarifiedReview.open({taskId:'review-task',guideId:answered.guideId});
  const clarificationDecision=await (await fetch(origin+'/decisions',{method:'POST',headers:{authorization:'Bearer synthetic-human',origin:'https://operator.test'},body:JSON.stringify({intent:'review_exact_candidate',decision:'approved',taskId:'review-task',rootGuideId:answeredView.rootGuideId,reviewedGuideId:answeredView.guideId,reviewedSha256:answeredView.sha256,contentSha256:answeredView.contentSha256})})).json();
@@ -239,5 +243,25 @@ try {
  const nullableDecision=await (await fetch(origin+'/decisions',{method:'POST',headers:{authorization:'Bearer synthetic-human',origin:'https://operator.test'},body:JSON.stringify(nullableRequest)})).json();
  const nullableReviewed=await reopened.recordDecision({taskId:'task',guideId:nullable.guideId,expectedSha256:nullableView.sha256,operationId:'nullable-review',decisionRef:nullableDecision.decisionId});
  assert.equal(nullableReviewed.status,'saved');
+
+ // Live capacity extends the same append-only lineage past the former256 ceiling.
+ const capacityGuide=structuredClone(original);capacityGuide.guideId='capacity-review-root';
+ await writeTeachingDraftCandidate({candidateDirectory:directory,candidateOnly:true,guide:capacityGuide});
+ const capacityClient=createTeachingReviewClient(options);assert.equal(capacityClient.capacity().policy.maximumLineageRevisions,256);
+ let capacityHead={guideId:capacityGuide.guideId,sha256:hash(await readFile(join(directory,capacityGuide.guideId+'.json')))};
+ for(let revision=2;revision<=256;revision++){
+  const next=JSON.parse(await readFile(join(directory,capacityHead.guideId+'.json'),'utf8'));next.teaching.routines[0].steps[0].expectedResult='Capacity revision '+revision;
+  capacityHead=await capacityClient.save({taskId:'task',guideId:capacityHead.guideId,expectedSha256:capacityHead.sha256,operationId:'capacity-edit-'+revision,guide:next});
+ }
+ const extensionGuide=JSON.parse(await readFile(join(directory,capacityHead.guideId+'.json'),'utf8'));extensionGuide.teaching.routines[0].steps[0].expectedResult='Capacity revision257';
+ const extensionInput={taskId:'task',guideId:capacityHead.guideId,expectedSha256:capacityHead.sha256,operationId:'capacity-extension-257',guide:extensionGuide};
+ await assert.rejects(capacityClient.save(extensionInput),/teaching_review_lineage_capacity/);
+ const capacityUpdate=capacityClient.capacity({maximumLineageRevisions:257});assert.equal(capacityUpdate.permissionChanged,false);assert.equal(capacityUpdate.requiresRestart,false);
+ const extended=await capacityClient.save(extensionInput);assert.equal(extended.revision,257);assert.equal(extended.ordinaryReuseAllowed,false);
+ const duplicate=await capacityClient.save(extensionInput);assert.equal(duplicate.guideId,extended.guideId);assert.equal(duplicate.recoveredOriginal,true);
+ const conflict=await capacityClient.save({...extensionInput,guide:{...extensionGuide,name:'changed-intent'}});assert.equal(conflict.status,'conflict');
+ capacityClient.capacity({maximumLineageRevisions:1});
+ const historical=await capacityClient.lookupOperation({rootGuideId:capacityGuide.guideId,operationId:'capacity-extension-257'});assert.equal(historical.guideId,extended.guideId,'a smaller future budget never hides original history');
+ assert.equal((await capacityClient.save(extensionInput)).guideId,extended.guideId,'original duplicate lookup remains available below the new-intent ceiling');
  console.log('Teaching review public client: edit/reopen/version lineage, explicit review and accepted/peer/source preservation pass');
 } finally {await new Promise(resolve=>server.close(resolve));await rm(directory,{recursive:true,force:true});}

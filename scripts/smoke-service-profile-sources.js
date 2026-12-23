@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
@@ -12,14 +12,15 @@ import {
 import {
   assert,
   closeSession,
-  createSmokeContext,
+  createNoLaunchSmokeContext,
+  readLaunchRecords,
   httpJson,
   parseJsonOutput,
   readResourceContents,
   runCli,
 } from './smoke-utils.js';
 
-const context = createSmokeContext({
+const context = createNoLaunchSmokeContext({
   prefix: 'ab-profile-sources-',
   sessionPrefix: 'profile-sources',
 });
@@ -182,7 +183,7 @@ function assertNoBrowserLaunchState() {
     return;
   }
 
-  const state = JSON.parse(readFileSync(statePath, 'utf8'));
+  const state = readLaunchRecords(statePath);
   const jobs = Object.values(state.jobs ?? {});
   assert(
     jobs.every((job) => !['launch', 'navigate', 'tab_new'].includes(job.action)),

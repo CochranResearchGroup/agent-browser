@@ -1,3 +1,5 @@
+#[path = "workspace_launch_http.rs"]
+mod workspace_launch_http;
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -23,7 +25,7 @@ use crate::native::service_failure_journal::{
     ServiceFailureReferences,
 };
 use crate::native::service_model::ServiceState;
-use crate::native::service_store::{JsonServiceStateStore, ServiceStateStore};
+use crate::native::service_store::JsonServiceStateStore;
 
 #[cfg(test)]
 use super::super::remote_view::{display_content_from_xwininfo, should_probe_route_display};
@@ -39,9 +41,9 @@ use super::dashboard_auth;
 use super::discovery::{discover_sessions, owned_session_port};
 use super::foreign_cdp_control;
 use super::http::{
-    dashboard_asset_response, ensure_service_daemon_session, load_service_state,
-    relay_command_to_daemon, runtime_manifest_json,
-    service_request_command_with_dashboard_generation, service_request_relay_session, CORS_HEADERS,
+    dashboard_asset_response, ensure_service_daemon_session, relay_command_to_daemon,
+    runtime_manifest_json, service_request_command_with_dashboard_generation,
+    service_request_relay_session, CORS_HEADERS,
 };
 
 const DASHBOARD_SERVICE_BACKEND_SESSION: &str = "dashboard-service-backend";
@@ -239,6 +241,11 @@ pub async fn run_dashboard_server(port: u16) {
         }
     };
 
+    if let Ok(path) = super::super::teaching_capture::store_path() {
+        if path.is_file() {
+            super::super::teaching_jobs::wake(path);
+        }
+    }
     loop {
         let Ok((stream, _addr)) = listener.accept().await else {
             break;
@@ -259,11 +266,79 @@ pub(crate) async fn run_native_handoff_http_fixture(listener: TcpListener) {
     }
 }
 
-#[cfg(all(test, unix))]
-pub(crate) fn native_handoff_http_fixture_credentials() -> std::path::PathBuf {
-    dashboard_auth::ensure_dashboard_auth_config()
-        .unwrap()
-        .bootstrap_credential_file
+/// Reuse the same private journal projection on both HTTP adapters. The
+/// authenticated dashboard can browse recent records; the service port can
+/// only resolve a caller-provided occurrence ID from its own refusal response.
+pub(super) async fn write_failure_journal_response(
+    stream: &mut tokio::net::TcpStream,
+    query: Option<&str>,
+    allow_recent: bool,
+) {
+    let limit = query
+        .and_then(|query| {
+            query.split('&').find_map(|part| {
+                let (key, value) = part.split_once('=')?;
+                (key == "limit")
+                    .then(|| value.parse::<usize>().ok())
+                    .flatten()
+            })
+        })
+        .unwrap_or(100);
+    // Disk reads and bounded writer-lock admission must not stall the
+    // dashboard's asynchronous request workers.
+    let occurrence = query.and_then(|query| {
+        url::form_urlencoded::parse(query.as_bytes())
+            .find(|(key, _)| key == "occurrenceId")
+            .map(|(_, value)| value.into_owned())
+    });
+    let readback = tokio::task::spawn_blocking(move || match occurrence {
+        Some(id) => crate::native::service_failure_journal::read_failure_occurrence(&id),
+        None if allow_recent => read_service_failures(limit),
+        None => Err("failure_occurrence_id_required".to_string()),
+    })
+    .await
+    .unwrap_or_else(|_| Err("failure_journal_reader_task_failed".to_string()));
+    match readback {
+        Ok(readback) => {
+            write_json_value(
+                stream,
+                "200 OK",
+                json!({
+                    "success": true,
+                    "data": readback,
+                }),
+            )
+            .await
+        }
+        Err(error) => {
+            let invalid = matches!(
+                error.as_str(),
+                "failure_occurrence_id_invalid" | "failure_occurrence_id_required"
+            );
+            let code = if invalid {
+                error.as_str()
+            } else {
+                "failure_journal_read_failed"
+            };
+            let request_id = uuid::Uuid::new_v4().to_string();
+            let mut response = json!({"success":false,"id":request_id,"error":error,"code":code,"failure":{"code":code}});
+            crate::native::service_failure::attach_public_failure(
+                &mut response,
+                &json!({"action":"failure_log","id":request_id}),
+                "http_failure_journal",
+            );
+            write_json_value(
+                stream,
+                if invalid {
+                    "400 Bad Request"
+                } else {
+                    "500 Internal Server Error"
+                },
+                response,
+            )
+            .await
+        }
+    }
 }
 
 pub(crate) async fn ensure_dashboard_service_backend() {
@@ -304,7 +379,7 @@ where
     Err(last_error.unwrap_or_else(|| "dashboard service backend bootstrap failed".to_string()))
 }
 
-async fn handle_dashboard_connection(mut stream: tokio::net::TcpStream) {
+pub(super) async fn handle_dashboard_connection(mut stream: tokio::net::TcpStream) {
     let mut buf = vec![0u8; 8192];
     let n = match stream.read(&mut buf).await {
         Ok(n) if n > 0 => n,
@@ -341,20 +416,9 @@ async fn handle_dashboard_connection(mut stream: tokio::net::TcpStream) {
     }
 
     if method == "POST" && path == "/api/dashboard-auth/login" {
-        let body_str = read_post_body(&mut stream, &buf, n).await;
-        let response = dashboard_auth::login_response(&headers, &body_str, secure_cookie);
-        if !response.is_success() {
-            append_service_failure_best_effort(
-                &ServiceFailureRecord::new(
-                    ServiceFailureCategory::DashboardAction,
-                    "dashboard_auth",
-                    "login",
-                    "dashboard_login_failed",
-                    "Dashboard authentication did not succeed.",
-                )
-                .with_action("dashboard_login"),
-            );
-        }
+        // Disabled endpoint: never read credentials or enter the former failed-
+        // login journal path. The shared owner handles authentication failures.
+        let response = dashboard_auth::login_response(&headers, "", secure_cookie);
         let _ = stream.write_all(&response.into_http_bytes()).await;
         return;
     }
@@ -401,6 +465,12 @@ async fn handle_dashboard_connection(mut stream: tokio::net::TcpStream) {
             }
         };
         let _ = stream.write_all(response.as_bytes()).await;
+        return;
+    }
+
+    if path.starts_with("/api/native-remote-view/") && path.ends_with("/mode") {
+        super::native_browser_mode::handle(&mut stream, &buf, n, method, path, query, &headers)
+            .await;
         return;
     }
 
@@ -452,13 +522,33 @@ async fn handle_dashboard_connection(mut stream: tokio::net::TcpStream) {
             ("Sec-Fetch-Mode".into(), "navigate".into()),
             ("Sec-Fetch-Dest".into(), "document".into()),
         ];
-        let response = match super::remote_view_presentation::resolve_location(
-            id,
-            Some(&operator),
-            &navigation,
-        )
-        .await
-        {
+        let destination = if headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("x-remote-view-destination")
+                && value == "desktop-generation-v1"
+        }) {
+            match super::remote_view_presentation::administrator_destination(id).await {
+                Err(reason)
+                    if matches!(
+                        reason.as_str(),
+                        "remote_view_tab_handoff_session_unavailable"
+                            | "remote_view_tab_handoff_tab_unavailable"
+                            | "remote_view_tab_handoff_browser_unavailable"
+                    ) =>
+                {
+                    super::remote_view_presentation::resolve_location(
+                        id,
+                        Some(&operator),
+                        &navigation,
+                    )
+                    .await
+                }
+                other => other,
+            }
+        } else {
+            super::remote_view_presentation::resolve_location(id, Some(&operator), &navigation)
+                .await
+        };
+        let response = match destination {
             Ok(location) => {
                 let body = json!({"schemaVersion":1,"location":location}).to_string();
                 format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
@@ -478,13 +568,95 @@ async fn handle_dashboard_connection(mut stream: tokio::net::TcpStream) {
                 return;
             }
             Err(err) => {
-                write_json_error(&mut stream, "500 Internal Server Error", &err).await;
+                let response = dashboard_auth::authentication_error_response(&err);
+                let _ = stream.write_all(&response.into_http_bytes()).await;
                 return;
             }
         }
     } else {
         None
     };
+
+    if path == "/api/dashboard/siteguides" {
+        let body = if method == "POST" {
+            read_post_body(&mut stream, &buf, n).await
+        } else {
+            String::new()
+        };
+        super::http::handle_siteguides_http(&mut stream, method, &body, &headers, secure_cookie)
+            .await;
+        return;
+    }
+
+    if path == "/api/dashboard/profile-library" {
+        let body = if method == "POST" {
+            read_post_body(&mut stream, &buf, n).await
+        } else {
+            String::new()
+        };
+        super::http::handle_profile_library_http(
+            &mut stream,
+            method,
+            &body,
+            &headers,
+            secure_cookie,
+        )
+        .await;
+        return;
+    }
+
+    if method == "POST" && path == "/api/dashboard/session-close" {
+        let body = read_post_body(&mut stream, &buf, n).await;
+        let Some(mut command) = workspace_session_close_command(&body) else {
+            write_json_error(
+                &mut stream,
+                "400 Bad Request",
+                "workspace_session_close_target_invalid",
+            )
+            .await;
+            return;
+        };
+        let result: Result<Value, String> = async {
+            dashboard_auth::sign_session_close(
+                &mut command,
+                authenticated_dashboard_user
+                    .as_deref()
+                    .ok_or("session_close_login_required")?,
+            )?;
+            ensure_service_daemon_session(DASHBOARD_SERVICE_BACKEND_SESSION, Some(&command))
+                .await?;
+            let reply =
+                relay_command_to_daemon(DASHBOARD_SERVICE_BACKEND_SESSION, &command.to_string())
+                    .await?;
+            serde_json::from_str(&reply)
+                .map_err(|_| "workspace_session_close_response_invalid".into())
+        }
+        .await;
+        match result {
+            Ok(reply) => write_json_value(&mut stream, "200 OK", reply).await,
+            Err(error) => write_json_error(&mut stream, "502 Bad Gateway", &error).await,
+        }
+        return;
+    }
+
+    if path == "/api/dashboard/browser-launch" {
+        let body = if method == "POST" {
+            read_post_body(&mut stream, &buf, n).await
+        } else {
+            String::new()
+        };
+        workspace_launch_http::handle(
+            &mut stream,
+            method,
+            query,
+            &body,
+            authenticated_dashboard_user.as_deref().unwrap_or(""),
+            &headers,
+            secure_cookie,
+        )
+        .await;
+        return;
+    }
 
     // This route follows the ordinary dashboard authentication gate above.
     // Opening the durable handoff restores its browser before the native viewer redirect.
@@ -633,6 +805,21 @@ async fn handle_dashboard_connection(mut stream: tokio::net::TcpStream) {
 
     if method == "GET" && path == "/api/models" {
         handle_models_request(&mut stream, origin.as_deref()).await;
+        return;
+    }
+
+    if super::remote_view_presentation::is_im_receipts_browser_post(method, path) {
+        let Some(username) = authenticated_dashboard_user.as_deref() else {
+            let response = dashboard_auth::unauthorized_api_response(secure_cookie);
+            let _ = stream.write_all(&response.into_http_bytes()).await;
+            return;
+        };
+        let body = read_post_body(&mut stream, &buf, n).await;
+        let response = super::remote_view_presentation::authenticated_im_receipts_browser_response(
+            path, &body, &headers, username,
+        )
+        .await;
+        let _ = stream.write_all(&response.into_http_bytes()).await;
         return;
     }
 
@@ -805,6 +992,24 @@ fn stream_api_port(path: &str) -> Option<u16> {
     }
 }
 
+/// The rail submits identities only. The server fixes the effect to one task.
+pub(super) fn workspace_session_close_command(body: &str) -> Option<Value> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Target {
+        session_id: String,
+        browser_id: String,
+    }
+    let target: Target = serde_json::from_str(body).ok()?;
+    if target.session_id.is_empty() || target.browser_id.is_empty() {
+        return None;
+    }
+    Some(
+        json!({"action":"browser_session_close","sessionId":target.session_id,
+                "browserId":target.browser_id,"scope":"task","leaveOpen":false}),
+    )
+}
+
 async fn handle_service_api_request(
     stream: &mut tokio::net::TcpStream,
     method: &str,
@@ -854,6 +1059,50 @@ async fn handle_service_api_request(
             // The backend stamps its runtime lane during daemon relay. Keep an
             // addressed task on its existing owner rather than borrowing the
             // dashboard backend's launch and profile configuration.
+            if let Some(session_name) = session.as_str().filter(|name| {
+                !name.is_empty() && *name != "." && *name != ".." && !name.contains(['/', '\\'])
+            }) {
+                if crate::connection::daemon_ready(session_name) {
+                    // Managed lanes share an authenticated command endpoint and
+                    // need not publish a legacy HTTP stream. Relay once to the
+                    // addressed owner, without acquisition or backend fallback.
+                    let result = timeout(
+                        Duration::from_secs(90),
+                        relay_command_to_daemon(session_name, body),
+                    )
+                    .await;
+                    match result {
+                        Ok(Ok(response)) => match serde_json::from_str::<Value>(&response) {
+                            Ok(response) => write_json_value(stream, "200 OK", response).await,
+                            Err(_) => {
+                                write_json_error(
+                                    stream,
+                                    "502 Bad Gateway",
+                                    "browser_command_owner_response_invalid",
+                                )
+                                .await;
+                            }
+                        },
+                        Ok(Err(_)) => {
+                            write_json_error(
+                                stream,
+                                "502 Bad Gateway",
+                                "browser_command_owner_relay_failed",
+                            )
+                            .await;
+                        }
+                        Err(_) => {
+                            write_json_error(
+                                stream,
+                                "504 Gateway Timeout",
+                                "browser_command_owner_timeout",
+                            )
+                            .await;
+                        }
+                    }
+                    return;
+                }
+            }
             let Some(port) = session.as_str().and_then(session_port_for_name) else {
                 write_json_error(
                     stream,
@@ -866,13 +1115,11 @@ async fn handle_service_api_request(
             browser_command_port = Some(port);
         }
     }
-    if method == "GET"
-        && route == "/api/service/status"
-        && query_params(query)
-            .iter()
-            .any(|(key, value)| key == "projection" && value == "workspace")
+    if let Some(rail_only) = (method == "GET" && route == "/api/service/status")
+        .then(|| super::http::workspace_projection_query(query))
+        .flatten()
     {
-        match super::http::workspace_status_response().await {
+        match super::http::workspace_status_response(rail_only).await {
             Ok(value) => write_json_value(stream, "200 OK", value).await,
             Err(error) => write_json_error(stream, "503 Service Unavailable", &error).await,
         }
@@ -951,45 +1198,7 @@ async fn handle_service_api_request(
         return;
     }
     if method == "GET" && split_path_query(path).0 == "/api/service/failures" {
-        let limit = split_path_query(path)
-            .1
-            .and_then(|query| {
-                query.split('&').find_map(|part| {
-                    let (key, value) = part.split_once('=')?;
-                    (key == "limit")
-                        .then(|| value.parse::<usize>().ok())
-                        .flatten()
-                })
-            })
-            .unwrap_or(100);
-        // Disk reads and bounded writer-lock admission must not stall the
-        // dashboard's asynchronous request workers.
-        let readback = tokio::task::spawn_blocking(move || read_service_failures(limit))
-            .await
-            .unwrap_or_else(|_| Err("failure_journal_reader_task_failed".to_string()));
-        match readback {
-            Ok(readback) => {
-                write_json_value(
-                    stream,
-                    "200 OK",
-                    json!({
-                        "success": true,
-                        "data": readback,
-                    }),
-                )
-                .await
-            }
-            Err(error) => {
-                write_json_error_with_code(
-                    stream,
-                    "500 Internal Server Error",
-                    &error,
-                    Some("failure_journal_read_failed"),
-                    None,
-                )
-                .await
-            }
-        }
+        write_failure_journal_response(stream, split_path_query(path).1, true).await;
         return;
     }
     if method == "POST" && split_path_query(path).0 == "/api/service/failure-observation" {
@@ -1194,8 +1403,29 @@ async fn handle_service_api_request(
         }
 
         if path == "/api/service/request" {
-            let state = load_service_state();
-            let command = match service_request_command_with_dashboard_generation(
+            let started = std::time::Instant::now();
+            let profile_context = dashboard_focus_state(body);
+            let state_source = if profile_context.is_some() {
+                "profilePolicy"
+            } else {
+                "serviceState"
+            };
+            let state = match profile_context.map_or_else(super::http::checked_service_state, Ok) {
+                Ok(state) => state,
+                Err(error) => {
+                    let error =
+                        crate::service_recovery::marked_read_failure(&error).unwrap_or(&error);
+                    write_json_value(
+                        stream,
+                        "503 Service Unavailable",
+                        crate::service_recovery::unavailable(error),
+                    )
+                    .await;
+                    return;
+                }
+            };
+            let state_loaded = started.elapsed();
+            let mut command = match service_request_command_with_dashboard_generation(
                 body,
                 Some(&state),
                 authenticated_dashboard_user,
@@ -1210,19 +1440,22 @@ async fn handle_service_api_request(
                     return;
                 }
             };
+            let signer_stages = command
+                .as_object_mut()
+                .and_then(|object| object.remove("dashboardSignerStagesMs"));
             let session_name =
                 service_request_relay_session(DASHBOARD_SERVICE_BACKEND_SESSION, body, &command);
             if service_request_requires_daemon_relay(&command) {
                 // The shared runtime already owns an existing tab. A missing
                 // legacy HTTP lane is not evidence that its owner needs launch.
-                let preparation =
-                    if crate::native::browser_session_host::existing_native_task_handoff(&command)
-                        && crate::connection::daemon_ready(&session_name)
-                    {
-                        Ok(())
-                    } else {
-                        ensure_service_daemon_session(&session_name, Some(&command)).await
-                    };
+                let normalized = started.elapsed();
+                let preparation = if existing_native_owner_request(&command)
+                    && crate::connection::daemon_ready(&session_name)
+                {
+                    Ok(())
+                } else {
+                    ensure_service_daemon_session(&session_name, Some(&command)).await
+                };
                 if let Err(err) = preparation {
                     record_durable_handoff_gateway_failure(
                         &command,
@@ -1240,6 +1473,7 @@ async fn handle_service_api_request(
                     .await;
                     return;
                 }
+                let owner_ready = started.elapsed();
                 let command_body = command.to_string();
                 match timeout(
                     DASHBOARD_REMOTE_VIEW_HANDOFF_PROXY_TIMEOUT,
@@ -1248,7 +1482,21 @@ async fn handle_service_api_request(
                 .await
                 {
                     Ok(Ok(response)) => match serde_json::from_str::<Value>(&response) {
-                        Ok(response) => write_json_value(stream, "200 OK", response).await,
+                        Ok(mut response) => {
+                            if command["focusTiming"] == true && response.is_object() {
+                                if let Some(stages) = signer_stages {
+                                    response["dashboardSignerStagesMs"] = stages;
+                                }
+                                response["dashboardStateSource"] = json!(state_source);
+                                response["dashboardStagesMs"] = json!({
+                                    "loadServiceState": state_loaded.as_millis(),
+                                    "normalizeAndSign": (normalized - state_loaded).as_millis(),
+                                    "prepareOwner": (owner_ready - normalized).as_millis(),
+                                    "relay": (started.elapsed() - owner_ready).as_millis(),
+                                });
+                            }
+                            write_json_value(stream, "200 OK", response).await;
+                        }
                         Err(err) => {
                             record_durable_handoff_gateway_failure(
                                 &command,
@@ -1448,9 +1696,63 @@ async fn handle_service_api_request(
     .await;
 }
 
+/// Exact native selections use the managed owner for browser and tab identity.
+/// Route selection, explicit leases, and legacy requests use the full state.
+fn dashboard_focus_state(body: &str) -> Option<ServiceState> {
+    use crate::native::service_lease_mode::{profile_lease_mode_from_env, ProfileLeaseMode};
+    use crate::native::service_store::LockedServiceStateRepository;
+
+    let request: Value = serde_json::from_str(body).ok()?;
+    let params = &request["params"];
+    let action = request["action"].as_str()?;
+    let browser = request["browserId"].as_str()?;
+    let session = request["sessionName"].as_str()?;
+    if !matches!(action, "view_focus" | "remote_view_open")
+        || !browser.starts_with("browser:")
+        || session.trim().is_empty()
+        || params["operatorFocus"] != true
+        || params["existingDesktopSelection"] != true
+        || params["targetId"]
+            .as_str()
+            .is_none_or(|id| id.trim().is_empty())
+        || params.get("browserId").is_some_and(|id| id != browser)
+        || params
+            .get("sessionName")
+            .is_some_and(|name| name != session)
+        || ["url", "routeId", "controllerLeaseId", "args"]
+            .iter()
+            .any(|key| request.get(*key).is_some() || params.get(*key).is_some())
+        || (action == "remote_view_open"
+            && profile_lease_mode_from_env().ok()? == ProfileLeaseMode::UnsafeClaimAny)
+    {
+        return None;
+    }
+    LockedServiceStateRepository::default_json()
+        .ok()?
+        .load_operator_focus_context(&json!({"browserId": browser, "operatorFocus": true}))
+        .ok()
+}
+
 fn service_request_requires_daemon_relay(command: &Value) -> bool {
     command.get("action").and_then(Value::as_str) == Some("service_remote_view_handoff_resolve")
-        || crate::native::browser_session_host::existing_native_task_handoff(command)
+        || existing_native_owner_request(command)
+}
+
+/// Existing managed tabs are addressed over the shared host socket. Logical
+/// sessions need no separately enabled HTTP stream to focus their owned tab.
+fn existing_native_owner_request(command: &Value) -> bool {
+    crate::native::browser_session_host::existing_native_task_handoff(command)
+        || (command["action"] == "view_focus"
+            && command["operatorFocus"] == true
+            && command["dryRun"] != true
+            && command["browserId"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("browser:"))
+            && ["sessionName", "targetId"].iter().all(|key| {
+                command[*key]
+                    .as_str()
+                    .is_some_and(|value| !value.trim().is_empty())
+            }))
 }
 
 fn record_durable_handoff_gateway_failure(
@@ -1614,8 +1916,9 @@ fn service_request_handoff_proxy_command_body(
     body: &str,
     authenticated_dashboard_user: &str,
 ) -> Option<Result<(String, String), crate::native::service_request::ServiceRequestRejection>> {
+    service_request_handoff_id(path, body)?;
     let state_path = JsonServiceStateStore::default_path().ok()?;
-    let state = JsonServiceStateStore::new(state_path).load().ok()?;
+    let state = crate::native::service_state_source::load_existing(&state_path).ok()?;
     service_request_handoff_proxy_command_body_from_state(
         path,
         body,
@@ -1647,11 +1950,7 @@ fn service_request_handoff_proxy_command_body_from_state(
     )
 }
 
-fn service_request_handoff_target_session_name_from_state(
-    path: &str,
-    body: &str,
-    state: &ServiceState,
-) -> Option<String> {
+fn service_request_handoff_id(path: &str, body: &str) -> Option<String> {
     let (path, _) = split_path_query(path);
     if path != "/api/service/request" {
         return None;
@@ -1669,7 +1968,16 @@ fn service_request_handoff_target_session_name_from_state(
     if handoff_id.is_empty() {
         return None;
     }
-    let handoff = state.remote_view_handoffs.get(handoff_id)?;
+    Some(handoff_id.to_owned())
+}
+
+fn service_request_handoff_target_session_name_from_state(
+    path: &str,
+    body: &str,
+    state: &ServiceState,
+) -> Option<String> {
+    let handoff_id = service_request_handoff_id(path, body)?;
+    let handoff = state.remote_view_handoffs.get(&handoff_id)?;
     if let Some(session_name) = remote_view_handoff_ready_owner_session(state, handoff)
         .and_then(|session_name| normalize_service_request_session_name(&session_name))
     {
@@ -3817,8 +4125,16 @@ async fn service_api_cli_fallback(method: &str, path: &str) -> Option<String> {
 }
 
 fn dashboard_cli_fallback_http_response(body: String) -> String {
+    let status = if body.contains("service_state_unavailable")
+        && serde_json::from_str::<Value>(&body).is_ok_and(|value| {
+            value["success"] == false && value["recovery"]["code"] == "service_state_unavailable"
+        }) {
+        "503 Service Unavailable"
+    } else {
+        "200 OK"
+    };
     format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n{CORS_HEADERS}\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n{CORS_HEADERS}\r\n",
         body.len()
     ) + &body
 }
@@ -3918,7 +4234,11 @@ async fn exec_agent_browser_args(args: Vec<String>) -> Result<String, String> {
     }
 }
 
-async fn write_json_error(stream: &mut tokio::net::TcpStream, status: &str, error: &str) {
+pub(super) async fn write_json_error(
+    stream: &mut tokio::net::TcpStream,
+    status: &str,
+    error: &str,
+) {
     write_json_error_with_code(stream, status, error, None, None).await;
 }
 
@@ -3947,8 +4267,41 @@ fn json_error_http_response(
         body["code"] = json!(code);
     }
     if let Some(details) = details {
+        // Preserve an existing owner failure/occurrence when the gateway has
+        // already received one. A gateway error itself never proves no effect.
+        if details["failure"].is_object() {
+            body["failure"] = details["failure"].clone();
+        }
         body["details"] = details;
     }
+    if !body["failure"].is_object() {
+        if let Some(code) = code {
+            body["failure"] = json!({"code":code,"effectState":"effect_uncertain"});
+        }
+    }
+    let request = body
+        .pointer("/details/requestId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty() && id.len() <= 128)
+        .map(str::to_owned)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let action = body
+        .pointer("/details/action")
+        .and_then(Value::as_str)
+        .filter(|value| {
+            !value.is_empty()
+                && value.len() <= 128
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        })
+        .unwrap_or("dashboard_http_gateway")
+        .to_owned();
+    crate::native::service_failure::attach_public_failure(
+        &mut body,
+        &json!({"action":action,"requestId":request}),
+        "http_dashboard_gateway",
+    );
     let body = body.to_string();
     let response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n{CORS_HEADERS}\r\n",
@@ -3959,19 +4312,36 @@ fn json_error_http_response(
     bytes
 }
 
-async fn write_json_value(stream: &mut tokio::net::TcpStream, status: &str, value: Value) {
+pub(super) async fn write_json_value(
+    stream: &mut tokio::net::TcpStream,
+    status: &str,
+    value: Value,
+) {
+    write_json_value_with_headers(stream, status, value, "").await;
+}
+
+pub(super) async fn write_json_value_with_headers(
+    stream: &mut tokio::net::TcpStream,
+    status: &str,
+    value: Value,
+    additional_headers: &str,
+) {
     let body = serde_json::to_string(&value).unwrap_or_else(|_| {
         r#"{"success":false,"error":"Failed to serialize JSON response"}"#.to_string()
     });
     let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n{CORS_HEADERS}\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n{additional_headers}{CORS_HEADERS}\r\n",
         body.len()
     );
     let _ = stream.write_all(response.as_bytes()).await;
     let _ = stream.write_all(body.as_bytes()).await;
 }
 
-async fn read_post_body(stream: &mut tokio::net::TcpStream, initial: &[u8], n: usize) -> String {
+pub(super) async fn read_post_body(
+    stream: &mut tokio::net::TcpStream,
+    initial: &[u8],
+    n: usize,
+) -> String {
     use tokio::io::AsyncReadExt;
 
     let header_end = initial[..n]
@@ -4145,6 +4515,118 @@ pub(super) async fn spawn_session(body: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     #[tokio::test]
+    async fn mounted_im_receipts_actions_use_the_authenticated_dashboard_actor() {
+        use sha2::{Digest, Sha256};
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        async fn exchange(path: &str, headers: &str, body: &str) -> Vec<u8> {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                handle_dashboard_connection(stream).await;
+            });
+            client
+                .write_all(
+                    format!("POST {path} HTTP/1.1\r\nHost: localhost\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes(),
+                )
+                .await
+                .unwrap();
+            let mut response = Vec::new();
+            timeout(Duration::from_secs(60), client.read_to_end(&mut response))
+                .await
+                .unwrap()
+                .unwrap();
+            server.await.unwrap();
+            response
+        }
+
+        let ingress = dashboard_auth::test_ingress::TestIngress::start();
+        let authenticated = format!("Cookie: {}\r\n", ingress.cookie("admin"));
+        let app = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let env = EnvGuard::new(&[
+            "IM_RECEIPTS_LOCAL_API_BASE_URL",
+            "AGENT_BROWSER_REMOTE_VIEW_PUBLIC_ORIGIN",
+        ]);
+        env.set(
+            "IM_RECEIPTS_LOCAL_API_BASE_URL",
+            &format!("http://{}", app.local_addr().unwrap()),
+        );
+        env.set(
+            "AGENT_BROWSER_REMOTE_VIEW_PUBLIC_ORIGIN",
+            "https://view.example.test",
+        );
+
+        let profile = "im-receipts-google-voice-fixture";
+        let operation = "b4121254-7285-4bf0-b7d1-803ea5ea6b74";
+        let body =
+            json!({"profileId": profile, "operationId": operation, "actor": "forged"}).to_string();
+        let open = "/api/service/im-receipts/live-view";
+        let control = "/api/service/im-receipts/take-control";
+        assert_eq!(
+            http_response_status(&exchange(open, "Sec-Fetch-Site: same-origin\r\n", &body).await),
+            Some(401)
+        );
+        for site in ["cross-site", "same-site"] {
+            let headers = format!("{authenticated}Sec-Fetch-Site: {site}\r\n");
+            assert_eq!(
+                http_response_status(&exchange(control, &headers, &body).await),
+                Some(403)
+            );
+        }
+        assert!(timeout(Duration::from_millis(50), app.accept())
+            .await
+            .is_err());
+
+        let actor = format!("{:x}", Sha256::digest(b"admin"));
+        let app_server = tokio::spawn(async move {
+            for (action, capability, presentation) in [
+                ("live-view", "observe", "automation"),
+                ("take-control", "control", "operator_handoff"),
+            ] {
+                let (stream, _) = app.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                let expected = if action == "take-control" {
+                    format!("POST /v1/internal/google-browser/{action}?profile={profile}&operationId={operation}&actor={actor} HTTP/1.1\r\n")
+                } else {
+                    format!(
+                        "POST /v1/internal/google-browser/{action}?profile={profile} HTTP/1.1\r\n"
+                    )
+                };
+                assert_eq!(line, expected);
+                loop {
+                    line.clear();
+                    if stream.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    assert!(!line.to_ascii_lowercase().starts_with("cookie:"));
+                }
+                if action == "live-view" {
+                    tokio::time::sleep(Duration::from_secs(31)).await;
+                }
+                let payload = json!({"success":true,"data":{"path":"/view/fixture","capability":capability,"presentation":presentation}}).to_string();
+                stream.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}", payload.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let headers = format!("{authenticated}Sec-Fetch-Site: same-origin\r\n");
+        for path in [open, control] {
+            let response = exchange(path, &headers, &body).await;
+            assert_eq!(http_response_status(&response), Some(200));
+            let body: Value =
+                serde_json::from_slice(http_response_body(&response).unwrap()).unwrap();
+            assert_eq!(
+                body["data"]["url"],
+                "https://view.example.test/view/fixture"
+            );
+        }
+        app_server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn authenticated_browser_commands_cross_the_real_dashboard_listener() {
         struct Scratch(std::path::PathBuf);
         impl Drop for Scratch {
@@ -4188,31 +4670,9 @@ mod tests {
             scratch.0.to_str().unwrap(),
         );
         env.remove("AGENT_BROWSER_DASHBOARD_AUTH_FILE");
-        let config = dashboard_auth::ensure_dashboard_auth_config().unwrap();
-        let credentials = std::fs::read_to_string(config.bootstrap_credential_file).unwrap();
-        let password = credentials
-            .lines()
-            .find_map(|line| {
-                line.strip_prefix("AGENT_BROWSER_DASHBOARD_ADMIN_PASSWORD=\"")
-                    .and_then(|s| s.strip_suffix('"'))
-            })
-            .unwrap();
-        let login = exchange(
-            "POST",
-            "/api/dashboard-auth/login",
-            "",
-            &json!({"username":"admin","password":password}).to_string(),
-        )
-        .await;
-        assert_eq!(http_response_status(&login), Some(200));
-        let login = String::from_utf8(login).unwrap();
-        let cookie = login
-            .lines()
-            .find_map(|line| {
-                line.strip_prefix("Set-Cookie: ")
-                    .and_then(|v| v.split(';').next())
-            })
-            .unwrap();
+        let ingress = dashboard_auth::test_ingress::TestIngress::start();
+        let cookie = ingress.cookie("admin");
+        let cookie = cookie.as_str();
         let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
         env.set(
             "AGENT_BROWSER_DASHBOARD_BACKEND_PORT",
@@ -4258,6 +4718,15 @@ mod tests {
                 "owner identity and confirmation must be forwarded unchanged"
             );
         }
+        let disposal = json!({"action":"browser_session_profile_duplicate","choice":"dispose_copy","operationId":"completed-copy","ownerConfirmed":true});
+        let before_disposal = observed.lock().unwrap().len();
+        let denied = exchange("POST", "/api/command", "", &disposal.to_string()).await;
+        assert_eq!(http_response_status(&denied), Some(401));
+        assert_eq!(observed.lock().unwrap().len(), before_disposal);
+        let result = exchange("POST", "/api/command", cookie, &disposal.to_string()).await;
+        assert_eq!(http_response_status(&result), Some(200));
+        let payload: Value = serde_json::from_slice(http_response_body(&result).unwrap()).unwrap();
+        assert_eq!(payload["data"]["request"], disposal);
         for (method, body, status) in [
             ("GET", "", 405),
             (
@@ -4309,6 +4778,59 @@ mod tests {
         );
         assert_eq!(payload["data"]["request"], body);
         owner_task.await.unwrap();
+        #[cfg(unix)]
+        {
+            use tokio::io::AsyncBufReadExt;
+            let session = "socket-owner";
+            let token = uuid::Uuid::new_v4().to_string();
+            crate::connection::write_daemon_auth_token(session, &token).unwrap();
+            let socket_path = crate::connection::get_socket_path(session);
+            let listener = tokio::net::UnixListener::bind(&socket_path).unwrap();
+            assert!(!sockets.join(format!("{session}.stream")).exists());
+            let owner_task = tokio::spawn(async move {
+                loop {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut stream = tokio::io::BufReader::new(socket);
+                    let mut line = String::new();
+                    if stream.read_line(&mut line).await.unwrap() == 0 {
+                        continue;
+                    }
+                    let request: Value = serde_json::from_str(&line).unwrap();
+                    assert_eq!(request["_agentBrowserAuthToken"], token);
+                    let response =
+                        json!({"success":true,"data":{"owner":"socket-owner","request":request}});
+                    stream
+                        .write_all(format!("{response}\n").as_bytes())
+                        .await
+                        .unwrap();
+                    break;
+                }
+            });
+            let body = json!({"action":"browser_session_mode_convert","sessionId":"exact-task","sessionName":session,"sourceProfileId":"exact-profile","browserId":"exact-browser","choice":"inspect"});
+            let denied = exchange("POST", "/api/command", "", &body.to_string()).await;
+            assert_eq!(http_response_status(&denied), Some(401));
+            for invalid_name in ["", ".", "..", "../other", "other/name", "other\\name"] {
+                let mut invalid = body.clone();
+                invalid["sessionName"] = json!(invalid_name);
+                let result = exchange("POST", "/api/command", cookie, &invalid.to_string()).await;
+                assert_eq!(http_response_status(&result), Some(503));
+            }
+            let result = exchange("POST", "/api/command", cookie, &body.to_string()).await;
+            assert_eq!(
+                http_response_status(&result),
+                Some(200),
+                "an authenticated owner socket must not require a legacy HTTP stream"
+            );
+            let payload: Value =
+                serde_json::from_slice(http_response_body(&result).unwrap()).unwrap();
+            assert_eq!(payload["data"]["owner"], session);
+            for (key, value) in body.as_object().unwrap() {
+                assert_eq!(&payload["data"]["request"][key], value);
+            }
+            owner_task.await.unwrap();
+            std::fs::remove_file(socket_path).unwrap();
+            assert_eq!(observed.lock().unwrap().len(), 4);
+        }
         let body = json!({"action":"browser_session_mode_convert","sessionId":"exact-task","sessionName":"missing-owner","choice":"prepare"});
         let result = exchange("POST", "/api/command", cookie, &body.to_string()).await;
         assert_eq!(
@@ -4316,7 +4838,7 @@ mod tests {
             Some(503),
             "missing owner must not fall back to another lane"
         );
-        assert_eq!(observed.lock().unwrap().len(), 3);
+        assert_eq!(observed.lock().unwrap().len(), 4);
         task.abort();
         let _ = task.await;
     }
@@ -4445,6 +4967,7 @@ mod tests {
             Scratch(std::env::temp_dir().join(format!("p237-{}", uuid::Uuid::new_v4().simple())));
         std::fs::create_dir_all(&scratch.0).unwrap();
         let env = EnvGuard::new(&[
+            "AGENT_BROWSER_NATIVE_HANDOFF_TOKEN_FILE",
             "AGENT_BROWSER_DASHBOARD_AUTH_DIR",
             "AGENT_BROWSER_DASHBOARD_AUTH_FILE",
             "AGENT_BROWSER_REMOTE_VIEW_PUBLIC_ORIGIN",
@@ -4467,30 +4990,9 @@ mod tests {
             "AGENT_BROWSER_SOCKET_DIR",
             scratch.0.join("sockets").to_str().unwrap(),
         );
-        let auth = dashboard_auth::ensure_dashboard_auth_config().unwrap();
-        let credentials = std::fs::read_to_string(auth.bootstrap_credential_file).unwrap();
-        let password = credentials
-            .lines()
-            .find_map(|line| {
-                line.strip_prefix("AGENT_BROWSER_DASHBOARD_ADMIN_PASSWORD=\"")
-                    .and_then(|value| value.strip_suffix('"'))
-            })
-            .expect("synthetic bootstrap credential missing");
-        let login_body = json!({"username":"admin","password":password}).to_string();
-        let login = exchange(format!("POST /api/dashboard-auth/login HTTP/1.1\r\nHost: synthetic.example\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", login_body.len(), login_body)).await;
-        assert_eq!(
-            http_response_status(&login),
-            Some(200),
-            "synthetic HTTP login failed"
-        );
-        let login_text = String::from_utf8(login).unwrap();
-        let cookie = login_text
-            .lines()
-            .find_map(|line| {
-                line.strip_prefix("Set-Cookie: ")
-                    .and_then(|value| value.split(';').next())
-            })
-            .expect("synthetic signed session cookie missing");
+        let ingress = dashboard_auth::test_ingress::TestIngress::start();
+        let cookie = ingress.cookie("admin");
+        let cookie = cookie.as_str();
         let session = format!("p237-{}", uuid::Uuid::new_v4().simple());
         let id = uuid::Uuid::new_v4().to_string();
         let mut store = BrowserSessionSqliteStore::default_sqlite().unwrap();
@@ -4638,7 +5140,7 @@ mod tests {
         env.remove("AGENT_BROWSER_REMOTE_VIEW_DESKTOP_COUNT");
         let provider_thread = std::thread::spawn(move || {
             use std::io::{Read, Write};
-            for _ in 0..6 {
+            for _ in 0..7 {
                 let (mut stream, _) = provider.accept().unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
@@ -4668,6 +5170,40 @@ mod tests {
                 stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
             }
         });
+        let gateway_secret = uuid::Uuid::new_v4().to_string();
+        let secret_path = scratch.0.join("gateway-token");
+        std::fs::write(&secret_path, &gateway_secret).unwrap();
+        std::fs::set_permissions(
+            &secret_path,
+            std::os::unix::fs::PermissionsExt::from_mode(0o600),
+        )
+        .unwrap();
+        env.set(
+            "AGENT_BROWSER_NATIVE_HANDOFF_TOKEN_FILE",
+            secret_path.to_str().unwrap(),
+        );
+        let saved = recovery_reply.lock().unwrap().clone();
+        *recovery_reply.lock().unwrap() =
+            json!({"success":false,"error":"operator_focus_unavailable"});
+        let callback = format!("POST /api/native-remote-view/{id}/resume HTTP/1.1\r\nHost: synthetic.example\r\nAuthorization: Bearer {gateway_secret}\r\nX-Remote-View-Operator: operator-example\r\nX-Remote-View-Destination: desktop-generation-v1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let legacy =
+            exchange(callback.replace("X-Remote-View-Destination: desktop-generation-v1\r\n", ""))
+                .await;
+        assert_eq!(http_response_status(&legacy), Some(503));
+        let before = commands.lock().unwrap().len();
+        let direct = exchange(callback).await;
+        assert_eq!(
+            http_response_status(&direct),
+            Some(200),
+            "owned desktop must open without focus"
+        );
+        assert!(String::from_utf8_lossy(&direct).contains("/1?viewing-generation=4"));
+        assert_eq!(
+            commands.lock().unwrap().len(),
+            before,
+            "desktop navigation waited on the browser daemon"
+        );
+        *recovery_reply.lock().unwrap() = saved;
         let navigation = |extra: &str| {
             format!("GET {path} HTTP/1.1\r\nHost: synthetic.example\r\nCookie: {cookie}\r\n{extra}Connection: close\r\n\r\n")
         };
@@ -4844,12 +5380,17 @@ mod tests {
         let request = || {
             format!("GET {path} HTTP/1.1\r\nHost: synthetic.example\r\nCookie: {cookie}\r\nSec-Fetch-User: ?1\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nConnection: close\r\n\r\n")
         };
-        let expired_response = exchange(request()).await;
-        assert_eq!(http_response_status(&expired_response), Some(410));
+        // This legacy fixture has a deadline but no qualified retention time.
+        // The service cannot establish expiry from the deadline alone.
+        assert!(expired.remote_view_tab_handoffs[&id]
+            .retention_time
+            .is_none());
+        let unqualified_response = exchange(request()).await;
+        assert_eq!(http_response_status(&unqualified_response), Some(503));
         assert_eq!(
             commands.lock().unwrap().len(),
             relay_count,
-            "expired link reached recovery"
+            "unqualified deadline reached recovery"
         );
         let current = store.load_session_state().unwrap();
         let mut deleted = current.clone();
@@ -4891,6 +5432,7 @@ mod tests {
 
     #[tokio::test]
     async fn tab_presentation_endpoint_authenticates_before_provider_resolution() {
+        let _ingress = dashboard_auth::test_ingress::TestIngress::start();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -5158,26 +5700,9 @@ mod tests {
                 }
             })
         };
-        let auth = dashboard_auth::ensure_dashboard_auth_config().unwrap();
-        let credentials = std::fs::read_to_string(auth.bootstrap_credential_file).unwrap();
-        let password = credentials
-            .lines()
-            .find_map(|line| {
-                line.strip_prefix("AGENT_BROWSER_DASHBOARD_ADMIN_PASSWORD=\"")
-                    .and_then(|value| value.strip_suffix('"'))
-            })
-            .unwrap();
-        let login = json!({"username":"admin","password":password}).to_string();
-        let response = exchange(format!("POST /api/dashboard-auth/login HTTP/1.1\r\nHost: synthetic.example\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{login}", login.len())).await;
-        assert_eq!(http_response_status(&response), Some(200));
-        let text = String::from_utf8(response).unwrap();
-        let cookie = text
-            .lines()
-            .find_map(|line| {
-                line.strip_prefix("Set-Cookie: ")
-                    .and_then(|value| value.split(';').next())
-            })
-            .unwrap();
+        let ingress = dashboard_auth::test_ingress::TestIngress::start();
+        let cookie = ingress.cookie("admin");
+        let cookie = cookie.as_str();
         let request = |marker: &str| {
             format!("GET /api/service/status?projection=dashboard-summary HTTP/1.1\r\nHost: synthetic.example\r\nCookie: {cookie}\r\nCache-Control: no-cache\r\n{marker}Connection: close\r\n\r\n")
         };
@@ -5201,53 +5726,59 @@ mod tests {
 
     #[tokio::test]
     async fn dashboard_workspace_status_reads_owner_without_diagnostic_transport() {
-        let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = backend.local_addr().unwrap().port();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let seen = calls.clone();
-        let backend_task = tokio::spawn(async move {
-            let (mut socket, _) = backend.accept().await.unwrap();
-            seen.fetch_add(1, Ordering::SeqCst);
-            let mut request = [0; 4096];
-            socket.read(&mut request).await.unwrap();
-            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 47\r\nConnection: close\r\n\r\n{\"success\":true,\"data\":{\"runtimeLifecycle\":{}}}").await.unwrap();
-        });
-        let env = EnvGuard::new(&["AGENT_BROWSER_DASHBOARD_BACKEND_PORT"]);
-        env.set("AGENT_BROWSER_DASHBOARD_BACKEND_PORT", &port.to_string());
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            handle_service_api_request(
-                &mut socket,
-                "GET",
-                "/api/service/status?projection=workspace",
-                "",
-                "synthetic-operator",
-                true,
-            )
-            .await;
-        });
-        let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
-        let mut response = Vec::new();
-        tokio::time::timeout(Duration::from_secs(2), client.read_to_end(&mut response))
-            .await
-            .unwrap()
-            .unwrap();
-        server.await.unwrap();
-        backend_task.abort();
-        let value: Value = serde_json::from_slice(http_response_body(&response).unwrap()).unwrap();
-        assert_eq!(value["success"], true);
-        assert!(
-            value["data"]["browserRuntime"]["workspace"].is_object(),
-            "{value}"
-        );
-        assert!(value["data"].get("runtimeLifecycle").is_none());
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            0,
-            "workspace read entered diagnostic transport"
-        );
+        for route in [
+            "/api/service/status?projection=workspace",
+            "/api/service/status?projection=rail",
+        ] {
+            let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = backend.local_addr().unwrap().port();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let seen = calls.clone();
+            let backend_task = tokio::spawn(async move {
+                let (mut socket, _) = backend.accept().await.unwrap();
+                seen.fetch_add(1, Ordering::SeqCst);
+                let mut request = [0; 4096];
+                socket.read(&mut request).await.unwrap();
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 47\r\nConnection: close\r\n\r\n{\"success\":true,\"data\":{\"runtimeLifecycle\":{}}}").await.unwrap();
+            });
+            let env = EnvGuard::new(&["AGENT_BROWSER_DASHBOARD_BACKEND_PORT"]);
+            env.set("AGENT_BROWSER_DASHBOARD_BACKEND_PORT", &port.to_string());
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                handle_service_api_request(
+                    &mut socket,
+                    "GET",
+                    route,
+                    "",
+                    "synthetic-operator",
+                    true,
+                )
+                .await;
+            });
+            let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+            let mut response = Vec::new();
+            tokio::time::timeout(Duration::from_secs(2), client.read_to_end(&mut response))
+                .await
+                .unwrap()
+                .unwrap();
+            server.await.unwrap();
+            backend_task.abort();
+            let value: Value =
+                serde_json::from_slice(http_response_body(&response).unwrap()).unwrap();
+            assert_eq!(value["success"], true);
+            assert!(
+                value["data"]["browserRuntime"]["workspace"].is_object(),
+                "{value}"
+            );
+            assert!(value["data"].get("runtimeLifecycle").is_none());
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                0,
+                "workspace read entered diagnostic transport"
+            );
+        }
     }
 
     #[tokio::test]
@@ -7003,6 +7534,13 @@ mod tests {
 
     #[test]
     fn dashboard_gateway_json_error_response_includes_code_and_details() {
+        let directory = std::env::temp_dir().join(format!(
+            "dashboard-gateway-failure-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let guard = crate::test_utils::EnvGuard::new(&["HOME", "AGENT_BROWSER_HOME"]);
+        guard.set("HOME", directory.to_str().unwrap());
+        guard.set("AGENT_BROWSER_HOME", directory.to_str().unwrap());
         let response = json_error_http_response(
             "502 Bad Gateway",
             "Service API proxy failed: invalid JSON response",
@@ -7019,6 +7557,41 @@ mod tests {
         assert_eq!(value["success"], false);
         assert_eq!(value["code"], "invalid_backend_payload");
         assert_eq!(value["details"]["stage"], "response");
+        assert_eq!(
+            value["error"],
+            "Service API proxy failed: invalid JSON response"
+        );
+        assert_eq!(value["failure"]["code"], "invalid_backend_payload");
+        assert_eq!(value["failure"]["effectState"], "effect_uncertain");
+        assert!(value["failure"]["occurrenceId"].is_string(), "{value}");
+        let projected = json_error_http_response(
+            "502 Bad Gateway",
+            "Original owner failure",
+            Some("invalid_backend_payload"),
+            Some(json!({"failure":value["failure"]})),
+        );
+        let projected: Value =
+            serde_json::from_slice(http_response_body(&projected).unwrap()).unwrap();
+        assert_eq!(
+            projected["failure"]["occurrenceId"],
+            value["failure"]["occurrenceId"]
+        );
+        assert_eq!(projected["failure"]["effectState"], "effect_uncertain");
+        drop(guard);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn managed_focus_uses_existing_owner_without_enabling_an_http_stream() {
+        let command = json!({
+            "action": "view_focus",
+            "operatorFocus": true,
+            "browserId": "browser:owned",
+            "sessionName": "managed-session",
+            "targetId": "selected-tab",
+            "existingDesktopSelection": true
+        });
+        assert!(service_request_requires_daemon_relay(&command));
     }
 
     #[test]
@@ -7142,3 +7715,7 @@ mod tests {
         .is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "native_mode_tests.rs"]
+mod native_mode_tests;

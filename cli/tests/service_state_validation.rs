@@ -88,7 +88,7 @@ fn installed_validator_accepts_exact_bytes_without_runtime_writes() {
 }
 
 #[test]
-fn read_commands_do_not_refresh_or_rewrite_service_state() {
+fn help_commands_do_not_refresh_or_rewrite_service_state() {
     let root = TempRoot::new();
     let home = root.path.join("home");
     let service = home.join(".agent-browser/service");
@@ -97,14 +97,12 @@ fn read_commands_do_not_refresh_or_rewrite_service_state() {
     let original = br#"{"schemaVersion":"agent-browser.service-state.v2","stateRevision":7}"#;
     fs::write(&state_path, original).unwrap();
     for args in [
-        vec!["service", "resources", "--json"],
         vec!["service", "--help"],
         vec!["service", "-h"],
         vec!["runtime", "--help"],
         vec!["--help", "service"],
         vec!["runtime", "create", "--help"],
         vec!["eval", "--stdin", "--help"],
-        vec!["runtime", "list", "--json"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_agent-browser"))
             .args(&args)
@@ -133,6 +131,49 @@ fn read_commands_do_not_refresh_or_rewrite_service_state() {
             "{args:?} created authority files: {names:?}"
         );
         assert!(!home.join("sockets").exists(), "{args:?} started a daemon");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ordinary_reads_migrate_once_without_advancing_service_state() {
+    for first in [["service", "resources"], ["runtime", "list"]] {
+        let root = TempRoot::new();
+        let home = root.path.join("home");
+        let service = home.join(".agent-browser/service");
+        fs::create_dir_all(&service).unwrap();
+        let state = service.join("state.json");
+        let original = br#"{"schemaVersion":"agent-browser.service-state.v2","stateRevision":7}"#;
+        fs::write(&state, original).unwrap();
+        let mut previous = None;
+        for _ in 0..2 {
+            let output = Command::new(env!("CARGO_BIN_EXE_agent-browser"))
+                .args(first)
+                .arg("--json")
+                .env("HOME", &home)
+                .env("AGENT_BROWSER_SOCKET_DIR", home.join("sockets"))
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{first:?}: {output:?}");
+            assert!(!home.join("sockets").exists());
+            assert_eq!(fs::read(state.join("legacy/state.json")).unwrap(), original);
+            let db = state.join("service.sqlite3");
+            let bytes = fs::read(&db).unwrap();
+            if let Some(before) = previous.replace(bytes.clone()) {
+                assert_eq!(sha256(&before), sha256(&bytes));
+            }
+            let conn = rusqlite::Connection::open_with_flags(
+                db,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            let revision: String = conn
+                .query_row("SELECT revision FROM service_revision", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(revision, "7");
+        }
     }
 }
 

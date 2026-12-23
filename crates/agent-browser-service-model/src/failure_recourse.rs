@@ -48,6 +48,8 @@ pub enum ServiceRetryDisposition {
     DoNotRetry,
     #[default]
     InspectBeforeRetry,
+    /// A new download is allowed immediately. Never repeat a combined upload.
+    RetryDownloadWithWarning,
     RetrySameRequest,
     RefreshAccessPlan,
 }
@@ -55,6 +57,10 @@ pub enum ServiceRetryDisposition {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ServiceFailureRecourse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occurrence_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logging: Option<Value>,
     pub schema_version: String,
     pub code: String,
     pub axis: ServiceFailureAxis,
@@ -72,6 +78,9 @@ pub struct ServiceFailureRecourse {
     pub holder_operation: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recovery_plan: Option<Value>,
+    /// Compiled exact-code classification complements authoritative owner recovery.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery_registry: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -119,6 +128,9 @@ pub fn operator_focus_failure_code(error: &str) -> Option<&str> {
         code,
         "operator_focus_authority_required"
             | "operator_focus_authority_unproven"
+            | "operator_focus_time_unavailable"
+            | "operator_focus_native_assignment_unproven"
+            | "operator_focus_native_assignment_changed"
             | "operator_focus_binding_required"
             | "operator_focus_binding_changed"
             | "operator_focus_profile_policy_denied"
@@ -134,8 +146,67 @@ pub fn operator_focus_failure_code(error: &str) -> Option<&str> {
     .then_some(code)
 }
 
+pub const DOWNLOAD_RETRY_WARNING: &str = "You can retry the download now. The first attempt may have saved a copy. Check browser Downloads and the requested destination to recover it. Use an unused path and retry only the download, without repeating any upload.";
+
+impl ServiceFailureRecourse {
+    /// The retry is a separate download. Preserve the original effect, cause
+    /// and evidence even if a combined transfer already completed its upload.
+    pub fn with_download_retry(mut self) -> Self {
+        self.retry_disposition = ServiceRetryDisposition::RetryDownloadWithWarning;
+        self.recommended_action = "recover_or_retry_download".into();
+        self.subject = Some(serde_json::json!({
+            "warning": DOWNLOAD_RETRY_WARNING, "retryScope": "download_only"
+        }));
+        self.safe_next_actions = vec![
+            "retry_download_only".into(),
+            "check_browser_downloads".into(),
+            "check_requested_destination".into(),
+            "inspect_service_trace".into(),
+        ];
+        self.hard_stops.retain(|stop| stop != "blind_retry");
+        self
+    }
+}
+
 /// Classify current operation failures. Installer history has no admission role.
 pub fn classify_service_failure(error: &str) -> ServiceFailureRecourse {
+    if error == crate::remote_view_session_pool::POOL_PHYSICAL_CAPACITY_EXHAUSTED {
+        return ServiceFailureRecourse {
+            schema_version: SERVICE_FAILURE_RECOURSE_SCHEMA_VERSION.into(),
+            code: "remote_view_pool_capacity_exhausted".into(),
+            axis: ServiceFailureAxis::Presentation,
+            phase: ServiceFailurePhase::LaunchAdmission,
+            // Earlier steps in this open may already have acquired an assignment.
+            effect_state: ServiceEffectState::EffectUncertain,
+            retry_disposition: ServiceRetryDisposition::InspectBeforeRetry,
+            recommended_action: "inspect_remote_view_pool_capacity".into(),
+            safe_next_actions: vec!["inspect_remote_view_pool_capacity".into()],
+            ..ServiceFailureRecourse::default()
+        };
+    }
+    if error.split(':').next() == Some("automation_input_blocked") {
+        return ServiceFailureRecourse {
+            code: "automation_input_blocked".into(),
+            axis: ServiceFailureAxis::ProfileAccess,
+            phase: ServiceFailurePhase::ChildAdmission,
+            effect_state: ServiceEffectState::NoEffect,
+            retry_disposition: ServiceRetryDisposition::DoNotRetry,
+            recommended_action: "respect_operator_automation_input_setting".into(),
+            safe_next_actions: vec!["observe_automation_status".into()],
+            hard_stops: vec![
+                "enabling_input_without_human_instruction".into(),
+                "replaying_blocked_input".into(),
+            ],
+            ..ServiceFailureRecourse::default()
+        };
+    }
+
+    // Preserve actual browser/CDP provenance before legacy job-word heuristics.
+    // A page exception containing cancellation/timeout prose is never a job's
+    // pre-dispatch proof, and no compatibility message attests no physical input.
+    if let Some(failure) = classify_browser_compatibility_failure(error) {
+        return failure;
+    }
     // Emitted only by freshness input checks before the profile is changed.
     // Storage/commit errors keep their original uncertainty classification.
     if error.starts_with("profile_freshness_invalid:") {
@@ -197,6 +268,8 @@ pub fn classify_service_failure(error: &str) -> ServiceFailureRecourse {
     let download_code = match error {
         "Download was canceled" => Some("download_canceled"),
         "Downloaded file not found at captured path" => Some("download_completion_path_missing"),
+        "Timeout waiting for download to complete" => Some("download_events_unavailable"),
+        "file_transfer fetch download timed out" => Some("download_outcome_uncertain"),
         "file_transfer download click timed out" => Some("download_click_uncertain"),
         _ => error.split_once(':').map(|(code, _)| code).filter(|code| {
             matches!(
@@ -212,6 +285,7 @@ pub fn classify_service_failure(error: &str) -> ServiceFailureRecourse {
                     | "download_destination_exists"
                     | "download_artifact_delivery_failed"
                     | "download_events_unavailable"
+                    | "download_outcome_uncertain"
                     | "download_click_uncertain"
                     | "download_subscription_failed"
                     | "download_subscription_cleanup_failed"
@@ -232,21 +306,10 @@ pub fn classify_service_failure(error: &str) -> ServiceFailureRecourse {
                 _ => ServiceFailureAxis::Unknown,
             },
             phase: ServiceFailurePhase::Finalize,
-            // A combined transfer may already have uploaded or clicked. Never
-            // advertise a safe blind replay after missing completion evidence.
             effect_state: ServiceEffectState::EffectUncertain,
-            retry_disposition: ServiceRetryDisposition::InspectBeforeRetry,
-            recommended_action: "inspect_download_capture".into(),
-            safe_next_actions: vec![
-                "inspect_service_trace".into(),
-                "verify_browser_download_policy_and_artifact_identity".into(),
-            ],
-            hard_stops: vec![
-                "blind_retry".into(),
-                "overwrite_unknown_context_download_policy".into(),
-            ],
             ..ServiceFailureRecourse::default()
-        };
+        }
+        .with_download_retry();
     }
     let code = error.split(':').next().unwrap_or_default();
     if matches!(
@@ -273,6 +336,45 @@ pub fn classify_service_failure(error: &str) -> ServiceFailureRecourse {
             missing_permission: (code == "operator_tab_close_profile_policy_denied")
                 .then(|| "tab_close_any".into()),
             hard_stops: vec!["blind_retry".into(), "impersonate_profile_subject".into()],
+            ..ServiceFailureRecourse::default()
+        };
+    }
+    if let Some(
+        code @ ("operator_focus_native_assignment_unproven"
+        | "operator_focus_native_assignment_changed"),
+    ) = operator_focus_failure_code(error)
+    {
+        return ServiceFailureRecourse {
+            schema_version: SERVICE_FAILURE_RECOURSE_SCHEMA_VERSION.into(),
+            code: code.into(),
+            axis: ServiceFailureAxis::Presentation,
+            phase: ServiceFailurePhase::IngressValidation,
+            effect_state: ServiceEffectState::NoEffect,
+            recommended_action: "inspect_service_trace".into(),
+            safe_next_actions: vec!["inspect_service_trace".into()],
+            executable_next_action: Some(serde_json::json!({
+                "action": "service_trace", "executable": true, "request": {"action": "service_trace"},
+                "purpose": "Inspect the desktop assignment lookup for the selected browser"
+            })),
+            ..ServiceFailureRecourse::default()
+        };
+    }
+    if operator_focus_failure_code(error) == Some("operator_focus_time_unavailable") {
+        return ServiceFailureRecourse {
+            schema_version: SERVICE_FAILURE_RECOURSE_SCHEMA_VERSION.into(),
+            code: "operator_focus_time_unavailable".into(),
+            axis: ServiceFailureAxis::ServiceState,
+            phase: ServiceFailurePhase::IngressValidation,
+            // The final focus check can follow durable handoff preparation.
+            effect_state: ServiceEffectState::EffectUncertain,
+            retry_disposition: ServiceRetryDisposition::InspectBeforeRetry,
+            recommended_action: "inspect_service_trace".into(),
+            safe_next_actions: vec!["inspect_service_trace".into()],
+            executable_next_action: Some(serde_json::json!({
+                "action": "service_trace", "executable": true, "interface": "cli", "command": "agent-browser",
+                "arguments": ["--json", "service", "trace", "--service-name", "agent-browser-dashboard", "--limit", "1"],
+                "purpose": "Inspect the StableTime observation failure, restore the time source or client, and retry focus"
+            })),
             ..ServiceFailureRecourse::default()
         };
     }
@@ -655,7 +757,11 @@ pub fn classify_service_failure(error: &str) -> ServiceFailureRecourse {
             ..ServiceFailureRecourse::default()
         };
     }
-    if error.contains("Control plane worker is stopped") {
+    if matches!(
+        error,
+        "Control plane worker is stopped"
+            | "Control plane worker is stopped while waiting for profile lease"
+    ) {
         return ServiceFailureRecourse {
             schema_version: SERVICE_FAILURE_RECOURSE_SCHEMA_VERSION.to_string(),
             code: "control_plane_worker_stopped".to_string(),
@@ -668,7 +774,10 @@ pub fn classify_service_failure(error: &str) -> ServiceFailureRecourse {
             ..ServiceFailureRecourse::default()
         };
     }
-    if error.contains("cancelled before dispatch") || error == "Cancelled by operator" {
+    if matches!(
+        error,
+        "Service job was cancelled before dispatch" | "Cancelled by operator"
+    ) {
         return ServiceFailureRecourse {
             schema_version: SERVICE_FAILURE_RECOURSE_SCHEMA_VERSION.to_string(),
             code: "service_job_cancelled".to_string(),
@@ -680,7 +789,7 @@ pub fn classify_service_failure(error: &str) -> ServiceFailureRecourse {
             ..ServiceFailureRecourse::default()
         };
     }
-    if error.contains("cancelled while running") {
+    if owner_message(error, "Service job was cancelled while running") {
         return ServiceFailureRecourse {
             schema_version: SERVICE_FAILURE_RECOURSE_SCHEMA_VERSION.to_string(),
             code: "service_job_cancelled".to_string(),
@@ -696,7 +805,9 @@ pub fn classify_service_failure(error: &str) -> ServiceFailureRecourse {
             ..ServiceFailureRecourse::default()
         };
     }
-    if error.contains("timed out") || error.contains("exceeded its persisted") {
+    if owner_message(error, "Service job timed out during route-bound open")
+        || decimal_message(error, "Service job timed out after ", "ms")
+    {
         return ServiceFailureRecourse {
             schema_version: SERVICE_FAILURE_RECOURSE_SCHEMA_VERSION.to_string(),
             code: "service_job_timed_out".to_string(),
@@ -927,6 +1038,172 @@ pub fn classify_service_failure(error: &str) -> ServiceFailureRecourse {
     }
 }
 
+// These recognizers validate the producing owner's finite wire shapes. They
+// never search page prose or infer effect certainty from error text.
+fn owner_message(error: &str, exact: &str) -> bool {
+    error == exact
+        || error
+            .strip_prefix(exact)
+            .is_some_and(|rest| rest.starts_with("; "))
+}
+
+fn decimal_message(error: &str, prefix: &str, suffix: &str) -> bool {
+    error
+        .strip_prefix(prefix)
+        .and_then(|rest| rest.strip_suffix(suffix))
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn cdp_method_message(error: &str, prefix: &str, suffix: &str) -> bool {
+    error
+        .strip_prefix(prefix)
+        .and_then(|rest| rest.split_once(suffix))
+        .is_some_and(|(method, _)| {
+            !method.is_empty()
+                && method.contains('.')
+                && method
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_'))
+        })
+}
+
+/// Exact compatibility messages/prefixes emitted by browser, element, socket
+/// and typed CDP owners. Website exception contents remain opaque; only their
+/// actual `Evaluation error:` wrapper is classified. Raw error data is retained
+/// by the existing response, never copied into a registry/journal subject.
+fn classify_browser_compatibility_failure(error: &str) -> Option<ServiceFailureRecourse> {
+    let mut error = error;
+    for _ in 0..4 {
+        let Some((wrapper, cause)) = error.split_once(':') else {
+            break;
+        };
+        if matches!(
+            wrapper,
+            "workflow_transport_failed" | "workflow_transport_start_failed" | "workflow_cli_failed"
+        ) {
+            error = cause.trim_start();
+        } else {
+            break;
+        }
+    }
+    let code = if error.starts_with("Evaluation error: ") {
+        "browser_action_evaluation_exception"
+    } else if cdp_method_message(error, "CDP error (", "): ") {
+        "browser_action_cdp_protocol_failed"
+    } else if error.starts_with("CDP command timed out: ") {
+        let method = error.strip_prefix("CDP command timed out: ")?;
+        if !method.contains('.') || !method.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_')) { return None; }
+        "browser_action_cdp_timeout"
+    } else if error.starts_with("Failed to serialize CDP command: ") {
+        "browser_action_cdp_serialization_failed"
+    } else if error.starts_with("Failed to send CDP command: ") || error == "CDP response channel closed" {
+        "browser_action_cdp_transport_lost"
+    } else if error.starts_with("Failed to deserialize CDP response for Runtime.evaluate: ") {
+        "browser_action_cdp_response_invalid"
+    } else if error.starts_with("CDP WebSocket connect failed: ") {
+        "browser_action_cdp_connect_failed"
+    } else if error.starts_with("Invalid WebSocket URL: ") || error.starts_with("Invalid CDP URL: ") || error.starts_with("No host in CDP URL: ") {
+        "browser_action_cdp_endpoint_invalid"
+    } else if error.starts_with("Navigation failed: ") {
+        "browser_action_navigation_failed"
+    } else if error.starts_with("Timeout waiting for load state: ") || matches!(error, "Timeout waiting for Page.loadEventFired" | "Timeout waiting for Page.domContentEventFired" | "Timeout waiting for networkidle") {
+        "browser_action_navigation_wait_timeout"
+    } else if decimal_message(error, "Wait timed out after ", "ms") || error == "Operation timed out. The page may still be loading or the element may not exist." {
+        "browser_action_wait_timeout"
+    } else if error == "Event stream closed" || error == "target inventory timed out" {
+        "browser_action_target_observation_unavailable"
+    } else if error.starts_with("Unknown ref: ") || error.starts_with("No objectId for ref ") {
+        "browser_action_reference_stale"
+    } else if error.starts_with("Element not found: ") || error.starts_with("Could not locate element with role=") || error == "Element not found. Verify the selector is correct and the element exists in the DOM." {
+        "browser_action_selector_not_found"
+    } else if error.starts_with("Element '") && error.ends_with("' does not have an href attribute. --new-tab only works on links.") {
+        "browser_action_element_kind_invalid"
+    } else if matches!(error, "Date input is not writable" | "Could not focus or fill the input") {
+        "browser_action_fill_unverified"
+    } else if error == "Invalid date value; expected YYYY-MM-DD" {
+        "browser_action_value_invalid"
+    } else if matches!(error, "Ref does not point to an iframe element" | "Could not resolve frame ID for iframe element" | "Frame not found") || error.starts_with("Ref ") && error.ends_with(" has no backend node id") {
+        "browser_action_frame_unavailable"
+    } else if error == "Element matched multiple results. Use a more specific selector." {
+        "browser_action_selector_ambiguous"
+    } else if error == "Element exists but is not visible. Wait for it to become visible or scroll it into view." {
+        "browser_action_element_not_visible"
+    } else if error == "Another element is covering the target element. Try scrolling or closing overlays." {
+        "browser_action_element_intercepted"
+    } else if error.starts_with("Could not get bounding box for: ") || error.starts_with("AX node has no backendDOMNodeId for role=") || error == "Could not get backendNodeId for file input" || error == "Could not find frame for selector" {
+        "browser_action_element_geometry_unavailable"
+    } else if matches!(error, "Browser not launched" | "No active page" | "Runtime handoff found no retained page targets" | "Cold-launch blank target disappeared during acquisition") {
+        "browser_action_page_unavailable"
+    } else if decimal_message(error, "Tab index ", " out of range") {
+        "browser_action_tab_index_invalid"
+    } else if error == "Cannot close the last tab" {
+        "browser_action_last_tab_close_requires_intent"
+    } else if error == "Can only leave open a launched managed runtime profile" {
+        "browser_action_retention_context_invalid"
+    } else if error.starts_with("Auto-launch failed: ") {
+        "browser_action_launch_failed"
+    } else if error.starts_with("Chrome not found. Checked:\n")
+        || error == "Stock Google Chrome not found. Install it through your operating system or configure a Chromium StealthCDP build."
+    {
+        "browser_action_executable_unavailable"
+    } else if matches!(error, "Cannot use storage_state with profile" | "Cannot use storage_state with extensions" | "Extensions are not supported with Lightpanda" | "Profiles are not supported with Lightpanda" | "Storage state is not supported with Lightpanda" | "File access is not supported with Lightpanda" | "Headed mode is not supported with Lightpanda (headless only)") {
+        "browser_action_launch_options_invalid"
+    } else if matches!(error, "Browser.getWindowForTarget did not return windowId" | "X11 browser property format changed" | "No managed X11 window found for browser close") || error.starts_with("No X11 window found for browser PID ") {
+        "browser_action_native_window_unavailable"
+    } else if ["Failed to create socket directory: ", "Failed to secure socket directory: ", "Failed to generate auth token: ", "Failed to write daemon auth token: ", "Failed to secure daemon auth token: ", "Failed to read daemon auth token: ", "Failed to encode daemon process identity: ", "Failed to write daemon process identity: ", "Failed to secure daemon process identity: ", "Failed to resolve current executable: ", "daemon process identity is unavailable: ", "daemon process identity is invalid: "].iter().any(|prefix| error.starts_with(prefix)) {
+        "browser_action_transport_configuration_failed"
+    } else if error.starts_with("Failed to start daemon: ") || error.starts_with("Daemon process exited during startup:") || error.starts_with("Daemon process exited during startup with no error output.") || error.starts_with("Daemon failed to start (") && error.ends_with(')') {
+        "browser_action_transport_start_failed"
+    } else if error.starts_with("Failed to connect: ") {
+        "browser_action_transport_connect_failed"
+    } else if error.starts_with("Failed to send: ") || error.starts_with("Failed to read: ") {
+        "browser_action_transport_outcome_uncertain"
+    } else if error.starts_with("Invalid response: ") {
+        "browser_action_transport_response_invalid"
+    } else if error == "Command payload must be a JSON object" || error.starts_with("Unknown subaction: ") || error == "Missing 'value' for fill subaction" || error == "At least one of 'selector', 'name', or 'url' is required" {
+        "browser_action_argument_invalid"
+    } else if matches!(error, "evaluate requires serviceTabHandle" | "evaluate requires returnByValue=true so results can be capped" | "evaluate requires script or expression" | "evaluate requires positive timeoutMs" | "evaluate requires positive maxReturnBytes" | "evaluate requires serviceTabHandle.targetId") {
+        "browser_action_evaluate_arguments_invalid"
+    } else if let Some(field) = error.strip_prefix("Missing '").and_then(|rest| rest.strip_suffix("' parameter")) {
+        if !matches!(field, "path" | "name" | "role" | "selector" | "index" | "script" | "source" | "target" | "html" | "url" | "expression" | "requestId" | "text" | "key" | "value" | "timezoneId" | "locale" | "latitude" | "longitude" | "userAgent" | "attribute" | "event") { return None; }
+        "browser_action_argument_missing"
+    } else { return None; };
+    let request = matches!(
+        code,
+        "browser_action_cdp_endpoint_invalid"
+            | "browser_action_tab_index_invalid"
+            | "browser_action_launch_options_invalid"
+            | "browser_action_evaluate_arguments_invalid"
+            | "browser_action_argument_missing"
+            | "browser_action_argument_invalid"
+            | "browser_action_value_invalid"
+    );
+    Some(ServiceFailureRecourse {
+        schema_version: SERVICE_FAILURE_RECOURSE_SCHEMA_VERSION.to_string(),
+        code: code.into(),
+        axis: if request {
+            ServiceFailureAxis::Request
+        } else {
+            ServiceFailureAxis::LifecycleOwner
+        },
+        phase: if request {
+            ServiceFailurePhase::IngressValidation
+        } else {
+            ServiceFailurePhase::Unknown
+        },
+        effect_state: ServiceEffectState::EffectUncertain,
+        retry_disposition: ServiceRetryDisposition::InspectBeforeRetry,
+        recommended_action: "inspect_original_task_and_current_owner".into(),
+        reuse_allowed: false,
+        safe_next_actions: vec![
+            "inspect_original_task_operation".into(),
+            "observe_current_original_target".into(),
+        ],
+        hard_stops: vec!["blind_retry".into(), "infer_no_effect_from_message".into()],
+        ..ServiceFailureRecourse::default()
+    })
+}
+
 fn failure_metadata_value<'a>(error: &'a str, key: &str) -> Option<&'a str> {
     error
         .split(';')
@@ -940,6 +1217,190 @@ mod tests {
     use super::*;
     use crate::{ProfileConnectionState, ProfileIdentityAssurance, ProfilePermission};
     use serde_json::json;
+
+    #[test]
+    fn browser_compatibility_recognition_preserves_original_uncertainty() {
+        for (error, code) in [
+            (
+                "Evaluation error: Error: Service job was cancelled before dispatch",
+                "browser_action_evaluation_exception",
+            ),
+            (
+                "CDP error (Runtime.evaluate): Element not found: #button",
+                "browser_action_cdp_protocol_failed",
+            ),
+            (
+                "CDP command timed out: Input.dispatchMouseEvent",
+                "browser_action_cdp_timeout",
+            ),
+            (
+                "Failed to serialize CDP command: invalid payload",
+                "browser_action_cdp_serialization_failed",
+            ),
+            (
+                "Failed to send CDP command: closed",
+                "browser_action_cdp_transport_lost",
+            ),
+            (
+                "CDP response channel closed",
+                "browser_action_cdp_transport_lost",
+            ),
+            (
+                "Failed to deserialize CDP response for Runtime.evaluate: missing result",
+                "browser_action_cdp_response_invalid",
+            ),
+            (
+                "CDP WebSocket connect failed: refused",
+                "browser_action_cdp_connect_failed",
+            ),
+            (
+                "Invalid CDP URL: relative URL without a base",
+                "browser_action_cdp_endpoint_invalid",
+            ),
+            (
+                "Navigation failed: net::ERR_NAME_NOT_RESOLVED",
+                "browser_action_navigation_failed",
+            ),
+            (
+                "Timeout waiting for Page.loadEventFired",
+                "browser_action_navigation_wait_timeout",
+            ),
+            ("Wait timed out after 1000ms", "browser_action_wait_timeout"),
+            ("Unknown ref: e3", "browser_action_reference_stale"),
+            (
+                "Element not found: #button",
+                "browser_action_selector_not_found",
+            ),
+            (
+                "Element matched multiple results. Use a more specific selector.",
+                "browser_action_selector_ambiguous",
+            ),
+            ("Element exists but is not visible. Wait for it to become visible or scroll it into view.", "browser_action_element_not_visible"),
+            ("Another element is covering the target element. Try scrolling or closing overlays.", "browser_action_element_intercepted"),
+            ("Could not get bounding box for: #input", "browser_action_element_geometry_unavailable"),
+            ("Element '#link' does not have an href attribute. --new-tab only works on links.", "browser_action_element_kind_invalid"),
+            ("Could not focus or fill the input", "browser_action_fill_unverified"),
+            ("Invalid date value; expected YYYY-MM-DD", "browser_action_value_invalid"),
+            ("Ref does not point to an iframe element", "browser_action_frame_unavailable"),
+            ("Event stream closed", "browser_action_target_observation_unavailable"),
+            ("Can only leave open a launched managed runtime profile", "browser_action_retention_context_invalid"),
+            ("Auto-launch failed: original owner refused", "browser_action_launch_failed"),
+            ("Chrome not found. Checked:\n  configured original cache", "browser_action_executable_unavailable"),
+            ("Stock Google Chrome not found. Install it through your operating system or configure a Chromium StealthCDP build.", "browser_action_executable_unavailable"),
+            ("Profiles are not supported with Lightpanda", "browser_action_launch_options_invalid"),
+            ("No managed X11 window found for browser close", "browser_action_native_window_unavailable"),
+            ("Failed to connect: connection refused", "browser_action_transport_connect_failed"),
+            ("Invalid response: expected value", "browser_action_transport_response_invalid"),
+            ("Unknown subaction: unreviewed", "browser_action_argument_invalid"),
+            ("Failed to read daemon auth token: permission denied", "browser_action_transport_configuration_failed"),
+            ("Failed to start daemon: missing executable", "browser_action_transport_start_failed"),
+            ("workflow_transport_failed: Failed to read: original reply lost", "browser_action_transport_outcome_uncertain"),
+            ("workflow_cli_failed: Evaluation error: Error: cancelled before dispatch", "browser_action_evaluation_exception"),
+            ("Browser not launched", "browser_action_page_unavailable"),
+            (
+                "Tab index 12 out of range",
+                "browser_action_tab_index_invalid",
+            ),
+            (
+                "Cannot close the last tab",
+                "browser_action_last_tab_close_requires_intent",
+            ),
+            (
+                "Failed to read: connection reset",
+                "browser_action_transport_outcome_uncertain",
+            ),
+            (
+                "Missing 'selector' parameter",
+                "browser_action_argument_missing",
+            ),
+            (
+                "evaluate requires positive timeoutMs",
+                "browser_action_evaluate_arguments_invalid",
+            ),
+        ] {
+            let failure = classify_service_failure(error);
+            assert_eq!(failure.code, code, "{error}");
+            assert_eq!(
+                failure.effect_state,
+                ServiceEffectState::EffectUncertain,
+                "{error}"
+            );
+            assert_eq!(
+                failure.retry_disposition,
+                ServiceRetryDisposition::InspectBeforeRetry
+            );
+            assert!(!failure.reuse_allowed);
+        }
+    }
+
+    #[test]
+    fn physical_pool_capacity_reports_placement_and_preserves_prior_effects() {
+        let failure = classify_service_failure("remote_view_pool_capacity_exhausted: Remote View has no free desktop capacity. Release a desktop or retry when capacity becomes available.");
+        assert_eq!(failure.axis, ServiceFailureAxis::Presentation);
+        assert_eq!(failure.phase, ServiceFailurePhase::LaunchAdmission);
+        assert_eq!(failure.effect_state, ServiceEffectState::EffectUncertain);
+        assert!(failure.hard_stops.is_empty());
+        assert_eq!(
+            failure.recommended_action,
+            "inspect_remote_view_pool_capacity"
+        );
+    }
+
+    #[test]
+    fn browser_compatibility_recognition_rejects_website_and_unknown_patterns() {
+        for error in [
+            "page says Element not found: #button",
+            "page says Stock Google Chrome not found. Install it through your operating system or configure a Chromium StealthCDP build.",
+            "unknown_wrapper: Element not found: #button",
+            "arbitrary page output {\"error\":\"Browser not launched\"}",
+            "arbitrary provider timeout text",
+            "Timed out waiting for runtime-host startup admission",
+            "arbitrary provider cancelled before dispatch",
+            "fake Control plane worker is stopped message",
+            "Missing 'unreviewedField' parameter",
+            "Tab index x out of range",
+            "Wait timed out after unknownms",
+            "CDP error (not a method): timeout",
+            "CDP command timed out: not-a-method",
+            "Operation timed out but the source is unknown",
+        ] {
+            let failure = classify_service_failure(error);
+            assert_eq!(failure.code, "service_operation_failed", "{error}");
+            assert_eq!(
+                failure.effect_state,
+                ServiceEffectState::EffectUncertain,
+                "{error}"
+            );
+        }
+        for error in [
+            "Service job was cancelled before dispatch",
+            "Cancelled by operator",
+        ] {
+            assert_eq!(
+                classify_service_failure(error).effect_state,
+                ServiceEffectState::NoEffect
+            );
+        }
+        assert_eq!(
+            classify_service_failure("Service job timed out after 1000ms").code,
+            "service_job_timed_out"
+        );
+        assert_eq!(classify_service_failure("Service job timed out during route-bound open; route_bound_compensation_state=unknown").code, "service_job_timed_out");
+    }
+
+    #[test]
+    fn registry_classification_survives_typed_job_failure_round_trip() {
+        let legacy = serde_json::to_value(classify_service_failure("fixture defect")).unwrap();
+        assert!(legacy.get("recoveryRegistry").is_none());
+        let mut source = legacy;
+        source["recoveryRegistry"] =
+            json!({"coverage":"registered","evidence":{"status":"not_observed_by_projection"}});
+        let typed: ServiceFailureRecourse = serde_json::from_value(source.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(typed).unwrap()["recoveryRegistry"],
+            source["recoveryRegistry"]
+        );
+    }
 
     #[test]
     fn retired_upgrade_error_does_not_recreate_transaction_wait_recourse() {
@@ -1020,20 +1481,39 @@ mod tests {
             "inspect_desktop_interaction_authority"
         );
         assert!(denied.hard_stops.iter().any(|stop| stop == "blind_retry"));
+    }
 
-        let uncertain = classify_service_failure("download_click_uncertain: diagnostic");
-        assert_eq!(uncertain.code, "download_click_uncertain");
-        assert_eq!(uncertain.axis, ServiceFailureAxis::Unknown);
-        assert_eq!(uncertain.effect_state, ServiceEffectState::EffectUncertain);
-        assert_eq!(
-            uncertain.retry_disposition,
-            ServiceRetryDisposition::InspectBeforeRetry
-        );
-        assert_eq!(uncertain.recommended_action, "inspect_download_capture");
-        assert!(uncertain
-            .hard_stops
-            .iter()
-            .any(|stop| stop == "blind_retry"));
+    #[test]
+    fn uncertain_download_allows_a_new_attempt_without_replaying_a_combined_transfer() {
+        for error in [
+            "download_click_uncertain: diagnostic",
+            "download_events_unavailable: deadline",
+            "download_outcome_uncertain: lost reply",
+            "Timeout waiting for download to complete",
+            "file_transfer fetch download timed out",
+            "download_event_ambiguous: diagnostic",
+            "download_event_unproven: lost events",
+            "download_completion_path_missing: missing",
+            "Download was canceled",
+        ] {
+            let failure = classify_service_failure(error);
+            assert_eq!(failure.axis, ServiceFailureAxis::Unknown);
+            assert_eq!(failure.effect_state, ServiceEffectState::EffectUncertain);
+            assert_eq!(
+                serde_json::to_value(failure.retry_disposition).unwrap(),
+                "retry_download_with_warning"
+            );
+            assert!(!failure.reuse_allowed);
+            assert!(failure.hard_stops.is_empty());
+            assert!(failure
+                .safe_next_actions
+                .iter()
+                .any(|a| a == "retry_download_only"));
+            assert!(failure
+                .safe_next_actions
+                .iter()
+                .any(|a| a == "check_browser_downloads"));
+        }
     }
 
     #[test]
@@ -1083,6 +1563,32 @@ mod tests {
         assert_eq!(failure.effect_state, ServiceEffectState::EffectUncertain);
         assert_eq!(failure.subject, None);
         assert_eq!(child_access_failure_evidence(&failure), None);
+    }
+
+    #[test]
+    fn native_assignment_failure_preserves_the_focus_diagnostic() {
+        let code = "operator_focus_native_assignment_unproven";
+        assert_eq!(operator_focus_failure_code(code), Some(code));
+        assert_eq!(
+            classify_service_failure(code).axis,
+            ServiceFailureAxis::Presentation
+        );
+    }
+
+    #[test]
+    fn focus_time_failure_preserves_clock_diagnosis_and_trace() {
+        let error = "operator_focus_time_unavailable: stable_time_client_response_invalid";
+        assert_eq!(
+            operator_focus_failure_code(error),
+            Some("operator_focus_time_unavailable")
+        );
+        let result = classify_service_failure(error);
+        assert_eq!(result.axis, ServiceFailureAxis::ServiceState);
+        assert_eq!(result.code, "operator_focus_time_unavailable");
+        assert_eq!(
+            result.executable_next_action.unwrap()["command"],
+            "agent-browser"
+        );
     }
 
     #[test]

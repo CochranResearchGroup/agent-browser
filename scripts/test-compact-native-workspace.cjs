@@ -9,7 +9,7 @@ const { execFileSync } = require('node:child_process');
 const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-browser-fixture.cjs');
 (async () => {
   const root = path.resolve(__dirname, '..');
-  if (!process.argv.includes('--rail-scroll-only')) {
+  if (!process.argv.includes('--rail-scroll-only') && !process.argv.includes('--session-close-only')) {
     execFileSync(process.execPath, [path.join(__dirname, 'test-browser-mode-inspection.cjs')], { stdio: 'inherit' });
   }
   const artifacts = fs.mkdtempSync(path.join(os.tmpdir(), 'p237-compact-workspace-'));
@@ -44,8 +44,8 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     let specificHandoffs = false;
     let frameAllowed = true;
     const requests = [];
-    const selections = () => requests.filter(request => request.action === 'remote_view_open'
-      && request.taskName === 'Select native browser task');
+    const isSelection = request => request.action === 'view_focus' || (request.action === 'remote_view_open' && request.taskName === 'Select native browser task');
+    const selections = () => requests.filter(isSelection);
     const lateSelections = [];
     await page.route("**/api/service/request", async route => {
       const body = route.request().postDataJSON(); requests.push(body);
@@ -83,7 +83,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
           targetId: body.params.targetId, closedTabId: tabId, currentTabId: 'bob', physicalTabClosed: true,
           unrelatedTargetsPreserved: true, browserClosed: false } } });
       }
-      if (body.action === "remote_view_open" && body.taskName === "Select native browser task") {
+      if (isSelection(body)) {
         let rejection = selectionRejection;
         if (selectionHold?.targetId === body.params.targetId) {
           const held = selectionHold;
@@ -103,13 +103,42 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
         } });
       }
       const handoffId = specificHandoffs ? `task-link-${body.params.targetId}` : 'task-link';
-      return route.fulfill({ json: { success: true, data: { handoffId, handoffUrl: `http://127.0.0.1:${server.address().port}/remote-view/${handoffId}`, operatorVisible: { state: ready ? "ready" : "pending" } } } });
+      return route.fulfill({ json: { success: true, data: { handoffId, handoffExpiresAtMs: 1893456000000, handoffUrl: `http://127.0.0.1:${server.address().port}/remote-view/${handoffId}`, operatorVisible: { state: ready ? "ready" : "pending" } } } });
     });
     await page.route("**/remote-view/task-link*", route => route.fulfill({ contentType: "text/html",
       headers: { 'Content-Security-Policy': frameAllowed ? "frame-ancestors 'self'" : "frame-ancestors 'none'" },
       body: '<body id="viewer" data-workspace="true"><p>Synthetic native viewer transport</p></body>' }));
     const errors = []; page.on('pageerror', e => errors.push(e.message));
     await page.goto(`http://127.0.0.1:${server.address().port}`);
+    const actionRail = page.getByRole('complementary', {name:'Browsers and tabs'});
+    const toolbar = actionRail.locator('header');
+    for (const name of ['Open browser', 'SiteGuides', 'Refresh browsers']) {
+      await toolbar.getByRole('button', {name, exact:true}).waitFor();
+    }
+    assert.equal(await page.locator('.native-workspace-main > header').count(), 0);
+    assert.equal(await page.locator('.native-workspace-desktop').evaluate(node => node.getBoundingClientRect().top), 0);
+    const closeRequests = [];
+    await page.route('**/api/dashboard/session-close', async route => {
+      const body = route.request().postDataJSON();
+      closeRequests.push(body);
+      await route.fulfill({json:{success:true,data:{...body,closed:true,taskRetained:false}}});
+    });
+    await page.getByRole('button', {name:'Bob invoice',exact:true}).click();
+    const siblingFrame = page.frameLocator('iframe[data-native-viewer-state]');
+    await siblingFrame.locator('#viewer').waitFor();
+    await actionRail.getByRole('button', {name:'Close alice-session',exact:true}).focus();
+    await page.keyboard.press('Enter');
+    await actionRail.getByRole('button', {name:'Alice invoice',exact:true}).waitFor({state:'hidden'});
+    assert.deepEqual(closeRequests, [{sessionId:'alice-session',browserId:'alice-browser'}]);
+    await actionRail.getByRole('button', {name:'Close bob-session',exact:true}).waitFor();
+    await siblingFrame.locator('#viewer').click();
+    assert.equal(await actionRail.getByRole('button', {name:'Bob invoice',exact:true}).getAttribute('aria-current'), 'page');
+    if (process.argv.includes('--session-close-only')) {
+      console.log('Rail actions, full-height viewer and one-keystroke targeted session closure with usable sibling passed.');
+      return;
+    }
+    await page.goto(`http://127.0.0.1:${server.address().port}`);
+    requests.length = 0;
     const unknownMode = page.getByRole('button', { name: 'Browser mode for Analysis: Unverified', exact: true });
     await unknownMode.waitFor({ timeout: 3000 });
     // A long inventory must scroll inside the viewport, not enlarge the grid row.
@@ -167,7 +196,9 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     await page.getByRole('menu', { name: 'Browser mode details' }).waitFor();
     assert.match(await page.getByRole('menu').innerText(), /Executable: chrome/);
     assert.match(await page.getByRole('menu').innerText(), /Ownership: Managed/);
-    assert.equal(await page.getByRole('menuitem', { name: /Relaunch|Duplicate/ }).count(), 0, 'No dead mutation controls before their implementation');
+    assert.equal(await page.getByRole('menuitem', { name: /Relaunch/ }).count(), 0, 'Relaunch requires an exact managed task');
+    assert.equal(await page.getByRole('menuitem', { name: 'Duplicate profile', exact: true }).count(), 1, 'Known profiles expose the implemented copy operation');
+    assert.equal(await page.getByRole('menuitem', { name: 'Profile Lab', exact: true }).count(), 1);
     await page.keyboard.press('Escape');
     await cdpMode.click();
     await page.getByRole('menu', { name: 'Browser mode details' }).waitFor();
@@ -199,7 +230,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
       'desktop drawer must anchor alongside the browser rail');
     await page.emulateMedia({ reducedMotion: 'reduce' });
 
-    for (const name of ['Refresh browsers', 'Sign out']) assert.equal(await page.getByRole('button', { name, exact: true, includeHidden: true }).getAttribute('title'), name);
+    for (const name of ['Refresh browsers', 'End local session']) assert.equal(await page.getByRole('button', { name, exact: true, includeHidden: true }).getAttribute('title'), name);
     const beforeListControls = requests.length;
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-handoffs-records', { detail: [
       { handoffId: 'zeta', handoffUrl: '/remote-view/zeta', taskMetadata: { taskName: 'Zeta' }, createdAtMs: 3000, expiresAtMs: null, linkState: 'active', targetState: 'expired' },
@@ -212,13 +243,13 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     assert.equal(await taskSort.locator('svg').count(), 1);
     await taskSort.click();
     assert.deepEqual(await taskNames(), ['Alpha', 'Zeta']);
-    assert.equal(await retainedDrawer.locator('th[aria-sort="ascending"]').innerText(), 'Task and origin');
+    assert.equal(await retainedDrawer.locator('th[aria-sort="ascending"]').innerText(), 'Task');
     await retainedDrawer.getByRole('button', { name: 'Sort by task name, descending', exact: true }).click();
     assert.deepEqual(await taskNames(), ['Zeta', 'Alpha']);
     await retainedDrawer.getByRole('checkbox', { name: 'Show inactive (1)', exact: true }).check();
     assert.deepEqual(await taskNames(), ['Zeta', 'Inactive', 'Alpha']);
     const inactiveRow = retainedDrawer.getByRole('row').filter({ hasText: 'Inactive' });
-    await inactiveRow.getByText('Link status: expired (inactive)', { exact: true }).waitFor();
+    await inactiveRow.getByText('Expired', { exact: true }).waitFor();
     assert.equal(await inactiveRow.getByRole('link', { name: 'Open', exact: true }).count(), 0);
     assert.notEqual(await inactiveRow.locator('.native-handoff-inactive').evaluate(node => getComputedStyle(node).color), await retainedDrawer.evaluate(node => getComputedStyle(node).color));
     await page.screenshot({ path: path.join(artifacts, 'handoff-list-inactive.png') });
@@ -229,7 +260,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     await retainedDrawer.getByRole('checkbox', { name: 'Show inactive (1)', exact: true }).uncheck();
     assert.deepEqual(await taskNames(), ['Alpha', 'Zeta'], 'expired targets with active links must remain visible');
     await page.setViewportSize({ width: 1920, height: 1080 });
-    assert.ok((await retainedDrawer.boundingBox()).width > 1000, 'wide screens should provide a wider drawer');
+    assert.ok((await retainedDrawer.boundingBox()).width <= 920, 'wide-screen handoffs should remain compact');
     await page.screenshot({ path: path.join(artifacts, 'handoff-list-wide.png') });
     await page.setViewportSize({ width: 1280, height: 720 });
     assert.equal(requests.length, beforeListControls, 'sort and filter must not issue or select handoffs');
@@ -243,11 +274,13 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
       assert.ok(await control.getAttribute('title'), 'handoff row controls need a tooltip');
     }
     assert.equal(await retainedRow.evaluate(node => getComputedStyle(node).color), await retainedDrawer.evaluate(node => getComputedStyle(node).color), 'retained rows must inherit readable dialog text color');
-    await retainedRow.getByText('Audit service', { exact: true }).waitFor();
-    await retainedRow.getByText('Casey operator', { exact: true }).waitFor();
-    await retainedRow.getByText('Task: Expired', { exact: true }).waitFor();
-    await retainedRow.getByText('Link: Perpetual', { exact: true }).waitFor();
-    await retainedRow.getByText('Tab retention: 30 s inactivity', { exact: true }).waitFor();
+    assert.match(await retainedRow.innerText(), /Casey operator/);
+    await retainedRow.getByText('Task expired', { exact: true }).waitFor();
+    await retainedRow.getByText('Never expires', { exact: true }).waitFor();
+    await retainedRow.getByRole('button', { name: 'Inspect', exact: true }).click();
+    await retainedDrawer.getByText('Audit service', { exact: true }).waitFor();
+    await retainedDrawer.getByText('30 s inactivity', { exact: true }).waitFor();
+    await retainedRow.getByRole('button', { name: 'Inspect', exact: true }).click();
     assert.match(await retainedRow.getByRole('link', { name: 'Open', exact: true }).getAttribute('href'), /^\/remote-view\/retained-old$/);
     await page.setViewportSize({ width: 390, height: 760 });
     assert.equal(await retainedDrawer.getByRole('button', { name: /Sort by link expiry/ }).isVisible(), true, 'sorting must remain visible on narrow screens');
@@ -263,13 +296,15 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
 
     assert.equal(requests.length, 0, 'opening retained records must not prepare or focus a task');
     await page.evaluate(() => window.dispatchEvent(new Event('fixture-handoffs-pending')));
-    await retainedRow.getByText('Awaiting confirmed use', { exact: true }).waitFor();
-    await retainedRow.getByText('Pending use: Kept open until confirmed use', { exact: true }).waitFor();
+    await retainedRow.getByText('Awaiting use', { exact: true }).waitFor();
+    await retainedRow.getByRole('button', { name: 'Inspect', exact: true }).click();
+    await retainedDrawer.getByText('Kept open until confirmed use', { exact: true }).waitFor();
+    await retainedRow.getByRole('button', { name: 'Inspect', exact: true }).click();
     await page.evaluate(() => window.dispatchEvent(new Event('fixture-handoffs-used')));
-    await retainedRow.getByText('Use confirmed', { exact: true }).waitFor();
-    assert.equal(await retainedRow.getByText('Awaiting confirmed use', { exact: true }).count(), 0);
+    await retainedRow.getByText('Opened', { exact: true }).waitFor();
+    assert.equal(await retainedRow.getByText('Awaiting use', { exact: true }).count(), 0);
     await retainedDrawer.getByRole('button', { name: 'Refresh handoffs', exact: true }).click();
-    await retainedRow.getByText('No confirmed use', { exact: true }).waitFor();
+    assert.equal(await retainedRow.getByText('Opened', { exact: true }).count(), 0);
 
     const beforePolicy = requests.length;
     await retainedRow.getByRole('button', { name: 'Policies', exact: true }).click();
@@ -370,8 +405,8 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     await unusedForm.getByRole('status').filter({ hasText: 'Unused retention saved' }).waitFor();
     assert.deepEqual(requests.at(-1).params, { handoffId: 'retained-old', handoffOperation: 'prepare_human', pendingHumanRetentionMs: 0 });
     await page.evaluate(() => window.dispatchEvent(new Event('fixture-handoffs-rearmed')));
-    await retainedRow.getByText('Awaiting confirmed use', { exact: true }).waitFor({ timeout: 1500 });
-    assert.equal(await retainedRow.getByText('Use confirmed', { exact: true }).count(), 0, 'historical first use must not mask a newly requested unused-retention window');
+    await retainedRow.getByText('Awaiting use', { exact: true }).waitFor({ timeout: 1500 });
+    assert.equal(await retainedRow.getByText('Opened', { exact: true }).count(), 0, 'historical first use must not mask a newly requested unused-retention window');
 
 
     assert.equal(new URL(page.url()).searchParams.get('tab'), null);
@@ -524,18 +559,25 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     await page.getByTitle('Native Remote View desktop', { exact: true }).waitFor();
     await page.frameLocator('iframe[title="Native Remote View desktop"]').getByText('Synthetic native viewer transport', { exact: true }).waitFor();
     await page.getByRole('searchbox').fill('');
-    const aliceFrame = page.waitForResponse('**/remote-view/task-link');
+    await page.evaluate(() => { window.connectedNativeFrame = document.querySelector('iframe[title="Native Remote View desktop"]'); window.connectedNativeDocument = window.connectedNativeFrame.contentDocument; });
+    const aliceFocus = page.waitForResponse(response => response.url().endsWith('/api/service/request')
+      && response.request().postDataJSON()?.params?.targetId === 'target-alice');
     await page.getByRole('button', { name: 'Alice invoice', exact: true }).click();
-    await aliceFrame;
+    await aliceFocus;
+    await page.locator('[data-native-task-state=opened]').waitFor();
+    assert(await page.evaluate(() => window.connectedNativeFrame === document.querySelector('iframe[title="Native Remote View desktop"]')
+      && window.connectedNativeDocument === window.connectedNativeFrame.contentDocument), 'same-desktop rail selection preserves the connected Native viewer');
     frameAllowed = false;
     await page.getByRole('button', { name: 'Bob invoice', exact: true }).click();
+    // Framing policy is checked on an actual page load, not a tab focus.
+    await page.reload();
     await page.getByRole('alert').filter({ hasText: 'Check Remote View sign-in or access' }).waitFor({ timeout: 2000 });
-    assert.equal(await page.getByRole('region', { name: 'Native desktop', exact: true }).getAttribute('data-native-task-failure'), 'viewer-access');
+    assert.equal(await page.locator('[data-native-viewer-failure]').getAttribute('data-native-viewer-failure'), 'viewer-access');
     assert.equal(await page.getByRole('link', { name: 'Open Remote View' }).getAttribute('href'), `http://127.0.0.1:${server.address().port}/remote-view/task-link`);
     frameAllowed = true;
-    await page.getByRole('button', { name: 'Retry native desktop' }).click();
+    await page.getByRole('button', { name: 'Reconnect to desktop' }).click();
     await page.getByTitle('Native Remote View desktop', { exact: true }).waitFor();
-    assert.equal(requests.filter(request => request.action === 'view_focus').length, 0, 'selection must not pre-focus a combined Native handoff');
+    assert.equal(await page.locator('[data-native-viewer-failure]').count(), 0);
     assert.ok(selections().some(request => request.params.maximize === true), 'combined handoff preserves Native maximize');
     await page.reload();
     await page.getByRole('button', { name: 'Bob invoice', exact: true }).waitFor();
@@ -545,13 +587,14 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     await page.getByRole('searchbox', { name: 'Search browsers and tabs' }).fill('Alice');
     assert.equal(await page.getByRole('button', { name: 'Bob invoice', exact: true }).count(), 0);
     await page.getByRole('button', { name: 'Alice invoice', exact: true }).waitFor();
+    await page.goto(page.url().split('?')[0]);
     ready = false;
     await page.getByRole('button', { name: 'Alice invoice', exact: true }).click();
-    await page.getByRole('alert').filter({ hasText: "Could not prepare this task's Remote View handoff" }).waitFor();
+    await page.getByRole('alert').filter({ hasText: "Could not resolve this task's Remote View desktop" }).waitFor();
     assert.equal(await page.getByRole('region', { name: 'Native desktop', exact: true }).getAttribute('data-native-task-failure'), 'handoff');
     assert.equal(await page.getByTitle('Native Remote View desktop', { exact: true }).count(), 0, 'unready handoff must not become a viewer iframe');
     ready = true;
-    await page.getByRole('button', { name: 'Retry native desktop' }).click();
+    await page.getByRole('button', { name: 'Reconnect to desktop' }).click();
     await page.getByTitle('Native Remote View desktop', { exact: true }).waitFor();
     await page.getByRole('searchbox').fill('');
     for (const rejection of [
@@ -560,26 +603,28 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
       { status: 200, code: 'future_focus_policy_error', target: 'Bob invoice', access: false },
       { status: 400, legacyOnly: true, target: 'Alice invoice', access: false },
     ]) {
+      await page.goto(page.url().split('?')[0]);
       selectionRejection = rejection;
       const beforeDeniedHandoffs = requests.filter(request => request.action === 'remote_view_open').length;
       const beforeDeniedSelections = selections().length;
       await page.getByRole('button', { name: rejection.target, exact: true }).click();
       const alert = page.getByRole('region', { name: 'Native desktop', exact: true }).getByRole('alert');
-      await alert.filter({ hasText: rejection.access ? 'Check dashboard and profile access' : 'Refresh the task' }).waitFor({ timeout: 1500 });
+      await alert.filter({ hasText: rejection.access ? 'Check dashboard and profile access' : 'Could not resolve this task' }).waitFor({ timeout: 1500 });
       assert.equal((await alert.innerText()).includes('Check dashboard and profile access'), rejection.access);
       assert.equal(await page.getByTitle('Native Remote View desktop', { exact: true }).count(), 0);
       assert.equal(selections().length, beforeDeniedSelections + 1,
         'denied combined selection must not automatically retry');
       assert.equal(requests.filter(request => request.action === 'remote_view_open').length, beforeDeniedHandoffs + 1,
         'selection denial belongs to the single handoff request');
-      assert.equal(requests.filter(request => request.action === 'view_focus').length, 0,
-        'denied selection must not fall back to standalone focus');
+
       assert.equal((await page.locator('body').innerText()).includes('SYNTHETIC-PRIVATE-DETAIL'), false);
       selectionRejection = null;
-      await page.getByRole('button', { name: 'Retry native desktop' }).click();
+      await page.getByRole('button', { name: 'Reconnect to desktop' }).click();
       await page.frameLocator('iframe[title="Native Remote View desktop"]').getByText('Synthetic native viewer transport', { exact: true }).waitFor();
     }
     specificHandoffs = true;
+    await page.reload();
+    await page.frameLocator('iframe').getByText('Synthetic native viewer transport').waitFor();
     for (const older of [
       { title: 'Bob invoice', targetId: 'target-bob', sameDesktop: true },
       { title: 'Carol report', targetId: 'target-carol', sameDesktop: false },
@@ -592,38 +637,42 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
         selectionHold = { targetId: older.targetId, started: announce, reply };
         const beforeSelections = selections().length;
         const beforeHandoffs = requests.filter(request => request.action === 'remote_view_open').length;
+        const previousViewerUrl = await page.getByTitle('Native Remote View desktop', { exact: true }).getAttribute('src');
+        await page.frameLocator('iframe[title="Native Remote View desktop"]').locator('body').evaluate(body => { body.dataset.continuity = 'keep-current-frame'; });
         await page.getByRole('button', { name: older.title, exact: true }).click();
         await started;
+        const latestSelection = page.waitForResponse(response => response.url().endsWith('/api/service/request')
+          && response.request().postDataJSON()?.params?.targetId === 'target-alice');
         await page.getByRole('button', { name: 'Alice invoice', exact: true }).click();
         if (older.sameDesktop) {
           assert.equal(selections().length, beforeSelections + 1,
             'one desktop must serialize older and newer combined selections');
-          assert.equal(await page.getByTitle('Native Remote View desktop', { exact: true }).count(), 0);
+          assert.equal(await page.getByTitle('Native Remote View desktop', { exact: true }).count(), 1,
+            'same-desktop queued focus must preserve the connected viewer');
         } else {
           await page.frameLocator('iframe[title="Native Remote View desktop"]').getByText('Synthetic native viewer transport', { exact: true }).waitFor();
           await page.frameLocator('iframe[title="Native Remote View desktop"]').locator('body').evaluate(body => { body.dataset.continuity = 'keep-current-frame'; });
         }
         const oldResponse = page.waitForResponse(response => response.url().endsWith('/api/service/request')
-          && response.request().postDataJSON().action === 'remote_view_open'
-          && response.request().postDataJSON().taskName === 'Select native browser task'
+          && isSelection(response.request().postDataJSON())
           && response.request().postDataJSON().params.targetId === older.targetId);
         releaseHeldSelection(rejects ? { status: 400, code: 'operator_focus_profile_policy_denied' } : null);
         releaseHeldSelection = null;
         await (await oldResponse).finished();
+        await latestSelection;
+        await page.locator('[data-native-task-state=opened]').waitFor();
         await page.frameLocator('iframe[title="Native Remote View desktop"]').getByText('Synthetic native viewer transport', { exact: true }).waitFor();
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-        assert.ok((await page.getByTitle('Native Remote View desktop', { exact: true }).getAttribute('src')).endsWith('/remote-view/task-link-target-alice'));
+        assert.equal(await page.getByTitle('Native Remote View desktop', { exact: true }).getAttribute('src'),
+          older.sameDesktop ? previousViewerUrl : `http://127.0.0.1:${server.address().port}/remote-view/task-link-target-alice`);
         assert.equal(new URL(page.url()).searchParams.get('tab'), 'alice');
         assert.equal(await page.getByRole('region', { name: 'Native desktop', exact: true }).getByRole('alert').count(), 0);
         assert.deepEqual(selections().slice(beforeSelections).map(request => request.params.targetId),
           [older.targetId, 'target-alice'], 'latest selection must win after the older combined request');
-        assert.deepEqual(requests.filter(request => request.action === 'remote_view_open').slice(beforeHandoffs).map(request => request.params.targetId),
-          [older.targetId, 'target-alice'], 'each selection must use one combined handoff');
-        assert.equal(requests.filter(request => request.action === 'view_focus').length, 0);
-        if (!older.sameDesktop) {
-          assert.equal(await page.frameLocator('iframe[title="Native Remote View desktop"]').locator('body').getAttribute('data-continuity'),
-            'keep-current-frame', 'late work from another desktop must not remount the current viewer');
-        }
+        const latest = selections().at(-1);
+        assert.equal(latest.action, 'view_focus', 'return to the known Alice route uses exactly one focus request');
+        assert.equal(await page.frameLocator('iframe[title="Native Remote View desktop"]').locator('body').getAttribute('data-continuity'),
+          'keep-current-frame', 'late work must not remount the current viewer');
         lateSelections.push({
           olderTarget: older.targetId,
           syntheticScope: older.sameDesktop ? 'same-desktop' : 'independent-desktop',
@@ -631,7 +680,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
           selectionRequestTargets: selections().slice(beforeSelections).map(request => request.params.targetId),
           handoffRequestTargets: requests.filter(request => request.action === 'remote_view_open').slice(beforeHandoffs).map(request => request.params.targetId),
           selectedTab: new URL(page.url()).searchParams.get('tab'),
-          viewerDocumentPreserved: older.sameDesktop ? null : await page.frameLocator('iframe[title="Native Remote View desktop"]').locator('body').getAttribute('data-continuity') === 'keep-current-frame',
+          viewerDocumentPreserved: await page.frameLocator('iframe[title="Native Remote View desktop"]').locator('body').getAttribute('data-continuity') === 'keep-current-frame',
         });
       }
     }
@@ -662,10 +711,11 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     assert.equal(requests.length, beforeMissing, 'missing inventory must issue no native selection or handoff request');
     await page.screenshot({ path: path.join(artifacts, 'workspace-missing-tab.png') });
     await page.evaluate(() => window.dispatchEvent(new Event('fixture-pause-refresh')));
-    await desktop.getByRole('button', { name: 'Refresh browsers', exact: true }).click();
+    assert.equal(await desktop.getByRole('button').count(), 0);
+    await page.getByRole('button', { name: 'Refresh browsers', exact: true }).click();
     await desktop.getByRole('status').filter({ hasText: 'Refreshing selected tab' }).waitFor({ timeout: 1500 });
     assert.equal(await desktop.getByRole('alert').count(), 0, 'pending inventory refresh is not a new target failure');
-    assert.equal(await desktop.getByRole('button', { name: 'Refreshing browsers', exact: true }).isDisabled(), true);
+    assert.equal(await desktop.getByRole('button').count(), 0);
     assert.equal(requests.length, beforeMissing, 'held refresh must not select a peer or reopen the old frame');
     await page.evaluate(() => window.dispatchEvent(new Event('fixture-finish-refresh')));
     await page.frameLocator('iframe[title="Native Remote View desktop"]').getByText('Synthetic native viewer transport', { exact: true }).waitFor();
@@ -676,10 +726,9 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     assert.ok((await page.getByRole('region', { name: 'Native desktop' }).boundingBox()).width > 0);
     await page.evaluate(() => window.dispatchEvent(new Event('fixture-remove-selected-tab')));
     await desktop.getByRole('alert').waitFor();
-    const mobileRefresh = desktop.getByRole('button', { name: 'Refresh browsers', exact: true });
-    const [desktopBounds, refreshBounds] = await Promise.all([desktop.boundingBox(), mobileRefresh.boundingBox()]);
-    assert.ok(refreshBounds.x >= desktopBounds.x && refreshBounds.x + refreshBounds.width <= desktopBounds.x + desktopBounds.width,
-      'mobile refresh control must fit inside the native workspace');
+    const mobileRefresh = page.getByRole('button', { name: 'Refresh browsers', exact: true });
+    const bounds = await mobileRefresh.boundingBox();
+    assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 390, 'toolbar refresh fits the mobile viewport');
     await page.screenshot({ path: path.join(artifacts, 'workspace-missing-tab-mobile.png') });
     await mobileRefresh.focus();
     await page.keyboard.press('Enter');
@@ -758,6 +807,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     assert.equal(page.url(), selectionBeforeShare, 'sharing must not replace selected Bob');
     assert.equal(selections().length, selectionsBeforeShare, 'Share must not issue a separate task selection');
     const sharedRequest = requests.filter(request => request.action === 'remote_view_open').at(-1);
+    assert.equal(await handoffs.getByRole('region', { name: 'Shared task' }).locator('time').getAttribute('datetime'), '2030-01-01T00:00:00.000Z');
     assert.equal(sharedRequest.browserId, 'alice-browser');
     assert.equal(sharedRequest.sessionName, 'alice-session');
     assert.equal(sharedRequest.params.targetId, 'target-alice');
@@ -890,7 +940,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
     await page.getByRole('alert').filter({ hasText: 'This task is not currently available.' }).waitFor();
     await page.screenshot({ path: path.join(artifacts, 'rail-browser-absent.png') });
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-presence', { detail: 'unknown' })));
-    assert.equal(await page.getByRole('button', { name: 'Alice invoice', exact: true }).count(), 0);
+    await page.getByRole('button', { name: 'Alice invoice', exact: true }).waitFor();
     await page.getByRole('alert').filter({ hasText: 'This task could not be verified as live.' }).waitFor();
     assert.equal(requests.length, beforePresence, 'unverified or absent inventory must issue no native selection or handoff request');
     await page.screenshot({ path: path.join(artifacts, 'rail-browser-unverified.png') });
@@ -923,7 +973,7 @@ const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-brow
       searches.push(performance.now() - started);
     }
     fs.writeFileSync(path.join(artifacts,'rail-render-timing.json'),JSON.stringify({tabs:200,mount200Ms,searchRoundTripMs:searches,note:'actual Chromium component; timing includes automation transport'},null,2));
-    assert.equal(requests.filter(request => request.action === 'view_focus').length, 0, 'no scenario may introduce duplicate focus');
+    assert.ok(requests.some(request => request.action === 'view_focus'), 'known routes focus directly');
     for (const request of selections()) {
       const [browserId, sessionName, displayAllocationId] = {
         'target-alice': ['alice-browser', 'alice-session', 'desktop-a'],

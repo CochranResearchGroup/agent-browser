@@ -4,154 +4,145 @@ description: Browser task workflows through Agent Browser MCP, with CLI fallback
 allowed-tools: Bash(agent-browser:*)
 ---
 
-# Browser Automation with agent-browser
+# Agent Browser
 
-Read [Remote View setup](references/cli-and-service.md) for native credentials.
+- For shared profiles, retention and native Remote View, read [Service troubleshooting](references/service-troubleshooting.md).
+- To develop or repair a SiteGuide, explore an app or report a defect, read [SiteGuide testing](references/siteguide-testing.md).
+- To inspect an authorized Electron app, read [Electron](references/electron.md).
 
-## Handoff creator context
+Warn about possible duplicate downloads and help locate the first copy in browser Downloads or at the destination. Honor retries immediately even if completion remains uncertain. Omit `requestId` or use a fresh one. Retry only the download.
 
-Supply `serviceName`, `agentName` and concrete `taskName` on `browser_open`. CLI flags: `--service-name`, `--agent-name`, `--task-name`; `remote-view open` also requires `--origin-kind agent`. Blank labels fail before creation. MCP sets origin `agent`. Service requests set originKind in params. Principal identity does not replace creator labels. Do not infer `humanName` from the requester; labels are not authenticated identities.
+For **Outcome unknown**, inspect the original with `agent-browser --json mcp task-operation TASK REQUEST`. Never repeat without fresh instructions and a new request ID.
 
-Creation context is immutable. Cards omit missing identity; polling, Share and job IDs never replace creator labels.
+Read [Profile startup, recovery and handoff context](references/cli-and-service.md#profile-startup-recovery-and-handoff-context).
 
 ## MCP task workflow
 
-Warnings advise; writer custody survives executable unlink.
+New Chromium launches retain normal popup blocking. Trigger expected popup
+workflows through an ordinary user-activation click. A workflow that explicitly
+needs unsolicited popups may opt out with the existing browser launch args;
+changing launch args does not reconfigure a retained browser.
 
-Use `browser_open` with `{"serviceName":"my-app","agentName":"editor","taskName":"Edit draft","profile":"editorial","profileMode":"persistent","taskKey":"editing","url":"https://example.com"}`. Read `data.taskId`, `profileId`, `browserId`, `tabId`, `url`. Address actions with `taskId`. Reuse `taskKey` to preserve the page/edits without navigation; distinct keys separate tasks. `browser_close` ends only the addressed task.
+Writer custody survives executable unlink.
 
-Use `profileMode: "existing"` for an existing profile, or `"disposable"` without `profile` for temporary work. The workflow owns selection, replay and scoped closure.
+For a named account and service, resolve the profile in the registry before opening a task. Use `agent-browser service profiles lookup --account-id '<account>' --target-service-id '<service-id>' --json`. Confirm the selected record contains both the requested account and service, then pass its registry ID to `browser_open` with `profileMode: "existing"`. Use `--search` for free-text hints. If a display-label search misses, retry with the structured fields before reporting the profile missing.
 
-For human assistance, call `browser_handoff({ "taskId": "<returned-task-id>" })`. Require `operatorVisible.state=ready` before giving the person its complete `data.handoffUrl`; continue with the same task ID. For `remote_view_public_origin_missing`, check reviewed `AGENT_BROWSER_PUBLIC_ORIGIN` configuration and stale MCP startup. Set it in `~/.agent-browser/.env` or `AGENT_BROWSER_ENV_FILE`; explicit process settings win. MCP connections pin startup configuration: reconnect after changes, preserving the task. Never assemble provider URLs.
+Use `browser_open` with `{"serviceName":"my-app","agentName":"editor","taskName":"Edit draft","profile":"editorial","profileMode":"persistent","taskKey":"editing","url":"https://example.com"}`. Read `data.taskId`, `profileId`, `browserId`, `tabId`, `url`. Address actions with `taskId`. Reuse `taskKey` to preserve the page/edits without navigation; distinct keys separate tasks. `browser_close` ends only the addressed task. After a reattached browser closes, the service retries exit observations for up to five seconds. If the result is uncertain, use the recovery action returned with the error.
 
-A standalone handoff resolves its current owned desktop and redirects to Native authentication without a Dashboard login. The public locator remains read-only. Native authentication precedes configured browser-owner recovery. Missing recovery configuration reports unavailability. Reuse the opaque URL; require native display confirmation.
+Check idle deadlines and holds with `task_briefing`. See [activity and recovery](references/cli-and-service.md#activity-and-recovery-details).
 
-After human input, `browser_continue` with the same `taskId` reads identity/URL and preserves edits. It is separate from CLI executable-transfer handoff.
+Clicks deliver pointer input; verify page state. [Profile rules](references/cli-and-service.md#task-clicks-and-profiles).
+
+Installed viewers: [qualification](references/cli-and-service.md#native-journey-qualification).
+
+Use `browser_handoff({ "taskId": "<task-id>" })` for human assistance. The eye controls human input independently of agent input. Require `operatorVisible.state=ready`, return complete `data.handoffUrl`, retain the task ID and never assemble provider URLs. For `remote_view_public_origin_missing`, review `AGENT_BROWSER_PUBLIC_ORIGIN`; reconnect MCP after configuration changes. See [handoff recovery and configuration](references/cli-and-service.md#retained-handoff-recovery).
+
+Read [Rejoining a converted desktop](references/cli-and-service.md#rejoining-a-converted-desktop).
+
+Check `browser_control` with `automation_status`. Change automation only on explicit human instruction. While blocked, observe via `browser_continue` or structured waits. Never use JavaScript waits while blocked.
+
+Nested login outlines require same-frame boundary or bounded connected-field proof; conflicting mask/value evidence stays unverified. Distinct controls retain ambiguity.
+
+Saved login: use [native login controls](references/cli-and-service.md#native-login-controls) with the retained episode; no password export or input replay.
+
+Read [Requested browser restart](references/cli-and-service.md#requested-browser-restart).
 
 ## Standalone authentication
 
-Website credentials use standalone Auth Receipts through its verified SDK.
-Before login, MFA or recovery, read [Standalone Auth](references/authentication.md#standalone-auth-receipts).
-Owner decisions, delivery and exact browser binding gate input. Keep unknown
-attempts on their original requests; never replay private use.
+Read [Same-tab identity verification](references/cli-and-service.md#same-tab-identity-verification).
+
+For sign-in, SSO, a password chooser, passkeys or MFA, start with
+`~/.local/share/agent-skills/store/agent-browser-auth/current/SKILL.md`.
+In a source checkout use `skills/agent-browser-auth/SKILL.md`. If the family
+is absent, use [the bundled login guide](references/authentication.md)
+and report the installation gap.
+
+On `auth_unavailable`, an empty exact-host search or a different saved login
+host, [recover the login](references/authentication.md#recover-a-login) before
+requesting human input. Search by service and intended account. Keep the
+actual receiving origin and the original browser task.
+
+For Iowa State Outlook, follow the [Iowa State sign-in steps](references/authentication.md#iowa-state-outlook-sign-in)
+through native security-key dismissal, password entry and the SMS option under additional verification methods.
+
+Follow explicit service authentication instructions and authorized credential paths. Keep credential pairs together and secrets inside private input channels. Read [standalone authentication](references/cli-and-service.md#standalone-authentication) before Auth discovery or saved-password use.
 
 ## Hosted workflow guidance v1
 
-Use Bots-native browsing when it already owns the right browser and task. Choose
-Agent Browser for its reusable task, page and continuity controls; do not create a
-second browser just to switch tools. Read [host integration v1](references/host-integration.md)
-before app placement, attachment, sharing or human takeover. Discover the connected
-runtime's schemas first; documentation and a visible browser do not prove support,
-account identity or control ownership. Shared skill publication needs explicit approval.
-
-The default MCP catalog contains 16 workflow tools: `browser_open`, `browser_navigate`,
-`browser_snapshot`, `browser_click`, `browser_fill`, `browser_screenshot`, `browser_tab`,
-`browser_handoff`, `browser_continue`, `browser_close`, `browser_control`, `browser_reconnect`, `browser_policy`,
-`browser_artifact`, `browser_command` and `browser_discover`.
-Page actions require `taskId`. `browser_tab` manages this task's tabs; retry creation
-with the same `tabKey`. After restart, creation rejoins the verified browser
-and preserves tabs; peer tabs remain outside scope. Discover actions with `browser_discover`; use `browser_command` with `taskId`, `action`, `params`.
-Close rejects changed selection. A pre-commit return failure keeps human control
-and epoch; inspect status and use a fresh explicit intent, never replay uncertainty.
-
-Read [retained workflow transport](references/cli-and-service.md#retained-workflow-transport)
-before downloads, stale transport recovery, retirement or advanced administration.
-
-Return, store, and reopen only `handoffUrl` (standalone: `/remote-view/<handoff-id>`).
+Read [host integration](references/host-integration.md) before placement,
+attachment, sharing or takeover. Preserve existing task ownership. Discover
+runtime schemas; visible pixels do not prove account or input ownership.
+For advanced operations and recovery, read [workflow transport](references/cli-and-service.md#retained-workflow-transport).
+Return, store, and reopen only `handoffUrl`, the opaque `/remote-view/<handoff-id>` URL.
+For route-bound reconnect, require fresh `operatorVisible.state=ready` for the original target. A retained receipt or matching URL alone cannot prove visibility.
 Never send providerExternalUrl or raw Guacamole URLs.
+Page actions require `taskId`; retries keep the same task and request identity.
 
-## Operator workspace
-
-Native inventory 401 requires Remote View sign-in; 403 requires an account access check. Dashboard sign-in is separate. Sign in through existing Remote View access, then refresh browsers with the same selection. A transport failure alone does not prove expired authentication.
-
-Read [Workspace](references/cli-and-service.md#operator-workspace) for tabs, sharing and handoffs. Focus needs an owned tab; reviews are opt-in. Rail catches up once. Remote View owns view/auth. Terminal pool replay retains history.
-
-[Manual login](references/cli-and-service.md#manual-login) is CDP-free. Native control and human takeover are separate.
-
-## Sharing a profile between tasks
-
-Automatic tab expiry in a shared browser without an Agent Browser Native desktop uses the existing service activity guards and closes only the task-owned target; it does not claim or close the borrowed browser. An unavailable ownership observation defers that browser while independent eligible tabs continue.
-
-Use a separate task/session and tab for each workflow. Shared profiles share login and persistent site state. Read [Sharing a profile between tasks](references/cli-and-service.md#sharing-a-profile-between-tasks) before coordinating shared-profile work, foreground input or closing a peer task.
+Read [Service recovery and shared workspaces](references/cli-and-service.md#service-recovery-and-shared-workspaces).
 
 ## CLI fallback
 
-If browser_open is absent, report missing Agent Browser MCP integration.
-Register installed agent-browser mcp serve in that client and reconnect.
-Use the CLI while correcting integration; server tools/list does not prove client exposure.
+If browser_open is absent, report missing MCP integration and read [CLI fallback](references/cli-and-service.md#cli-fallback).
 
-Help never launches browsers. MCP uses `success`, `data`, `error`; CLI failures add `type`. Private launch journals retain secret-free `details.phase`; unknown outcomes need readback.
+## Application capability discovery
 
-Read `agent-browser.runtime-health.v1` for drift and bounded recourse. Consult
-advanced runtime custody diagnostics before maintenance, retirement or unknown
-effect interpretation. For TTL diagnosis, inspect the private latest-pass
-`~/.agent-browser/service/browser-session-reaper.json`: a running/stale receipt
-is not completed cleanup. Session expiry, tab inactivity and human holds are
-separate. Retired history and closed legacy orphan records are not live targets;
-unknown original-process evidence still protects peers. Compact logs; scrub exported URLs.
+For a requested application and outcome, use the local catalog through
+[family discovery](references/family-discovery.md). Resolve identity ambiguity
+with [identity routing](references/family-identity.md), then follow
+[method selection](references/family-method.md). Confirm the actual account
+and workspace before acting. If coverage is missing, use the
+[family development workflow](references/developing-automation-families.md)
+and [inventory](references/family-inventory.md) to propose a candidate.
+For grouped failures or schedule changes, follow [family maintenance](references/family-maintenance.md).
+
+For ChatGPT plugin installation, OAuth recovery or a hosted test, read
+[ChatGPT plugins](references/chatgpt-plugins.md).
+Read [ChatGPT and SiteGuide workflows](references/cli-and-service.md#chatgpt-and-siteguide-workflows).
+
+Remote View inventory 401 asks for Remote View sign-in. For 403, check account access. Refresh after signing in.
+
+## References
+
+Preserve peers and original task IDs during recovery. Discover advanced
+operations with `browser_discover`. Read [commands](references/commands.md),
+[auth and delivery recourse](references/authentication.md), [sessions](references/session-management.md)
+and [diagnostics](references/cli-and-service.md#dashboard-summary-diagnostics).
+
+Read [Additional operations and teaching](references/cli-and-service.md#additional-operations-and-teaching).
+
+Read [builds, modes, teaching and owner waits](references/cli-and-service.md#browser-mode-and-builds)
+before those operations. Copies do not prove login; never replay pending or uncertain input.
+
+Public task tools: `browser_snapshot`, `browser_screenshot`, `browser_click`,
+`browser_fill`, `browser_navigate`, `browser_tab`, `browser_retention`,
+`browser_reconnect`, `browser_policy`, `browser_artifact`.
+
+Read [Saved entry and lost task recovery](references/cli-and-service.md#saved-entry-and-lost-task-recovery).
+
+## Evidence-backed login progress
+
+Resume the original episode after a delayed return. Recheck the task if its
+opener closed. A changed verification component or code warrants diagnosis.
+Keep repeated observations quiet and never replay an uncertain submission.
+
+For service authentication runs, check `journeyRole` on the original run’s
+status. Wait while a peer owns input. A waiting run can resume after qualified
+expiry of an earlier run whose browser work never started. On `verify`, check
+your own tab without raising it. On `reconcile`, inspect the original effect.
+Never use a peer’s run ID or
+change the shared workspace to resolve a conflict.
+
+Read [evidence-backed login progress](references/cli-and-service.md#evidence-backed-login-progress) for Auth progress, recovery, independent verification and continuation. Native ownership metadata never proves human activity.
+
+Latency: [phases](references/cli-and-service.md#optional-command-latency-diagnostics).
+
+[Login and grant continuation](references/cli-and-service.md#continued-login-and-scoped-override-capacity).
+
+Time: [freshness and deadlines](references/cli-and-service.md#native-freshness-time).
 
 
-Use the installed `agent-browser` executable when MCP is unavailable. Read
-`agent-browser <command> --help` for the requested operation. Choose the task's
-profile and named session explicitly; preserve peers and stored authentication.
-Do not run setup, process cleanup or profile resets just to open a browser task.
-
-A normal CLI sequence is:
-
-```bash
-agent-browser --runtime-profile editorial --session editing open https://example.com
-agent-browser --session editing snapshot -i
-agent-browser --session editing fill @e1 "Draft text"
-agent-browser --session editing click @e2
-```
-
-## SiteGuide routines
-
-Discover `category:"playbooks"` and use `browser_command` in the existing task. Before login, hosted-helper use, guide development or bounded collection, read [SiteGuide routines](references/cli-and-service.md#siteguide-routines) and [the routine guide](references/playbooks.md). Verify the intended account/company; browser login and OAuth/API readiness are separate.
-
-## Read more only when needed
-
-Retained-task recovery requires proven process/profile absence and preserves peer claims. Continue through the original taskId.
-
-Read the advanced reference for bounded host resource waits and retained session/tab history; continue existing tasks through taskId.
-
-- [Commands](references/commands.md): detailed CLI syntax.
-- [Snapshot references](references/snapshot-refs.md): find and use element refs.
-- [Authentication](references/authentication.md): requested login and state reuse.
-- [Session management](references/session-management.md): named CLI sessions.
-- [Advanced CLI and service reference](references/cli-and-service.md): flags,
-  installation, API contracts, diagnostics and explicit maintenance.
-
-Use `browser_discover` for advanced MCP metadata.
-
-
-For dashboard/viewer/startup failures, read [dashboard diagnostics](references/cli-and-service.md#dashboard-summary-diagnostics).
-
-## Browser mode and builds
-
-Use `browser_command`/`taskId` action `mode`. Discover `mode_convert`, `profile_duplicate`, `browser_build`. Build family/version and CDP mode are independent. Inspect before choosing; copy success never proves login portability. Read [controls and recovery](references/cli-and-service.md#browser-build-selection) before changing a build. Reconcile original operations after lost replies.
-
-Diagnostics retain selection query fields. Rail presence revalidates at 250/500/1000 ms, then polls every three seconds.
-
-### Tasks and teaching
-
-Read task_briefing / task_operation via browser_command (params.requestId).
-Never replay pending/uncertain input.
-See [recovery](references/session-management.md).
-Teaching: [A/V/Speech](../../docs/src/app/teaching-evidence/page.mdx),
-inert [drafts](references/teaching-drafts.md), [review](references/teaching-review.md),
-[grilling](references/teaching-grilling.md), [repeat](references/report-repeat.md).
-Recheck Saved provenance; keep gaps. Proposals are not consent. Promotion needs fresh-repeat proof.
-Dates: YYYY-MM-DD; downloads need live process proof.
-[OCR](references/challenge-assistance.md), [elapsed image timing](references/image-challenge.md).
-
-### Owner service waits
-
-For an authentication wait, use the owning service's lifecycle retention, not
-agent page polling or a permanent leave-open toggle. `browser_retention` takes
-`taskId`, `browserId`, `browserPid`, stable `claimId`, `ownerId`, and
-`operation:acquire|renew|release`; acquire/renew use `ttlMs` up to 300000. Retain the
-returned `generation` for renew/release. Release only this claim when the wait
-ends; never close peers or clear a person's explicit leave-open preference. A
-replacement browser cannot inherit the claim. Retention is not credential or
-control authority, and failed renewal does not permit relaunch or replay.
+For a configured CDP-free Auth Receipts route, `browser_command` with
+`action: "native_paste_target"` returns the current native window binding to
+the Auth owner. This is a read-only metadata action. Auth and Remote View
+deliver the approved password privately. Use native input for focus and
+submit only after acknowledged paste delivery.
