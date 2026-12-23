@@ -157,6 +157,9 @@ class Session:
                         or generation != runtime._generation):
                     result = refused
                 # Serialize and write while the generation is still current.
+                if (enabled and "result" in result and argv != ["sanitizer", "status"]
+                        and hasattr(host, "publish")):
+                    return host.publish(result, deliver)
                 return deliver(result)
         finally:
             with runtime._lock:

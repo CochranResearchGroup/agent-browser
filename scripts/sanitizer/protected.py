@@ -8,7 +8,7 @@ from sanitizer.delivery import Identity, ON, Refused
 from sanitizer_client import redeem
 from forms import form
 from markup import markup
-from images import screenshot
+from images import screenshot, _activation
 
 
 class BrowserHost:
@@ -23,6 +23,9 @@ class BrowserHost:
         self.grant = broker.grant(self.agent)
         self.refs = {}
         self.last_delivery = None
+        self._reference_version = None
+        self._delivery_version = None
+        self._observed = False
 
     def connected(self):
         with self.broker.lock:
@@ -58,6 +61,7 @@ class BrowserHost:
 
     def deliver(self, key, data, check, *, record=True, **kwargs):
         check()
+        kwargs.setdefault("activation", self._delivery_version)
         ref, version = self.broker.capture(
             self.identity, data, page=dict(url=key[-2], title=key[-1]),
             with_activation=True, **kwargs)
@@ -68,9 +72,26 @@ class BrowserHost:
         return result
 
     def record_delivery(self, version):
-        if version.endswith(":" + ON):
-            low, high = self.broker._now()
-            self.last_delivery = (low + high) / 2
+        self._observed = True
+        self._delivery_version = version
+
+    def publish(self, result, deliver):
+        """Serialize activation changes with the final agent handoff."""
+        version = self._delivery_version
+        with self.broker.lock:
+            try:
+                if not self.connected() or version != _activation(self.broker, self.identity.user):
+                    raise Refused()
+                timestamp = None
+                if self._observed and version.endswith(":" + ON):
+                    low, high = self.broker._now()
+                    timestamp = (low + high) / 2
+            except Exception:
+                return deliver({"refused": True})
+            response = deliver(result)
+            if timestamp is not None:
+                self.last_delivery = timestamp
+            return response
 
     def snapshot(self):
         self.refs.clear()
@@ -96,6 +117,7 @@ class BrowserHost:
                     ref = "@e" + str(secrets.randbits(64))
                     row["ref"] = ref
                     refs[ref] = key, target
+            self._reference_version = self._delivery_version
             self.refs = refs
             return result
 
@@ -119,6 +141,14 @@ class BrowserHost:
             return {"clicked": True}
 
     def dispatch(self, argv):
+        version = _activation(self.broker, self.identity.user)
+        if version != self._reference_version:
+            self.refs.clear()
+        self._delivery_version = version
+        self._observed = False
+        return self._dispatch(argv)
+
+    def _dispatch(self, argv):
         if argv[0] == "screenshot":
             return screenshot(self, argv)
         if argv in (["get", "title"], ["get", "url"]):

@@ -58,3 +58,21 @@ class ProtectedTest(unittest.TestCase):
             self.assertIsNone(page.evaluate("window.calls"))
             page.goto("https://example.invalid/forbidden")
             self.assertEqual(session.command(["snapshot"]), {"refused": True})
+
+    def test_rule_change_before_publication_and_after_snapshot(self):
+        with fixture() as (session, page, broker):
+            run = session.command
+            ref = next(x["ref"] for x in run(["snapshot"])["result"] if x["role"] == "button")
+            rules = [{"rules": [{"search": "MarkerABC", "replace": "Another"}]}]
+            broker.activate("demo", rules)
+            self.assertEqual(run(["click", ref]), {"refused": True})
+            self.assertIsNone(page.evaluate("window.calls"))
+            dispatch = session.host.dispatch
+
+            def change_before_return(argv):
+                result = dispatch(argv)
+                broker.activate("demo", rules)
+                return result
+
+            session.host.dispatch = change_before_return
+            self.assertEqual(run(["snapshot"]), {"refused": True})
