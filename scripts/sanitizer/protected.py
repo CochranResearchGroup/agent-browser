@@ -6,6 +6,7 @@ from pathlib import Path
 from sanitizer.agent_browser import _identity
 from sanitizer.delivery import Identity, ON, Refused
 from sanitizer_client import redeem
+from forms import form
 
 
 class BrowserHost:
@@ -112,6 +113,8 @@ class BrowserHost:
             return {"clicked": True}
 
     def dispatch(self, argv):
+        if argv[0] in {"get", "is", "fill", "type"}:
+            return form(self, argv)
         if argv == ["snapshot"]:
             return self.snapshot()
         if len(argv) == 2 and argv[0] == "click":
