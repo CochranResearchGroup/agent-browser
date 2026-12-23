@@ -577,6 +577,14 @@ pub(super) async fn handle_dashboard_connection(mut stream: tokio::net::TcpStrea
         None
     };
 
+    if method == "GET" && path == "/api/operator/sanitizer/status" {
+        if let Some(owner) = authenticated_dashboard_user {
+            let response = crate::sanitizer::status_response(owner, query_params(query)).await;
+            let _ = stream.write_all(response.as_bytes()).await;
+        }
+        return;
+    }
+
     if path == "/api/dashboard/siteguides" {
         let body = if method == "POST" {
             read_post_body(&mut stream, &buf, n).await

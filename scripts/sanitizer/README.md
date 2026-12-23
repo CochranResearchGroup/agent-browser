@@ -55,7 +55,8 @@ Run python3 -m unittest discover -s scripts/sanitizer from the checkout.
 Use synthetic collections only. No test needs the owner's rules.
 
 For the installed workflow, point P318_CLI at a disposable development
-launcher. Set P318_VIEWER_SHELL to the native web/viewer-shell.html fixture.
+launcher. Set P318_BACKEND to its installed generation binary for the isolated
+HTTP test. Set P318_VIEWER_SHELL to the native web/viewer-shell.html fixture.
 Use Remote View revision 8722d047b43f1f8ac6f0c279846cbfb3968384cd for that
 file and put its tests directory on PYTHONPATH for administrator_time_observation.
 Use the provisioned StableTime client configuration through

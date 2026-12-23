@@ -50,9 +50,22 @@ fn exchange(
     }
 }
 
+/// Both HTTP servers supply the verified ingress principal and selected workspace IDs.
+pub async fn status_response(owner: String, params: Vec<(String, String)>) -> String {
+    let result = tokio::task::spawn_blocking(move || operator_status(owner, params)).await;
+    let (status, body) = match result {
+        Ok(Some(value)) => ("200 OK", value.to_string()),
+        _ => ("404 Not Found", "{}".to_string()),
+    };
+    format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+}
+
 /// Project only the four public status fields for the authenticated operator.
 /// The supervisor independently checks the actor, browser and tab binding.
-pub fn operator_status(owner: String, params: Vec<(String, String)>) -> Option<serde_json::Value> {
+fn operator_status(owner: String, params: Vec<(String, String)>) -> Option<serde_json::Value> {
     #[cfg(not(unix))]
     {
         let _ = (owner, params);

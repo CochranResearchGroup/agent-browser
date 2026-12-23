@@ -1663,18 +1663,7 @@ pub(super) async fn handle_http_request(
                 return;
             }
         };
-        let params = query_params(query);
-        let result =
-            tokio::task::spawn_blocking(move || crate::sanitizer::operator_status(owner, params))
-                .await;
-        let (status, body) = match result {
-            Ok(Some(value)) => ("200 OK", value.to_string()),
-            _ => ("404 Not Found", "{}".to_string()),
-        };
-        let response = format!(
-            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
+        let response = crate::sanitizer::status_response(owner, query_params(query)).await;
         let _ = stream.write_all(response.as_bytes()).await;
         return;
     }
