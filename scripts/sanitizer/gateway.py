@@ -189,7 +189,7 @@ class Session:
         return {"refused": True}
 
 
-def serve(path, session, stop):
+def serve(path, session, stop, *, ready=None):
     """Run on the bound browser thread in a supervisor-owned private directory."""
     path = Path(path)
     parent = path.parent.stat()
@@ -199,6 +199,8 @@ def serve(path, session, stop):
         server.bind(str(path))
         try:
             server.listen(8)
+            if ready is not None:
+                ready.set()
             server.settimeout(0.2)
             while not stop.is_set():
                 try:
@@ -214,8 +216,9 @@ def serve(path, session, stop):
                             continue
                         def deliver(response):
                             payload = json.dumps(response, allow_nan=False).encode()
-                            if len(payload) <= 2_000_000:
-                                client.sendall(payload + b"\n")
+                            if len(payload) > 2_000_000:
+                                raise ValueError("delivery exceeds transport limit")
+                            client.sendall(payload + b"\n")
 
                         session._command(json.loads(line), deliver)
                     except Exception:

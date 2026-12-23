@@ -1,5 +1,8 @@
 """Exercise the real shared editor and active Chromium page using synthetic data."""
+import os
 from pathlib import Path
+from handoff import viewer_tools
+from test_workflow import invoke
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -70,7 +73,17 @@ class DashboardEditorTest(unittest.TestCase):
                 host, agent = identities(user, application)
                 return broker.redeem(agent, broker.capture(host, "MarkerABC", page=page))
 
-            self.assertEqual(button_name(), "PageOriginal")
+            def observe_and_click(cli):
+                rows = cli("snapshot")
+                button = next(row for row in rows if row["role"] == "button")
+                self.assertEqual(button["name"], "PageOriginal")
+                self.assertEqual(cli("get", "text", button["ref"]), "PageOriginal")
+                self.assertTrue(cli("screenshot")["jpeg"])
+                self.assertTrue(cli("click", button["ref"])["clicked"])
+
+            observed_page.locator("button").evaluate("(b)=>b.style.font='bold 48px Arial'")
+            invoke(session, observe_and_click)
+            self.assertEqual(observed_page.evaluate("window.calls"), 1)
             with TestClient(app, base_url=ORIGIN) as http, TestClient(other_app, base_url=ORIGIN) as other_http:
                 self.assertEqual(http.get("/editor").status_code, 403)
                 self.assertEqual(http.get("/editor", headers={"x-fixture-human": OTHER.user}).status_code, 403)
@@ -82,6 +95,11 @@ class DashboardEditorTest(unittest.TestCase):
 
                 def forward(route):
                     request = route.request
+                    if request.url == ORIGIN + "/viewer":
+                        shell = '<aside id="settings-panel" hidden></aside>'
+                        if "P318_VIEWER_SHELL" in os.environ:
+                            shell = Path(os.environ["P318_VIEWER_SHELL"]).read_text()
+                        return route.fulfill(content_type="text/html", body=viewer_tools(shell))
                     if not request.url.startswith(ORIGIN + "/editor"):
                         return route.abort()
                     headers = {name: value for name, value in request.headers.items()
@@ -93,10 +111,15 @@ class DashboardEditorTest(unittest.TestCase):
                 context = observed_page.context.browser.new_context()
                 try:
                     context.add_cookies([{"name": "sanitizer_csrf", "value": "owner-fixture", "url": ORIGIN}])
-                    editor = context.new_page()
-                    editor.set_default_timeout(6000)
-                    editor.route("**/*", forward)
-                    editor.goto(ORIGIN + "/editor")
+                    context.set_default_timeout(6000)
+                    context.route("**/*", forward)
+                    viewer = context.new_page()
+                    viewer.goto(ORIGIN + "/viewer")
+                    # Native shell fixture has no desktop transport or viewer scripts.
+                    viewer.locator("#settings-panel").evaluate("(p)=>p.hidden=false")
+                    with context.expect_page() as opened:
+                        viewer.get_by_role("link", name="Open Sanitizer editor").click()
+                    editor = opened.value
                     progress = editor.locator("[data-save-status]")
                     expect(progress).to_have_text("Applied")
                     editor.locator("[data-set-list]").select_option(index=1)
@@ -110,7 +133,9 @@ class DashboardEditorTest(unittest.TestCase):
                     expect(progress).to_have_text("Applied")
                     with self.assertRaises(Refused):
                         broker.redeem(agent, pending)
-                    self.assertEqual(button_name(), "PageEdited")
+                    resumed = invoke(session, lambda cli: cli("snapshot"))
+                    self.assertEqual(next(r["name"] for r in resumed if r["role"] == "button"), "PageEdited")
+                    self.assertEqual(observed_page.evaluate("window.calls"), 1)
                     self.assertEqual(observe(OWNER.user, "scrapaper", PAGE), "PageEdited")
                     self.assertEqual(observe(OWNER.user, "agent-browser", dict(PAGE, url=PAGE["url"] + "/other")),
                                      "Baseline")
