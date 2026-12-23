@@ -6678,6 +6678,10 @@ Use Reconnect to desktop on a failed tile. It retries the selected connection
 and shows Connecting while the viewer loads. Refresh browsers in the toolbar
 updates the rail inventory.
 Search matches displayed tab labels and URLs, excluding embedded document payloads.
+The rail reports Remote View sign-in separately from dashboard sign-in.
+Authentication failures ask you to sign in to Remote View; access denials ask
+for an account permission check. Sign in through existing Remote View access,
+then refresh browsers. The requested selection is preserved.
 Native window reads refresh in one background worker. Initial reads can remain
 unverified until it completes; cached samples retain their elapsed age and failed
 refreshes do not establish presence. These observations never renew tab lifetime.

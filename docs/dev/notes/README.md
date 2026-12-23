@@ -1,5 +1,7 @@
 # Agent Browser Notes Index
 
+[Native inventory access guidance](2026-10-31-native-inventory-access.md), #506: explicit sign-in and denial messages, collapsed-rail visibility and recovery. The December integration passes both the native inventory and compact-workspace fixtures.
+
 [Runtime reset installed](2026-11-07-runtime-reset-installed.json): PL-PLATFORM / #565; PR566 and sealed production 94ec05f29f12 accepted with exact-binary fixture, doctor, read-only preview and fresh MCP proof; profiles and existing process identities preserved.
 
 [P300 copy disposal census repair](2026-11-04-profile-copy-disposal-census.md): #530 first actual row passes usability and storage checks; repair installed, original cleanup complete, three actual portability rows pass; fourth awaits human readiness.

@@ -2,6 +2,21 @@
 schema_version: 1
 work_item_tracking: required
 lanes:
+  - id: ACCESS506
+    product_lane: PL-BUGFIX
+    objective: Explain native browser inventory authentication and access failures
+    branch: fix/native-inventory-access
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#506]
+    plan_state: CLOSED
+    custody_state: INTEGRATED
+    overlaps: []
+    validation_status: "PR508 source qualification on December 23 passes mounted inventory and compact workspace, production dashboard and docs builds, Rust format and strict Clippy, policy and documentation checks, and the login workflow."
+    evidence: docs/dev/notes/2026-10-31-native-inventory-access.md
+    pull_request: https://github.com/CochranResearchGroup/agent-browser/pull/508
+    limitations: ["Source qualification only", "Eight CLI core failures and five legacy planning findings reproduce on pinned main"]
+    updated_at: 2026-12-23
   - id: P317
     product_lane: PL-PLATFORM
     objective: Qualify installed Service State migration

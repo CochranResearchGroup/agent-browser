@@ -99,6 +99,8 @@ For ChatGPT plugin installation, OAuth recovery or a hosted test, read
 [ChatGPT plugins](references/chatgpt-plugins.md).
 Read [ChatGPT and SiteGuide workflows](references/cli-and-service.md#chatgpt-and-siteguide-workflows).
 
+Remote View inventory 401 asks for Remote View sign-in. For 403, check account access. Refresh after signing in.
+
 ## References
 
 Preserve peers and original task IDs during recovery. Discover advanced
