@@ -1599,8 +1599,10 @@ acknowledgement alone cannot establish human approval or application access.
 When service authentication runs share a sign-in, keep a separate `runId` for
 each task and use `journeyId` only to correlate their progress. Read
 `journeyRole` through `service_authentication_run_status`. Only the owner can
-submit input. Cancel your own run to detach. Each peer still has to verify
-access on its own tab. A conflicting workspace leaves the current journey intact.
+submit input. Resuming a waiting run can retire an earlier, definitely expired
+run that the service proves never started browser work. Pending effects hold
+the journey. Cancel your own run to detach. Each peer verifies access on its own
+tab without raising it. A conflicting workspace leaves the current journey intact.
 The registry includes BILL and QBO starter guides. QBO uses the same verification
 and login APIs with its own controls and realm identity; browser login does not
 establish QBO OAuth/API readiness. Validate starter selectors before real use.

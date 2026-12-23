@@ -436,33 +436,61 @@ fn exact_current_handle(
         && current.profile_id == expected.profile_id
         && current.lease_id == expected.lease_id
         && current.owner_session_id == expected.owner_session_id
-        && authentication_task_lease_is_controlled(current.lease_state);
+        && current.trace_filter.service_name == expected.trace_filter.service_name
+        && current.trace_filter.agent_name == expected.trace_filter.agent_name
+        && current.trace_filter.task_name == expected.trace_filter.task_name
+        && authentication_task_lease_is_controlled(current.lease_state)
+        && record.matches_current_access_scope(&current)
+        && current.profile_access.as_ref().is_some_and(|access| {
+            access.connection_state == agent_browser_service_model::ProfileConnectionState::Active
+                && state
+                    .profiles
+                    .get(&record.run.binding.profile_id)
+                    .and_then(|profile| profile.access_policy.as_ref())
+                    .is_none_or(|policy| {
+                        policy.revision == access.parent_policy_revision
+                            && policy.state
+                                == agent_browser_service_model::ProfileAccessPolicyState::Active
+                    })
+        });
     if !matches {
         return Err("authentication_run_service_tab_handle_changed".to_string());
     }
     Ok(current)
 }
 
-async fn select_exact_run_target(
-    daemon: &mut DaemonState,
-    handle: &ServiceTabHandle,
-) -> Result<(), String> {
+fn exact_daemon_target<'a>(
+    daemon: &DaemonState,
+    handle: &'a ServiceTabHandle,
+) -> Result<&'a str, String> {
     let handle_value = serde_json::to_value(handle)
         .map_err(|error| format!("authentication_run_handle_encode_failed:{error}"))?;
     let handle_map = handle_value
         .as_object()
         .ok_or_else(|| "authentication_run_handle_invalid".to_string())?;
     validate_service_tab_handle_route_for_daemon(handle_map, daemon)?;
-    let target_id = handle
+    handle
         .target_id
         .as_deref()
-        .ok_or_else(|| "authentication_run_target_missing".to_string())?;
+        .ok_or_else(|| "authentication_run_target_missing".to_string())
+}
+
+async fn select_exact_run_target(
+    daemon: &mut DaemonState,
+    handle: &ServiceTabHandle,
+    role: AuthenticationJourneyRole,
+) -> Result<(), String> {
+    let target_id = exact_daemon_target(daemon, handle)?;
     let manager = daemon
         .browser
         .as_mut()
         .ok_or_else(|| "authentication_run_retained_browser_not_running".to_string())?;
     if manager.active_target_id().ok() != Some(target_id) {
-        manager.tab_switch_target_id(target_id).await?;
+        if role == AuthenticationJourneyRole::Verify {
+            manager.bind_observation_target(target_id).await?;
+        } else {
+            manager.tab_switch_target_id(target_id).await?;
+        }
     }
     if manager.active_target_id().ok() != Some(target_id) {
         return Err("authentication_run_target_selection_unproven".to_string());
@@ -932,6 +960,45 @@ fn reserve_effect(
     })
 }
 
+async fn navigate_authentication_entry(
+    repository: &LockedServiceStateRepository<JsonServiceStateStore>,
+    command: &Value,
+    daemon: &mut DaemonState,
+    run_id: &str,
+    operation_id: &str,
+    login_url: &str,
+) -> Result<(), String> {
+    require_browser_input(command, daemon)?;
+    reserve_effect(
+        repository,
+        command,
+        run_id,
+        operation_id,
+        AuthenticationActionKind::NavigateLoginEntry,
+        "login-entry",
+    )?;
+    {
+        // Check the last committed caller, route and deadline under the state
+        // fence. The pending reservation then holds the journey across CDP I/O.
+        let held = repository.hold_snapshot_for_effect()?;
+        let record = held
+            .state
+            .service_authentication_run(run_id)
+            .ok_or("authentication_run_not_found")?;
+        caller_owns_run(command, record)?;
+        let handle = exact_current_handle(&held.state, record)?;
+        exact_daemon_target(daemon, &handle)?;
+        let now = crate::connection::stable_time::authority_now()?.service_origin()?;
+        record.require_reserved_entry_navigation(operation_id, &now)?;
+    }
+    let manager = daemon
+        .browser
+        .as_mut()
+        .ok_or("authentication_run_retained_browser_not_running")?;
+    manager.navigate(login_url, WaitUntil::Load).await?;
+    repository.mutate(|state| state.complete_authentication_entry_navigation(run_id, operation_id))
+}
+
 async fn resume_authentication_run(
     command: &Value,
     daemon: &mut DaemonState,
@@ -939,7 +1006,7 @@ async fn resume_authentication_run(
     let repository = LockedServiceStateRepository::default_json()?;
     let run_id = required_string(command, "authenticationRunId")?;
     let operation_id = required_string(command, "operationId")?;
-    let snapshot = repository.load_snapshot()?;
+    let mut snapshot = repository.load_snapshot()?;
     let record = snapshot
         .service_authentication_run(&run_id)
         .cloned()
@@ -961,8 +1028,26 @@ async fn resume_authentication_run(
         return Ok(run_projection(&record, true));
     }
     require_live_run(&record)?;
+    if snapshot.authentication_journey_role(&record) == AuthenticationJourneyRole::Waiting {
+        repository.mutate(|state| {
+            let follower = state
+                .service_authentication_run(&run_id)
+                .ok_or("authentication_run_not_found")?;
+            caller_owns_run(command, follower)?;
+            let now = qualified_run_time(follower)?;
+            let handle = exact_current_handle(state, follower)?;
+            exact_daemon_target(daemon, &handle)?;
+            state.retire_expired_authentication_predecessors(&run_id, &now)
+        })?;
+        snapshot = repository.load_snapshot()?;
+    }
+    let record = snapshot
+        .service_authentication_run(&run_id)
+        .cloned()
+        .ok_or("authentication_run_not_found")?;
     let role = snapshot.authentication_journey_role(&record);
     match role {
+        AuthenticationJourneyRole::Finished => return Ok(run_projection(&record, true)),
         AuthenticationJourneyRole::Waiting | AuthenticationJourneyRole::Reconcile => {
             return Ok(journey_projection(&snapshot, &record, false))
         }
@@ -981,7 +1066,22 @@ async fn resume_authentication_run(
     if site_login_recipe_digest(&recipe.recipe_id)? != record.run.binding.policy_digest {
         return Err("authentication_run_policy_digest_changed".to_string());
     }
-    select_exact_run_target(daemon, &current_handle).await?;
+    if role == AuthenticationJourneyRole::Owner
+        && record.owner_browser_work_unstarted()
+        && daemon.browser.is_some()
+    {
+        repository.mutate(|state| {
+            let current = state
+                .service_authentication_run(&run_id)
+                .ok_or("authentication_run_not_found")?;
+            caller_owns_run(command, current)?;
+            let handle = exact_current_handle(state, current)?;
+            exact_daemon_target(daemon, &handle)?;
+            let now = qualified_run_time(current)?;
+            state.admit_authentication_owner_browser_work(&run_id, &now)
+        })?;
+    }
+    select_exact_run_target(daemon, &current_handle, role).await?;
 
     match record.run.state {
         AuthenticationRunState::Ready => {
@@ -997,12 +1097,15 @@ async fn resume_authentication_run(
             if let Some(login_url) = login_entry_fallback_url(&recipe, &evidence)
                 .filter(|_| role == AuthenticationJourneyRole::Owner)
             {
-                require_browser_input(command, daemon)?;
-                let manager = daemon
-                    .browser
-                    .as_mut()
-                    .ok_or_else(|| "authentication_run_retained_browser_not_running".to_string())?;
-                manager.navigate(login_url, WaitUntil::Load).await?;
+                navigate_authentication_entry(
+                    &repository,
+                    command,
+                    daemon,
+                    &run_id,
+                    &operation_id,
+                    login_url,
+                )
+                .await?;
                 evidence = observe_page(daemon, &recipe).await?;
             }
             let classified = classify_site_page(
@@ -1802,37 +1905,310 @@ mod tests {
         std::fs::remove_dir_all(&home).unwrap();
     }
 
-    #[test]
-    fn separate_task_handles_share_progress_without_sharing_caller_authority() {
+    #[tokio::test]
+    async fn verify_only_follower_observes_its_exact_background_tab_without_activating_it() {
+        use crate::connection::stable_time::{Fixture, Stamp};
+        use crate::native::browser::BrowserManager;
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let (state, owner, follower) = journey_commands();
+        let repository = LockedServiceStateRepository::default_json().unwrap();
+        repository
+            .mutate(|retained| {
+                *retained = state.clone();
+                Ok(())
+            })
+            .unwrap();
+        let _time = Fixture::set(Ok(Stamp {
+            epoch: "11111111-1111-4111-8111-111111111111".into(),
+            counter: 1,
+            frequency_hz: 1000,
+            earliest_utc_ns: 1767225600000000000,
+            latest_utc_ns: 1767225600000000000,
+        }));
+        let mut daemon = DaemonState::new();
+        daemon.session_id = "session-2".into();
+        let first = handle_service_authentication_run(&owner, &mut daemon)
+            .await
+            .unwrap();
+        let second = handle_service_authentication_run(&follower, &mut daemon)
+            .await
+            .unwrap();
+        let first_id = first["runId"].as_str().unwrap();
+        repository
+            .mutate(|state| {
+                state
+                    .authentication_runs
+                    .get_mut(first_id)
+                    .unwrap()
+                    .run
+                    .state = AuthenticationRunState::Authenticated;
+                Ok(())
+            })
+            .unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("ws://{}", listener.local_addr().unwrap());
+        let messages = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed = messages.clone();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            while let Some(Ok(Message::Text(message))) = socket.next().await {
+                let command: Value = serde_json::from_str(&message).unwrap();
+                observed.lock().unwrap().push(command.clone());
+                let result = match command["method"].as_str().unwrap() {
+                    "Target.getTargets" => json!({"targetInfos": [
+                        {"targetId": "target-1", "type": "page", "url": "about:blank", "title": ""},
+                        {"targetId": "target-2", "type": "page", "url": "about:blank", "title": ""}
+                    ]}),
+                    "Target.attachToTarget" => json!({"sessionId": command["params"]["targetId"]}),
+                    "Runtime.evaluate" => json!({"result": {"type": "object", "value": {
+                        "url": "https://app.bill.com/companies/opaque-organization-1/",
+                        "title": "Fixture",
+                        "visibleButtonLabels": []
+                    }}}),
+                    _ => json!({}),
+                };
+                socket
+                    .send(Message::Text(
+                        json!({"id": command["id"], "result": result}).to_string(),
+                    ))
+                    .await
+                    .unwrap();
+            }
+        });
+        daemon.browser = Some(
+            BrowserManager::connect_cdp_for_handoff(&endpoint, Some("target-1"))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(
+            daemon.browser.as_ref().unwrap().active_target_id().unwrap(),
+            "target-1"
+        );
+        messages.lock().unwrap().clear();
+
+        let resume = resume_command(follower, &second["runId"], "observe-original");
+        let observed = handle_service_authentication_run(&resume, &mut daemon)
+            .await
+            .unwrap();
+        assert_eq!(observed["state"], "verifying");
+        let messages = messages.lock().unwrap();
+        assert!(
+            !messages.iter().any(|command| matches!(
+                command["method"].as_str(),
+                Some("Target.activateTarget" | "Page.bringToFront")
+            )),
+            "{messages:?}"
+        );
+        assert!(messages
+            .iter()
+            .any(|command| command["method"] == "Runtime.evaluate"
+                && command["sessionId"] == "target-2"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn later_deadline_follower_retires_only_a_definitely_expired_inactive_owner() {
+        use crate::connection::stable_time::{Fixture, Stamp};
+
+        let start = Stamp {
+            epoch: "11111111-1111-4111-8111-111111111111".into(),
+            counter: 1,
+            frequency_hz: 1000,
+            earliest_utc_ns: 1767225600000000000,
+            latest_utc_ns: 1767225600000000000,
+        };
+        let repository = LockedServiceStateRepository::default_json().unwrap();
+        for scenario in [
+            "inactive",
+            "overlap",
+            "pending",
+            "legacy",
+            "wrong_route",
+            "stale_access",
+            "expired_follower",
+        ] {
+            let (state, mut owner, follower) = journey_commands();
+            owner["deadlineMs"] = json!(1_000);
+            repository
+                .mutate(|retained| {
+                    let revision = retained.state_revision;
+                    *retained = state.clone();
+                    retained.state_revision = revision;
+                    Ok(())
+                })
+                .unwrap();
+            let _start_time = Fixture::set(Ok(start.clone()));
+            let mut daemon = DaemonState::new();
+            daemon.session_id = "session-2".into();
+            let first = handle_service_authentication_run(&owner, &mut daemon)
+                .await
+                .unwrap();
+            let second = handle_service_authentication_run(&follower, &mut daemon)
+                .await
+                .unwrap();
+            let first_id = first["runId"].as_str().unwrap();
+            assert_eq!(second["journeyRole"], "waiting");
+
+            repository
+                .mutate(|state| {
+                    if scenario == "pending" {
+                        state
+                            .reserve_service_authentication_effect(
+                                first_id,
+                                "original-input",
+                                AuthenticationActionKind::SubmitAccountIdentifier,
+                                "original-page",
+                                "2026-01-01T00:00:00Z",
+                                "2026-01-01T00:00:00Z",
+                            )
+                            .map_err(|error| error.cli_message(""))?;
+                    }
+                    if scenario == "stale_access" {
+                        state
+                            .tabs
+                            .get_mut("tab-2")
+                            .unwrap()
+                            .profile_access
+                            .as_mut()
+                            .unwrap()
+                            .parent_policy_revision += 1;
+                    }
+                    if scenario == "legacy" {
+                        let record = state.authentication_runs.get_mut(first_id).unwrap();
+                        let mut saved = serde_json::to_value(&*record).unwrap();
+                        saved.as_object_mut().unwrap().remove("ownerActivity");
+                        *record = serde_json::from_value(saved).unwrap();
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            let before = repository.load_snapshot().unwrap().authentication_runs[first_id].clone();
+
+            let elapsed = if scenario == "expired_follower" {
+                120_000
+            } else {
+                1_000
+            };
+            let deadline = start.earliest_utc_ns + elapsed * 1_000_000;
+            let _later_time = Fixture::set(Ok(Stamp {
+                counter: 2,
+                earliest_utc_ns: if scenario == "overlap" {
+                    deadline - 1_000_000
+                } else {
+                    deadline
+                },
+                latest_utc_ns: deadline,
+                ..start.clone()
+            }));
+            if scenario == "wrong_route" {
+                daemon.session_id = "another-session".into();
+            }
+            let resume = resume_command(follower.clone(), &second["runId"], "continue");
+            let result = handle_service_authentication_run(&resume, &mut daemon).await;
+            if scenario == "inactive" {
+                assert_eq!(
+                    result,
+                    Err("authentication_run_retained_browser_not_running".into())
+                );
+                let mut status = resume;
+                status["action"] = json!("service_authentication_run_status");
+                let reopened = handle_service_authentication_run(&status, &mut daemon)
+                    .await
+                    .unwrap();
+                assert_eq!(reopened["journeyRole"], "owner");
+                let old_resume = resume_command(owner, &first["runId"], "stale-owner");
+                let former_owner = handle_service_authentication_run(&old_resume, &mut daemon)
+                    .await
+                    .unwrap();
+                assert_eq!(former_owner["state"], "cancelled");
+                assert!(repository
+                    .mutate(|state| {
+                        state
+                            .reserve_service_authentication_effect(
+                                first_id,
+                                "stale-original-input",
+                                AuthenticationActionKind::SubmitAccountIdentifier,
+                                "original-page",
+                                "2026-01-01T00:00:00Z",
+                                "2026-01-01T00:00:00Z",
+                            )
+                            .map_err(|error| error.cli_message(""))
+                    })
+                    .is_err());
+                continue;
+            }
+            match scenario {
+                "wrong_route" => assert!(result
+                    .unwrap_err()
+                    .starts_with("service_tab_route_mismatch")),
+                "pending" => assert_eq!(result.unwrap()["journeyRole"], "reconcile"),
+                "stale_access" => assert_eq!(
+                    result.unwrap_err(),
+                    "authentication_run_service_tab_handle_changed"
+                ),
+                "expired_follower" => {
+                    assert_eq!(result.unwrap_err(), "authentication_run_deadline_expired")
+                }
+                _ => assert_eq!(result.unwrap()["journeyRole"], "waiting"),
+            }
+            assert_eq!(
+                repository.load_snapshot().unwrap().authentication_runs[first_id],
+                before,
+                "{scenario}"
+            );
+        }
+    }
+
+    fn journey_commands() -> (ServiceState, Value, Value) {
         let mut state = service_state();
-        let first = start_command(&state);
-        let (owner, _) = start_run_in_state(
-            &mut state,
-            parse_start_intent(&first).unwrap(),
-            "2026-09-10T12:00:00Z",
-        )
-        .unwrap();
+        let browser_id = "session:session-2";
+        let mut browser = state.browsers.remove("browser-1").unwrap();
+        browser.id = browser_id.into();
+        browser.active_session_ids.push("session-2".into());
+        state.browsers.insert(browser.id.clone(), browser);
+        state.tabs.get_mut("tab-1").unwrap().browser_id = browser_id.into();
+
         let mut session = state.sessions["session-1"].clone();
         session.id = "session-2".into();
         session.task_name = Some("peer-task".into());
         state.sessions.insert(session.id.clone(), session);
-        state
-            .browsers
-            .get_mut("browser-1")
-            .unwrap()
-            .active_session_ids
-            .push("session-2".into());
         let mut tab = state.tabs["tab-1"].clone();
         tab.id = "tab-2".into();
         tab.target_id = Some("target-2".into());
         tab.session_id = Some("session-2".into());
         tab.owner_session_id = Some("session-2".into());
         state.tabs.insert(tab.id.clone(), tab);
-        let mut peer = first.clone();
-        peer["idempotencyKey"] = json!("peer-key");
-        peer["taskName"] = json!("peer-task");
-        peer["sessionName"] = json!("session-2");
-        peer["serviceTabHandle"] = json!(state.service_tab_handle("tab-2").unwrap());
+
+        let mut owner = start_command(&state);
+        owner["browserId"] = json!(browser_id);
+        let mut follower = owner.clone();
+        follower["idempotencyKey"] = json!("peer-key");
+        follower["taskName"] = json!("peer-task");
+        follower["sessionName"] = json!("session-2");
+        follower["serviceTabHandle"] = json!(state.service_tab_handle("tab-2").unwrap());
+        (state, owner, follower)
+    }
+
+    fn resume_command(mut command: Value, run_id: &Value, operation_id: &str) -> Value {
+        command["action"] = json!("service_authentication_run_resume");
+        command["authenticationRunId"] = run_id.clone();
+        command["operationId"] = json!(operation_id);
+        command
+    }
+
+    #[test]
+    fn separate_task_handles_share_progress_without_sharing_caller_authority() {
+        let (mut state, first, peer) = journey_commands();
+        let (owner, _) = start_run_in_state(
+            &mut state,
+            parse_start_intent(&first).unwrap(),
+            "2026-09-10T12:00:00Z",
+        )
+        .unwrap();
         let (joined, _) = start_run_in_state(
             &mut state,
             parse_start_intent(&peer).unwrap(),

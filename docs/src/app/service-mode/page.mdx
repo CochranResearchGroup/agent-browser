@@ -400,8 +400,11 @@ is active. Leave the current workspace unchanged.
 
 Check <code>journeyRole</code> with <code>service_authentication_run_status</code>.
 Only the owner can progress input. A waiting participant should read status
-again after the owner progresses. A participant in verification must prove
-access on its own tab. If reconciliation is required, inspect the original
+again after the owner progresses. On resume, a waiting run can take its turn
+when the service proves that an earlier run's deadline has passed and its
+browser work never started. A participant in verification must prove access
+on its own tab without bringing it to the foreground. If reconciliation is
+required, inspect the original
 action and do not resubmit. Cancelling a participant leaves peer requests
 intact. An unresolved input continues to block another submission even
 after the owner cancels.

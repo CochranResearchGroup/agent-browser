@@ -7533,6 +7533,8 @@ Commands:
   Native login episode: same task/episode; at most3 ordered inputs; unknown input never replays
   Login continuation: inspect the original request when the verification failure changes
   Shared service sign-in: check journeyRole on your own run. Only its owner can submit input.
+  A waiting run can resume after qualified expiry of a run whose browser work never started.
+  Verify access on your own tab without bringing it to the foreground.
   Saved-login allowance: configurable invocation timeout(default300s); explicit verified ACK-prefix resume
   Native login proof: no password/OCR/image export; independent account verification required
   browser-native TASK ACTION JSON Input/capture <=1Mpx

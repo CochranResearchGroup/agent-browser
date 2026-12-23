@@ -14,6 +14,12 @@
 
 # Roadmap
 
+[Application sign-in initiative #988](https://github.com/CochranResearchGroup/agent-browser/issues/988),
+PL-AUTH, implements [ADR 0019](docs/adr/0019-make-sign-in-part-of-application-work.md).
+Acceptance proceeds through Canva via Google, institutional Microsoft sign-in,
+and Google CLI authorization. Peer survival, restart recovery, and skill
+discovery from three fresh installed seats each require their own evidence.
+
 [Overleaf97 dependency integration](docs/dev/maintenance/overleaf97-dependencies579580.md)
 combines [retained handoff579](docs/dev/maintenance/retained-handoff-retirement-579.md)
 and [enrolled Auth580](docs/dev/maintenance/enrolled-auth-helper-overleaf97.md).
