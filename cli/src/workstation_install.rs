@@ -3068,7 +3068,7 @@ fn selected_preserving_reapply(
     }
     if let Some(candidate) = reviewed_candidate {
         let installed = transaction.successor_fields.get("candidateArtifact");
-        if installed.is_some_and(|binding| {
+        if installed.is_none_or(|binding| {
             binding["candidateId"].as_str() != Some(candidate.binding.candidate_id.as_str())
                 || binding["artifactSealSha256"].as_str()
                     != Some(candidate.binding.artifact_seal_sha256.as_str())
@@ -3733,10 +3733,29 @@ fn run_workstation_install_with_observer(
             output.unwrap_or_else(|_| r#"{"success":false,"error":"serialization failed"}"#.into())
         );
     } else {
-        println!(
-            "Workstation install {} complete for agent-browser {}.",
-            report.mode, report.version
-        );
+        match (report.mode, report.state) {
+            ("apply", "planned") => {
+                println!(
+                    "Workstation install configuration plan for agent-browser {}. No changes made.",
+                    report.version
+                );
+                println!("  Proposed dashboard port: {}", report.dashboard_port);
+                println!("  Proposed Guacamole port: {}", report.guacamole_port);
+            }
+            (_, "already_selected") => {
+                println!(
+                    "Agent Browser {} is already selected. No changes made.",
+                    report.version
+                );
+                if let Some(path) = &report.runtime_census_transaction {
+                    println!("  Accepted transaction: {path}");
+                }
+            }
+            _ => println!(
+                "Workstation install {} complete for agent-browser {}.",
+                report.mode, report.version
+            ),
+        }
         println!("  Binary: {}", report.paths.binary);
         println!("  Support: {}", report.paths.support_dir);
         println!("  Units: {}", report.paths.unit_dir);
@@ -16330,6 +16349,20 @@ mod tests {
             selected_preserving_reapply(&paths, &parsed, Some(&reviewed)).unwrap(),
             Some(SelectedPreservingReapply::AlreadyAccepted(path)) if path == original_path
         ));
+        // A receipt produced by a plain workstation install can match the
+        // selected executable and support hashes without binding a reviewed seal.
+        let mut unbound_transaction = transaction.clone();
+        unbound_transaction
+            .successor_fields
+            .remove("candidateArtifact");
+        write_private_json_atomic(&original_path, &unbound_transaction).unwrap();
+        let unbound_reapply = selected_preserving_reapply(&paths, &parsed, Some(&reviewed));
+        write_private_json_atomic(&original_path, &transaction).unwrap();
+        assert!(matches!(
+            unbound_reapply,
+            Err(error) if error.contains("selected_generation_artifact_binding_changed")
+        ));
+
         run_workstation_install_with_candidate(&apply_args, Some(reviewed.clone()));
         let mut changed_config = apply_args.to_vec();
         changed_config.extend(["--dashboard-port".to_string(), "4949".to_string()]);

@@ -87,6 +87,9 @@ If browser_open is absent, report missing MCP integration and read [CLI fallback
 On a preserving workstation reapply, `already_selected` refers to the original
 accepted transaction. Use `agent-browser install doctor` for current health.
 A `same-binary-configuration-plan` leaves the requested changes unapplied.
+For a reviewed candidate, the accepted receipt must also match the candidate
+ID and artifact seal. If either is missing or differs, inspect the original
+transaction before continuing.
 
 ## Application capability discovery
 

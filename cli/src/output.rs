@@ -6023,6 +6023,9 @@ Reapplying the exact accepted installation with preserve returns already_selecte
 and the original transaction without restarting services. Check current health
 with agent-browser install doctor. With the same binary and different settings,
 same-binary-configuration-plan reports the proposal without changing settings.
+For a reviewed candidate, the accepted receipt must also match the candidate
+ID and artifact seal. If either is missing or differs, inspect the original
+transaction before continuing.
 
 Real-host apply starts a shadow candidate dashboard on the second port after
 ingress. The shadow stays backend-only while all old-generation cooperative
