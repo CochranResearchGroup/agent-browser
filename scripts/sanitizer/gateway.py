@@ -43,8 +43,11 @@ class Session:
             if type(argv) is not list or not argv or any(type(s) is not str for s in argv):
                 return {"refused": True}
             if argv == ["sanitizer", "status"]:
-                return {"result": dict(enabled=self.enabled, inherited=self.inherited,
-                                       connected=self.host is not None and self.host.connected() is True)}
+                connected = self.host is not None and self.host.connected() is True
+                status = dict(enabled=self.enabled, inherited=self.inherited, connected=connected)
+                if connected:
+                    status.update(self.host.status())
+                return {"result": status}
             if not self.enabled:
                 return {"result": self.ordinary(argv)}
             if self.host is not None and self.host.connected() is True:
