@@ -30,6 +30,7 @@ mod runtime_profile;
 mod runtime_replacement;
 mod runtime_reset;
 mod runtime_retention;
+mod sanitizer;
 mod service_recovery;
 mod session_supervisor;
 #[cfg(test)]
@@ -2203,6 +2204,9 @@ fn exit_close_identity_failure(error: &str, json_mode: bool) -> ! {
 }
 
 fn main() {
+    if let Some(socket) = env::var_os("AGENT_BROWSER_SANITIZER_SOCKET") {
+        exit(sanitizer::run(socket));
+    }
     #[cfg(target_os = "linux")]
     if let Some(result) = process_identity::run_namespace_observer_entry(
         &env::args().collect::<Vec<_>>(),

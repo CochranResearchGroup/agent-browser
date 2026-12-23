@@ -241,3 +241,11 @@ for (const file of ['scripts/test-enrolled-auth-helper.js', 'scripts/enrolled-au
   });
 }
 assert.equal(isAuthCompositionSurface('scripts/test-enrolled-auth-helper-unrelated.js'), false);
+
+for (const file of ['scripts/sanitizer/gateway.py', 'scripts/sanitizer/README.md', 'scripts/sanitizer/protected-client.mjs']) {
+  assert.deepEqual(selection([file]).unknownFiles, []);
+  assert.equal(selection([file]).jobs.serviceClient, true);
+}
+assert.deepEqual(selection(['scripts/sanitizer/unknown.bin']).unknownFiles, ['scripts/sanitizer/unknown.bin']);
+
+assert.equal(selection(['scripts/test-dashboard-sanitizer.cjs']).jobs.dashboard, true);

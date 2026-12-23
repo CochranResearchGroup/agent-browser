@@ -5829,6 +5829,13 @@ button {
 
 .native-workspace-rail .native-workspace-toolbar { height: auto; flex-wrap: wrap; gap: 1px; padding: 2px 5px; }
 .native-workspace-session-context { display: flex; align-items: center; flex-wrap: wrap; }
+.native-sanitizer-status { padding: 4px 8px; overflow-wrap: anywhere; }
+.native-sanitizer-status dl { margin: 0 0 4px; }
+.native-sanitizer-status dl div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 6px; }
+.native-sanitizer-status dt { color: var(--muted-foreground); }
+.native-sanitizer-status dd { margin: 0; }
+.native-sanitizer-status a { text-decoration: underline; }
+
 .native-session-heading { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 1px 4px 1px 20px; color: var(--muted-foreground); }
 .native-session-heading span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .native-session-heading button { display: grid; place-items: center; flex: 0 0 24px; height: 24px; border-radius: 4px; }

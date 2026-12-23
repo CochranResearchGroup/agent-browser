@@ -1,0 +1,227 @@
+"""Supervisor-owned session. Give the agent only its command socket."""
+import json
+import os
+import socket
+from dataclasses import dataclass, field
+from pathlib import Path
+from threading import RLock
+from types import MappingProxyType
+
+
+@dataclass(frozen=True)
+class Policy:
+    """Only the authenticated operator supplies integration settings."""
+    enabled: bool = False
+    profiles: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        if type(self.enabled) is not bool or type(self.profiles) is not dict:
+            raise ValueError("invalid integration settings")
+        if any(type(k) is not str or not k or type(v) is not bool
+               for k, v in self.profiles.items()):
+            raise ValueError("invalid profile override")
+        object.__setattr__(self, "profiles", MappingProxyType(self.profiles.copy()))
+
+
+_DEFAULT_POLICY = Policy()
+
+
+def _allowed(check, *args):
+    try:
+        return check(*args) is True
+    except Exception:
+        return False
+
+
+class Runtime:
+    """One supervisor-owned admission and delivery boundary per browser runtime.
+
+    The supervisor supplies the same instance to every session on the browser.
+    Its isolation check must cover ordinary access outside this gateway.
+    """
+
+    def __init__(self, policy=Policy(), *, isolated):
+        if type(policy) is not Policy or not callable(isolated):
+            raise ValueError("invalid runtime settings")
+        self._lock = RLock()
+        self._policy = policy
+        self._isolated = isolated
+        self._profiles = set()
+        self._generation = 0
+        self._usable = True
+        self._busy = False
+
+    def _available(self):
+        if self._usable and not _allowed(self._isolated):
+            self._usable = False
+            self._generation += 1
+        return self._usable
+
+    def _admit(self, profile, requested, authorize):
+        with self._lock:
+            if not self._available():
+                raise ValueError("fresh isolated session required")
+            enabled = self._policy.profiles.get(profile, self._policy.enabled)
+            if requested is not None and requested.profiles.get(profile, requested.enabled) != enabled:
+                raise ValueError("conflicting runtime mode")
+            if any(self._policy.profiles.get(member, self._policy.enabled) != enabled
+                   for member in self._profiles):
+                raise ValueError("conflicting runtime mode")
+            if not _allowed(authorize, enabled):
+                raise ValueError("session admission refused")
+            self._profiles.add(profile)
+
+    def _configure(self, session, policy, host):
+        with self._lock:
+            if not self._available():
+                raise ValueError("fresh isolated session required")
+            enabled = policy.profiles.get(session.profile, policy.enabled)
+            if any(policy.profiles.get(member, policy.enabled) != enabled
+                   for member in self._profiles):
+                raise ValueError("conflicting runtime mode")
+            self._policy = policy
+            session._host = host
+            self._generation += 1
+
+
+class Session:
+    """Bind a trusted profile, mode-aware permission check and browser handlers."""
+
+    def __init__(self, profile, ordinary, *, policy=_DEFAULT_POLICY, host=None,
+                 runtime=None, authorize=lambda enabled: True):
+        if type(profile) is not str or not profile:
+            raise ValueError("missing profile")
+        if type(policy) is not Policy:
+            raise ValueError("invalid policy")
+        if not callable(authorize):
+            raise ValueError("invalid permission check")
+        if runtime is None:
+            # The original API serves a single session in a supervisor-isolated runtime.
+            runtime = Runtime(policy, isolated=lambda: True)
+        self.profile = profile
+        self.ordinary = ordinary
+        self._runtime = runtime
+        self._authorize = authorize
+        self._host = host
+        requested = None if policy is _DEFAULT_POLICY else policy
+        runtime._admit(profile, requested, authorize)
+
+    @property
+    def inherited(self):
+        with self._runtime._lock:
+            return self.profile not in self._runtime._policy.profiles
+
+    @property
+    def enabled(self):
+        with self._runtime._lock:
+            policy = self._runtime._policy
+            return policy.profiles.get(self.profile, policy.enabled)
+
+    @property
+    def host(self):
+        with self._runtime._lock:
+            return self._host if self.enabled else None
+
+    def configure(self, policy, host=None):
+        if type(policy) is not Policy:
+            raise ValueError("invalid policy")
+        self._runtime._configure(self, policy, host)
+
+    def command(self, argv):
+        return self._command(argv, lambda response: response)
+
+    def _command(self, argv, deliver):
+        refused = {"refused": True}
+        if type(argv) is not list or not argv or any(type(s) is not str for s in argv):
+            return deliver(refused)
+
+        runtime = self._runtime
+        with runtime._lock:
+            if not runtime._available() or runtime._busy:
+                return deliver(refused)
+            enabled = self.enabled
+            generation = runtime._generation
+            if not _allowed(self._authorize, enabled) or generation != runtime._generation:
+                return deliver(refused)
+            inherited, host = self.inherited, self.host
+            runtime._busy = True
+
+        try:
+            try:
+                result = self._execute(argv, enabled, inherited, host)
+            except Exception:
+                result = refused
+            with runtime._lock:
+                if (not runtime._available() or generation != runtime._generation
+                        or not _allowed(self._authorize, enabled)
+                        or generation != runtime._generation):
+                    result = refused
+                # Serialize and write while the generation is still current.
+                if (enabled and "result" in result and argv != ["sanitizer", "status"]
+                        and hasattr(host, "publish")):
+                    return host.publish(result, deliver)
+                return deliver(result)
+        finally:
+            with runtime._lock:
+                runtime._busy = False
+
+    def _execute(self, argv, enabled, inherited, host):
+        if argv == ["sanitizer", "status"]:
+            result = dict(enabled=enabled, inherited=inherited,
+                          connected=host is not None and host.connected() is True)
+            status = getattr(host, "status", None)
+            if callable(status):
+                try:
+                    details = status()
+                except Exception:
+                    details = None
+                if type(details) is dict:
+                    for key in ("lastDelivery", "protection"):
+                        if key in details:
+                            result[key] = details[key]
+            return {"result": result}
+        if not enabled:
+            return {"result": self.ordinary(argv)}
+        if host is not None and host.connected() is True:
+            result = host.dispatch(argv)
+            if result is not None:
+                return {"result": result}
+        return {"refused": True}
+
+
+def serve(path, session, stop, *, ready=None):
+    """Run on the bound browser thread in a supervisor-owned private directory."""
+    path = Path(path)
+    parent = path.parent.stat()
+    if not path.is_absolute() or parent.st_uid != os.geteuid() or parent.st_mode & 0o077:
+        raise ValueError("private socket directory required")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(str(path))
+        try:
+            server.listen(8)
+            if ready is not None:
+                ready.set()
+            server.settimeout(0.2)
+            while not stop.is_set():
+                try:
+                    client, _ = server.accept()
+                except TimeoutError:
+                    continue
+                with client:
+                    client.settimeout(2)
+                    try:
+                        with client.makefile("rb") as source:
+                            line = source.readline(65536)
+                        if not line.endswith(b"\n"):
+                            continue
+                        def deliver(response):
+                            payload = json.dumps(response, allow_nan=False).encode()
+                            if len(payload) > 2_000_000:
+                                raise ValueError("delivery exceeds transport limit")
+                            client.sendall(payload + b"\n")
+
+                        session._command(json.loads(line), deliver)
+                    except Exception:
+                        continue
+        finally:
+            path.unlink(missing_ok=True)

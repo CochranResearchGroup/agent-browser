@@ -135,6 +135,14 @@ function selectRecommendations(files, base) {
     add('pnpm version:sync', 'version metadata changed');
   }
 
+  if (files.some(file => file === 'scripts/test-dashboard-sanitizer.cjs' ||
+    file.endsWith('/sanitizer-session-status.tsx') || file.endsWith('/compact-native-workspace.tsx'))) {
+    add('node scripts/test-dashboard-sanitizer.cjs', 'selected operator status and shared editor access');
+  }
+  if (files.some(file => file.startsWith('scripts/sanitizer/'))) {
+    add('python3 -m unittest discover -s scripts/sanitizer', 'supervised session with Sanitizer, Chromium, Tesseract and P318_CLI');
+  }
+
   if (files.some(isRustWorkspaceSurface)) {
     add('scripts/ci/cargo-safe.sh fmt --all --manifest-path Cargo.toml -- --check', 'Rust source or workspace manifest changed');
     add('scripts/ci/cargo-safe.sh clippy --workspace --manifest-path Cargo.toml -- -D warnings', 'Rust Quality CI gate');

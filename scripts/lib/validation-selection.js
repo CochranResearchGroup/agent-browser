@@ -103,7 +103,7 @@ export const railRegressionChecks = new Map([
 function surfacesFor(file) {
   const surfaces = [];
   if (isDocsOrGovernance(file)) surfaces.push('docs');
-  if (railRegressionChecks.has(file) || file.startsWith('packages/dashboard/') || ['scripts/test-compact-native-workspace.cjs', 'scripts/test-dashboard-failure-observation.js', 'scripts/test-dashboard-read-coordinator.ts', 'scripts/test-dashboard-view-streams.js', 'scripts/test-dashboard-guacamole-connection-sharing.ts', 'scripts/test-dashboard-launcher-eligibility.js', 'scripts/test-dashboard-service-trace.js', 'scripts/test-dashboard-superuser-operator-agent.js', 'scripts/test-dashboard-workspace-nodes.js', 'scripts/test-dashboard-workspace-navigator.js', 'scripts/test-dashboard-profile-allocation.js', 'scripts/test-native-window-inventory.ts'].includes(file)) surfaces.push('dashboard');
+  if (file === 'scripts/test-dashboard-sanitizer.cjs' || railRegressionChecks.has(file) || file.startsWith('packages/dashboard/') || ['scripts/test-compact-native-workspace.cjs', 'scripts/test-dashboard-failure-observation.js', 'scripts/test-dashboard-read-coordinator.ts', 'scripts/test-dashboard-view-streams.js', 'scripts/test-dashboard-guacamole-connection-sharing.ts', 'scripts/test-dashboard-launcher-eligibility.js', 'scripts/test-dashboard-service-trace.js', 'scripts/test-dashboard-superuser-operator-agent.js', 'scripts/test-dashboard-workspace-nodes.js', 'scripts/test-dashboard-workspace-navigator.js', 'scripts/test-dashboard-profile-allocation.js', 'scripts/test-native-window-inventory.ts'].includes(file)) surfaces.push('dashboard');
   if (isAuthenticationSkillSurface(file) || isServiceClient(file) || isAuthCompositionSurface(file) || /^scripts\/test-login-(?:progress|discovery|recovery|verification|continuation|workflow)\.mjs$/.test(file)) surfaces.push('service-client');
   if (isRepositoryTooling(file)) surfaces.push('repository-tooling');
   if (isWorkstationOrRelease(file)) surfaces.push('workstation');
@@ -135,6 +135,8 @@ export function isViewerInputPresentationSurface(file) {
   ].includes(file);
 }
 function isServiceClient(file) {
+  if (file === 'scripts/sanitizer/protected-client.mjs') return true;
+  if (/^scripts\/sanitizer\/(?:[a-z_]+\.py|[a-z_]+\.md|README\.md)$/.test(file)) return true;
   if (isViewerInputPresentationSurface(file)) return true;
   if ([
     'scripts/test-p157-contract-oracle.js',

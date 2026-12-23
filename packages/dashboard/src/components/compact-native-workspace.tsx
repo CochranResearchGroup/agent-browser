@@ -18,6 +18,7 @@ import { SubsystemHealthIndicator } from "@/components/subsystem-health";
 import { NativeHandoffDrawer } from "@/components/native-handoff-drawer";
 import { TeachDesktop } from "@/components/teach-desktop";
 import { BrowserModeButton } from "@/components/browser-mode-button";
+import { SanitizerSessionStatus } from "@/components/sanitizer-session-status";
 import { NativeTabActions } from "@/components/native-tab-actions";
 import type { NativeBrowserWindow } from "@/lib/native-window-inventory";
 
@@ -250,6 +251,9 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
           <TeachDesktop target={teachingSelection} findFrame={() => root.current?.querySelector<HTMLIFrameElement>("iframe[data-native-viewer-state]") ?? null} />
           {selectedTask && <BrowserModeButton selectedTabId={selectedTask.id} label={selectedTask.ownerSessionId || selectedTask.sessionId!} profileId={selectedTask.profileId} taskId={selectedTask.sessionId} sessionName={selectedTask.ownerSessionId} inspection={nodes.find(node => node.browserId === selectedTask.browserId)?.browserMode} onRefresh={onRefresh} />}
         </div>
+        {!collapsed && selectedTask?.presence?.state === "live" && selectedTask.browserId && selectedTask.id &&
+          <SanitizerSessionStatus key={JSON.stringify([selectedTask.browserId, selectedTask.id])}
+            browserId={selectedTask.browserId} tabId={selectedTask.id} />}
         {!collapsed && <>
           <label className="native-workspace-search"><Search size={13} /><input type="search" aria-label="Search browsers and tabs" placeholder="Find browser or tab" value={query} onChange={event => setQuery(event.target.value)} /></label>
           {liveTabs.some(t=>t.lifetime?.canUseNormalExpiry)&&<button type="button" title="Use normal expiry for selected tabs" aria-label="Use normal expiry for selected tabs" onClick={()=>setExpirySelection([])}><TimerReset size={14}/></button>}
