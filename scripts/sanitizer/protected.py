@@ -8,6 +8,7 @@ from sanitizer.delivery import Identity, ON, Refused
 from sanitizer_client import redeem
 from forms import form
 from markup import markup
+from images import screenshot
 
 
 class BrowserHost:
@@ -118,6 +119,8 @@ class BrowserHost:
             return {"clicked": True}
 
     def dispatch(self, argv):
+        if argv[0] == "screenshot":
+            return screenshot(self, argv)
         if argv in (["get", "title"], ["get", "url"]):
             with self.target() as (_, key, check):
                 return self.deliver(key, key[-1] if argv[1] == "title" else key[-2], check)
