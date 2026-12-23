@@ -25,13 +25,11 @@ class SupervisedCli(unittest.TestCase):
             self.assertNotEqual(run("--version").returncode, 0)
             stop = threading.Event()
             session = Session("test", None, policy=Policy(True))
-            server = threading.Thread(target=serve, args=(path, session, stop))
+            ready = threading.Event()
+            server = threading.Thread(target=serve, args=(path, session, stop), kwargs={"ready": ready})
             server.start()
             try:
-                for _ in range(100):
-                    if path.exists():
-                        break
-                    stop.wait(.01)
+                self.assertTrue(ready.wait(5), "supervisor did not start listening")
                 result = run("sanitizer", "status")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertTrue(json.loads(result.stdout)["result"]["enabled"])
