@@ -14,6 +14,8 @@ Warn about possible duplicate downloads and help locate the first copy in browse
 
 For **Outcome unknown**, inspect the original with `agent-browser --json mcp task-operation TASK REQUEST`. Never repeat without fresh instructions and a new request ID.
 
+For `service_job_lookup_interrupted`, the service recorded a stopped read-only lookup without replay. Inspect the exact job with `agent-browser --json service jobs --id JOB`. Submit a new query only with current authorization.
+
 Read [Profile startup, recovery and handoff context](references/cli-and-service.md#profile-startup-recovery-and-handoff-context).
 
 ## MCP task workflow

@@ -894,6 +894,8 @@ The original action requires reconciliation before any repeat.
 
 **Legacy job deadline evidence**: Existing wall-clock submitted/started metadata is historical attribution, not reliable elapsed-time proof. Unqualified legacy starts cannot automatically terminalize running jobs. Current-owner cancellation and positive process-exit evidence remain separate authorities.
 
+**Interrupted legacy profile lookup**: A read-only service query whose matching service-minted connection proves its original host ended. Worker records take precedence. Missing or conflicting evidence preserves uncertainty. Reconciliation records interruption once without repeating the request.
+
 
 **Qualified retention origin**: Immutable service UTC bounds and reviewed relative lifetime retained with Auth/challenge deadlines and finite handoffs. New effects require trustworthy bounds; unknown legacy origins are not invented. Exact authenticated return, read-only inspection and completed original replay remain independent where their owner contract allows it. Qualified finite handoff publication atomically guards runtime schema8, including against later schema7 settlement downgrade.
 

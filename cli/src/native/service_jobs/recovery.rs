@@ -106,6 +106,40 @@ impl WorkerObserver {
     }
 }
 
+// Only this read-only query runs in the service host with no separate
+// browser effect to reconcile. Never replace a recorded worker's evidence.
+fn legacy_lookup_interrupted(job: &ServiceJob, events: &[ServiceEvent]) -> bool {
+    let provenance = &job.provenance;
+    job.action == "service_profile_lookup"
+        && job.control_plane_mode == agent_browser_service_model::JobControlPlaneMode::Service
+        && !job.id.is_empty()
+        && job.id != "unknown"
+        && provenance.schema_version
+            == agent_browser_service_model::SERVICE_REQUEST_PROVENANCE_SCHEMA_VERSION
+        && provenance.request_id == job.id
+        && provenance.job_id == job.id
+        && provenance.action == job.action
+        && job.started_at.is_some()
+        && job.completed_at.is_none()
+        && job.result.is_none()
+        && job.failure.is_none()
+        && job.error.is_none()
+        && !events.iter().any(|event| {
+            event.kind == ServiceEventKind::JobTerminal
+                && (event.provenance.as_ref() == Some(provenance)
+                    || event
+                        .details
+                        .as_ref()
+                        .and_then(|d| d.get("jobId"))
+                        .and_then(Value::as_str)
+                        == Some(job.id.as_str()))
+        })
+        && provenance
+            .connection_instance_id
+            .as_deref()
+            .is_some_and(crate::native::service_connection_lifetime::lookup_host_ended)
+}
+
 /// Resolve running jobs using the exact original receipt or current proof
 /// that the worker exited. A retained wall time is never proof of an exit.
 pub fn reconcile_stale_running_service_jobs(state: &mut ServiceState, now: &str) -> Vec<String> {
@@ -120,13 +154,16 @@ pub fn reconcile_stale_running_service_jobs(state: &mut ServiceState, now: &str)
         if let Some(receipt) = original_terminal_receipt(job, &state.events) {
             apply_terminal_outcome(job, receipt);
         } else if job.terminal_outcome.is_none()
-            && state.job_execution_workers.get(id).is_some_and(|worker| {
-                worker.provenance == job.provenance
-                    && job.started_at.as_deref() == Some(worker.started_at.as_str())
-                    && worker_observer
-                        .get_or_insert_with(WorkerObserver::current)
-                        .proves_exit(worker)
-            })
+            && match state.job_execution_workers.get(id) {
+                None => legacy_lookup_interrupted(job, &state.events),
+                Some(worker) => {
+                    worker.provenance == job.provenance
+                        && job.started_at.as_deref() == Some(worker.started_at.as_str())
+                        && worker_observer
+                            .get_or_insert_with(WorkerObserver::current)
+                            .proves_exit(worker)
+                }
+            }
         {
             let outcome = interrupted_outcome(job, now);
             let failure = outcome
@@ -136,7 +173,11 @@ pub fn reconcile_stale_running_service_jobs(state: &mut ServiceState, now: &str)
             let message = format!("{}: {}", failure.code, failure.recommended_action);
             let mut event = terminal_event_for_job(job, outcome.clone(), &message);
             if let Some(details) = event.details.as_mut() {
-                details["recovery"] = json!("interrupted_worker");
+                details["recovery"] = if state.job_execution_workers.contains_key(id) {
+                    json!("interrupted_worker")
+                } else {
+                    json!("interrupted_lookup_host")
+                };
             }
             recovery_events.push(event);
             if job.error.is_none() {
@@ -305,6 +346,73 @@ mod tests {
         job.provenance.request_id = format!("request-{id}");
         job.provenance.action = action.into();
         job
+    }
+
+    #[test]
+    fn legacy_lookup_requires_an_exact_ended_service_connection() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        let boot = format!("linux:{}", uuid::Uuid::new_v4());
+        let connection = format!(
+            "connection-v2-{}",
+            URL_SAFE_NO_PAD.encode(
+                json!({
+                    "host": {"boot":boot,"namespace":current_pid_namespace().unwrap(),
+                             "pid":25417,"start":format!("{boot}:25063")},
+                    "nonce":uuid::Uuid::new_v4().to_string()
+                })
+                .to_string()
+            )
+        );
+        let lookup = |id: &str| {
+            let mut job = running_job(id, "service_profile_lookup");
+            job.control_plane_mode = agent_browser_service_model::JobControlPlaneMode::Service;
+            job.provenance.request_id = id.into();
+            job.provenance.connection_instance_id = Some(connection.clone());
+            job
+        };
+        let mut live = lookup("live");
+        live.provenance.connection_instance_id =
+            Some(crate::native::service_connection_lifetime::new_connection_id());
+        let mut mismatched = lookup("mismatch");
+        mismatched.provenance.job_id = "other".into();
+        let mut effect = lookup("effect");
+        effect.action = "navigate".into();
+        effect.provenance.action = effect.action.clone();
+        let mut missing = lookup("missing");
+        missing.provenance.connection_instance_id = None;
+        let mut conflicting = lookup("conflicting");
+        conflicting.result = Some(json!({"success":true}));
+        let mut malformed = lookup("malformed");
+        malformed.provenance.connection_instance_id = Some("connection-v2-not-an-identity".into());
+        let worker = lookup("worker");
+        let mut state = ServiceState::default();
+        state.job_execution_workers.insert(
+            worker.id.clone(),
+            current_service_job_worker(&worker).unwrap(),
+        );
+        for job in [
+            lookup("ended"),
+            live,
+            mismatched,
+            effect,
+            missing,
+            conflicting,
+            malformed,
+            worker,
+        ] {
+            state.jobs.insert(job.id.clone(), job);
+        }
+        let now = "2026-08-30T12:00:01Z";
+        assert_eq!(
+            reconcile_stale_running_service_jobs(&mut state, now),
+            ["ended"]
+        );
+        assert_eq!(
+            state.jobs["ended"].failure.as_ref().unwrap().code,
+            "service_job_lookup_interrupted"
+        );
+        assert!(reconcile_stale_running_service_jobs(&mut state, now).is_empty());
+        assert_eq!(state.events.len(), 1);
     }
 
     #[tokio::test]

@@ -277,6 +277,8 @@ After a verified local reboot, Service reconciliation expires proven previous-bo
 
 For `service_job_lookup_interrupted`, submit the original profile query with current authorization. For `service_job_outcome_unknown`, check the original job and request IDs with the owning service before retrying. Reconciliation never repeats the external action.
 
+On Linux, reconciliation can mark a legacy read-only profile lookup as interrupted when its recorded service host has exited. This requires matching request and job identities, no worker record and no conflicting completion evidence. It never repeats the lookup.
+
 For a route-bound handoff, reconnect with the original link. A saved presentation receipt describes an earlier view. Wait for fresh `operatorVisible.state=ready` before claiming visibility. Passive reconnect cannot substitute another tab solely because its URL matches.
 
 A compatible Remote View gateway can open an administrator handoff directly on its verified desktop generation. Browser focus and usage registration are unnecessary for this redirect. Opening the desktop alone does not record first human use.
