@@ -135,6 +135,7 @@ export function isViewerInputPresentationSurface(file) {
   ].includes(file);
 }
 function isServiceClient(file) {
+  if (/^scripts\/sanitizer\/(?:[a-z_]+\.py|[a-z_]+\.md|README\.md)$/.test(file)) return true;
   if (isViewerInputPresentationSurface(file)) return true;
   if ([
     'scripts/test-p157-contract-oracle.js',
