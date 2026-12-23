@@ -4,6 +4,7 @@ import os
 import socket
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import RLock
 from types import MappingProxyType
 
 
@@ -22,40 +23,166 @@ class Policy:
         object.__setattr__(self, "profiles", MappingProxyType(self.profiles.copy()))
 
 
+_DEFAULT_POLICY = Policy()
+
+
+def _allowed(check, *args):
+    try:
+        return check(*args) is True
+    except Exception:
+        return False
+
+
+class Runtime:
+    """One supervisor-owned admission and delivery boundary per browser runtime.
+
+    The supervisor supplies the same instance to every session on the browser.
+    Its isolation check must cover ordinary access outside this gateway.
+    """
+
+    def __init__(self, policy=Policy(), *, isolated):
+        if type(policy) is not Policy or not callable(isolated):
+            raise ValueError("invalid runtime settings")
+        self._lock = RLock()
+        self._policy = policy
+        self._isolated = isolated
+        self._profiles = set()
+        self._generation = 0
+        self._usable = True
+        self._busy = False
+
+    def _available(self):
+        if self._usable and not _allowed(self._isolated):
+            self._usable = False
+            self._generation += 1
+        return self._usable
+
+    def _admit(self, profile, requested, authorize):
+        with self._lock:
+            if not self._available():
+                raise ValueError("fresh isolated session required")
+            enabled = self._policy.profiles.get(profile, self._policy.enabled)
+            if requested is not None and requested.profiles.get(profile, requested.enabled) != enabled:
+                raise ValueError("conflicting runtime mode")
+            if any(self._policy.profiles.get(member, self._policy.enabled) != enabled
+                   for member in self._profiles):
+                raise ValueError("conflicting runtime mode")
+            if not _allowed(authorize, enabled):
+                raise ValueError("session admission refused")
+            self._profiles.add(profile)
+
+    def _configure(self, session, policy, host):
+        with self._lock:
+            if not self._available():
+                raise ValueError("fresh isolated session required")
+            enabled = policy.profiles.get(session.profile, policy.enabled)
+            if any(policy.profiles.get(member, policy.enabled) != enabled
+                   for member in self._profiles):
+                raise ValueError("conflicting runtime mode")
+            self._policy = policy
+            session._host = host
+            self._generation += 1
+
+
 class Session:
-    """Bind one trusted profile and its existing ordinary command handler."""
-    def __init__(self, profile, ordinary, *, policy=Policy(), host=None):
+    """Bind a trusted profile, mode-aware permission check and browser handlers."""
+
+    def __init__(self, profile, ordinary, *, policy=_DEFAULT_POLICY, host=None,
+                 runtime=None, authorize=lambda enabled: True):
         if type(profile) is not str or not profile:
             raise ValueError("missing profile")
+        if type(policy) is not Policy:
+            raise ValueError("invalid policy")
+        if not callable(authorize):
+            raise ValueError("invalid permission check")
+        if runtime is None:
+            # The original API serves a single session in a supervisor-isolated runtime.
+            runtime = Runtime(policy, isolated=lambda: True)
         self.profile = profile
         self.ordinary = ordinary
-        self.configure(policy, host)
+        self._runtime = runtime
+        self._authorize = authorize
+        self._host = host
+        requested = None if policy is _DEFAULT_POLICY else policy
+        runtime._admit(profile, requested, authorize)
+
+    @property
+    def inherited(self):
+        with self._runtime._lock:
+            return self.profile not in self._runtime._policy.profiles
+
+    @property
+    def enabled(self):
+        with self._runtime._lock:
+            policy = self._runtime._policy
+            return policy.profiles.get(self.profile, policy.enabled)
+
+    @property
+    def host(self):
+        with self._runtime._lock:
+            return self._host if self.enabled else None
 
     def configure(self, policy, host=None):
         if type(policy) is not Policy:
             raise ValueError("invalid policy")
-        self.inherited = self.profile not in policy.profiles
-        self.enabled = policy.profiles.get(self.profile, policy.enabled)
-        self.host = host if self.enabled else None
+        self._runtime._configure(self, policy, host)
 
     def command(self, argv):
+        return self._command(argv, lambda response: response)
+
+    def _command(self, argv, deliver):
+        refused = {"refused": True}
+        if type(argv) is not list or not argv or any(type(s) is not str for s in argv):
+            return deliver(refused)
+
+        runtime = self._runtime
+        with runtime._lock:
+            if not runtime._available() or runtime._busy:
+                return deliver(refused)
+            enabled = self.enabled
+            generation = runtime._generation
+            if not _allowed(self._authorize, enabled) or generation != runtime._generation:
+                return deliver(refused)
+            inherited, host = self.inherited, self.host
+            runtime._busy = True
+
         try:
-            if type(argv) is not list or not argv or any(type(s) is not str for s in argv):
-                return {"refused": True}
-            if argv == ["sanitizer", "status"]:
-                connected = self.host is not None and self.host.connected() is True
-                status = dict(enabled=self.enabled, inherited=self.inherited, connected=connected)
-                if connected:
-                    status.update(self.host.status())
-                return {"result": status}
-            if not self.enabled:
-                return {"result": self.ordinary(argv)}
-            if self.host is not None and self.host.connected() is True:
-                result = self.host.dispatch(argv)
-                if result is not None:
-                    return {"result": result}
-        except Exception:
-            pass
+            try:
+                result = self._execute(argv, enabled, inherited, host)
+            except Exception:
+                result = refused
+            with runtime._lock:
+                if (not runtime._available() or generation != runtime._generation
+                        or not _allowed(self._authorize, enabled)
+                        or generation != runtime._generation):
+                    result = refused
+                # Serialize and write while the generation is still current.
+                return deliver(result)
+        finally:
+            with runtime._lock:
+                runtime._busy = False
+
+    def _execute(self, argv, enabled, inherited, host):
+        if argv == ["sanitizer", "status"]:
+            result = dict(enabled=enabled, inherited=inherited,
+                          connected=host is not None and host.connected() is True)
+            status = getattr(host, "status", None)
+            if callable(status):
+                try:
+                    details = status()
+                except Exception:
+                    details = None
+                if type(details) is dict:
+                    for key in ("lastDelivery", "protection"):
+                        if key in details:
+                            result[key] = details[key]
+            return {"result": result}
+        if not enabled:
+            return {"result": self.ordinary(argv)}
+        if host is not None and host.connected() is True:
+            result = host.dispatch(argv)
+            if result is not None:
+                return {"result": result}
         return {"refused": True}
 
 
@@ -82,10 +209,12 @@ def serve(path, session, stop):
                             line = source.readline(65536)
                         if not line.endswith(b"\n"):
                             continue
-                        response = session.command(json.loads(line))
-                        payload = json.dumps(response, allow_nan=False).encode()
-                        if len(payload) <= 2_000_000:
-                            client.sendall(payload + b"\n")
+                        def deliver(response):
+                            payload = json.dumps(response, allow_nan=False).encode()
+                            if len(payload) <= 2_000_000:
+                                client.sendall(payload + b"\n")
+
+                        session._command(json.loads(line), deliver)
                     except Exception:
                         continue
         finally:
