@@ -35,3 +35,13 @@ for (const [suffix, terms] of Object.entries(routes)) {
     for (const term of terms) assert.ok(body.includes(term), term);
   });
 }
+
+test('every Microsoft number match reaches the operator without exposing one-time codes', () => {
+  for (const suffix of ['', '-microsoft', '-mfa']) {
+    const path = 'skills/' + name + suffix;
+    const guide = read(path + '/SKILL.md').replace(/\s+/g, ' ');
+    assert.match(guide, /number matching.*every fresh prompt/i, path);
+    assert.match(guide, /immediately.*displayed number.*private chat/i, path);
+    assert.match(guide, /never relay one-time codes/i, path);
+  }
+});

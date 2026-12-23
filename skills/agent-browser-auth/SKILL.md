@@ -28,8 +28,16 @@ task controls and the service's own sign-in instructions for account policy.
 4. Keep routine checks quiet. When approval is required, explain the
    application, purpose, initiating task and limits before acting. Preserve
    the original attempt and request ID
-   privately. Never expose secrets, seeds, codes, callback URLs or cookies in
+   privately. Never expose secrets, seeds, one-time codes, callback URLs or cookies in
    prompts, logs, screenshots or command arguments.
+
+## Microsoft Authenticator number matching
+
+For every fresh prompt, verify the Microsoft origin, intended account and
+operator-requested sign-in in the same task. Immediately send the displayed
+number and the sign-in purpose to the operator in the same private chat.
+Do this without waiting for a request. Ask the operator to approve only that
+sign-in on their device. Never relay one-time codes from an app, email or SMS.
 
 ## Choose by the current screen
 

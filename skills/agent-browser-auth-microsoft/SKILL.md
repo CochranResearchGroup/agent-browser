@@ -24,6 +24,20 @@ Read the credentials and MFA guides from `agent-browser-auth` as needed.
    principal there. For Outlook, check the intended mailbox, including any
    distinction between the signed-in user and a delegated mailbox.
 
+## Microsoft Authenticator number matching
+
+For every fresh prompt, verify the Microsoft origin, intended account and
+operator-requested sign-in in the same task. Immediately send the displayed
+number and the sign-in purpose to the operator in the same private chat.
+Do this without waiting for a request. Ask the operator to approve only that
+sign-in on their device. Never relay one-time codes from an app, email or SMS.
+
+Read the number from the active browser prompt. If it changes, tell the
+operator the previous number is obsolete and send the new one after checking
+the prompt again. If unreadable, use the existing native handoff. Never guess,
+send a screenshot, log the number or trigger another push to get a number.
+Wait for the operator and verify the return in the requesting application.
+
 ## Microsoft Authenticator after a sign-in timeout
 
 If Microsoft shows **Request wasn't sent** after a long pause, suspect

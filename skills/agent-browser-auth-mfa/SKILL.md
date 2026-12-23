@@ -33,6 +33,14 @@ If the owner must approve on a device, explain that specific action and wait
 on the existing challenge. Never approve a surprise prompt or trigger a
 second push because a callback is slow.
 
+## Microsoft Authenticator number matching
+
+For every fresh prompt, verify the Microsoft origin, intended account and
+operator-requested sign-in in the same task. Immediately send the displayed
+number and the sign-in purpose to the operator in the same private chat.
+Do this without waiting for a request. Ask the operator to approve only that
+sign-in on their device. Never relay one-time codes from an app, email or SMS.
+
 ## Email
 
 Resolve one authorized mailbox for the displayed destination. Avoid a
