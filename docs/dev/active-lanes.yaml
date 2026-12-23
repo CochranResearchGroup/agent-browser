@@ -5,7 +5,7 @@ lanes:
   - id: REAPPLY773
     product_lane: PL-BUGFIX
     objective: Preserve a healthy workstation during identical reapplication
-    branch: fix/preserve-selected-reapply
+    branch: fix/reapply-receipt-report
     target: main
     accountable_owner: ecochran76
     work_items: [CochranResearchGroup/agent-browser#773]
@@ -13,7 +13,7 @@ lanes:
     custody_state: INTEGRATED
     overlaps: [ACCESS506]
     reconciled_overlaps: ["Help and guidance follow merged PR508. Preserve the inventory recovery instructions."]
-    validation_status: "PR1005 passes 215 installer tests, isolated reapplication and recovery checks, format and strict Clippy. No production update."
+    validation_status: "PR1005 passes 215 installer tests, isolated reapplication and recovery checks, format and strict Clippy. Follow-up c6fd329f5 passes reviewed receipt and CLI reporting regressions. No production update."
     evidence: docs/dev/maintenance/selected-reapply773.md
     updated_at: 2026-12-23
   - id: ACCESS506
