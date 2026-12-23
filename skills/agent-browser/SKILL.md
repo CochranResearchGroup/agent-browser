@@ -84,6 +84,10 @@ Read [Service recovery and shared workspaces](references/cli-and-service.md#serv
 
 If browser_open is absent, report missing MCP integration and read [CLI fallback](references/cli-and-service.md#cli-fallback).
 
+On a preserving workstation reapply, `already_selected` refers to the original
+accepted transaction. Use `agent-browser install doctor` for current health.
+A `same-binary-configuration-plan` leaves the requested changes unapplied.
+
 ## Application capability discovery
 
 For a requested application and outcome, use the local catalog through

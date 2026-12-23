@@ -850,6 +850,13 @@ manager does not prove peer browsers or unresolved effects absent; retained
 handoff evidence, profiles and history stay preserved. Text output explains
 this no-op even when the responding daemon predates structured recovery fields.
 
+When you reapply the accepted workstation installation with the default
+preserve policy, an exact match returns `already_selected` and the original
+transaction. The installer leaves the dashboard and running browsers alone.
+Run `agent-browser install doctor` to check current health. If the executable
+matches but the requested configuration differs, `same-binary-configuration-plan`
+reports the proposed settings without applying them.
+
 Cooperative continuity remains the default replacement policy. The operator can
 choose `--runtime-replacement-policy full-shutdown` to close owned sessions,
 preserve profile directories and credentials, and start the candidate generation.

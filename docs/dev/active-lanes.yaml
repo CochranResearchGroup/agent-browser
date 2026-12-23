@@ -2,6 +2,20 @@
 schema_version: 1
 work_item_tracking: required
 lanes:
+  - id: REAPPLY773
+    product_lane: PL-BUGFIX
+    objective: Preserve a healthy workstation during identical reapplication
+    branch: fix/preserve-selected-reapply
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#773]
+    plan_state: IN_PROGRESS
+    custody_state: BRANCH_OWNED
+    overlaps: [ACCESS506]
+    reconciled_overlaps: ["Help and guidance follow merged PR508. Preserve the inventory recovery instructions."]
+    validation_status: "Duplicate transaction reproduced and focused regression passed. Integrated checks pending."
+    evidence: docs/dev/maintenance/selected-reapply773.md
+    updated_at: 2026-12-23
   - id: ACCESS506
     product_lane: PL-BUGFIX
     objective: Explain native browser inventory authentication and access failures

@@ -6019,6 +6019,11 @@ explicitly chooses this policy; warnings do not choose it. Exact recorded
 process targets are checked before effects. Live tabs and in-memory state end.
 After a close receipt, recovery moves forward through the recorded transaction.
 The default preserve policy retains cooperative continuity.
+Reapplying the exact accepted installation with preserve returns already_selected
+and the original transaction without restarting services. Check current health
+with agent-browser install doctor. With the same binary and different settings,
+same-binary-configuration-plan reports the proposal without changing settings.
+
 Real-host apply starts a shadow candidate dashboard on the second port after
 ingress. The shadow stays backend-only while all old-generation cooperative
 lanes complete handoff prepare. A no-browser stream-status bootstrap starts the

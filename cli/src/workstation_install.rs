@@ -17,6 +17,8 @@
 //! share one durable transaction: census precedes candidate staging, host gates
 //! precede admission drain, runtime ownership is receipted before selector
 //! commit, and failures reverse to the prior selected generation when proven.
+//! Preserve-mode reapply can reuse an accepted selection without starting a
+//! transaction. Live readiness remains the responsibility of install doctor.
 //! A first upgrade from the legacy mutable layout imports and seals the exact
 //! installed binary, support tree, and unit files as the rollback generation
 //! before converting stable entrypoints to generation-backed symlinks. Unit
@@ -2547,6 +2549,13 @@ fn latest_upgrade_transaction(
 fn latest_upgrade_transaction_entry(
     transaction_dir: &Path,
 ) -> Result<Option<(PathBuf, crate::runtime_adoption::UpgradeTransaction)>, String> {
+    latest_matching_upgrade_transaction_entry(transaction_dir, |_| true)
+}
+
+fn latest_matching_upgrade_transaction_entry(
+    transaction_dir: &Path,
+    matches: impl Fn(&crate::runtime_adoption::UpgradeTransaction) -> bool,
+) -> Result<Option<(PathBuf, crate::runtime_adoption::UpgradeTransaction)>, String> {
     let entries = match fs::read_dir(transaction_dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -2572,6 +2581,9 @@ fn latest_upgrade_transaction_entry(
             serde_json::from_slice(&body).map_err(|error| {
                 format!("Runtime transaction {} is invalid: {error}", path.display())
             })?;
+        if !matches(&transaction) {
+            continue;
+        }
         let planned_at = transaction
             .checkpoints
             .iter()
@@ -2982,6 +2994,94 @@ fn authorize_browserless_upgrade_override(prerequisite: &mut Value) -> Result<()
     Ok(())
 }
 
+enum SelectedPreservingReapply {
+    AlreadyAccepted(PathBuf),
+    ConfigurationPlan,
+}
+
+fn selected_preserving_reapply(
+    paths: &InstallPaths,
+    args: &WorkstationInstallArgs,
+    reviewed_candidate: Option<&ReviewedCandidatePayload>,
+) -> Result<Option<SelectedPreservingReapply>, String> {
+    use crate::runtime_adoption::UpgradeTransactionState::{Accepted, OldGenerationRetirable};
+
+    let Some(selected) = selected_generation_id(paths) else {
+        return Ok(None);
+    };
+    let (requested, binary_sha256, support_sha256) = match reviewed_candidate {
+        Some(candidate) => {
+            candidate_generation_identity_from_source(paths, args, &candidate.source)
+        }
+        None => candidate_generation_identity(paths, args),
+    }?;
+    let generation = paths.generations_dir.join(&selected);
+    let manifest_path = generation.join("generation.json");
+    let manifest: Value = serde_json::from_slice(
+        &fs::read(&manifest_path)
+            .map_err(display_io("read selected generation", &manifest_path))?,
+    )
+    .map_err(|error| format!("selected_generation_manifest_invalid:{error}"))?;
+    let selected_binary = manifest.get("binarySha256").and_then(Value::as_str);
+    if requested != selected && selected_binary != Some(binary_sha256.as_str()) {
+        return Ok(None);
+    }
+    validate_generation_install_preconditions(paths)?;
+    if manifest["schemaVersion"] != "agent-browser.runtime-generation.v1"
+        || manifest["generationId"].as_str() != Some(selected.as_str())
+        || selected_binary != Some(binary_sha256.as_str())
+    {
+        return Err("selected_generation_identity_changed; run install doctor".to_string());
+    }
+    let selected_support = manifest
+        .get("supportManifestSha256")
+        .and_then(Value::as_str)
+        .ok_or("selected_generation_support_identity_missing; run install doctor")?;
+    let transaction_dir = paths
+        .root
+        .join(".agent-browser/runtime-adoption/transactions");
+    let (receipt, transaction) =
+        latest_matching_upgrade_transaction_entry(&transaction_dir, |transaction| {
+            matches!(transaction.state, Accepted | OldGenerationRetirable)
+                && transaction.candidate_generation_id == selected
+                && transaction.candidate_binary_sha256 == binary_sha256
+                && transaction.candidate_support_manifest_sha256 == selected_support
+        })?
+        .ok_or("selected_generation_acceptance_unproven; inspect install transactions")?;
+    if receipt != transaction_path(&paths.root, &transaction.transaction_id) {
+        return Err("selected_generation_transaction_identity_changed".to_string());
+    }
+    validate_install_transaction_candidate(&paths.root, &transaction)?;
+    let selected_binary_path = generation.join("bin/agent-browser");
+    let entrypoint = fs::canonicalize(&paths.binary)
+        .map_err(display_io("resolve installed executable", &paths.binary))?;
+    if entrypoint
+        != fs::canonicalize(&selected_binary_path).map_err(display_io(
+            "resolve selected executable",
+            &selected_binary_path,
+        ))?
+    {
+        return Err("selected_generation_entrypoint_changed; run install doctor".to_string());
+    }
+    if requested != selected || support_sha256 != selected_support {
+        return Ok(Some(SelectedPreservingReapply::ConfigurationPlan));
+    }
+    if let Some(candidate) = reviewed_candidate {
+        let installed = transaction.successor_fields.get("candidateArtifact");
+        if installed.is_some_and(|binding| {
+            binding["candidateId"].as_str() != Some(candidate.binding.candidate_id.as_str())
+                || binding["artifactSealSha256"].as_str()
+                    != Some(candidate.binding.artifact_seal_sha256.as_str())
+        }) {
+            return Err(
+                "selected_generation_artifact_binding_changed; inspect install transactions"
+                    .to_string(),
+            );
+        }
+    }
+    Ok(Some(SelectedPreservingReapply::AlreadyAccepted(receipt)))
+}
+
 fn run_workstation_install(args: &[String]) {
     run_workstation_install_with_candidate(args, None);
 }
@@ -3098,78 +3198,6 @@ fn run_workstation_install_with_observer(
     } else {
         None
     };
-    let mut candidate_presentation_prerequisite =
-        workstation_candidate_presentation_prerequisite(&root, &paths, isolated_root);
-    let mut browserless_upgrade_override_applied = false;
-    if parsed.runtime_replacement_policy == RuntimeReplacementPolicy::FullShutdown {
-        candidate_presentation_prerequisite["ready"] = Value::Bool(true);
-        candidate_presentation_prerequisite["overrideRequested"] = Value::Bool(true);
-        candidate_presentation_prerequisite["overrideApplied"] = Value::Bool(true);
-        candidate_presentation_prerequisite["overrideReason"] =
-            Value::String("reviewed_full_shutdown_runtime_replacement".to_string());
-        candidate_presentation_prerequisite["runtimeReplacementPlanDigest"] = Value::String(
-            runtime_replacement_plan
-                .as_ref()
-                .map(|plan| plan.plan_digest.clone())
-                .unwrap_or_default(),
-        );
-        candidate_presentation_prerequisite["nextAction"] =
-            Value::String("proceed_with_reviewed_full_shutdown".to_string());
-        browserless_upgrade_override_applied = true;
-    }
-    if parsed.force_browserless_upgrade
-        && !isolated_root
-        && candidate_presentation_prerequisite
-            .get("ready")
-            .and_then(Value::as_bool)
-            != Some(true)
-    {
-        if let Err(error) =
-            authorize_browserless_upgrade_override(&mut candidate_presentation_prerequisite)
-        {
-            fail(&error, parsed.json);
-        }
-        browserless_upgrade_override_applied = true;
-    }
-    let service_state_migration_preview = workstation_service_state_migration_preview(&root);
-    if !host_plan.disk_space_ready {
-        let mut error = format!(
-                "workstation installation requires at least {} bytes of free disk space; {} bytes are available",
-                host_plan.minimum_disk_bytes,
-                host_plan.available_disk_bytes.unwrap_or(0)
-            );
-        if parsed.mode == InstallMode::Apply {
-            if let Ok(path) = record_blocked_upgrade_transaction(
-                &root,
-                &paths,
-                &parsed,
-                crate::runtime_adoption::UpgradeTransactionState::BlockedCandidateIncompatible,
-                "host_disk_precondition_failed",
-            ) {
-                error.push_str(&format!("; transaction: {}", path.display()));
-            }
-        }
-        fail(&error, parsed.json);
-    }
-    if !host_plan.supported {
-        let mut error = if native_workstation() {
-            "native workstation installation requires Ubuntu 24.04 x86_64 with bash and systemctl"
-        } else {
-            "workstation installation requires Ubuntu 24.04 x86_64 with apt-get, apt-cache, bash, sudo, and systemctl"
-        }.to_string();
-        if parsed.mode == InstallMode::Apply {
-            if let Ok(path) = record_blocked_upgrade_transaction(
-                &root,
-                &paths,
-                &parsed,
-                crate::runtime_adoption::UpgradeTransactionState::BlockedCandidateIncompatible,
-                "host_platform_precondition_failed",
-            ) {
-                error.push_str(&format!("; transaction: {}", path.display()));
-            }
-        }
-        fail(&error, parsed.json);
-    }
     let _install_lock = if parsed.mode == InstallMode::Apply {
         match WorkstationLock::acquire(&root) {
             Ok(lock) => Some(lock),
@@ -3189,6 +3217,106 @@ fn run_workstation_install_with_observer(
     } else {
         None
     };
+    let reapply = if parsed.mode == InstallMode::Apply
+        && parsed.runtime_replacement_policy == RuntimeReplacementPolicy::Preserve
+    {
+        match selected_preserving_reapply(&paths, &parsed, reviewed_candidate.as_ref()) {
+            Ok(reapply) => reapply,
+            Err(error) => {
+                drop(_install_lock);
+                fail(&error, parsed.json);
+            }
+        }
+    } else {
+        None
+    };
+    let should_apply = parsed.mode == InstallMode::Apply && reapply.is_none();
+    let mut candidate_presentation_prerequisite = if reapply.is_some() {
+        // Legacy Service State loads can replay a journal. A preserving reapply
+        // must not open that path merely to populate bootstrap diagnostics.
+        serde_json::json!({
+            "schemaVersion": "agent-browser.candidate-presentation-prerequisite.v1",
+            "proofPhase": "not_started",
+            "required": false,
+            "ready": false,
+        })
+    } else {
+        workstation_candidate_presentation_prerequisite(&root, &paths, isolated_root)
+    };
+    let mut browserless_upgrade_override_applied = false;
+    if parsed.runtime_replacement_policy == RuntimeReplacementPolicy::FullShutdown {
+        candidate_presentation_prerequisite["ready"] = Value::Bool(true);
+        candidate_presentation_prerequisite["overrideRequested"] = Value::Bool(true);
+        candidate_presentation_prerequisite["overrideApplied"] = Value::Bool(true);
+        candidate_presentation_prerequisite["overrideReason"] =
+            Value::String("reviewed_full_shutdown_runtime_replacement".to_string());
+        candidate_presentation_prerequisite["runtimeReplacementPlanDigest"] = Value::String(
+            runtime_replacement_plan
+                .as_ref()
+                .map(|plan| plan.plan_digest.clone())
+                .unwrap_or_default(),
+        );
+        candidate_presentation_prerequisite["nextAction"] =
+            Value::String("proceed_with_reviewed_full_shutdown".to_string());
+        browserless_upgrade_override_applied = true;
+    }
+    if reapply.is_none()
+        && parsed.force_browserless_upgrade
+        && !isolated_root
+        && candidate_presentation_prerequisite
+            .get("ready")
+            .and_then(Value::as_bool)
+            != Some(true)
+    {
+        if let Err(error) =
+            authorize_browserless_upgrade_override(&mut candidate_presentation_prerequisite)
+        {
+            drop(_install_lock);
+            fail(&error, parsed.json);
+        }
+        browserless_upgrade_override_applied = true;
+    }
+    let service_state_migration_preview = workstation_service_state_migration_preview(&root);
+    if reapply.is_none() && !host_plan.disk_space_ready {
+        let mut error = format!(
+                "workstation installation requires at least {} bytes of free disk space; {} bytes are available",
+                host_plan.minimum_disk_bytes,
+                host_plan.available_disk_bytes.unwrap_or(0)
+            );
+        if parsed.mode == InstallMode::Apply {
+            if let Ok(path) = record_blocked_upgrade_transaction(
+                &root,
+                &paths,
+                &parsed,
+                crate::runtime_adoption::UpgradeTransactionState::BlockedCandidateIncompatible,
+                "host_disk_precondition_failed",
+            ) {
+                error.push_str(&format!("; transaction: {}", path.display()));
+            }
+        }
+        drop(_install_lock);
+        fail(&error, parsed.json);
+    }
+    if reapply.is_none() && !host_plan.supported {
+        let mut error = if native_workstation() {
+            "native workstation installation requires Ubuntu 24.04 x86_64 with bash and systemctl"
+        } else {
+            "workstation installation requires Ubuntu 24.04 x86_64 with apt-get, apt-cache, bash, sudo, and systemctl"
+        }.to_string();
+        if parsed.mode == InstallMode::Apply {
+            if let Ok(path) = record_blocked_upgrade_transaction(
+                &root,
+                &paths,
+                &parsed,
+                crate::runtime_adoption::UpgradeTransactionState::BlockedCandidateIncompatible,
+                "host_platform_precondition_failed",
+            ) {
+                error.push_str(&format!("; transaction: {}", path.display()));
+            }
+        }
+        drop(_install_lock);
+        fail(&error, parsed.json);
+    }
     let mut apply_quiesced_user_units = None;
     let mut runtime_census_transaction = None;
     let mut host_prepared = false;
@@ -3197,7 +3325,27 @@ fn run_workstation_install_with_observer(
     let mut workstation_ready = false;
     let mut next_action =
         "workstation substrate provisioning is required before service activation".to_string();
-    let mut prepared_payload = if parsed.mode == InstallMode::Apply {
+    let already_accepted = matches!(
+        &reapply,
+        Some(SelectedPreservingReapply::AlreadyAccepted(_))
+    );
+    match reapply {
+        Some(SelectedPreservingReapply::AlreadyAccepted(path)) => {
+            phases.push("accepted-generation-reused");
+            runtime_census_transaction = Some(path.display().to_string());
+            next_action =
+                "run agent-browser install doctor --json for current workstation readiness"
+                    .to_string();
+        }
+        Some(SelectedPreservingReapply::ConfigurationPlan) => {
+            phases.push("same-binary-configuration-plan");
+            next_action =
+                "review the requested configuration and choose a supported preserving transition"
+                    .to_string();
+        }
+        None => {}
+    }
+    let mut prepared_payload = if should_apply {
         progress::phase("preparing_payload");
         let preparation = match reviewed_candidate.as_ref() {
             Some(candidate) => prepare_coordinated_reviewed_candidate_payload_transaction(
@@ -3235,7 +3383,7 @@ fn run_workstation_install_with_observer(
         None
     };
 
-    if parsed.mode == InstallMode::Apply && !isolated_root {
+    if should_apply && !isolated_root {
         if let Err(error) = prepare_workstation_host(parsed.json) {
             if let Some(prepared) = prepared_payload.as_mut() {
                 let _ = rollback_prepared_payload_transaction(
@@ -3271,7 +3419,7 @@ fn run_workstation_install_with_observer(
         }
     }
 
-    if parsed.mode == InstallMode::Apply && !session_refresh_required {
+    if should_apply && !session_refresh_required {
         let prepared = prepared_payload
             .as_mut()
             .expect("apply always prepares one payload transaction");
@@ -3523,17 +3671,17 @@ fn run_workstation_install_with_observer(
         }
     }
 
-    let mutated = parsed.mode == InstallMode::Apply;
-
     let report = WorkstationInstallReport {
         schema_version: INSTALL_SCHEMA_VERSION,
         success: !session_refresh_required,
-        complete: workstation_ready,
-        state: if workstation_ready {
+        complete: workstation_ready || already_accepted,
+        state: if already_accepted {
+            "already_selected"
+        } else if workstation_ready {
             "ready"
         } else if session_refresh_required {
             "relogin_required"
-        } else if parsed.mode == InstallMode::Apply {
+        } else if should_apply {
             "payload_installed"
         } else {
             "planned"
@@ -3542,7 +3690,7 @@ fn run_workstation_install_with_observer(
             InstallMode::DryRun => "dry-run",
             InstallMode::Apply => "apply",
         },
-        mutated,
+        mutated: should_apply,
         ready: workstation_ready,
         version: env!("CARGO_PKG_VERSION"),
         dashboard_port: parsed.dashboard_port,
@@ -16117,15 +16265,13 @@ mod tests {
         )
         .unwrap();
 
-        run_workstation_install_with_candidate(
-            &[
-                "install".to_string(),
-                "workstation".to_string(),
-                "--apply".to_string(),
-                "--json".to_string(),
-            ],
-            Some(reviewed),
-        );
+        let apply_args = [
+            "install".to_string(),
+            "workstation".to_string(),
+            "--apply".to_string(),
+            "--json".to_string(),
+        ];
+        run_workstation_install_with_candidate(&apply_args, Some(reviewed.clone()));
 
         let transaction =
             latest_upgrade_transaction(&root.join(".agent-browser/runtime-adoption/transactions"))
@@ -16153,11 +16299,66 @@ mod tests {
         );
         let selected = install_paths(&root)
             .generations_dir
-            .join(transaction.candidate_generation_id)
+            .join(&transaction.candidate_generation_id)
             .join("bin/agent-browser");
         assert_eq!(
             fs::read(selected).unwrap(),
             b"sealed production candidate bytes"
+        );
+
+        let paths = install_paths(&root);
+        let store = root.join(".agent-browser/runtime-adoption/transactions");
+        let original_path = transaction_path(&root, &transaction.transaction_id);
+        let original_record = fs::read(&original_path).unwrap();
+        let original_coordination = serde_json::to_vec(&coordination).unwrap();
+        let mut historical_failure = new_upgrade_transaction(
+            &paths,
+            transaction.candidate_generation_id.clone(),
+            transaction.candidate_binary_sha256.clone(),
+            transaction.candidate_support_manifest_sha256.clone(),
+        );
+        historical_failure.state =
+            crate::runtime_adoption::UpgradeTransactionState::FailedPreservedOldGeneration;
+        let failure_path = transaction_path(&root, &historical_failure.transaction_id);
+        write_private_json_atomic(&failure_path, &historical_failure).unwrap();
+        let failure_record = fs::read(&failure_path).unwrap();
+        let original_transactions = fs::read_dir(&store).unwrap().count();
+        let original_selector = fs::read_link(&paths.current_selector).unwrap();
+
+        let parsed = parse_workstation_install_args(&apply_args).unwrap();
+        assert!(matches!(
+            selected_preserving_reapply(&paths, &parsed, Some(&reviewed)).unwrap(),
+            Some(SelectedPreservingReapply::AlreadyAccepted(path)) if path == original_path
+        ));
+        run_workstation_install_with_candidate(&apply_args, Some(reviewed.clone()));
+        let mut changed_config = apply_args.to_vec();
+        changed_config.extend(["--dashboard-port".to_string(), "4949".to_string()]);
+        let parsed = parse_workstation_install_args(&changed_config).unwrap();
+        assert!(matches!(
+            selected_preserving_reapply(&paths, &parsed, Some(&reviewed)).unwrap(),
+            Some(SelectedPreservingReapply::ConfigurationPlan)
+        ));
+        run_workstation_install_with_candidate(&changed_config, Some(reviewed));
+
+        assert_eq!(
+            fs::read_dir(&store).unwrap().count(),
+            original_transactions,
+            "reapplying accepted bytes must join the original transaction"
+        );
+        assert_eq!(fs::read(&original_path).unwrap(), original_record);
+        assert_eq!(fs::read(&failure_path).unwrap(), failure_record);
+        assert_eq!(
+            serde_json::to_vec(
+                &crate::candidate_coordination::CandidateCoordinationStore::production(&root)
+                    .read()
+                    .unwrap()
+            )
+            .unwrap(),
+            original_coordination
+        );
+        assert_eq!(
+            fs::read_link(&paths.current_selector).unwrap(),
+            original_selector
         );
 
         remove_generation_tree(&root).unwrap();
