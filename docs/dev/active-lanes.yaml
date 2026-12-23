@@ -2,6 +2,20 @@
 schema_version: 1
 work_item_tracking: required
 lanes:
+  - id: P318
+    product_lane: PL-PLATFORM
+    objective: Protect browser observations using shared Sanitizer
+    plan: docs/dev/plans/0318-2026-12-23-sanitizer.md
+    branch: platform/p318
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#1010]
+    plan_state: IN_PROGRESS
+    custody_state: ACTIVE_WORKTREE
+    overlaps: [P316]
+    reconciled_overlaps: ["P318 owns protected dispatch and documentation. Preserve existing automation family discovery."]
+    validation_status: "Synthetic qualification in progress. No production cutover."
+    updated_at: 2026-12-23
   - id: REAPPLY773
     product_lane: PL-BUGFIX
     objective: Preserve a healthy workstation during identical reapplication

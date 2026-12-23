@@ -4,6 +4,19 @@ agent-browser includes security features to protect against credential exposure,
 
 All security features are opt-in. By default, agent-browser imposes no restrictions on navigation, actions, or output. Enable these features as needed for your deployment -- existing workflows are unaffected until you explicitly activate a feature.
 
+## Supervised Sanitizer sessions
+
+A trusted supervisor can bind a Unix agent process to a private command
+socket with `AGENT_BROWSER_SANITIZER_SOCKET`. Run `agent-browser sanitizer status`
+to check integration, profile inheritance and connection status. The supervisor
+sets the global default and profile overrides. An unset socket preserves ordinary
+native startup. An unreachable configured socket refuses commands.
+
+In a protected session only qualified commands are available. Never bypass a
+refusal through another CLI, debugger, profile, viewer or file. Ask the operator
+to check the integration. Only the operator can disable it. Changing optional
+Sanitizer edits leaves mandatory protection in force.
+
 ## Threat Model
 
 These features are designed to mitigate the following threats when an LLM-based agent drives a browser:

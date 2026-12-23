@@ -6,6 +6,21 @@ allowed-tools: Bash(agent-browser:*)
 
 # Agent Browser
 
+## Supervised Sanitizer sessions
+
+A trusted supervisor can bind a Unix agent process to a private command
+socket with `AGENT_BROWSER_SANITIZER_SOCKET`. Run `agent-browser sanitizer status`
+to check integration, profile inheritance and connection status. The supervisor
+sets the global default and profile overrides. An unset socket preserves ordinary
+native startup. An unreachable configured socket refuses commands.
+
+In a protected session only qualified commands are available. Never bypass a
+refusal through another CLI, debugger, profile, viewer or file. Ask the operator
+to check the integration. Only the operator can disable it. Changing optional
+Sanitizer edits leaves mandatory protection in force.
+
+## Working with browsers
+
 - For shared profiles, retention and native Remote View, read [Service troubleshooting](references/service-troubleshooting.md).
 - To develop or repair a SiteGuide, explore an app or report a defect, read [SiteGuide testing](references/siteguide-testing.md).
 - To inspect an authorized Electron app, read [Electron](references/electron.md).

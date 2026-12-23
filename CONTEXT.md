@@ -4,6 +4,14 @@ Agent Browser coordinates browser automation and operator-visible remote control
 
 ## Language
 
+**Agent observation**: Information about a browser or page delivered to an agent, including screenshots, snapshots and results derived from the document object model (DOM).
+
+**Protected browser session**: A session in which agents receive only **agent observations** approved for delivery by Sanitizer. An authenticated human may still see the original desktop.
+
+**Sanitizer integration**: The operator's choice to route Agent Browser observations through Sanitizer. Disabling the integration restores ordinary browser automation.
+
+**Sanitizer protection**: The owner's policy for processing observations while the **Sanitizer integration** is enabled. Turning off optional transformations leaves mandatory protections in force.
+
 **Task operation capacity**: Runtime-configured active history capacity, distinct from lifetime operation count. Acknowledged completed records move to durable original-operation custody before extension; pending and uncertain records remain active. Archived originals retain lookup, duplicate protection and Native attempt/episode evidence.
 
 **Operation retry window**: The documented period during which a caller can resubmit an original browser operation and recover its recorded outcome. After expiry, a late replay cannot execute the action again. A fresh operator instruction can initiate a new operation.

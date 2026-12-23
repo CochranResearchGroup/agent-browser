@@ -3416,10 +3416,24 @@ agent-browser click @e2     # Click the "Home" link labeled [2]
 
 This is useful for multimodal AI models that can reason about visual layout, unlabeled icon buttons, canvas elements, or visual state that the text accessibility tree cannot capture.
 
+## Supervised Sanitizer sessions
+
+A trusted supervisor can bind a Unix agent process to a private command
+socket with `AGENT_BROWSER_SANITIZER_SOCKET`. Run `agent-browser sanitizer status`
+to check integration, profile inheritance and connection status. The supervisor
+sets the global default and profile overrides. An unset socket preserves ordinary
+native startup. An unreachable configured socket refuses commands.
+
+In a protected session only qualified commands are available. Never bypass a
+refusal through another CLI, debugger, profile, viewer or file. Ask the operator
+to check the integration. Only the operator can disable it. Changing optional
+Sanitizer edits leaves mandatory protection in force.
+
 ## Options
 
 | Option | Description |
 |--------|-------------|
+| `AGENT_BROWSER_SANITIZER_SOCKET` | Supervisor-provided Unix command socket |
 | `--session <name>` | Use isolated session (or `AGENT_BROWSER_SESSION` env) |
 | `--session-name <name>` | Auto-save/restore session state (or `AGENT_BROWSER_SESSION_NAME` env) |
 | `--runtime-profile <name>` | Managed runtime profile name (or `AGENT_BROWSER_RUNTIME_PROFILE` env) |
