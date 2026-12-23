@@ -856,6 +856,9 @@ transaction. The installer leaves the dashboard and running browsers alone.
 Run `agent-browser install doctor` to check current health. If the executable
 matches but the requested configuration differs, `same-binary-configuration-plan`
 reports the proposed settings without applying them.
+For a reviewed candidate, the accepted receipt must also match the candidate
+ID and artifact seal. If either is missing or differs, inspect the original
+transaction before continuing.
 
 Cooperative continuity remains the default replacement policy. The operator can
 choose `--runtime-replacement-policy full-shutdown` to close owned sessions,

@@ -750,6 +750,20 @@ try {
   assert.equal(plan.mutated, false);
   assert.equal(plan.complete, false);
   assert.equal(plan.dashboardPort, 4999);
+  const planText = runInstaller(installRoot, ['--apply', '--dashboard-port', '4999', '--guacamole-port', '4998']);
+  assert.equal(planText.status, 0, planText.stderr);
+  assert.match(planText.stdout, /^Workstation install configuration plan for .* No changes made\.$/m);
+  assert.match(planText.stdout, /^  Proposed dashboard port: 4999$/m);
+  assert.match(planText.stdout, /^  Proposed Guacamole port: 4998$/m);
+  assert.doesNotMatch(planText.stdout, /apply complete|Accepted transaction:/);
+
+  const alreadySelectedText = runInstaller(installRoot, ['--apply']);
+  assert.equal(alreadySelectedText.status, 0, alreadySelectedText.stderr);
+  assert.match(alreadySelectedText.stdout, /^Agent Browser .* is already selected\. No changes made\.$/m);
+  assert.ok(alreadySelectedText.stdout.split('\n').includes(
+    `  Accepted transaction: ${firstApplyPayload.runtimeCensusTransaction}`,
+  ));
+  assert.doesNotMatch(alreadySelectedText.stdout, /apply complete|Proposed .* port:/);
   assert.equal(readdirSync(transactionStore).length, 1);
   assert.deepEqual(readFileSync(firstApplyPayload.runtimeCensusTransaction), originalReceipt);
   assert.deepEqual(treeManifest(installRoot, transactionLedgerPaths), firstManifest);
@@ -1046,9 +1060,10 @@ try {
 
   const failedWriterTransactionStore = join(failedInstallRoot, '.agent-browser/runtime-adoption/transactions');
   const beforeRecoveryTransactions = new Set(readdirSync(failedWriterTransactionStore));
-  const afterFailedWriter = runInstaller(failedInstallRoot, ['--apply', '--json']);
+  const afterFailedWriter = runInstaller(failedInstallRoot, ['--apply']);
   assert.equal(afterFailedWriter.status, 0, afterFailedWriter.stderr);
-  assertJsonSuccess(afterFailedWriter.stdout, 'apply after failed writer exit');
+  assert.match(afterFailedWriter.stdout, /^Workstation install apply complete for /m);
+  assert.doesNotMatch(afterFailedWriter.stdout, /No changes made|Proposed .* port:/);
   const recoveryTransactions = readdirSync(failedWriterTransactionStore)
     .filter(name => !beforeRecoveryTransactions.has(name));
   assert.equal(recoveryTransactions.length, 1, 'writer recovery must publish one attributable transaction');
