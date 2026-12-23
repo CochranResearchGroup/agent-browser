@@ -1655,6 +1655,30 @@ pub(super) async fn handle_http_request(
         return;
     }
 
+    if method == "GET" && path == "/api/operator/sanitizer/status" {
+        let owner = match dashboard_auth::require_superuser(&headers, secure_cookie) {
+            Ok(identity) => identity.username,
+            Err(response) => {
+                let _ = stream.write_all(&response.into_http_bytes()).await;
+                return;
+            }
+        };
+        let params = query_params(query);
+        let result =
+            tokio::task::spawn_blocking(move || crate::sanitizer::operator_status(owner, params))
+                .await;
+        let (status, body) = match result {
+            Ok(Some(value)) => ("200 OK", value.to_string()),
+            _ => ("404 Not Found", "{}".to_string()),
+        };
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes()).await;
+        return;
+    }
+
     if method == "GET" && path == APP_INTELLIGENCE_OPERATOR_STATUS_HTTP_ROUTE {
         let identity = match dashboard_auth::require_superuser(&headers, secure_cookie) {
             Ok(identity) => identity,

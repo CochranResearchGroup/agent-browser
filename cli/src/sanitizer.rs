@@ -4,7 +4,7 @@ use std::ffi::OsString;
 
 pub fn run(socket: OsString) -> i32 {
     #[cfg(unix)]
-    if let Ok(result) = exchange(socket) {
+    if let Ok(result) = command(socket) {
         println!("{result}");
         return 0;
     }
@@ -15,7 +15,20 @@ pub fn run(socket: OsString) -> i32 {
 }
 
 #[cfg(unix)]
-fn exchange(socket: OsString) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+fn command(socket: OsString) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let args: Vec<_> = std::env::args_os()
+        .skip(1)
+        .map(|s| s.into_string())
+        .collect::<Result<_, _>>()
+        .map_err(|_| "invalid argument")?;
+    exchange(socket, &args)
+}
+
+#[cfg(unix)]
+fn exchange(
+    socket: OsString,
+    request: &impl serde::Serialize,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
@@ -23,12 +36,7 @@ fn exchange(socket: OsString) -> Result<serde_json::Value, Box<dyn std::error::E
     let timeout = Some(Duration::from_secs(30));
     stream.set_read_timeout(timeout)?;
     stream.set_write_timeout(timeout)?;
-    let args: Vec<_> = std::env::args_os()
-        .skip(1)
-        .map(|s| s.into_string())
-        .collect::<Result<_, _>>()
-        .map_err(|_| "invalid argument")?;
-    serde_json::to_writer(&stream, &args)?;
+    serde_json::to_writer(&stream, request)?;
     stream.write_all(b"\n")?;
     let mut line = String::new();
     BufReader::new(stream.take(2_000_001)).read_line(&mut line)?;
@@ -39,5 +47,76 @@ fn exchange(socket: OsString) -> Result<serde_json::Value, Box<dyn std::error::E
     match reply.as_object() {
         Some(obj) if obj.len() == 1 && obj.contains_key("result") => Ok(reply),
         _ => Err("withheld".into()),
+    }
+}
+
+/// Project only the four public status fields for the authenticated operator.
+/// The supervisor independently checks the actor, browser and tab binding.
+pub fn operator_status(owner: String, params: Vec<(String, String)>) -> Option<serde_json::Value> {
+    #[cfg(not(unix))]
+    {
+        let _ = (owner, params);
+        None
+    }
+    #[cfg(unix)]
+    {
+        use serde_json::json;
+        let socket = std::env::var_os("AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET")?;
+        if params.len() != 2 || owner.is_empty() {
+            return None;
+        }
+        let find = |name: &str| {
+            params
+                .iter()
+                .find(|(k, v)| k == name && !v.is_empty())
+                .map(|(_, v)| v)
+        };
+        let request =
+            json!({"owner":owner, "browserId":find("browserId")?, "tabId":find("tabId")?});
+        let reply = exchange(socket, &request).ok()?;
+        status_fields(reply.get("result")?)
+    }
+}
+
+#[cfg(any(unix, test))]
+fn status_fields(value: &serde_json::Value) -> Option<serde_json::Value> {
+    let enabled = value.get("enabled")?.as_bool()?;
+    let connected = value.get("connected")?.as_bool()?;
+    let last = value.get("lastDelivery")?;
+    if !(last.is_null() || last.is_number()) {
+        return None;
+    }
+    let protection = value.get("protection")?;
+    let blocked = "Unavailable · Blocked";
+    if !enabled {
+        if connected || !protection.is_null() {
+            return None;
+        }
+    } else if !["On", "Off", blocked, "Unavailable · Passing through"]
+        .contains(&protection.as_str()?)
+        || (!connected && protection != blocked)
+    {
+        return None;
+    }
+    Some(
+        serde_json::json!({"enabled":enabled,"connected":connected,"protection":protection,"lastDelivery":last}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::status_fields;
+    use serde_json::json;
+
+    #[test]
+    fn sanitizer_status_excludes_private_and_inconsistent_fields() {
+        let mut message = json!({"enabled":true,"connected":true,"protection":"On","lastDelivery":null,"raw":"synthetic"});
+        assert!(status_fields(&message).unwrap().get("raw").is_none());
+        message["connected"] = json!(false);
+        assert!(status_fields(&message).is_none());
+        message["protection"] = json!("Unavailable · Blocked");
+        assert!(status_fields(&message).is_some());
+        message["lastDelivery"] = json!("synthetic");
+        assert!(status_fields(&message).is_none());
     }
 }
