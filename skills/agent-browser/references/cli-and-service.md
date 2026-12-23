@@ -5234,7 +5234,9 @@ For a document critique, follow [attachment and artifact checks](chatgpt-artifac
 For a named GPT or Project, [resolve the workspace resource](chatgpt-resources.md)
 before opening it. Listing resources does not authorize a prompt.
 Use [advanced ChatGPT coverage](chatgpt-advanced.md) for settings,
-Sites, Dot, images, research and connectors. Resolve the requested workspace
+Sites, Dot, images, research and connector inventory.
+For plugin installation, OAuth recovery or a hosted connector test, follow
+[ChatGPT plugins](chatgpt-plugins.md). Resolve the requested workspace
 before acting. A shared email can belong to multiple workspaces. Use a separate
 task and tab for each conversation. Confirm the original turn before recovery.
 

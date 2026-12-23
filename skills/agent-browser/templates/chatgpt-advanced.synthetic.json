@@ -184,6 +184,76 @@
         "Verify an eligible workspace and a current workspace admin role before inspecting administration. Membership, billing and policy changes need separate authority."
       ],
       "ref": "fixture:capabilities/chatgpt-workspace-admin"
+    },
+    {
+      "id": "chatgpt.plugin-install",
+      "applicationId": "chatgpt",
+      "name": "Install a plugin",
+      "aliases": [
+        "install an MCP connector",
+        "install a connector",
+        "add custom MCP server",
+        "connect a plugin",
+        "connect a connector",
+        "install a custom MCP server",
+        "install plugin",
+        "install ChatGPT plugin",
+        "install ChatGPT connector",
+        "install connector",
+        "connect plugin",
+        "connect connector",
+        "connect a custom MCP server",
+        "plugin installation",
+        "connector installation"
+      ],
+      "identityIds": [
+        "chatgpt.sample-personal",
+        "chatgpt.sample-team"
+      ],
+      "methodIds": [
+        "chatgpt.browser"
+      ],
+      "guideIds": [
+        "chatgpt.plugins"
+      ],
+      "constraints": [
+        "Verify workspace, endpoint and grant owner. Reconcile existing registration before Create. Stop at connection unless a hosted call is authorized."
+      ],
+      "ref": "fixture:capabilities/chatgpt-plugin-install"
+    },
+    {
+      "id": "chatgpt.plugin-qualify",
+      "applicationId": "chatgpt",
+      "name": "Qualify a plugin",
+      "aliases": [
+        "qualify a connector",
+        "test a plugin",
+        "test a connector",
+        "verify plugin connection",
+        "qualify an MCP connector",
+        "qualify connector",
+        "qualify ChatGPT connector",
+        "qualify ChatGPT plugin",
+        "qualify plugin",
+        "test connector",
+        "test plugin",
+        "connector qualification",
+        "plugin qualification"
+      ],
+      "identityIds": [
+        "chatgpt.sample-personal",
+        "chatgpt.sample-team"
+      ],
+      "methodIds": [
+        "chatgpt.browser"
+      ],
+      "guideIds": [
+        "chatgpt.plugins"
+      ],
+      "constraints": [
+        "Require the connected app and one authorized read-only fixture. Preserve drafts and reconcile uncertain Send in the original chat."
+      ],
+      "ref": "fixture:capabilities/chatgpt-plugin-qualify"
     }
   ],
   "guides": [
@@ -192,6 +262,12 @@
       "applicationId": "chatgpt",
       "name": "ChatGPT advanced capability coverage",
       "ref": "references/chatgpt-advanced.md"
+    },
+    {
+      "id": "chatgpt.plugins",
+      "applicationId": "chatgpt",
+      "name": "Connect or qualify a ChatGPT plugin",
+      "ref": "references/chatgpt-plugins.md"
     }
   ],
   "readiness": [
