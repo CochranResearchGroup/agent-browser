@@ -5310,3 +5310,57 @@ Use `task_briefing` to read the addressed tab's inactivity policy, deadline and 
 The green arrow controls fresh agent input. Read it with `browser_control` operation `automation_status`. Change it using `enable_automation` or `block_automation` only on human instruction. A request to click while blocked does not authorize enabling input. Use `browser_continue` for fresh observation with the same `taskId`. Preserve edits and the [pending-mode boundary](cli-and-service.md#retained-handoff-recovery). With automation blocked, use a structured selector, text, URL or load-state wait to observe progress. JavaScript wait predicates can change the page and require enabled automation.
 
 If browser_open is absent, report missing MCP integration and use installed CLI help while configuring the client. Preserve task IDs, profiles, peers and uncertain originals. Read [CLI fallback](cli-and-service.md#cli-fallback) before maintenance, closed-task recovery or fallback commands.
+
+## Supervised Sanitizer sessions
+
+Use `snapshot` to get protected accessibility rows and fresh element references.
+Use `get text @e1`, `get value @e1`, `get attr @e1 title`, `get html @e1`,
+`is visible @e1`, `fill @e1 hello`, `type @e1 world` or `click @e1` with an
+actual returned reference. Click consumes its reference. Use `get title`,
+`get url` or `screenshot` for protected page information. Results are JSON.
+Screenshots contain an inline JPEG and metadata. File output, arbitrary
+evaluation and unsupported reads are withheld. Never repeat an uncertain action.
+
+The dashboard server can receive a separate private status endpoint through
+`AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET`. Only a bound human superuser
+can inspect the selected tab and open the shared editor.
+
+A trusted supervisor can bind a Unix agent process to a private command
+socket with `AGENT_BROWSER_SANITIZER_SOCKET`. Run `agent-browser sanitizer status`
+to check integration, profile inheritance and connection status. The supervisor
+sets the global default and profile overrides. An unset socket preserves ordinary
+native startup. An unreachable configured socket refuses commands.
+
+In a protected session only qualified commands are available. Never bypass a
+refusal through another CLI, debugger, profile, viewer or file. Ask the operator
+to check the integration. Only the operator can disable it. Changing optional
+Sanitizer edits leaves mandatory protection in force.
+
+## Preserving workstation reapply
+
+On a preserving workstation reapply, `already_selected` refers to the original
+accepted transaction. Use `agent-browser install doctor` for current health.
+A `same-binary-configuration-plan` leaves the requested changes unapplied.
+For a reviewed candidate, the accepted receipt must also match the candidate
+ID and artifact seal. If either is missing or differs, inspect the original
+transaction before continuing.
+
+## Account and service lookup
+
+For a named account and service, resolve the profile in the registry before opening a task. Use `agent-browser service profiles lookup --account-id '<account>' --target-service-id '<service-id>' --json`. Confirm the selected record contains both the requested account and service, then pass its registry ID to `browser_open` with `profileMode: "existing"`. Use `--search` for free-text hints. If a display-label search misses, retry with the structured fields before reporting the profile missing.
+
+## Shared authentication run roles
+
+For service authentication runs, check `journeyRole` on the original run’s
+status. Wait while a peer owns input. A waiting run can resume after qualified
+expiry of an earlier run whose browser work never started. On `verify`, check
+your own tab without raising it. On `reconcile`, inspect the original effect.
+Never use a peer’s run ID or
+change the shared workspace to resolve a conflict.
+
+## Chromium popup handling
+
+New Chromium launches retain normal popup blocking. Trigger expected popup
+workflows through an ordinary user-activation click. A workflow that explicitly
+needs unsolicited popups may opt out with the existing browser launch args;
+changing launch args does not reconfigure a retained browser.

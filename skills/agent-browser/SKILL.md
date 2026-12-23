@@ -6,30 +6,7 @@ allowed-tools: Bash(agent-browser:*)
 
 # Agent Browser
 
-## Supervised Sanitizer sessions
-
-Use `snapshot` to get protected accessibility rows and fresh element references.
-Use `get text @e1`, `get value @e1`, `get attr @e1 title`, `get html @e1`,
-`is visible @e1`, `fill @e1 hello`, `type @e1 world` or `click @e1` with an
-actual returned reference. Click consumes its reference. Use `get title`,
-`get url` or `screenshot` for protected page information. Results are JSON.
-Screenshots contain an inline JPEG and metadata. File output, arbitrary
-evaluation and unsupported reads are withheld. Never repeat an uncertain action.
-
-The dashboard server can receive a separate private status endpoint through
-`AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET`. Only a bound human superuser
-can inspect the selected tab and open the shared editor.
-
-A trusted supervisor can bind a Unix agent process to a private command
-socket with `AGENT_BROWSER_SANITIZER_SOCKET`. Run `agent-browser sanitizer status`
-to check integration, profile inheritance and connection status. The supervisor
-sets the global default and profile overrides. An unset socket preserves ordinary
-native startup. An unreachable configured socket refuses commands.
-
-In a protected session only qualified commands are available. Never bypass a
-refusal through another CLI, debugger, profile, viewer or file. Ask the operator
-to check the integration. Only the operator can disable it. Changing optional
-Sanitizer edits leaves mandatory protection in force.
+With `AGENT_BROWSER_SANITIZER_SOCKET`, check `agent-browser sanitizer status`. Never bypass a refusal. Read [Supervised Sanitizer sessions](references/cli-and-service.md#supervised-sanitizer-sessions).
 
 ## Working with browsers
 
@@ -47,14 +24,11 @@ Read [Profile startup, recovery and handoff context](references/cli-and-service.
 
 ## MCP task workflow
 
-New Chromium launches retain normal popup blocking. Trigger expected popup
-workflows through an ordinary user-activation click. A workflow that explicitly
-needs unsolicited popups may opt out with the existing browser launch args;
-changing launch args does not reconfigure a retained browser.
+Read [Chromium popup handling](references/cli-and-service.md#chromium-popup-handling).
 
 Writer custody survives executable unlink.
 
-For a named account and service, resolve the profile in the registry before opening a task. Use `agent-browser service profiles lookup --account-id '<account>' --target-service-id '<service-id>' --json`. Confirm the selected record contains both the requested account and service, then pass its registry ID to `browser_open` with `profileMode: "existing"`. Use `--search` for free-text hints. If a display-label search misses, retry with the structured fields before reporting the profile missing.
+Read [Account and service lookup](references/cli-and-service.md#account-and-service-lookup).
 
 Use `browser_open` with `{"serviceName":"my-app","agentName":"editor","taskName":"Edit draft","profile":"editorial","profileMode":"persistent","taskKey":"editing","url":"https://example.com"}`. Read `data.taskId`, `profileId`, `browserId`, `tabId`, `url`. Address actions with `taskId`. Reuse `taskKey` to preserve the page/edits without navigation; distinct keys separate tasks. `browser_close` ends only the addressed task. After a reattached browser closes, the service retries exit observations for up to five seconds. If the result is uncertain, use the recovery action returned with the error.
 
@@ -113,12 +87,7 @@ Read [Service recovery and shared workspaces](references/cli-and-service.md#serv
 
 If browser_open is absent, report missing MCP integration and read [CLI fallback](references/cli-and-service.md#cli-fallback).
 
-On a preserving workstation reapply, `already_selected` refers to the original
-accepted transaction. Use `agent-browser install doctor` for current health.
-A `same-binary-configuration-plan` leaves the requested changes unapplied.
-For a reviewed candidate, the accepted receipt must also match the candidate
-ID and artifact seal. If either is missing or differs, inspect the original
-transaction before continuing.
+Read [Preserving workstation reapply](references/cli-and-service.md#preserving-workstation-reapply).
 
 ## Application capability discovery
 
@@ -163,12 +132,7 @@ Resume the original episode after a delayed return. Recheck the task if its
 opener closed. A changed verification component or code warrants diagnosis.
 Keep repeated observations quiet and never replay an uncertain submission.
 
-For service authentication runs, check `journeyRole` on the original run’s
-status. Wait while a peer owns input. A waiting run can resume after qualified
-expiry of an earlier run whose browser work never started. On `verify`, check
-your own tab without raising it. On `reconcile`, inspect the original effect.
-Never use a peer’s run ID or
-change the shared workspace to resolve a conflict.
+Read [Shared authentication run roles](references/cli-and-service.md#shared-authentication-run-roles).
 
 Read [evidence-backed login progress](references/cli-and-service.md#evidence-backed-login-progress) for Auth progress, recovery, independent verification and continuation. Native ownership metadata never proves human activity.
 
