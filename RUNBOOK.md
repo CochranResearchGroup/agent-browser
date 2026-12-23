@@ -2,6 +2,16 @@
 
 [P314 responsive workspace and teaching](docs/dev/plans/0314-2026-12-11-workspace-teaching.md) tracks tab expiry, desktop health, browser launch and agent SiteGuide workflows.
 
+## ChatGPT plugin guide candidate
+
+The [plugin guide](skills/agent-browser/references/chatgpt-plugins.md) separates
+connection checks from prompt submission. The advanced discovery fixture routes
+status to inspection and reconnect to installation. Both plugin procedures
+have documented readiness only. The field run that motivated this guide reached
+a connected entry and a matching hosted answer after consent recovery. It
+predated this revision and lacked an independent server invocation record.
+Installed discovery and independent execution of this revision remain open.
+
 ## Contacts task recovery deployed | 2026-11-16
 
 [718](https://github.com/CochranResearchGroup/agent-browser/pull/718),

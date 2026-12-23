@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -75,5 +75,43 @@ test('Discovery distinguishes an unavailable admin route from untested advanced 
     assert.equal(result.capability.id, capabilityId, phrase);
     assert.equal(result.evidenceScope, 'synthetic');
     assert.deepEqual(result.readiness, [], phrase);
+  }
+});
+
+test('Plugin discovery separates inspection, registration and a hosted read', (t) => {
+  for (const [phrase, id] of [
+    ['inspect plugins', 'connectors'],
+    ['verify plugin connection', 'connectors'],
+    ['reconnect a plugin', 'plugin-install'],
+    ['recover plugin OAuth', 'plugin-install'],
+    ['install a ChatGPT plugin', 'plugin-install'],
+    ['qualify a ChatGPT plugin', 'plugin-qualify'],
+    ['install plugin', 'plugin-install'],
+    ['install ChatGPT plugin', 'plugin-install'],
+    ['qualify ChatGPT connector', 'plugin-qualify'],
+    ['qualify connector', 'plugin-qualify'],
+    ['install an MCP connector', 'plugin-install'],
+    ['add custom MCP server', 'plugin-install'],
+    ['connect a plugin', 'plugin-install'],
+    ['qualify a connector', 'plugin-qualify'],
+    ['test a plugin', 'plugin-qualify'],
+  ]) {
+    const request = phrase.includes('ChatGPT') ? phrase : phrase + ' in ChatGPT';
+    const hit = discover(t, request);
+    assert.equal(hit.status, 'matched', phrase);
+    assert.equal(hit.capability.id, 'chatgpt.' + id, phrase);
+    assert.equal(hit.evidenceScope, 'synthetic');
+    const documented = ['chatgpt.sample-personal', 'chatgpt.sample-team'].map(
+      (identity) => [identity, 'chatgpt.browser', 'documented'],
+    );
+    assert.deepEqual(
+      hit.readiness.map(({ identityId, methodId, state }) => [identityId, methodId, state]),
+      id === 'connectors' ? [] : documented,
+      phrase,
+    );
+    const guide = id === 'connectors' ? 'advanced' : 'plugins';
+    assert.deepEqual(hit.guides.map((item) => item.id), ['chatgpt.' + guide]);
+    assert.equal(hit.guides[0].ref, 'references/chatgpt-' + guide + '.md');
+    assert.ok(readFileSync(join(skill, hit.guides[0].ref), 'utf8').trim());
   }
 });
