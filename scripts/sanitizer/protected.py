@@ -55,17 +55,21 @@ class BrowserHost:
         finally:
             cdp.detach()
 
-    def deliver(self, key, data, check, **kwargs):
+    def deliver(self, key, data, check, *, record=True, **kwargs):
         check()
         ref, version = self.broker.capture(
             self.identity, data, page=dict(url=key[-2], title=key[-1]),
             with_activation=True, **kwargs)
         result = redeem(self.endpoint, self.grant, ref)
         check()
+        if record:
+            self.record_delivery(version)
+        return result
+
+    def record_delivery(self, version):
         if version.endswith(":" + ON):
             low, high = self.broker._now()
             self.last_delivery = (low + high) / 2
-        return result
 
     def snapshot(self):
         self.refs.clear()
@@ -114,6 +118,9 @@ class BrowserHost:
             return {"clicked": True}
 
     def dispatch(self, argv):
+        if argv in (["get", "title"], ["get", "url"]):
+            with self.target() as (_, key, check):
+                return self.deliver(key, key[-1] if argv[1] == "title" else key[-2], check)
         if len(argv) == 3 and argv[:2] == ["get", "html"]:
             return markup(self, argv[2])
         if argv[0] in {"get", "is", "fill", "type"}:
