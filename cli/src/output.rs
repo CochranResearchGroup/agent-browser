@@ -6019,6 +6019,14 @@ explicitly chooses this policy; warnings do not choose it. Exact recorded
 process targets are checked before effects. Live tabs and in-memory state end.
 After a close receipt, recovery moves forward through the recorded transaction.
 The default preserve policy retains cooperative continuity.
+Reapplying the exact accepted installation with preserve returns already_selected
+and the original transaction without restarting services. Check current health
+with agent-browser install doctor. With the same binary and different settings,
+same-binary-configuration-plan reports the proposal without changing settings.
+For a reviewed candidate, the accepted receipt must also match the candidate
+ID and artifact seal. If either is missing or differs, inspect the original
+transaction before continuing.
+
 Real-host apply starts a shadow candidate dashboard on the second port after
 ingress. The shadow stays backend-only while all old-generation cooperative
 lanes complete handoff prepare. A no-browser stream-status bootstrap starts the
@@ -6678,6 +6686,10 @@ Use Reconnect to desktop on a failed tile. It retries the selected connection
 and shows Connecting while the viewer loads. Refresh browsers in the toolbar
 updates the rail inventory.
 Search matches displayed tab labels and URLs, excluding embedded document payloads.
+The rail reports Remote View sign-in separately from dashboard sign-in.
+Authentication failures ask you to sign in to Remote View; access denials ask
+for an account permission check. Sign in through existing Remote View access,
+then refresh browsers. The requested selection is preserved.
 Native window reads refresh in one background worker. Initial reads can remain
 unverified until it completes; cached samples retain their elapsed age and failed
 refreshes do not establish presence. These observations never renew tab lifetime.

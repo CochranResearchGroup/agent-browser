@@ -289,8 +289,7 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
               </section>;
             })}
             {search && (browserCount > 0 || nativeWindows.length > 0) && !groups.length && !nativeGroups.length && <p role="status" className="native-workspace-empty">No matching browsers or tabs</p>}
-            {!showLaunchRow && !groups.length && !nativeGroups.length && !search && <p className="native-workspace-empty">{loading ? "Loading browsers…" : unverifiedTabs || nativeIssue || error ? "Browser presence could not be verified. Refresh browsers to check again." : "No active browsers"}</p>}
-            {nativeIssue && <p role="status" className="native-workspace-empty">{nativeIssue}</p>}
+            {!showLaunchRow && !groups.length && !nativeGroups.length && !search && !nativeIssue && <p className="native-workspace-empty">{loading ? "Loading browsers…" : unverifiedTabs || error ? "Browser presence could not be verified. Refresh browsers to check again." : "No active browsers"}</p>}
           </nav>
         </>}
         {!collapsed && <div role="separator" tabIndex={0} aria-label="Browser rail width" aria-orientation="vertical" aria-valuemin={180} aria-valuemax={400} aria-valuenow={width} className="native-workspace-resize" onKeyDown={event => {
@@ -299,7 +298,7 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
         }} onPointerDown={event => { drag.current = { x: event.clientX, width }; event.currentTarget.setPointerCapture(event.pointerId); }} onPointerMove={event => { if (drag.current) saveWidth(drag.current.width + event.clientX - drag.current.x); }} onPointerUp={() => { drag.current = null; }} onLostPointerCapture={() => { drag.current = null; }} />}
       </aside>
       <section className="native-workspace-main" aria-label="Browser workspace">
-
+        {nativeIssue && <div role="status" className="native-workspace-error">{nativeIssue}</div>}
         {launchNotice && <div role="status" className="native-workspace-error">{launchNotice}</div>}
         {closeRefreshError && <div role="alert" className="native-workspace-error">{closeRefreshError}</div>}
         {error && <div role="alert" className="native-workspace-error">{error}</div>}

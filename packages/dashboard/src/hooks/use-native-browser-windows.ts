@@ -7,7 +7,10 @@ import { fetchCoordinatedDashboardRead, startCompletionDrivenDashboardPoll } fro
 import { DASHBOARD_WORKSPACE_SELECTION_EVENT } from "@/lib/workspace-url-selection";
 import { markNativeWindowsLastKnown, mergeNativeBrowserWindows, nativeBrowserWindows, type NativeBrowserWindow } from "@/lib/native-window-inventory";
 
-/** Native discovery proceeds independently of managed-task and diagnostic reads. */
+/**
+ * Native discovery proceeds independently of managed-task and diagnostic reads.
+ * Keep Remote View access failures visible without discarding last observed windows.
+ */
 export function useNativeBrowserWindows() {
   const [windows, setWindows] = useState<NativeBrowserWindow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -20,9 +23,26 @@ export function useNativeBrowserWindows() {
   const refresh = useCallback((revalidate = false): Promise<void> => {
     if (flight.current) return flight.current;
     const request = (async () => {
+      let failureIssue = "Could not load Remote View browser windows. Check Remote View sign-in and access, or the service connection, then refresh browsers.";
       try {
         const response = await fetchCoordinatedDashboardRead("/api/v1/desktops/browser-windows?include_hidden=true", { freshForMs: 1000, revalidate });
-        if (!response.ok) throw dashboardResponseFailureError(await response.clone().json().catch(()=>({success:false})),"native_inventory_unavailable",{source:"packages/dashboard/src/hooks/use-native-browser-windows.ts",owningFunction:"useNativeBrowserWindows"});
+        failureIssue = "Remote View browser inventory is unavailable. Showing the last observed windows.";
+        if (!response.ok) {
+          let failureCode = "native_inventory_unavailable";
+          if (response.status === 401) {
+            failureIssue = "Sign in to Remote View to load browser windows. Your dashboard sign-in does not sign you in to Remote View. After signing in, refresh browsers.";
+            failureCode = "native_inventory_sign_in";
+          } else if (response.status === 403) {
+            failureIssue = "Remote View denied access to browser windows. Check your account permissions before refreshing browsers.";
+            failureCode = "native_inventory_forbidden";
+          }
+          const payload = await response.clone().json().catch(() => ({ success: false }));
+          throw dashboardResponseFailureError(payload, failureCode, { source: "packages/dashboard/src/hooks/use-native-browser-windows.ts", owningFunction: "useNativeBrowserWindows" });
+        }
+        if (response.headers.get("content-type")?.toLowerCase().includes("text/html")) {
+          failureIssue = "Remote View returned a web page instead of browser windows. Check Remote View sign-in and access, then refresh browsers.";
+          throw new Error("native_inventory_access_page");
+        }
         const payload=await response.json();
         if(responseFailureMetadata(payload))throw dashboardResponseFailureError(payload,"native_inventory_unavailable",{source:"packages/dashboard/src/hooks/use-native-browser-windows.ts",owningFunction:"useNativeBrowserWindows"});
         const result = nativeBrowserWindows(payload);
@@ -45,8 +65,12 @@ export function useNativeBrowserWindows() {
       } catch (error) {
         void reportDashboardComponentFailure(error,"use-native-browser-windows.ts");
         if (!mounted.current) return;
+        if (expiry.current) {
+          clearTimeout(expiry.current);
+          expiry.current = null;
+        }
         setWindows(markNativeWindowsLastKnown);
-        setIssue("Remote View browser inventory is unavailable. Showing the last observed windows.");
+        setIssue(failureIssue);
       } finally { if (mounted.current) setLoading(false); flight.current = null; }
     })();
     flight.current = request;

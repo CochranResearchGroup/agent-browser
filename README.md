@@ -852,6 +852,16 @@ manager does not prove peer browsers or unresolved effects absent; retained
 handoff evidence, profiles and history stay preserved. Text output explains
 this no-op even when the responding daemon predates structured recovery fields.
 
+When you reapply the accepted workstation installation with the default
+preserve policy, an exact match returns `already_selected` and the original
+transaction. The installer leaves the dashboard and running browsers alone.
+Run `agent-browser install doctor` to check current health. If the executable
+matches but the requested configuration differs, `same-binary-configuration-plan`
+reports the proposed settings without applying them.
+For a reviewed candidate, the accepted receipt must also match the candidate
+ID and artifact seal. If either is missing or differs, inspect the original
+transaction before continuing.
+
 Cooperative continuity remains the default replacement policy. The operator can
 choose `--runtime-replacement-policy full-shutdown` to close owned sessions,
 preserve profile directories and credentials, and start the candidate generation.
@@ -1346,6 +1356,8 @@ Use Reconnect to desktop on a failed tile. It retries the selected connection
 and shows Connecting while the viewer loads. Refresh browsers in the toolbar
 updates the rail inventory.
 Search matches displayed tab labels and URLs, excluding embedded document payloads.
+The browser rail reports Remote View sign-in separately from dashboard sign-in. An authentication failure asks you to sign in to Remote View, an access denial asks you to check account permissions, and a service failure reports unavailable inventory. Sign in through your deployment's existing Remote View access, then refresh browsers; the requested selection is preserved.
+
 Native window reads refresh in one background worker. Initial reads can remain
 unverified until it completes; cached samples retain their elapsed age and failed
 refreshes do not establish presence. These observations never renew tab lifetime.

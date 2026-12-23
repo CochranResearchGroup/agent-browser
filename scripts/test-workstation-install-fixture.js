@@ -2,7 +2,9 @@
 
 import assert from 'node:assert/strict';
 import {
+  appendFileSync,
   chmodSync,
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -127,7 +129,8 @@ try {
     0,
     `workstation install apply must succeed:\n${firstApply.stdout}${firstApply.stderr}`,
   );
-  assertJsonSuccess(firstApply.stdout, 'first apply');
+  const firstApplyPayload = assertJsonSuccess(firstApply.stdout, 'first apply');
+  const originalReceipt = readFileSync(firstApplyPayload.runtimeCensusTransaction);
   assert.ok(existsSync(installRoot), 'apply must create the isolated workstation root');
 
   const generationStore = join(
@@ -723,19 +726,47 @@ try {
     0,
     `second workstation install apply must succeed:\n${secondApply.stdout}${secondApply.stderr}`,
   );
-  assertJsonSuccess(secondApply.stdout, 'second apply');
+  const secondApplyPayload = assertJsonSuccess(secondApply.stdout, 'second apply');
+  assert.equal(secondApplyPayload.state, 'already_selected');
+  assert.equal(secondApplyPayload.complete, true);
+  assert.equal(secondApplyPayload.ready, false);
+  assert.equal(secondApplyPayload.mutated, false);
+  assert.equal(secondApplyPayload.runtimeCensusTransaction, firstApplyPayload.runtimeCensusTransaction);
   assert.deepEqual(
     treeManifest(installRoot, transactionLedgerPaths),
     firstManifest,
     'a second apply must leave payload byte content and file modes unchanged',
   );
-  assert.equal(readdirSync(transactionStore).length, 2, 'second apply must write one new transaction');
-  assert.equal(
-    readdirSync(transactionArtifactStore).length,
-    6,
-    'second apply must retain a distinct Service State artifact set',
+  assert.equal(readdirSync(transactionStore).length, 1, 'second apply must reuse the original transaction');
+  assert.deepEqual(
+    readdirSync(transactionArtifactStore),
+    firstMigrationArtifacts,
+    'second apply must retain exactly the original Service State artifacts',
   );
-  assertMigrationArtifactRoles(readdirSync(transactionArtifactStore), 2);
+  const configurationPlan = runInstaller(installRoot, ['--apply', '--dashboard-port', '4999', '--json']);
+  assert.equal(configurationPlan.status, 0, configurationPlan.stderr);
+  const plan = assertJsonSuccess(configurationPlan.stdout, 'same-binary configuration apply');
+  assert.equal(plan.state, 'planned');
+  assert.equal(plan.mutated, false);
+  assert.equal(plan.complete, false);
+  assert.equal(plan.dashboardPort, 4999);
+  const planText = runInstaller(installRoot, ['--apply', '--dashboard-port', '4999', '--guacamole-port', '4998']);
+  assert.equal(planText.status, 0, planText.stderr);
+  assert.match(planText.stdout, /^Workstation install configuration plan for .* No changes made\.$/m);
+  assert.match(planText.stdout, /^  Proposed dashboard port: 4999$/m);
+  assert.match(planText.stdout, /^  Proposed Guacamole port: 4998$/m);
+  assert.doesNotMatch(planText.stdout, /apply complete|Accepted transaction:/);
+
+  const alreadySelectedText = runInstaller(installRoot, ['--apply']);
+  assert.equal(alreadySelectedText.status, 0, alreadySelectedText.stderr);
+  assert.match(alreadySelectedText.stdout, /^Agent Browser .* is already selected\. No changes made\.$/m);
+  assert.ok(alreadySelectedText.stdout.split('\n').includes(
+    `  Accepted transaction: ${firstApplyPayload.runtimeCensusTransaction}`,
+  ));
+  assert.doesNotMatch(alreadySelectedText.stdout, /apply complete|Proposed .* port:/);
+  assert.equal(readdirSync(transactionStore).length, 1);
+  assert.deepEqual(readFileSync(firstApplyPayload.runtimeCensusTransaction), originalReceipt);
+  assert.deepEqual(treeManifest(installRoot, transactionLedgerPaths), firstManifest);
   assertTransactionTerminal(transactionStore, 'accepted');
   assert.equal(
     statSync(installedBinary).ino,
@@ -752,6 +783,11 @@ try {
   const baselineGenerationRoot = resolve(dirname(currentSelector), baselineSelectorTarget);
   const baselineGenerationManifest = treeManifest(baselineGenerationRoot);
   const baselineStableBinaryTarget = readlinkSync(stableBinary);
+  // A disposable ELF trailer changes executable identity without changing behavior.
+  const upgradeBinary = join(fixtureRoot, 'upgrade-agent-browser');
+  copyFileSync(agentBrowser, upgradeBinary);
+  appendFileSync(upgradeBinary, '\nagent-browser installer fixture upgrade\n');
+  assert.notEqual(sha256(upgradeBinary), fixtureBinarySha256);
   const failurePhases = [
     'binary-staged',
     'support-staged',
@@ -767,6 +803,7 @@ try {
       installRoot,
       ['--apply', '--dashboard-port', String(4800 + index), '--json'],
       { AGENT_BROWSER_WORKSTATION_FAIL_AFTER: phase },
+      upgradeBinary,
     );
     assert.notEqual(
       failedUpgrade.status,
@@ -791,7 +828,7 @@ try {
     assertGenerationStoreHealthy(generationStore);
     assert.equal(
       readdirSync(transactionStore).length,
-      3 + index,
+      beforeTransactions.size + 1,
       `${phase} failure must write exactly one durable transaction`,
     );
     const addedTransactions = readdirSync(transactionStore).filter((name) => !beforeTransactions.has(name));
@@ -806,6 +843,8 @@ try {
   const upgradedApply = runInstaller(
     installRoot,
     ['--apply', '--dashboard-port', '4999', '--json'],
+    {},
+    upgradeBinary,
   );
   assert.equal(
     upgradedApply.status,
@@ -943,7 +982,9 @@ try {
   const generationManifestPath = join(selectedAfterUpgrade, 'generation.json');
   const generationManifestMode = lstatSync(generationManifestPath).mode & 0o777;
   chmodSync(generationManifestPath, generationManifestMode | 0o200);
-  const writableGenerationApply = runInstaller(installRoot, ['--apply', '--json']);
+  const writableGenerationApply = runInstaller(
+    installRoot, ['--apply', '--dashboard-port', '4999', '--json'], {}, upgradeBinary,
+  );
   assert.notEqual(
     writableGenerationApply.status,
     0,
@@ -965,7 +1006,9 @@ try {
   chmodSync(generationUnitDir, generationUnitDirMode | 0o200);
   unlinkSync(missingUnitPath);
   chmodSync(generationUnitDir, generationUnitDirMode);
-  const incompleteGenerationApply = runInstaller(installRoot, ['--apply', '--json']);
+  const incompleteGenerationApply = runInstaller(
+    installRoot, ['--apply', '--dashboard-port', '4999', '--json'], {}, upgradeBinary,
+  );
   assert.notEqual(
     incompleteGenerationApply.status,
     0,
@@ -1017,9 +1060,10 @@ try {
 
   const failedWriterTransactionStore = join(failedInstallRoot, '.agent-browser/runtime-adoption/transactions');
   const beforeRecoveryTransactions = new Set(readdirSync(failedWriterTransactionStore));
-  const afterFailedWriter = runInstaller(failedInstallRoot, ['--apply', '--json']);
+  const afterFailedWriter = runInstaller(failedInstallRoot, ['--apply']);
   assert.equal(afterFailedWriter.status, 0, afterFailedWriter.stderr);
-  assertJsonSuccess(afterFailedWriter.stdout, 'apply after failed writer exit');
+  assert.match(afterFailedWriter.stdout, /^Workstation install apply complete for /m);
+  assert.doesNotMatch(afterFailedWriter.stdout, /No changes made|Proposed .* port:/);
   const recoveryTransactions = readdirSync(failedWriterTransactionStore)
     .filter(name => !beforeRecoveryTransactions.has(name));
   assert.equal(recoveryTransactions.length, 1, 'writer recovery must publish one attributable transaction');
@@ -1181,8 +1225,8 @@ async function startFixtureMcp(binary) {
   return client;
 }
 
-function runInstaller(root, flags, extraEnv = {}) {
-  return spawnSync(agentBrowser, ['install', 'workstation', ...flags], {
+function runInstaller(root, flags, extraEnv = {}, binary = agentBrowser) {
+  return spawnSync(binary, ['install', 'workstation', ...flags], {
     cwd: fixtureRoot,
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,

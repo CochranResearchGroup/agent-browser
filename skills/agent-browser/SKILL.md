@@ -86,6 +86,13 @@ Read [Service recovery and shared workspaces](references/cli-and-service.md#serv
 
 If browser_open is absent, report missing MCP integration and read [CLI fallback](references/cli-and-service.md#cli-fallback).
 
+On a preserving workstation reapply, `already_selected` refers to the original
+accepted transaction. Use `agent-browser install doctor` for current health.
+A `same-binary-configuration-plan` leaves the requested changes unapplied.
+For a reviewed candidate, the accepted receipt must also match the candidate
+ID and artifact seal. If either is missing or differs, inspect the original
+transaction before continuing.
+
 ## Application capability discovery
 
 For a requested application and outcome, use the local catalog through
@@ -100,6 +107,8 @@ For grouped failures or schedule changes, follow [family maintenance](references
 For ChatGPT plugin installation, OAuth recovery or a hosted test, read
 [ChatGPT plugins](references/chatgpt-plugins.md).
 Read [ChatGPT and SiteGuide workflows](references/cli-and-service.md#chatgpt-and-siteguide-workflows).
+
+Remote View inventory 401 asks for Remote View sign-in. For 403, check account access. Refresh after signing in.
 
 ## References
 

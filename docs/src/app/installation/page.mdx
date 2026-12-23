@@ -151,6 +151,16 @@ isolated development and foreign processes are preserved. Install doctor exposes
 Retirement targets and outcomes are retained in the private install transaction.
 Forward recovery also reconciles MCP clients against the selected candidate.
 
+When you reapply the accepted workstation installation with the default
+preserve policy, an exact match returns `already_selected` and the original
+transaction. The installer leaves the dashboard and running browsers alone.
+Run `agent-browser install doctor` to check current health. If the executable
+matches but the requested configuration differs, `same-binary-configuration-plan`
+reports the proposed settings without applying them.
+For a reviewed candidate, the accepted receipt must also match the candidate
+ID and artifact seal. If either is missing or differs, inspect the original
+transaction before continuing.
+
 Cooperative continuity is the default runtime replacement policy. The operator
 can choose <code>--runtime-replacement-policy full-shutdown</code> to close owned
 sessions while preserving profile directories and credentials. A dry-run reports

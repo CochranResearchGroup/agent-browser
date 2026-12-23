@@ -260,6 +260,16 @@ isolated development and foreign processes are preserved. Install doctor exposes
 Retirement targets and outcomes are retained in the private install transaction.
 Forward recovery also reconciles MCP clients against the selected candidate.
 
+When you reapply the accepted workstation installation with the default
+preserve policy, an exact match returns `already_selected` and the original
+transaction. The installer leaves the dashboard and running browsers alone.
+Run `agent-browser install doctor` to check current health. If the executable
+matches but the requested configuration differs, `same-binary-configuration-plan`
+reports the proposed settings without applying them.
+For a reviewed candidate, the accepted receipt must also match the candidate
+ID and artifact seal. If either is missing or differs, inspect the original
+transaction before continuing.
+
 Cooperative runtime preservation is the workstation default. The operator can
 explicitly choose `--runtime-replacement-policy full-shutdown` to close owned
 runtime sessions while preserving profile directories and credentials. A dry-run
@@ -4228,6 +4238,8 @@ Only transient acknowledged display state is kept in the UI; refreshed owner
 records and durable revocation remain server authority.
 
 ## Operator workspace
+
+The browser rail reports Remote View sign-in separately from dashboard sign-in. An authentication failure asks you to sign in to Remote View, an access denial asks you to check account permissions, and a service failure reports unavailable inventory. Sign in through your deployment's existing Remote View access, then refresh browsers; the requested selection is preserved.
 
 After a successful Chat inspection, choose **Record as accepted** or **Record as rejected** to add your judgment to Activity. The entry retains the original workspace, browser, task, tab, profile, run, packet hash, evidence references and reviewer; observation prose and ledger paths stay out of Activity. Recording executes no suggested action and does not establish readiness or authority. Return to the original selection to review its result. An opposite verdict appends a correction; repeating the current verdict adds nothing. Activity keeps its existing 500-event bound, session-scoped Clear and opt-in Persist setting. With Persist off, reviews last only for the current page; unavailable browser storage is reported rather than described as saved.
 

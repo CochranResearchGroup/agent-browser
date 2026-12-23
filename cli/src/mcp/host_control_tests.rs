@@ -369,6 +369,7 @@ fn terminal_request619_public_completed_ordinary_request_with_live_supervisor_re
     for (action, created, completed, human_return) in [
         ("click", 1_u64, 2_u64, false),
         ("evaluate", 1, 2, false),
+        ("check", 1, 2, false),
         // A guest UTC correction changes diagnostic ordering, not the owner's
         // terminal dispatcher/original proof or permission to observe it.
         ("fill", 2_000, 1_000, true),
