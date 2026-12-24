@@ -151,6 +151,22 @@ class DashboardRoute(unittest.TestCase):
                     self.assertEqual(read(ticket, "browserId=browser&tabId=other")[0], 404)
                     self.assertEqual(read(secrets.token_hex(16))[0], 404)
 
+                    class ConnectedSession:
+                        def command(self, _):
+                            return {"result": {"enabled": True, "connected": True,
+                                               "protection": "On", "lastDelivery": None}}
+
+                    status.editor_url = editor_url
+                    status.session = ConnectedSession()
+                    preview_url = "https://sanitizer-editor.test/sanitizer/diagnostics"
+                    status.preview_url = preview_url
+                    code, _, body = read(ticket)
+                    self.assertEqual(code, 200)
+                    self.assertEqual(json.loads(body)["previewUrl"], preview_url)
+                    self.assertNotIn("previewUrl", json.loads(read(secrets.token_hex(16))[2]))
+                    status.preview_url = "https://another-editor.test/sanitizer/diagnostics"
+                    self.assertNotIn("previewUrl", json.loads(read(ticket)[2]))
+
                     self.assertEqual(read(None, "action=setup")[0], 401)
                     self.assertEqual(read(secrets.token_hex(16), "action=setup")[0], 404)
                     self.assertEqual(read(ticket, "action=setup&action=setup")[0], 404)

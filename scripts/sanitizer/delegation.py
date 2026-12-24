@@ -12,6 +12,7 @@ import subprocess
 from uuid import uuid4
 
 from gateway import serve_command_connection
+from settings import SettingsChange, parse_change
 
 _STATUS = "status"
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_@.:-]{1,160}")
@@ -60,16 +61,23 @@ def _status(session, authority, deliver):
     ))
 
 
-def serve_operator_cli(connection, session):
+def serve_operator_cli(connection, session=None, *, settings=None):
     """Serve the host-created socketpair whose other end goes only to the human CLI.
 
     The authenticated host creates this connection and binds its exact session.
     Mount this on a connected descriptor, never on an agent-accessible listener.
     """
     def dispatch(argv, deliver):
-        if argv != ["sanitizer", "status", "--operator"]:
-            return deliver(_refusal("request_invalid"))
-        return _status(session, "operator", deliver)
+        if argv == ["sanitizer", "status", "--operator"] and session is not None:
+            return _status(session, "operator", deliver)
+        if (settings is not None and type(argv) is list and len(argv) >= 3
+                and argv[:2] == ["sanitizer", "settings"] and argv[-1] == "--operator"):
+            if len(argv) == 3:
+                return deliver(settings.read())
+            change = parse_change(argv[2:-1])
+            if change is not None:
+                return deliver(settings.apply(change, source="cli"))
+        return deliver(_refusal("request_invalid"))
 
     serve_command_connection(connection, dispatch)
 
@@ -206,11 +214,24 @@ class DelegationStore:
             self._record(db, grant, reason or ("completed" if deliverable else "withheld"))
             return reason
 
+    def effect_refusal(self, grant):
+        """Recheck the claimed instruction immediately before a durable write."""
+        with self._transaction() as db:
+            row = db.execute("SELECT * FROM grants WHERE id = ?", (grant,)).fetchone()
+            reason = self._lifetime_refusal(row)
+            return "delegation_" + reason if reason else None
+
+    def finish_effect(self, grant, applied):
+        with self._transaction() as db:
+            self._record(db, grant, "completed" if applied else "withheld")
+
     def audit(self):
         """Host-only content-free records for the admitted action and lifetime."""
         with self._transaction() as db:
             return [dict(row) for row in db.execute("""
-                SELECT g.id AS grantId, g.operator, g.agent, 'task' AS scope,
+                SELECT g.id AS grantId, g.operator, g.agent,
+                       CASE WHEN g.action LIKE 'settings:profile:%' THEN 'profile'
+                            WHEN g.action LIKE 'settings:%' THEN 'global' ELSE 'task' END AS scope,
                        g.task, g.session, g.profile,
                        g.action, g.source, g.issued_at AS issuedAt, g.expires_at AS expiresAt,
                        a.outcome
@@ -233,9 +254,38 @@ class CodexIngress:
         self._standing = standing_status
 
     def operator_prompt(self, turn, prompt):
-        if (type(prompt) is str and len(prompt) <= 180 and "\n" not in prompt
-                and _STATUS_PROMPT.fullmatch(" ".join(prompt.lower().split()))):
-            return self._store.issue(self._binding, _STATUS, "direct", turn, self._deadline)
+        """Compatibility entry point for hosts forwarding a separately mapped grant ID."""
+        command = self.authorized_command(turn, prompt)
+        return command[-1] if command is not None else None
+
+    def authorized_command(self, turn, prompt):
+        """Return the exact single-use CLI command for an authenticated operator turn."""
+        if type(prompt) is not str or len(prompt) > 180 or "\n" in prompt or "\r" in prompt:
+            return None
+        text = " ".join(prompt.lower().split())
+        if _STATUS_PROMPT.fullmatch(text):
+            command, action = ["sanitizer", "status"], _STATUS
+        else:
+            change = self._operator_setting(text.rstrip(".!?"))
+            if change is None:
+                return None
+            target = [change.profile] if change.profile is not None else []
+            command = ["sanitizer", "settings", change.setting, *target, change.value]
+            action = change.action
+        grant = self._store.issue(self._binding, action, "direct", turn, self._deadline)
+        return [*command, "--delegation-id", grant] if grant is not None else None
+
+    def _operator_setting(self, text):
+        text = text.removeprefix("please ")
+        master = re.fullmatch(r"turn (on|off) (?:the )?sanitizer master switch", text)
+        if master:
+            return SettingsChange("master", master[1])
+        default = re.fullmatch(r"set (?:the )?sanitizer global default to (enabled|disabled)", text)
+        if default:
+            return SettingsChange("global", "on" if default[1] == "enabled" else "off")
+        profile = re.fullmatch(r"set sanitizer for my profile to (inherit|always enabled|always disabled)", text)
+        if profile:
+            return SettingsChange("profile", profile[1].removeprefix("always "), self._binding.profile)
         return None
 
     def task_started(self, event):
@@ -269,12 +319,16 @@ class StandingStatus:
 class DelegatedSession:
     """Agent socket adapter. Agent-supplied arguments never select an identity."""
 
-    def __init__(self, store, binding, session):
+    def __init__(self, store, binding, session, *, settings=None):
         if session.profile != binding.profile:
             raise ValueError("delegation profile does not match admitted session")
         self._store = store
         self._binding = binding
         self._session = session
+        if settings is not None and (settings.owner != binding.operator
+                                     or not session.uses_settings(settings.store)):
+            raise ValueError("settings do not match the delegated runtime and owner")
+        self._settings = settings
 
     def command(self, argv):
         return self._command(argv, lambda response: response)
@@ -284,14 +338,46 @@ class DelegatedSession:
             return self._session._command(argv, deliver)
         if argv == ["sanitizer", "status"]:
             return _status(self._session, "self", deliver)
-        if len(argv) != 4 or argv[:3] != ["sanitizer", "status", "--delegation-id"]:
+        change = None
+        if argv == ["sanitizer", "settings"] or len(argv) < 4 or argv[-2] != "--delegation-id":
+            return deliver(_refusal("request_invalid"))
+        if argv[:2] == ["sanitizer", "settings"]:
+            change = parse_change(argv[2:-2])
+            if change is None:
+                return deliver(_refusal("request_invalid"))
+            if change.profile is not None and change.profile != self._binding.profile:
+                return deliver(_refusal("outside_scope"))
+            if self._settings is None:
+                return deliver(_refusal("host_unavailable"))
+        elif len(argv) != 4 or argv[:2] != ["sanitizer", "status"]:
             return deliver(_refusal("request_invalid"))
         if not self._session.has_supervisor_isolation():
             return deliver(_refusal("host_unavailable"))
-        grant = argv[3]
-        reason = self._store.claim(grant, self._binding, _STATUS)
+        grant = argv[-1]
+        reason = self._store.claim(grant, self._binding, change.action if change else _STATUS)
         if reason is not None:
             return deliver(_refusal(reason))
+
+        if change:
+            def authorize():
+                reason = self._store.effect_refusal(grant)
+                if reason is None and not self._session.has_supervisor_isolation():
+                    reason = "delegation_host_unavailable"
+                return reason
+
+            with self._session.isolated_operation() as isolated:
+                response = (self._settings.apply(change, source="codex", agent=self._binding.agent,
+                                                 authorize=authorize)
+                            if isolated else _refusal("host_unavailable"))
+            applied = "result" in response
+            self._store.finish_effect(grant, applied)
+            if applied:
+                return deliver({"result": {
+                    "authority": "delegated",
+                    "action": change.action,
+                    "revision": response["result"]["revision"],
+                }})
+            return deliver(response)
 
         def finish(response):
             reason = self._store.finish(grant, "result" in response)

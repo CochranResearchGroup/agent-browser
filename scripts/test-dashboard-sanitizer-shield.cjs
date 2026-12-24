@@ -30,7 +30,7 @@ after(async () => {
   if (artifacts) fs.rmSync(artifacts, { recursive: true });
 });
 
-async function workspace(t, { viewport, status } = {}) {
+async function workspace(t, { viewport, status, settings } = {}) {
   const page = await browser.newPage({ viewport, timezoneId: "UTC" });
   t.after(() => page.close());
   page.setDefaultTimeout(6000);
@@ -44,6 +44,7 @@ async function workspace(t, { viewport, status } = {}) {
     if (url.pathname === "/native.css") return route.fulfill({ contentType: "text/css", body: css });
     if (url.pathname === "/bundle.js") return route.fulfill({ contentType: "application/javascript; charset=utf-8", body: bundle });
     if (url.pathname === "/api/operator/sanitizer/status" && status) return status(route, url);
+    if (url.pathname === "/api/operator/sanitizer/settings" && settings) return settings(route);
     return route.fulfill({ status: 404, json: {} });
   });
   return page;
@@ -172,6 +173,7 @@ test("setup diagnostics are available without a selected tab and stay separate f
   };
   const page = await workspace(t, {
     status: (route, url) => url.searchParams.get("action") === "setup" ? reply(route, 200, setup) : reply(route, 404),
+    settings: route => reply(route, 200, { revision: 0, masterEnabled: true, globalEnabled: false, profiles: {} }),
   });
   await page.goto("https://dashboard.test/");
   await page.getByRole("button", { name: "Sanitizer: Unconfigured", exact: true }).click();

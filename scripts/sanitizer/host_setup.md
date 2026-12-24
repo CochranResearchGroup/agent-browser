@@ -1,0 +1,84 @@
+# Standalone Sanitizer operator host
+
+A trusted supervisor can serve setup diagnostics and persistent settings before
+creating a browser or selecting a tab. Launch one worker for the authenticated
+dashboard owner on Linux. For example, after provisioning the worker's private
+directories and trusted profile catalog, use:
+
+```sh
+python3 scripts/sanitizer/host_setup.py \
+  --owner fixture-owner \
+  --operator-socket /run/user/1000/agent-browser-operator/sanitizer.sock \
+  --settings /home/fixture-owner/.local/state/agent-browser-operator/sanitizer.db \
+  --profile managed-profile \
+  --inventory /home/fixture-owner/.config/agent-browser-operator/sanitizer-inventory.json
+```
+
+Pass the same socket path as `AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET` to the
+dashboard server. Bind the worker to the exact owner principal verified by
+dashboard ingress. Keep the socket, its private directory and the database out
+of agent access. A shared Unix UID requires the supervisor's existing process
+isolation. The launcher supplies each `--profile` from its trusted profile
+catalog. Point managed browser supervisors at the same owner-bound settings
+database to apply these decisions through the existing settings-aware runtime.
+The standalone worker serves setup and settings only. For selected status, the
+supervisor can construct `host_setup_diagnostics(owner, inventory_path=path)`
+for its existing `OperatorSetup` and compose it with `OperatorStatus` and the
+shared settings store.
+
+Without `--inventory`, setup reports unconfigured and settings remain
+available with the standard library. The setup integration flag summarizes the
+saved global default and trusted profiles under the master switch. A selected
+session supplies its own effective policy. Settings reads and writes need no
+management connection, even while a setup request waits for a reply.
+
+## Owner inventory
+
+The shared Sanitizer deployment owner supplies the inventory to the trusted
+Agent Browser supervisor. A compatible entry requires a reviewed active
+deployment from the ASBA supervisor, its application identity, the complete
+consumer roster and that deployment's private management listener. The ASBA
+SDK's legacy rules configuration, an HTTPS editor and an available management
+listener alone cannot establish a shared production delivery binding.
+
+Store the private inventory as JSON at an absolute path in a directory owned
+by the worker UID with mode 0700. Publish the file via atomic replacement with
+mode 0600. Increment the generation on changes. Use the exact current
+Sanitizer revision and the service UID checked by the authenticated local
+management client. Provision the socket and access permissions through the
+Sanitizer deployment owner. Keep the file and its parent free of symlinks.
+
+```json
+{
+  "schema": "agent-browser.sanitizer-inventory.v1",
+  "owner": "fixture-owner",
+  "generation": 1,
+  "asbaApplication": "fixture-asba",
+  "active": {
+    "revision": "0fdb29404f144832a261e99e66e126bd28186e0d",
+    "protocol": 1,
+    "editorSocket": "/run/user/1000/sanitizer-private/management.sock",
+    "serviceUid": 1000
+  },
+  "previous": null,
+  "consumers": [
+    {"name": "fixture-asba", "protocols": [1]}
+  ]
+}
+```
+
+Set `active` to null only when the owner confirms deployment absence.
+Provide a retained deployment as `previous: {"revision": "...", "protocol": 1}`
+when available. A missing, invalid, or inaccessible file with a configured
+path reports unreachable. A lost management connection also reports
+unreachable. An incompatible deployment or unrelated consumer roster
+requires review by the existing deployment owner. The worker reads inventory
+and diagnostics. Deployment changes remain under that owner's control.
+
+Install the matching `sanitizer_editor` client in the worker environment for
+the compatible case. The client authenticates the Unix peer and requests only
+production `connections`. Diagnostics report Agent Browser registration,
+current connectivity and last successful protected delivery separately. The
+inventory is checked again before publishing the response. Compatibility
+indicates the owner-declared shared deployment and a successful authenticated
+diagnostics read. Qualify actual delivery through the protected consumer path.

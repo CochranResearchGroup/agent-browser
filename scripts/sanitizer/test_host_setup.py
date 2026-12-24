@@ -1,0 +1,261 @@
+"""Exercise host setup through the private owner and shared broker boundaries."""
+
+from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+import json
+import os
+import socket
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+import time
+import unittest
+
+from host_setup import host_setup_diagnostics
+from operator_status import OperatorSetup
+
+
+OWNER = "fixture-owner"
+ASBA = "fixture-asba"
+REVISION = "0fdb29404f144832a261e99e66e126bd28186e0d"
+NOW = "2026-01-01T00:00:00Z"
+
+
+class HostSetup(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory(prefix="su-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.path = self.root / "inventory.json"
+        self.editor = str(self.root / "m")
+        self.production = str(self.root / "p")
+        self.document = {
+            "schema": "agent-browser.sanitizer-inventory.v1",
+            "owner": OWNER,
+            "generation": 1,
+            "asbaApplication": ASBA,
+            "consumers": [{"name": ASBA, "protocols": [1]}],
+            "active": {
+                "revision": REVISION, "protocol": 1,
+                "editorSocket": self.editor, "serviceUid": os.getuid(),
+            },
+            "previous": None,
+        }
+        self.setup = OperatorSetup(
+            OWNER, host_setup_diagnostics(OWNER, inventory_path=self.path),
+            integration_enabled=lambda: True,
+        )
+
+    def write_inventory(self):
+        candidate = self.path.with_suffix(".tmp")
+        fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            json.dump(self.document, stream)
+        candidate.replace(self.path)
+
+    def status(self):
+        return self.setup.command({"owner": OWNER, "action": "setup"})["result"]
+
+    def test_authenticated_diagnostics_observe_two_consumers_of_one_broker(self):
+        from sanitizer.asba import ObservationAdapter
+        from sanitizer.delivery import Identity
+        from sanitizer.local import serve_local
+        from sanitizer_client import redeem
+        from sanitizer_editor import Client
+
+        self.write_inventory()
+        operator = Identity("human", OWNER, "editor", "fixture-editor")
+        editor = Client(self.editor, os.getuid(), OWNER)
+
+        def read_time():
+            return {"bound": "finite", "estimate": {"earliest_utc": NOW, "latest_utc": NOW}}
+
+        with serve_local(
+            self.root / "store", agent_path=str(self.root / "d"),
+            production_agent_path=self.production, editor_path=self.editor,
+            key=bytes(32), get_time=read_time, notify=lambda _: None,
+            authenticate=lambda _pid, uid, _gid: operator if uid == os.getuid() else None,
+        ) as development:
+            broker = development.production
+            broker.register_application(OWNER, ASBA, name="Fixture ASBA", contexts=("browser",))
+            disconnected = self.status()
+            self.assertEqual(disconnected["installation"], "compatible")
+            self.assertEqual(disconnected["registration"], "registered")
+            self.assertEqual(disconnected["connectivity"], "disconnected")
+            self.assertIsNone(disconnected["lastProtectedDelivery"])
+
+            lists = [{"name": "Synthetic", "rules": [{"search": "original", "replace": "filtered"}]}]
+            draft = editor("save", revision=None, lists=lists)
+            editor("activate", revision=draft["revision"], environment="production")
+
+            asba = Identity("agent", OWNER, ASBA, "fixture-asba")
+            adapter = ObservationAdapter(
+                partial(broker.capture, Identity("host", *asba.binding)),
+                partial(redeem, self.production, broker.grant(asba)),
+            )
+            self.assertEqual(adapter.text("private", "original"), "filtered")
+            self.assertIsNone(self.status()["lastProtectedDelivery"])
+
+            browser = Identity("agent", OWNER, "agent-browser", "fixture-browser")
+            browser_grant = broker.grant(browser)
+            connected = self.status()
+            self.assertEqual(connected["connectivity"], "connected")
+            self.assertIsNone(connected["lastProtectedDelivery"])
+            observation = broker.capture(Identity("host", *browser.binding), "original")
+            self.assertEqual(redeem(self.production, browser_grant, observation), "filtered")
+            self.assertEqual(self.status()["lastProtectedDelivery"], 1767225600)
+
+        self.assertEqual(self.status()["installation"], "unreachable")
+
+    @contextmanager
+    def operator_worker(self, *, inventory=False):
+        operator_socket = self.root / "dashboard"
+        flags = [] if inventory else ["-E", "-S"]
+        command = [
+            sys.executable, *flags, str(Path(__file__).with_name("host_setup.py")),
+            "--owner", OWNER, "--operator-socket", str(operator_socket),
+            "--settings", str(self.root / "settings.db"), "--profile", "fixture-profile",
+        ]
+        if inventory:
+            command.extend(("--inventory", str(self.path)))
+
+        def request(**fields):
+            with socket.socket(socket.AF_UNIX) as connection:
+                connection.settimeout(3)
+                connection.connect(str(operator_socket))
+                connection.sendall(json.dumps({"owner": OWNER, **fields}).encode() + b"\n")
+                with connection.makefile("rb") as source:
+                    return json.loads(source.readline())
+
+        with subprocess.Popen(command, stderr=subprocess.PIPE) as worker:
+            try:
+                for _ in range(100):
+                    try:
+                        with socket.socket(socket.AF_UNIX) as readiness:
+                            readiness.connect(str(operator_socket))
+                        break
+                    except (FileNotFoundError, ConnectionRefusedError):
+                        if worker.poll() is not None:
+                            self.fail("settings worker exited before listening")
+                        time.sleep(0.02)
+                else:
+                    self.fail("settings worker failed to listen")
+                yield request
+            finally:
+                if worker.poll() is None:
+                    worker.terminate()
+                worker.communicate(timeout=5)
+        self.assertFalse(operator_socket.exists())
+
+    def test_standalone_settings_work_without_a_browser_or_sanitizer_packages(self):
+        with self.operator_worker() as request:
+            setup = request(action="setup")["result"]
+            self.assertEqual((setup["installation"], setup["integrationEnabled"]),
+                             ("unconfigured", False))
+            self.assertEqual(request(owner="other-owner", action="setup"), {"refused": True})
+            before = request(action="settings")["result"]
+            profile = request(action="settings", setting="profile", value="enabled",
+                              profile="fixture-profile", revision=before["revision"])["result"]
+            self.assertTrue(profile["profiles"]["fixture-profile"]["effectiveEnabled"])
+            self.assertTrue(request(action="setup")["result"]["integrationEnabled"])
+            off = request(action="settings", setting="master", value="off",
+                          revision=profile["revision"])["result"]
+            self.assertFalse(off["profiles"]["fixture-profile"]["effectiveEnabled"])
+            self.assertFalse(request(action="setup")["result"]["integrationEnabled"])
+        with self.operator_worker() as request:
+            self.assertEqual(request(action="settings")["result"], off)
+
+    def test_offline_settings_complete_while_management_is_stalled(self):
+        from sanitizer.delivery import Identity
+        from sanitizer.local import serve_local
+
+        self.write_inventory()
+        entered, release = Event(), Event()
+
+        def authenticate(*_):
+            entered.set()
+            release.wait(timeout=5)
+            return Identity("human", OWNER, "editor", "fixture-editor")
+
+        with serve_local(
+            self.root / "store", agent_path=str(self.root / "d"),
+            production_agent_path=self.production, editor_path=self.editor,
+            key=bytes(32), get_time=lambda: None, notify=lambda _: None,
+            authenticate=authenticate,
+        ), self.operator_worker(inventory=True) as request, ThreadPoolExecutor(1) as executor:
+            pending = executor.submit(request, action="setup")
+            try:
+                self.assertTrue(entered.wait(timeout=2), "worker did not contact management")
+                before = request(action="settings")["result"]
+                off = request(action="settings", setting="master", value="off",
+                              revision=before["revision"])["result"]
+                self.assertFalse(off["masterEnabled"])
+                self.assertFalse(pending.done())
+            finally:
+                release.set()
+            self.assertEqual(pending.result(timeout=2)["result"]["installation"], "compatible")
+        with self.operator_worker(inventory=True) as request:
+            self.assertEqual(request(action="setup")["result"]["installation"], "unreachable")
+            self.assertFalse(request(action="settings")["result"]["masterEnabled"])
+
+    def test_inventory_absence_requires_verified_owner_state(self):
+        self.assertEqual(self.status()["installation"], "unreachable")
+        self.document["active"] = None
+        self.write_inventory()
+        self.assertEqual(self.status()["installation"], "absent")
+
+        self.path.chmod(0o644)
+        self.assertEqual(self.status()["installation"], "unreachable")
+        self.path.chmod(0o600)
+        approved = self.path.with_name("other.json")
+        self.path.rename(approved)
+        self.path.symlink_to(approved)
+        self.assertEqual(self.status()["installation"], "unreachable")
+
+        self.document["owner"] = "other-owner"
+        self.write_inventory()
+        self.assertEqual(self.status()["installation"], "unreachable")
+        self.path.write_text('{"active":null}')
+        self.assertEqual(self.status()["installation"], "unreachable")
+
+    def test_preserves_incompatibility_and_rejects_unrelated_deployments(self):
+        self.document["active"]["protocol"] = 2
+        self.write_inventory()
+        self.assertEqual(self.status()["installation"], "incompatible")
+
+        self.document["active"]["protocol"] = 1
+        self.document["consumers"].append({"name": "peer", "protocols": [2]})
+        self.write_inventory()
+        self.assertEqual(self.status()["installation"], "incompatible")
+
+        self.document["consumers"] = [{"name": "peer", "protocols": [1]}]
+        self.write_inventory()
+        self.assertEqual(self.status()["installation"], "unconfigured")
+
+    def test_changes_during_management_read_discard_the_response(self):
+        from sanitizer.delivery import Identity
+        from sanitizer.local import serve_local
+
+        self.write_inventory()
+        self.first_read = True
+
+        def authenticate(*_):
+            if self.first_read:
+                self.first_read = False
+                self.document["generation"] += 1
+                self.write_inventory()
+            return Identity("human", OWNER, "editor", "fixture-editor")
+
+        with serve_local(
+            self.root / "store", agent_path=str(self.root / "d"),
+            production_agent_path=self.production, editor_path=self.editor,
+            key=bytes(32), get_time=lambda: None, notify=lambda _: None,
+            authenticate=authenticate,
+        ):
+            changed = self.status()
+            self.assertEqual(changed["installation"], "changed")
+            self.assertEqual(changed["registration"], "unknown")
+            self.assertEqual(self.status()["installation"], "compatible")

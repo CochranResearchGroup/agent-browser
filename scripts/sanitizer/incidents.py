@@ -13,8 +13,8 @@ class IncidentRuntime(Runtime):
     identities revoked. Recovery requires a new agent and browser context.
     """
 
-    def __init__(self, policy=Policy(), *, isolated):
-        super().__init__(policy, isolated=isolated)
+    def __init__(self, policy=Policy(), *, isolated, settings=None):
+        super().__init__(policy, isolated=isolated, settings=settings)
         self._bindings = set()
         self._quarantined = False
 

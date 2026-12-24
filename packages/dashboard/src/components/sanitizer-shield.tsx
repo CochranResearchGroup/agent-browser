@@ -6,6 +6,9 @@ import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger,
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  SanitizerProfileControls, SanitizerProtectionControls, useSanitizerSettings,
+} from "@/components/sanitizer-settings";
 
 const RETRY_DELAYS_MS = [500, 1000, 2000];
 const STATUS_URL = "/api/operator/sanitizer/status";
@@ -44,6 +47,7 @@ type OperatorStatus = {
   connected: boolean;
   lastDelivery: Date | null;
   editorUrl: string | null;
+  previewUrl: string | null;
 };
 
 type SetupStatus = {
@@ -57,13 +61,13 @@ type SetupStatus = {
 type Selection = { browserId: string; tabId: string; title: string; profileId: string | null };
 type StatusRead = OperatorStatus | "unavailable" | "unknown";
 
-function parseEditorUrl(value: unknown): string | null {
+function parseOperatorUrl(value: unknown, path: string): URL | null {
   if (typeof value !== "string" || value.length > 2048) return null;
   try {
     const url = new URL(value);
     if (url.href === value && url.protocol === "https:" && url.hostname
-      && !url.username && !url.password && url.pathname === "/editor"
-      && !url.search && !url.hash) return value;
+      && !url.username && !url.password && url.pathname === path
+      && !url.search && !url.hash) return url;
   } catch {
     // An invalid or absent deployment binding supplies no destination.
   }
@@ -79,19 +83,22 @@ function parseDelivery(value: unknown): Date | null | undefined {
 
 function parseStatus(value: unknown): OperatorStatus | null {
   if (!value || typeof value !== "object") return null;
-  const { enabled, connected, protection, lastDelivery, editorUrl } = value as Record<string, unknown>;
+  const { enabled, connected, protection, lastDelivery, editorUrl, previewUrl } = value as Record<string, unknown>;
   if (typeof enabled !== "boolean" || typeof connected !== "boolean") return null;
   if (!enabled && (connected || protection !== null)) return null;
   if (enabled && (typeof protection !== "string" || !Object.hasOwn(PROTECTION_MODE, protection)
     || (!connected && protection !== "Unavailable · Blocked"))) return null;
   const delivery = parseDelivery(lastDelivery);
   if (delivery === undefined) return null;
+  const editor = parseOperatorUrl(editorUrl, "/editor");
+  const preview = connected ? parseOperatorUrl(previewUrl, "/sanitizer/diagnostics") : null;
 
   return {
     connected,
     mode: enabled ? PROTECTION_MODE[protection as keyof typeof PROTECTION_MODE] : "disabled",
     lastDelivery: delivery,
-    editorUrl: parseEditorUrl(editorUrl),
+    editorUrl: editor?.href ?? null,
+    previewUrl: preview && preview.origin === editor?.origin ? preview.href : null,
   };
 }
 
@@ -130,6 +137,7 @@ async function readOperatorStatus(path: string, signal: AbortSignal) {
 function useSelectedStatus(path: string | null) {
   const [read, setRead] = useState<{ path: string | null; status: StatusRead }>({ path, status: "unknown" });
   const retry = useRef<(() => void) | null>(null);
+  const invalidate = useRef<(() => void) | null>(null);
   if (read.path !== path) setRead({ path, status: "unknown" });
 
   useEffect(() => {
@@ -172,20 +180,28 @@ function useSelectedStatus(path: string | null) {
 
     const restart = () => {
       retryIndex = 0;
+      setRead(current => current.path === path && typeof current.status === "object"
+        ? { path, status: { ...current.status, editorUrl: null, previewUrl: null } }
+        : current);
       void refresh();
     };
     retry.current = restart;
+    invalidate.current = () => {
+      setRead({ path, status: "unknown" });
+      restart();
+    };
     void refresh();
     window.addEventListener("focus", restart);
     return () => {
       clearTimeout(timer);
       current?.abort();
       retry.current = null;
+      invalidate.current = null;
       window.removeEventListener("focus", restart);
     };
   }, [path]);
 
-  return { status: read.path === path ? read.status : "unknown", retry };
+  return { status: read.path === path ? read.status : "unknown", retry, invalidate };
 }
 
 function useSetupStatus() {
@@ -238,15 +254,20 @@ function EditorLink({ url }: { url: string }) {
 
 export function SanitizerShield({ selection }: { selection: Selection | null }) {
   const path = selection ? `${STATUS_URL}?${new URLSearchParams({ browserId: selection.browserId, tabId: selection.tabId })}` : null;
-  const { status, retry } = useSelectedStatus(path);
+  const { status, retry, invalidate } = useSelectedStatus(path);
   const { setup, retry: retrySetup } = useSetupStatus();
+  const [open, setOpen] = useState(false);
+  const controls = useSanitizerSettings(open, () => {
+    invalidate.current?.();
+    retrySetup.current?.();
+  });
   const confirmed = typeof status === "object" ? status : null;
   const indicator = selection ? INDICATORS[typeof status === "object" ? status.mode : status] : setupIndicator(setup);
   const label = `Sanitizer: ${indicator.label}`;
   const Icon = indicator.icon;
 
   return (
-    <Dialog>
+    <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         <button type="button" className="sanitizer-shield" data-tone={indicator.tone} aria-label={label}
           title={`${label}. ${indicator.detail}`}>
@@ -279,20 +300,15 @@ export function SanitizerShield({ selection }: { selection: Selection | null }) 
             {selection && !confirmed && <button type="button" onClick={() => retry.current?.()}>Retry status</button>}
           </TabsContent>
           <TabsContent value="protection">
-            <dl>
-              <div><dt>Configured integration</dt><dd>{setup ? setup.integrationEnabled ? "Enabled" : "Disabled" : "Unverified"}</dd></div>
-              <div><dt>Effective tab protection</dt><dd>{selection ? indicator.label : "No tab selected"}</dd></div>
-            </dl>
+            <SanitizerProtectionControls controls={controls} tabStatus={selection ? indicator.label : "No tab selected"} />
           </TabsContent>
           <TabsContent value="profiles">
-            <dl>
-              <div><dt>Application</dt><dd>Agent Browser</dd></div>
-              <div><dt>Profile</dt><dd>{selection?.profileId ?? "No profile identified"}</dd></div>
-            </dl>
+            <SanitizerProfileControls key={selection?.profileId} controls={controls} selectedProfile={selection?.profileId ?? null} />
           </TabsContent>
           <TabsContent value="rules">
             {confirmed?.editorUrl
-              ? <EditorLink url={confirmed.editorUrl} />
+              ? <><p>Assign shared lists to applications and pages, then edit, activate or roll back rules.</p>
+                <EditorLink url={confirmed.editorUrl} /></>
               : <p>The shared editor requires a verified operator binding for a live managed tab.</p>}
           </TabsContent>
           <TabsContent value="diagnostics">
@@ -305,6 +321,9 @@ export function SanitizerShield({ selection }: { selection: Selection | null }) 
               </dl>
               <p>{INSTALLATION[setup.installation][1]}</p>
             </> : <p>Shared Sanitizer setup is unverified. Check that the dashboard operator has access and that the Agent Browser supervisor is bound to the shared service.</p>}
+            {confirmed?.previewUrl
+              ? <p><a href={confirmed.previewUrl} target="_blank" rel="noopener noreferrer">Open private previews</a></p>
+              : <p>Private previews require an authorized connection to the selected tab.</p>}
             <button type="button" onClick={() => retrySetup.current?.()}>Refresh setup diagnostics</button>
           </TabsContent>
         </Tabs>

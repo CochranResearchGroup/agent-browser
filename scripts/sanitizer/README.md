@@ -48,6 +48,18 @@ shows it only for the authorized selection. The URL cannot carry credentials,
 a query or a fragment. Keep agent and dashboard credentials separate.
 Keep the original debugger endpoint private.
 
+To offer private comparisons, mount `handoff.mount` on the editor origin.
+Give `OperatorStatus` the canonical HTTPS `/sanitizer/diagnostics` URL as its
+optional `preview_url` argument. Supply it only when the editor and preview
+are bound to the same verified owner, browser and tab as `OperatorStatus`.
+The mount's principal must revalidate the authenticated human and exact tab
+on each request. Its capture callback must call `compare` on the owning page
+thread and refuse stale targets. The diagnostics page provides a same-origin
+link to fresh, no-store comparisons. Comparison data stays on the private
+operator origin. Use the same service collection for editor and delivery.
+The shared editor supports application and URL/title targeting. Profile
+targeting needs explicit support from Sanitizer before it can be offered.
+
 ## Bind delegated status to the trusted host
 
 Create a `DelegationStore` in a supervisor-only private state directory.
@@ -86,6 +98,51 @@ The ordinary terminal and agent environment have no operator descriptor.
 Status works through the supervisor while the shared Sanitizer service is
 unavailable. This contract requires a Codex front end that implements the
 trusted callbacks.
+
+## Bind durable settings and offline recovery
+
+Create a `SettingsStore(absolute_private_database, owner)` in a supervisor-only
+state directory outside executable generations. Reuse that path and owner
+through restart, upgrade and rollback. A new store starts with master on and
+global default disabled. It uses only the Python standard library. Turning
+master off retains the default and overrides and takes effect even if the
+shared service is missing. Under supervisor control, the ordinary callback
+can continue serving the same page and authentication.
+
+Pass the store to `Runtime(..., settings=store)` or
+`IncidentRuntime(..., settings=store)`. The runtime reads the current
+revision before admission and final delivery, even when another process
+owns the dashboard socket. It invalidates pending replies and protected
+element references on change. A browser sharing incompatible profile modes
+withholds agent commands until the host can admit a consistent mode. A
+supervisor using this store changes policy through owner controls. Provide
+ordinary automation bound to the same page and keep independent access
+checks for both modes.
+
+Construct `OperatorSettings(store, profiles=…)` with profile IDs from the
+trusted host catalog. Mount it before any page exists or pass it to
+`OperatorStatus(..., settings=controls)` with the same owner. The dashboard
+uses `GET /api/operator/sanitizer/settings` and a same-origin JSON POST
+with the settings revision. A stale revision returns a conflict and prompts
+a refresh. The host can call `serve_operator_cli(connection, settings=controls)`
+before a session exists. On the same connected descriptor, use these commands.
+
+- `sanitizer settings --operator`
+- `sanitizer settings master off --operator`
+- `sanitizer settings global on --operator`
+- `sanitizer settings profile PROFILE inherit --operator`
+
+A profile can select `inherit`, `enabled` or `disabled`. Master and global
+accept `on` or `off`. Dashboard and CLI share the same private authority.
+For Codex, pass these controls to `DelegatedSession(..., settings=controls)`.
+Recognized direct instructions include “Turn off the Sanitizer master switch”,
+“Set the Sanitizer global default to enabled” and “Set Sanitizer for my
+profile to Always disabled”. Call `authorized_command(turn_id, prompt)` at
+the authenticated operator input callback. Pass the returned CLI argument
+array to the admitted task. It includes the exact change and a single-use
+`--delegation-id ID`. Profile changes are bound to the admitted
+profile. The grant checks the operator, agent, task, session, exact action
+and expiry. Temporary overrides have a separate lifecycle.
 
 ## Local qualification
 

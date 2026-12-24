@@ -1,7 +1,9 @@
 """Supervisor-owned session. Give the agent only its command socket."""
+from contextlib import ExitStack, contextmanager
 import json
 import os
 import socket
+import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import RLock
@@ -13,6 +15,9 @@ class Policy:
     """Only the authenticated operator supplies integration settings."""
     enabled: bool = False
     profiles: dict = field(default_factory=dict)
+
+    def effective(self, profile):
+        return self.profiles.get(profile, self.enabled)
 
     def __post_init__(self):
         if type(self.enabled) is not bool or type(self.profiles) is not dict:
@@ -40,11 +45,13 @@ class Runtime:
     Its isolation check must cover ordinary access outside this gateway.
     """
 
-    def __init__(self, policy=Policy(), *, isolated):
+    def __init__(self, policy=Policy(), *, isolated, settings=None):
         if type(policy) is not Policy or (isolated is not None and not callable(isolated)):
             raise ValueError("invalid runtime settings")
         self._lock = RLock()
         self._policy = policy
+        self._settings = settings
+        self._settings_revision = None
         self._isolated = isolated
         self._profiles = set()
         self._generation = 0
@@ -59,15 +66,38 @@ class Runtime:
             self._generation += 1
         return self._usable
 
+    @contextmanager
+    def _current_policy(self):
+        if self._settings is None:
+            yield True
+            return
+        with ExitStack() as stack:
+            try:
+                snapshot = stack.enter_context(self._settings.snapshot())
+            except (OSError, sqlite3.Error, ValueError):
+                yield False
+                return
+            if snapshot.revision != self._settings_revision:
+                self._policy = Policy(snapshot.master and snapshot.default, {
+                    profile: snapshot.enabled(profile) for profile in snapshot.profiles
+                })
+                self._settings_revision = snapshot.revision
+                self._generation += 1
+            yield True
+
+    def _mode_agrees(self, enabled):
+        return all(self._policy.effective(profile) == enabled for profile in self._profiles)
+
     def _admit(self, profile, requested, authorize):
-        with self._lock:
-            enabled = self._policy.profiles.get(profile, self._policy.enabled)
+        with self._lock, self._current_policy() as current:
+            if not current:
+                raise ValueError("settings unavailable")
+            enabled = self._policy.effective(profile)
             if not self._available(require_isolation=enabled):
                 raise ValueError("fresh isolated session required")
-            if requested is not None and requested.profiles.get(profile, requested.enabled) != enabled:
+            if requested is not None and requested.effective(profile) != enabled:
                 raise ValueError("conflicting runtime mode")
-            if any(self._policy.profiles.get(member, self._policy.enabled) != enabled
-                   for member in self._profiles):
+            if not self._mode_agrees(enabled):
                 raise ValueError("conflicting runtime mode")
             if not _allowed(authorize, enabled):
                 raise ValueError("session admission refused")
@@ -75,10 +105,12 @@ class Runtime:
 
     def _configure(self, session, policy, host):
         with self._lock:
-            enabled = policy.profiles.get(session.profile, policy.enabled)
+            if self._settings is not None:
+                raise ValueError("use the authenticated settings control")
+            enabled = policy.effective(session.profile)
             if not self._available(require_isolation=enabled):
                 raise ValueError("fresh isolated session required")
-            if any(policy.profiles.get(member, policy.enabled) != enabled
+            if any(policy.effective(member) != enabled
                    for member in self._profiles):
                 raise ValueError("conflicting runtime mode")
             self._policy = policy
@@ -118,7 +150,7 @@ class Session:
     def enabled(self):
         with self._runtime._lock:
             policy = self._runtime._policy
-            return policy.profiles.get(self.profile, policy.enabled)
+            return policy.effective(self.profile)
 
     @property
     def host(self):
@@ -130,10 +162,19 @@ class Session:
             raise ValueError("invalid policy")
         self._runtime._configure(self, policy, host)
 
+    def uses_settings(self, settings):
+        return self._runtime._settings is settings
+
+    @contextmanager
+    def isolated_operation(self):
+        """Hold runtime admission while a trusted operator performs an isolated effect."""
+        with self._runtime._lock:
+            yield self._runtime._available(require_isolation=True)
+
     def has_supervisor_isolation(self):
         """Delegation requires the supervisor to contain ordinary access even when disabled."""
-        with self._runtime._lock:
-            return self._runtime._available(require_isolation=True)
+        with self.isolated_operation() as isolated:
+            return isolated
 
     def command(self, argv):
         return self._command(argv, lambda response: response)
@@ -144,10 +185,11 @@ class Session:
             return deliver(refused)
 
         runtime = self._runtime
-        with runtime._lock:
-            if not runtime._available() or runtime._busy:
-                return deliver(refused)
+        with runtime._lock, runtime._current_policy() as current:
             enabled = self.enabled
+            if (not current or not runtime._available(require_isolation=enabled)
+                    or runtime._busy or not runtime._mode_agrees(enabled)):
+                return deliver(refused)
             generation = runtime._generation
             if not _allowed(self._authorize, enabled) or generation != runtime._generation:
                 return deliver(refused)
@@ -162,8 +204,9 @@ class Session:
                 result = self._execute(argv, enabled, inherited, host)
             except Exception:
                 result = refused
-            with runtime._lock:
-                if (not runtime._available() or generation != runtime._generation
+            with runtime._lock, runtime._current_policy() as current:
+                if (not current or not runtime._available(require_isolation=enabled)
+                        or generation != runtime._generation
                         or not _allowed(self._authorize, enabled)
                         or generation != runtime._generation):
                     result = refused

@@ -28,7 +28,7 @@ pub fn run_local() -> Option<i32> {
         return None;
     }
     #[cfg(unix)]
-    if args.collect::<Vec<_>>() == ["status", "--operator"] {
+    if operator_command(&args.collect::<Vec<_>>()) {
         use std::os::fd::AsFd;
         use std::os::unix::net::UnixStream;
         if let Ok(fd) = std::io::stdin().as_fd().try_clone_to_owned() {
@@ -39,9 +39,17 @@ pub fn run_local() -> Option<i32> {
         }
     }
     eprintln!(
-        "Sanitizer status requires a supervised agent session or an operator host connection."
+        "Sanitizer commands require a supervised agent session or an operator host connection."
     );
     Some(1)
+}
+
+#[cfg(unix)]
+fn operator_command(args: &[OsString]) -> bool {
+    if args == ["status", "--operator"] {
+        return true;
+    }
+    matches!(args, [command, .., flag] if command == "settings" && flag == "--operator")
 }
 
 #[cfg(unix)]
@@ -55,7 +63,7 @@ fn print_reply(reply: Result<serde_json::Value, Box<dyn std::error::Error>>) -> 
     }
     let reason = match reply.as_ref().and_then(|value| value["refused"].as_str()) {
         Some("delegation_request_invalid" | "delegation_invalid") => {
-            "Use Sanitizer status or a delegation ID supplied by the trusted host."
+            "Use Sanitizer status or the exact command authorized by the trusted host."
         }
         Some("delegation_missing" | "delegation_outside_scope") => {
             "No matching grant for this task and action. Check the trusted host binding."
@@ -119,6 +127,142 @@ fn exchange_stream(
     Ok(serde_json::from_str(&line)?)
 }
 
+pub const SETTINGS_ROUTE: &str = "/api/operator/sanitizer/settings";
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsMutation {
+    setting: String,
+    value: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_profile"
+    )]
+    profile: Option<String>,
+    revision: u64,
+}
+
+fn present_profile<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    serde::Deserialize::deserialize(deserializer).map(Some)
+}
+
+fn settings_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 160
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'@' | b'.' | b':' | b'-')
+        })
+}
+
+impl SettingsMutation {
+    pub fn valid(&self) -> bool {
+        match self.setting.as_str() {
+            "master" | "global" => {
+                self.profile.is_none() && matches!(self.value.as_str(), "on" | "off")
+            }
+            "profile" => {
+                self.profile.as_deref().is_some_and(settings_identifier)
+                    && matches!(self.value.as_str(), "inherit" | "enabled" | "disabled")
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Only the authenticated ingress owner and a typed setting command reach
+/// the trusted supervisor. Agent-provided request fields never name the owner.
+pub async fn settings_response(owner: String, mutation: Option<SettingsMutation>) -> String {
+    let result = tokio::task::spawn_blocking(move || operator_settings(owner, mutation)).await;
+    match result {
+        Ok(Some(Ok(value))) => json_reply("200 OK", &value.to_string()),
+        Ok(Some(Err(()))) => json_reply("409 Conflict", r#"{"error":"settings_changed"}"#),
+        _ => json_reply("404 Not Found", "{}"),
+    }
+}
+
+fn json_reply(status: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn operator_settings(
+    owner: String,
+    mutation: Option<SettingsMutation>,
+) -> Option<Result<serde_json::Value, ()>> {
+    #[cfg(not(unix))]
+    {
+        let _ = (owner, mutation);
+        None
+    }
+    #[cfg(unix)]
+    {
+        use serde_json::{json, to_value};
+        use std::os::unix::net::UnixStream;
+        let socket = std::env::var_os("AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET")?;
+        if !settings_identifier(&owner) {
+            return None;
+        }
+        let mut request = match mutation {
+            Some(change) if change.valid() => to_value(change).ok()?,
+            Some(_) => return None,
+            None => json!({}),
+        };
+        request["owner"] = json!(owner);
+        request["action"] = json!("settings");
+        let response = exchange_stream(UnixStream::connect(socket).ok()?, &request).ok()?;
+        if response.as_object()?.len() != 1 {
+            return None;
+        }
+        if response["refused"] == "settings_changed" {
+            return Some(Err(()));
+        }
+        settings_fields(response.get("result")?).map(Ok)
+    }
+}
+
+#[cfg(unix)]
+fn settings_fields(value: &serde_json::Value) -> Option<serde_json::Value> {
+    use serde_json::{json, Map, Value};
+    let master = value.get("masterEnabled")?.as_bool()?;
+    let default = value.get("globalEnabled")?.as_bool()?;
+    let revision = value.get("revision")?.as_u64()?;
+    if revision > (1_u64 << 53) - 1 {
+        return None;
+    }
+    let mut profiles = Map::new();
+    for (profile, mode) in value.get("profiles")?.as_object()? {
+        let configured = mode.get("configured")?.as_str()?;
+        let enabled = match configured {
+            "inherit" => default,
+            "enabled" => true,
+            "disabled" => false,
+            _ => return None,
+        };
+        let effective = mode.get("effectiveEnabled")?.as_bool()?;
+        if !settings_identifier(profile) || effective != (master && enabled) {
+            return None;
+        }
+        profiles.insert(
+            profile.clone(),
+            json!({
+                "configured": configured,
+                "effectiveEnabled": effective,
+            }),
+        );
+    }
+    Some(json!({
+        "revision": revision,
+        "masterEnabled": master,
+        "globalEnabled": default,
+        "profiles": Value::Object(profiles),
+    }))
+}
+
 /// Both HTTP servers supply the verified ingress principal for global setup
 /// diagnostics or status bound to the selected workspace IDs.
 pub async fn status_response(owner: String, params: Vec<(String, String)>) -> String {
@@ -127,10 +271,7 @@ pub async fn status_response(owner: String, params: Vec<(String, String)>) -> St
         Ok(Some(value)) => ("200 OK", value.to_string()),
         _ => ("404 Not Found", "{}".to_string()),
     };
-    format!(
-            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        )
+    json_reply(status, &body)
 }
 
 /// Project setup or selected session status for the authenticated operator.
@@ -234,30 +375,38 @@ fn status_fields(value: &serde_json::Value) -> Option<serde_json::Value> {
     {
         return None;
     }
-    let editor = value
-        .get("editorUrl")
-        .and_then(serde_json::Value::as_str)
-        .filter(|raw| {
-            // Accept only the explicit canonical HTTPS editor destination.
-            raw.len() <= 2048
-                && url::Url::parse(raw).is_ok_and(|url| {
-                    url.as_str() == *raw
-                        && url.scheme() == "https"
-                        && url.host().is_some()
-                        && url.username().is_empty()
-                        && url.password().is_none()
-                        && url.path() == "/editor"
-                        && url.query().is_none()
-                        && url.fragment().is_none()
-                })
-        });
-    Some(serde_json::json!({
+    // Accept only explicitly supplied, canonical HTTPS destinations.
+    let operator_url = |field: &str, path: &str| {
+        let raw = value.get(field)?.as_str()?;
+        if raw.len() > 2048 {
+            return None;
+        }
+        let url = url::Url::parse(raw).ok()?;
+        (url.as_str() == raw
+            && url.scheme() == "https"
+            && url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.path() == path
+            && url.query().is_none()
+            && url.fragment().is_none())
+        .then_some(url)
+    };
+    let editor = operator_url("editorUrl", "/editor");
+    let mut status = serde_json::json!({
         "enabled": enabled,
         "connected": connected,
         "protection": protection,
         "lastDelivery": last,
-        "editorUrl": editor
-    }))
+        "editorUrl": editor.as_ref().map(url::Url::as_str)
+    });
+    let preview = operator_url("previewUrl", "/sanitizer/diagnostics").filter(|preview| {
+        connected && editor.is_some_and(|editor| editor.origin() == preview.origin())
+    });
+    if let Some(preview) = preview {
+        status["previewUrl"] = serde_json::json!(preview.as_str());
+    }
+    Some(status)
 }
 
 #[cfg(test)]
@@ -275,5 +424,34 @@ mod tests {
         assert!(status_fields(&message).is_some());
         message["lastDelivery"] = json!("synthetic");
         assert!(status_fields(&message).is_none());
+    }
+
+    #[test]
+    fn sanitizer_previews_require_explicit_same_origin_capability() {
+        let mut message = json!({
+            "enabled": true,
+            "connected": true,
+            "protection": "On",
+            "lastDelivery": null,
+            "editorUrl": "https://editor.invalid/editor",
+        });
+        let preview = "https://editor.invalid/sanitizer/diagnostics";
+        assert!(status_fields(&message).unwrap().get("previewUrl").is_none());
+        message["previewUrl"] = json!(preview);
+        assert_eq!(status_fields(&message).unwrap()["previewUrl"], preview);
+        for invalid in [
+            "https://other.invalid/sanitizer/diagnostics",
+            "https://editor.invalid/sanitizer/compare",
+            "https://person@editor.invalid/sanitizer/diagnostics",
+            "https://editor.invalid/sanitizer/diagnostics?secret",
+            "https://editor.invalid/sanitizer/diagnostics#secret",
+        ] {
+            message["previewUrl"] = json!(invalid);
+            assert!(status_fields(&message).unwrap().get("previewUrl").is_none());
+        }
+        message["previewUrl"] = json!(preview);
+        message["connected"] = json!(false);
+        message["protection"] = json!("Unavailable · Blocked");
+        assert!(status_fields(&message).unwrap().get("previewUrl").is_none());
     }
 }
