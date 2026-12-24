@@ -56,6 +56,16 @@ mod terminal_shutdown;
 mod writer;
 
 #[cfg(target_os = "linux")]
+pub(crate) use terminal_shutdown::terminal_host_deadline;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use terminal_shutdown::{terminal_host_fixture_writer, terminal_host_monotonic_nanos};
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn terminal_host_deadline(_: u32, _: Option<u64>) -> Result<std::time::Instant, String> {
+    Err("terminal_shutdown_requires_linux".into())
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn authorize_terminal_host_preparation(
     peer_pid: u32,
     socket_dir: &Path,

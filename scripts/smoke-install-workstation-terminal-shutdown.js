@@ -3,9 +3,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assertHostExited, procIdentity, sameProcess, stillRunning } from './lib/terminal-shutdown-process.js';
 import { createMcpStdioClient, createSmokeContext } from './smoke-utils.js';
 
 const binary = process.env.AGENT_BROWSER_SMOKE_AGENT_BROWSER_CMD;
@@ -36,38 +37,9 @@ context.env = {
 mkdirSync(context.env.XDG_RUNTIME_DIR, { mode: 0o700 });
 const captured = new Map();
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-function procIdentity(pid) {
-  try {
-    const base = `/proc/${pid}`;
-    const stat = readFileSync(join(base, 'stat'), 'utf8');
-    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-    if (fields[0] === 'Z') return null;
-    return {
-      pid,
-      start: fields[19],
-      executable: readlinkSync(join(base, 'exe')),
-      argv: readFileSync(join(base, 'cmdline'), 'utf8').split('\0'),
-    };
-  } catch { return null; }
-}
-function sameProcess(saved) {
-  const current = procIdentity(saved.pid);
-  return current?.start === saved.start && current?.executable === saved.executable;
-}
-// An exiting process may lose /proc/PID/exe while still flushing its profile.
-function stillRunning({ pid, start }) {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-    return fields[19] === start && !['Z', 'X', 'x'].includes(fields[0]);
-  } catch (error) {
-    if (error.code === 'ENOENT' || error.code === 'ESRCH') return false;
-    throw error;
-  }
-}
 function ownedProcesses() {
   return readdirSync('/proc').filter((name) => /^\d+$/.test(name)).map(Number)
-    .map(procIdentity).filter((record) => {
+    .map((pid) => procIdentity(pid)).filter((record) => {
       if (!record) return false;
       try {
         const environment = readFileSync(`/proc/${record.pid}/environ`, 'utf8').split('\0');
@@ -236,7 +208,7 @@ async function runBrowser() {
   }
 
   assert(sameProcess(browser), 'Same physical Chromium survives');
-  assert(!sameProcess(host), 'Original owner exits');
+  assertHostExited(host);
   assert.equal(await browserVersion(port), endpoint);
   assert.equal(readlinkSync(join(profile, 'SingletonLock')), lock);
   verifyReplay(applied, planPath, plan);
@@ -262,8 +234,19 @@ try {
   if (identities.length && !browserless) {
     execFileSync('/usr/bin/python3', ['-I', cleanup, 'TERM', ...identities], { timeout: 10000 });
   }
-  await waitFor(() => ownedProcesses().length === 0 && ![...captured.values()].some(stillRunning),
-    'Zero exact fixture-owned process residue', 45000);
-  console.log('Fixture census: zero owned process residue');
+  // Chrome helpers can finish cache writes after their parent exits. Require
+  // a quiet interval before removing the profile, then check for late writes.
+  let quietSince;
+  await waitFor(() => {
+    if (ownedProcesses().length || [...captured.values()].some((record) => stillRunning(record))) {
+      quietSince = undefined;
+      return false;
+    }
+    quietSince ??= performance.now();
+    return performance.now() - quietSince >= 1000;
+  }, 'Zero exact fixture-owned process residue', 45000);
   context.cleanupTempHome();
+  await delay(500);
+  assert(!existsSync(context.tempHome), 'Fixture home reappeared after cleanup');
+  console.log('Fixture census: zero owned process residue');
 }
