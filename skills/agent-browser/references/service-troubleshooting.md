@@ -8,7 +8,8 @@ Reuse an existing task by ID. For a new task with a named account, start here.
 agent-browser service profiles lookup --account-id '<account>' --target-service-id '<service-id>' --json
 ```
 
-Check `data.rankedProfiles`, including each profile's `accountIds`,
+Use `chatgpt` or `claude` for the respective service ID. Check each
+`data.rankedProfiles[].profile` record for `accountIds`, `accountLabels`,
 `targetServiceIds` and `authenticatedServiceIds`. A service-only search can
 miss a session held in a shared sign-in profile. If necessary, repeat with
 only the account ID. Use `--search` for labels.

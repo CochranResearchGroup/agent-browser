@@ -8470,7 +8470,9 @@ Configuration:
   With a configured Remote View provider, ordinary open and remote-view open
   register an explicit --runtime-profile name plus --profile absolute-directory
   binding. Create the directory first; conflicting name/path bindings fail
-  before browser allocation.
+  before browser allocation. A symlink and its target identify the same
+  physical directory. Keep the original profile ID. Linux skips version
+  probes for Windows .exe files, so version evidence may be unavailable.
 
   Use `agent-browser runtime list` to inspect the merged runtime-profile view
   from config plus on-disk managed profiles.
