@@ -2,6 +2,21 @@
 schema_version: 1
 work_item_tracking: required
 lanes:
+  - id: AUTH-RECEIPT-715
+    product_lane: PL-BUGFIX
+    objective: Scope missing Browser receipts and recover the original task without replay
+    plan: docs/dev/maintenance/auth-receipt715.md
+    branch: fix/auth-receipt-715
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/auth-receipts#715]
+    plan_state: IN_PROGRESS
+    custody_state: ACTIVE_WORKTREE
+    dependencies: [TERMINAL-REQUEST-619]
+    overlaps: [TERMINAL-REQUEST-619, P318]
+    reconciled_overlaps: ["AUTH-RECEIPT-715 owns the Browser task briefing dispatch scope and exact-original reconciliation. Preserve existing terminal dispatcher and protected observation contracts."]
+    validation_status: "Synthetic public Browser fixtures. Local source only. Installed and real-provider evidence pending."
+    updated_at: 2026-12-24
   - id: TERMINAL183
     product_lane: PL-BUGFIX
     objective: Retire exact Agent Browser machinery while preserving explicitly selected browsers
