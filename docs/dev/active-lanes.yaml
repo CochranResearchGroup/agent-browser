@@ -980,15 +980,15 @@ lanes:
     branch: fix/idle-activity-publication
     target: main
     accountable_owner: ecochran76
-    work_items: [CochranResearchGroup/agent-browser#562]
+    work_items: [CochranResearchGroup/agent-browser#562, CochranResearchGroup/agent-browser#1043]
     plan_state: ACTIVE
     custody_state: ACTIVE_WORKTREE
     dependencies: [P300]
     overlaps: [P300-RECOVERY, P300-OPERATOR-DIAGNOSIS]
     reconciled_overlaps: ["Reuse canonical checkout; primary owns source/tests/docs after delegated worker stopped on a network-permission error. Completed source-provider checkout and sealed artifacts remain untouched. Calendar owner keeps live provider work; no competing install or replay."]
-    validation_status: Real SQLite changed-state lost-reply RED repaired; 41 distinct regressions, typed-cause and receipt rollback/window controls pass. Integrated format and strict Clippy pass; docs build and policy checks pass. Source only; live workflow remains open.
+    validation_status: Real SQLite changed-state lost-reply RED repaired; 41 distinct regressions, typed-cause and receipt rollback/window controls pass. Integrated format and strict Clippy pass; docs build and policy checks pass. Source repair complete in PR 564. Issue 1043 retains attribution and live workflow acceptance.
     limitations: ["No source diagnosis inferred from generic error label", "No browser/form/body reads, state clear, provider action replay or runtime effect", "P300 donor human-verification gate and final review/TDD remain unchanged"]
-    updated_at: 2026-11-07
+    updated_at: 2026-12-24
   - id: P300-OPERATOR-DIAGNOSIS
     product_lane: PL-BUGFIX
     objective: Reconcile publication differences internally while preserving valid work and uncertain operations
