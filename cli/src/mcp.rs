@@ -947,7 +947,7 @@ where
 }
 
 #[cfg(test)]
-fn handle_jsonrpc_line(line: &str, session: &str) -> Option<Value> {
+pub(crate) fn handle_jsonrpc_line(line: &str, session: &str) -> Option<Value> {
     handle_jsonrpc_line_with_config(line, session, &ServiceState::default())
 }
 

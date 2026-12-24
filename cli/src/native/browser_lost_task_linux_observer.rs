@@ -33,7 +33,7 @@ impl LinuxOwner {
     pub(super) fn acquire(browser_id: &str) -> Result<Self, String> {
         Ok(Self {
             #[cfg(test)]
-            roots: None,
+            roots: std::env::var_os("AGENT_BROWSER_TEST_RETIREMENT_ROOT").map(Into::into),
             browser_id: browser_id.into(),
             binding_only: false,
             control: crate::native::browser_host_control::retirement_guard(browser_id)?,
