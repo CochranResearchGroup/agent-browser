@@ -12,7 +12,7 @@ const ENTRY: &str = "--internal-process-observation";
 const MAX_BYTES: u64 = 8192;
 mod census;
 mod profile;
-pub(crate) use census::observe as observe_census;
+pub(crate) use census::{observe as observe_census, observe_until as observe_census_until};
 pub(crate) use profile::observe_profile_files;
 
 pub(super) fn run_entry(args: &[String]) -> Option<Result<(), String>> {

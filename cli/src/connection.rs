@@ -892,7 +892,7 @@ fn daemon_auth_token_available(session: &str) -> bool {
 
 /// The kernel owns this admission for the lifetime of this non-inherited file
 /// handle. The permanent inode is never removed, including after owner death.
-struct DaemonStartupLock {
+pub(crate) struct DaemonStartupLock {
     _file: fs::File,
 }
 
@@ -990,6 +990,48 @@ fn acquire_runtime_host_startup_lock(session: &str) -> Result<Option<DaemonStart
     }
     let socket_dir = ensure_socket_dir_exists()?;
     let endpoint = crate::runtime_host::endpoint_key(session);
+    let file = open_runtime_host_startup_guard(&socket_dir, endpoint)?;
+    let started = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => {
+                qualify_legacy_startup_marker(
+                    &socket_dir.join(format!("{endpoint}.startup.lock")),
+                )?;
+                return Ok(Some(DaemonStartupLock { _file: file }));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                // This is an ordinary bounded OS wait, never ownership expiry.
+                if started.elapsed() >= DAEMON_START_TIMEOUT {
+                    return Err("runtime_host_startup_guard_busy:another current startup writer still holds kernel admission; inspect the original startup or selected-runtime preserve transaction; verified warm tasks remain independent".to_string());
+                }
+                thread::sleep(DAEMON_START_POLL_INTERVAL);
+            }
+            Err(std::fs::TryLockError::Error(error)) => {
+                return Err(format!(
+                    "runtime_host_startup_guard_unavailable:kernel locking failed: {error}"
+                ))
+            }
+        }
+    }
+}
+
+/// Use the same cold-start inode as ordinary callers without interpreting
+/// legacy marker contents as authority over the terminal operation.
+#[cfg(target_os = "linux")]
+pub(crate) fn acquire_terminal_startup_guard(
+    socket_dir: &Path,
+) -> Result<DaemonStartupLock, String> {
+    let file = open_runtime_host_startup_guard(
+        socket_dir,
+        crate::runtime_host::RUNTIME_HOST_ENDPOINT_KEY,
+    )?;
+    file.try_lock()
+        .map_err(|e| format!("terminal_shutdown_runtime_start_admission_busy:{e}"))?;
+    Ok(DaemonStartupLock { _file: file })
+}
+
+fn open_runtime_host_startup_guard(socket_dir: &Path, endpoint: &str) -> Result<fs::File, String> {
     let path = socket_dir.join(format!("{endpoint}.startup.v2.lock"));
     let mut options = fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
@@ -1028,29 +1070,7 @@ fn acquire_runtime_host_startup_lock(session: &str) -> Result<Option<DaemonStart
         )
             })?;
     }
-    let started = Instant::now();
-    loop {
-        match file.try_lock() {
-            Ok(()) => {
-                qualify_legacy_startup_marker(
-                    &socket_dir.join(format!("{endpoint}.startup.lock")),
-                )?;
-                return Ok(Some(DaemonStartupLock { _file: file }));
-            }
-            Err(std::fs::TryLockError::WouldBlock) => {
-                // This is an ordinary bounded OS wait, never ownership expiry.
-                if started.elapsed() >= DAEMON_START_TIMEOUT {
-                    return Err("runtime_host_startup_guard_busy:another current startup writer still holds kernel admission; inspect the original startup or selected-runtime preserve transaction; verified warm tasks remain independent".to_string());
-                }
-                thread::sleep(DAEMON_START_POLL_INTERVAL);
-            }
-            Err(std::fs::TryLockError::Error(error)) => {
-                return Err(format!(
-                    "runtime_host_startup_guard_unavailable:kernel locking failed: {error}"
-                ))
-            }
-        }
-    }
+    Ok(file)
 }
 
 fn require_runtime_host_admission_for_launch() -> Result<(), String> {

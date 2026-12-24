@@ -159,10 +159,25 @@ fn validate(
 pub(crate) fn observe(
     expected: &BTreeMap<u32, String>,
 ) -> Result<BTreeMap<u32, ProcessObservation>, String> {
+    observe_with_deadline(expected, None)
+}
+
+pub(crate) fn observe_until(
+    expected: &BTreeMap<u32, String>,
+    deadline: Instant,
+) -> Result<BTreeMap<u32, ProcessObservation>, String> {
+    observe_with_deadline(expected, Some(deadline))
+}
+
+fn observe_with_deadline(
+    expected: &BTreeMap<u32, String>,
+    deadline: Option<Instant>,
+) -> Result<BTreeMap<u32, ProcessObservation>, String> {
     requested(&expected.keys().copied().collect::<Vec<_>>())?;
     let mut observations = Vec::new();
     let mut delegated = BTreeMap::new();
     for (&pid, before) in expected {
+        check_deadline(deadline)?;
         let observation = local_observation(pid);
         if matches!(&observation, ProcessObservation::Failed { reason } if reason == "linux_proc_exe_permission_denied")
             && std::fs::metadata(format!("/proc/{pid}"))
@@ -176,12 +191,21 @@ pub(crate) fn observe(
         }
     }
     if !delegated.is_empty() {
-        let bytes = transport(&delegated.keys().copied().collect::<Vec<_>>())?;
+        let bytes = transport(&delegated.keys().copied().collect::<Vec<_>>(), deadline)?;
         let remote: Census = serde_json::from_slice(&bytes)
             .map_err(|_| "process_observer_census_response_invalid")?;
         observations.extend(validate(&delegated, remote, start)?);
     }
-    validate(expected, observations, start)
+    let observations = validate(expected, observations, start)?;
+    check_deadline(deadline)?;
+    Ok(observations)
+}
+
+fn check_deadline(deadline: Option<Instant>) -> Result<(), String> {
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        return Err("process_observer_timeout".into());
+    }
+    Ok(())
 }
 
 struct ObserverChild(std::process::Child);
@@ -192,11 +216,16 @@ impl Drop for ObserverChild {
     }
 }
 
-fn transport(pids: &[u32]) -> Result<Vec<u8>, String> {
+fn transport(pids: &[u32], caller_deadline: Option<Instant>) -> Result<Vec<u8>, String> {
     if cfg!(test) {
         return Err("process_observer_transport_disabled_in_unit_tests".into());
     }
     requested(pids)?;
+    check_deadline(caller_deadline)?;
+    let deadline = caller_deadline.map_or_else(
+        || Instant::now() + DEADLINE,
+        |caller| caller.min(Instant::now() + DEADLINE),
+    );
     let executable =
         std::env::current_exe().map_err(|_| "process_observer_executable_unavailable")?;
     let unit = format!("agent-browser-process-observe-{}", uuid::Uuid::new_v4());
@@ -222,15 +251,14 @@ fn transport(pids: &[u32]) -> Result<Vec<u8>, String> {
         .spawn()
         .map_err(|e| format!("process_observer_start_failed: {e}"))?;
     let input = serde_json::to_vec(pids).map_err(|_| "process_observer_census_encode_failed")?;
-    exchange(child, input, DEADLINE)
+    exchange(child, input, deadline)
 }
 
 fn exchange(
     child: std::process::Child,
     input: Vec<u8>,
-    timeout: Duration,
+    deadline: Instant,
 ) -> Result<Vec<u8>, String> {
-    let deadline = Instant::now() + timeout;
     let mut child = ObserverChild(child);
     let mut stdin = child
         .0
@@ -263,13 +291,17 @@ fn exchange(
         let _ = sender.send(result);
     });
     let result = loop {
+        if Instant::now() >= deadline {
+            break Err("process_observer_timeout".into());
+        }
         match receiver.try_recv() {
             Ok(result) => break result.map_err(str::to_owned),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 break Err("process_observer_read_failed".into())
             }
-            _ if Instant::now() >= deadline => break Err("process_observer_timeout".into()),
-            _ => std::thread::sleep(Duration::from_millis(10)),
+            _ => std::thread::sleep(
+                Duration::from_millis(10).min(deadline.saturating_duration_since(Instant::now())),
+            ),
         }
     };
     if result.is_err() {
@@ -283,7 +315,9 @@ fn exchange(
         match child.0.try_wait() {
             Ok(Some(status)) if status.success() => return result,
             Ok(Some(status)) => return Err(format!("process_observer_exit_failed: {status}")),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(
+                Duration::from_millis(10).min(deadline.saturating_duration_since(Instant::now())),
+            ),
             _ => {
                 let _ = child.0.kill();
                 let _ = child.0.wait();
@@ -455,25 +489,34 @@ mod tests {
         let bytes = exchange(
             spawn("cat >/dev/null; head -c 131072 /dev/zero"),
             b"request".to_vec(),
-            Duration::from_secs(2),
+            Instant::now() + Duration::from_secs(2),
         )
         .unwrap();
         assert_eq!(bytes.len(), 131072);
         let child = spawn("exec cat");
         let pid = child.id();
-        let bytes = exchange(child, b"fresh".to_vec(), Duration::from_secs(2)).unwrap();
+        let bytes = exchange(
+            child,
+            b"fresh".to_vec(),
+            Instant::now() + Duration::from_secs(2),
+        )
+        .unwrap();
         assert_eq!(bytes, b"fresh");
         assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
         let child = spawn("exec sleep 30");
         let pid = child.id();
-        assert!(exchange(child, vec![], Duration::from_millis(100))
-            .unwrap_err()
-            .contains("timeout"));
+        assert!(
+            exchange(child, vec![], Instant::now() + Duration::from_millis(100))
+                .unwrap_err()
+                .contains("timeout")
+        );
         assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
         let child = spawn("cat >/dev/null; head -c 4194305 /dev/zero");
-        assert!(exchange(child, vec![], Duration::from_secs(2))
-            .unwrap_err()
-            .contains("too_large"));
+        assert!(
+            exchange(child, vec![], Instant::now() + Duration::from_secs(2))
+                .unwrap_err()
+                .contains("too_large")
+        );
     }
 
     #[test]
@@ -482,11 +525,16 @@ mod tests {
         let CurrentStart::Present(before) = start(pid) else {
             panic!("current process identity unavailable");
         };
-        let values = observe(&BTreeMap::from([(pid, before.clone())])).unwrap();
+        let expected = BTreeMap::from([(pid, before.clone())]);
+        assert_eq!(
+            observe_until(&expected, Instant::now()).unwrap_err(),
+            "process_observer_timeout"
+        );
+        let values = observe_until(&expected, Instant::now() + Duration::from_secs(1)).unwrap();
         assert!(matches!(&values[&pid], ProcessObservation::Observed(value)
             if value.start_token.as_ref() == Some(&before) && value.command_line.is_none()));
         assert!(observe(&BTreeMap::from([(pid, "linux:wrong-boot:100".into())])).is_err());
-        assert!(transport(&[pid])
+        assert!(transport(&[pid], None)
             .unwrap_err()
             .contains("disabled_in_unit_tests"));
     }

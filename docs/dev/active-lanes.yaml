@@ -2,6 +2,21 @@
 schema_version: 1
 work_item_tracking: required
 lanes:
+  - id: TERMINAL183
+    product_lane: PL-BUGFIX
+    objective: Retire exact Agent Browser machinery while preserving explicitly selected browsers
+    plan: docs/dev/maintenance/terminal-shutdown183.md
+    branch: fix/terminal-shutdown-183
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#183]
+    plan_state: CLOSED
+    custody_state: INTEGRATED
+    dependencies: []
+    overlaps: [P239]
+    reconciled_overlaps: ["TERMINAL183 owns terminal shutdown execution and receipts. P239 remains historical graceful-exit evidence."]
+    validation_status: "Isolated Chrome preservation, release, replay and exact cleanup passed. See terminal-shutdown183.md for bounds."
+    updated_at: 2026-12-24
   - id: P318
     product_lane: PL-PLATFORM
     objective: Protect browser observations using shared Sanitizer
