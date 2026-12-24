@@ -1083,8 +1083,16 @@ browser an explicit disposition with repeatable `--preserve <browser-id>`
 or `--close <browser-id>`, then review and save that plan as private JSON.
 
 ```bash
-agent-browser install workstation shutdown plan --preserve <browser-id> --json > shutdown-plan.json
-agent-browser install workstation shutdown apply --plan ./shutdown-plan.json --expected-digest <sha256> --json
+plan_dir="${XDG_STATE_HOME:-$HOME/.local/state}/agent-browser/terminal-shutdown"
+(umask 077 && mkdir -p -- "$plan_dir") &&
+  plan_path="$(mktemp -- "$plan_dir/plan.XXXXXXXX")" &&
+  agent-browser install workstation shutdown plan --preserve <browser-id> --json > "$plan_path"
+```
+
+Review the saved plan, then apply it using its digest.
+
+```bash
+agent-browser install workstation shutdown apply --plan "$plan_path" --expected-digest <sha256> --json
 ```
 
 Apply requires the saved plan's `digest` and has one 30-second attempt budget.

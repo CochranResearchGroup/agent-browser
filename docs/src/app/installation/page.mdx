@@ -327,8 +327,16 @@ with one explicit <code>--preserve &lt;browser-id&gt;</code> or
 as private JSON.
 
 ```bash
-agent-browser install workstation shutdown plan --preserve <browser-id> --json > shutdown-plan.json
-agent-browser install workstation shutdown apply --plan ./shutdown-plan.json --expected-digest <sha256> --json
+plan_dir="${XDG_STATE_HOME:-$HOME/.local/state}/agent-browser/terminal-shutdown"
+(umask 077 && mkdir -p -- "$plan_dir") &&
+  plan_path="$(mktemp -- "$plan_dir/plan.XXXXXXXX")" &&
+  agent-browser install workstation shutdown plan --preserve <browser-id> --json > "$plan_path"
+```
+
+Review the saved plan, then apply it using its digest.
+
+```bash
+agent-browser install workstation shutdown apply --plan "$plan_path" --expected-digest <sha256> --json
 ```
 
 Use the plan's `digest` for apply. Each attempt shares a 30-second budget across

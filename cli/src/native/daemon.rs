@@ -23,6 +23,7 @@ use agent_browser_cdp::client::CdpClient;
 const DAEMON_AUTH_TOKEN_ENV: &str = "AGENT_BROWSER_DAEMON_AUTH_TOKEN";
 const DAEMON_AUTH_FIELD: &str = "_agentBrowserAuthToken";
 const CONNECTION_READ_AHEAD_CAPACITY: usize = 8;
+const DAEMON_EXIT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(1);
 pub(crate) const TERMINAL_SHUTDOWN_CONTROL: &str = "_terminal_shutdown_control";
 
 /// Build the runtime host on the same bounded stack used for Service State
@@ -1372,6 +1373,7 @@ async fn handle_connection<S>(
                 }
                 let gate = router.terminal_shutdown.read().await;
                 if gate.is_some() {
+                    drop(gate);
                     let response = serde_json::json!({
                         "id": cmd["id"],
                         "success": false,
@@ -1392,6 +1394,7 @@ async fn handle_connection<S>(
                     cmd["id"].as_str(),
                     false,
                 ) {
+                    drop(gate);
                     let mut serialized =
                         serialize_daemon_response(serde_json::json!(response)).await;
                     serialized.push('\n');
@@ -1405,6 +1408,7 @@ async fn handle_connection<S>(
                 {
                     Ok(session) => session,
                     Err(error) => {
+                        drop(gate);
                         let mut response = serde_json::to_string(&serde_json::json!({
                             "success": false,
                             "error": error,
@@ -1418,6 +1422,7 @@ async fn handle_connection<S>(
                 let lane_config = match crate::runtime_host::take_lane_config(&mut cmd) {
                     Ok(config) => config,
                     Err(error) => {
+                        drop(gate);
                         let mut response = serde_json::to_string(&serde_json::json!({
                             "success": false,
                             "error": error,
@@ -1459,6 +1464,7 @@ async fn handle_connection<S>(
                     if let Some(response) =
                         router.try_handle_browser_session_handoff(cmd.clone()).await
                     {
+                        drop(gate);
                         let mut serialized = serialize_daemon_response(response).await;
                         serialized.push('\n');
                         if writer.write_all(serialized.as_bytes()).await.is_err() {
@@ -1474,6 +1480,7 @@ async fn handle_connection<S>(
                         if let Some(ref tx) = idle_reset_tx {
                             let _ = tx.try_send(());
                         }
+                        drop(gate);
                         let mut serialized = serialize_daemon_response(response).await;
                         serialized.push('\n');
                         if writer.write_all(serialized.as_bytes()).await.is_err() {
@@ -1493,6 +1500,7 @@ async fn handle_connection<S>(
                         Ok(data) => serde_json::json!({"id":id,"success":true,"data":data}),
                         Err(error) => serde_json::json!({"id":id,"success":false,"error":error}),
                     };
+                    drop(gate);
                     let mut serialized = serialize_daemon_response(response).await;
                     serialized.push('\n');
                     if writer.write_all(serialized.as_bytes()).await.is_err() {
@@ -1508,6 +1516,7 @@ async fn handle_connection<S>(
                         let _ = tx.try_send(());
                     }
                     let response = router.handle_browser_session_command(cmd).await;
+                    drop(gate);
                     let mut serialized = serialize_daemon_response(response).await;
                     serialized.push('\n');
                     if writer.write_all(serialized.as_bytes()).await.is_err() {
@@ -1525,6 +1534,7 @@ async fn handle_connection<S>(
                         if let Some(ref tx) = idle_reset_tx {
                             let _ = tx.try_send(());
                         }
+                        drop(gate);
                         let mut serialized = serialize_daemon_response(response).await;
                         serialized.push('\n');
                         if writer.write_all(serialized.as_bytes()).await.is_err() {
@@ -1536,6 +1546,7 @@ async fn handle_connection<S>(
                 let lane = match router.lane(&lane_session, lane_config).await {
                     Ok(lane) => lane,
                     Err(error) => {
+                        drop(gate);
                         let mut response = serde_json::to_string(&serde_json::json!({
                             "success": false,
                             "error": error,
@@ -1615,12 +1626,6 @@ async fn handle_connection<S>(
                     }
                 };
 
-                let mut resp = serialize_daemon_response(response).await;
-                resp.push('\n');
-                if writer.write_all(resp.as_bytes()).await.is_err() {
-                    break;
-                }
-
                 if exits_daemon {
                     if !crate::runtime_host::admission_enabled() {
                         if let Some(ref path) = stream_file_cleanup {
@@ -1628,11 +1633,27 @@ async fn handle_connection<S>(
                         }
                     }
                     router.close_lane(&lane_session).await;
+                }
+                // Shutdown preparation waits for admitted effects to settle.
+                // A client may stall or disconnect while reading their reply.
+                drop(gate);
+
+                let mut resp = serialize_daemon_response(response).await;
+                resp.push('\n');
+                if exits_daemon {
+                    // Legacy daemons exit after a final bounded reply attempt.
+                    let _ = tokio::time::timeout(
+                        DAEMON_EXIT_RESPONSE_TIMEOUT,
+                        writer.write_all(resp.as_bytes()),
+                    )
+                    .await;
                     if !crate::runtime_host::admission_enabled() {
-                        // Legacy daemons exit with their lane; shared hosts accept future lanes.
-                        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+                        tokio::time::sleep(Duration::from_millis(100)).await;
                         close_notify.notify_one();
                     }
+                    break;
+                }
+                if writer.write_all(resp.as_bytes()).await.is_err() {
                     break;
                 }
             }
@@ -1785,6 +1806,68 @@ mod tests {
         cleanup_owned_auth_token(&root, "runtime-host", "retiring-token", true);
         assert_eq!(fs::read(&token_path).unwrap(), [0xff]);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn terminal_shutdown_preparation_does_not_wait_for_a_stalled_response_reader() {
+        use tokio::io::AsyncReadExt;
+
+        let guard = crate::test_utils::EnvGuard::new(&["HOME", "AGENT_BROWSER_RUNTIME_HOST"]);
+        let home =
+            std::env::temp_dir().join(format!("ab-terminal-response-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&home).unwrap();
+        guard.set("HOME", home.to_str().unwrap());
+        guard.set("AGENT_BROWSER_RUNTIME_HOST", "1");
+        let router = RuntimeHostRouter::new(
+            home.clone(),
+            "fixture-lane",
+            None,
+            None,
+            None,
+            RuntimeHostWorkerOptions {
+                service_reconcile_interval_ms: None,
+                service_job_timeout_ms: None,
+                service_monitor_interval_ms: None,
+            },
+        )
+        .unwrap();
+        let (mut client, server) = tokio::io::duplex(8);
+        let task = tokio::spawn(handle_connection(
+            server,
+            router.clone(),
+            "fixture-lane",
+            None,
+            None,
+            Arc::new(Notify::new()),
+            Arc::new("test-daemon-token".into()),
+            Some(process::id()),
+        ));
+        client.write_all(b"{\"action\":\"worker_status\",\"_agentBrowserAuthToken\":\"test-daemon-token\"}\n")
+            .await
+            .unwrap();
+        // The first byte proves dispatch settled. An eight-byte duplex buffer
+        // keeps the response write blocked until the rest is read.
+        let mut first = [0];
+        tokio::time::timeout(Duration::from_secs(2), client.read_exact(&mut first))
+            .await
+            .unwrap()
+            .unwrap();
+        let preparation = tokio::time::timeout(
+            Duration::from_secs(1),
+            router.prepare_terminal_shutdown(&"a".repeat(64), process::id()),
+        )
+        .await;
+        drop(client);
+        task.await.unwrap();
+        router.shutdown().await;
+        fs::remove_dir_all(home).unwrap();
+        assert_eq!(
+            preparation
+                .expect("settled command response blocked terminal preparation")
+                .unwrap_err(),
+            "terminal_shutdown_host_peer_has_no_workstation_writer_claim"
+        );
     }
 
     #[cfg(target_os = "linux")]
