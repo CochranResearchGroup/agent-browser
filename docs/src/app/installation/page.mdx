@@ -572,6 +572,18 @@ Headless development validation does not require legacy RDP helpers. Explicitly 
 
 Generated development ingress stays a client during boot; the dedicated supervisor owns runtime startup. Older units may let ingress spawn a competing host before supervisor publication. A failed host unit with a live dashboard-owned lane listener is an ownership conflict: retain its browser processes and use explicit supervisor recovery rather than repeatedly starting another host.
 
+Each Linux workstation generation stages a checked StableTime launcher with
+its support assets. The runtime host and dashboard use the launcher belonging
+to their executing generation, including during a staged upgrade. An explicit
+`AGENT_BROWSER_STABLE_TIME_BINARY` in the installed service environment takes
+precedence.
+
+Generated development units and the development wrapper use the
+`agent-browser-stable-time` launcher beside the selected generation binary.
+The launcher follows the per-user StableTime `current/stable-time` executable
+and keeps StableTime's configuration checks in force. Set
+`AGENT_BROWSER_STABLE_TIME_BINARY` to choose a different supported client.
+
 For isolated development, run <code>agent-browser-dev install doctor</code>
 or the namespaced development launcher. The check binds the selected binary,
 exact launcher bytes and configured dashboard port. Missing or changed bindings

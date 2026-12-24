@@ -142,7 +142,12 @@ const SYNC_ROUTE_POOL_SCRIPT: &str =
 const GRANT_ROUTE_DISPLAY_ACCESS_SCRIPT: &str =
     include_str!("../../scripts/grant-rdp-route-display-access.sh");
 const CONTROLLER_PACKAGE_JSON: &str = "{\n  \"private\": true,\n  \"type\": \"module\"\n}\n";
-pub(crate) const CONTROLLER_ASSETS: [(&str, &str, bool); 22] = [
+pub(crate) const CONTROLLER_ASSETS: [(&str, &str, bool); 23] = [
+    (
+        crate::connection::stable_time::WORKSTATION_LAUNCHER,
+        include_str!("../../scripts/lib/stable-time-launcher.sh"),
+        true,
+    ),
     (
         "scripts/smoke-rdp-guac-route-pool-readiness.js",
         ROUTE_POOL_READINESS_SCRIPT,
@@ -16044,6 +16049,30 @@ mod tests {
             fs::read(prepared.staged.generation_path.join("bin/agent-browser")).unwrap(),
             b"reviewed candidate bytes"
         );
+
+        let support = prepared.staged.generation_path.join("support");
+        let launcher = support.join("scripts/agent-browser-stable-time");
+        assert_eq!(
+            fs::read_to_string(&launcher).unwrap(),
+            include_str!("../../scripts/lib/stable-time-launcher.sh"),
+        );
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(support.join("manifest.json")).unwrap()).unwrap();
+        let launcher_sha256 = workstation_file_sha256(&launcher).unwrap();
+        assert!(manifest["controllerAssets"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|asset| asset["path"] == "scripts/agent-browser-stable-time"
+                && asset["sha256"] == launcher_sha256));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_ne!(
+                fs::metadata(&launcher).unwrap().permissions().mode() & 0o100,
+                0
+            );
+        }
 
         fs::write(&source_path, b"changed candidate bytes").unwrap();
         let transaction_dir = root.join(".agent-browser/runtime-adoption/transactions");

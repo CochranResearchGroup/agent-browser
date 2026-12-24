@@ -11,6 +11,7 @@ import {
   readFileSync,
   readlinkSync,
   rmSync,
+  renameSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -46,6 +47,8 @@ writeFileSync(
   `#!/bin/sh
 if [ "\${1:-}" = "--version" ]; then
   echo "agent-browser 0.28.0-fixture"
+elif [ "\${1:-}" = "clock-env" ]; then
+  printf '%s\\n%s\\n' "$AGENT_BROWSER_STABLE_TIME_BINARY" "$AGENT_BROWSER_STABLE_TIME_CLIENT"
 else
   printf '%s|%s|%s|%s|%s|%s|%s|%s\\n' "$HOME" "$AGENT_BROWSER_RUNTIME_ENVIRONMENT" "$AGENT_BROWSER_RUNTIME_HOST" "$AGENT_BROWSER_SOCKET_DIR" "$AGENT_BROWSER_RUNTIME_HOST_INGRESS_STATE" "$AGENT_BROWSER_DASHBOARD_AUTH_DIR" "$AGENT_BROWSER_EXECUTABLE_PATH" "$AGENT_BROWSER_EXTERNAL_BROWSER_DISCOVERY"
 fi
@@ -254,10 +257,19 @@ try {
   const units = renderDevelopmentUnits(descriptor, '/candidate/bin/agent-browser');
   const clockConfig = join(env.AGENT_BROWSER_DEV_USER_HOME, '.local/share/stable-time/client.json');
   for (const unit of Object.values(units)) {
-    assert.ok(unit.includes(clockBinary), 'Development units must resolve the user-installed clock executable');
+    assert.match(unit, /^Environment="AGENT_BROWSER_STABLE_TIME_BINARY=\/candidate\/bin\/agent-browser-stable-time"$/m,
+      'development units must pin the launcher shipped beside the generation binary');
+    assert.ok(!unit.includes(clockBinary), 'the shared PATH launcher must not be needed');
     assert.ok(unit.includes(clockConfig), 'Development units must use the installed clock client configuration');
   }
   assert.ok(renderDevelopmentLauncher(descriptor, '/candidate/bin/agent-browser').includes(clockConfig));
+  const explicitClock = join(fixture, "clock override's binary");
+  const explicitDescriptor = developmentRuntimeDescriptor({
+    ...env, AGENT_BROWSER_STABLE_TIME_BINARY: explicitClock,
+  });
+  for (const unit of Object.values(renderDevelopmentUnits(explicitDescriptor, '/candidate/bin/agent-browser'))) {
+    assert.ok(unit.includes(`Environment="AGENT_BROWSER_STABLE_TIME_BINARY=${explicitClock}"`));
+  }
 
   assert.match(units[descriptor.unitNames.runtimeHost], /^MemoryHigh=25%$/m);
   assert.match(units[descriptor.unitNames.runtimeHost], /^MemoryMax=infinity$/m);
@@ -315,6 +327,37 @@ try {
   rmSync(sourceManifestPath);
 
   assert.equal(JSON.parse(readFileSync(join(installed.generation.path, 'generation.json'), 'utf8')).installDoctor.legacyPresentationRequired, false);
+  const clockLauncher = join(installed.generation.path, 'bin', 'agent-browser-stable-time');
+  const receivedClockEnv = execFileSync(descriptor.executable, ['clock-env'], {
+    env: { ...process.env, AGENT_BROWSER_STABLE_TIME_BINARY: '', AGENT_BROWSER_STABLE_TIME_CLIENT: '' },
+    encoding: 'utf8',
+  });
+  assert.equal(receivedClockEnv, `${clockLauncher}\n${clockConfig}\n`);
+  const callerClockEnv = execFileSync(descriptor.executable, ['clock-env'], {
+    env: { ...process.env, AGENT_BROWSER_STABLE_TIME_BINARY: explicitClock,
+      AGENT_BROWSER_STABLE_TIME_CLIENT: '/custom/client.json' },
+    encoding: 'utf8',
+  });
+  assert.equal(callerClockEnv, `${explicitClock}\n/custom/client.json\n`);
+  const stableTimeRoot = join(env.AGENT_BROWSER_DEV_USER_HOME, '.local/share/stable-time');
+  for (const version of ['old', 'new']) {
+    const release = join(stableTimeRoot, 'releases', version);
+    mkdirSync(release, { recursive: true });
+    writeFileSync(join(release, 'stable-time'),
+      `#!/bin/sh\nprintf '%s|%s|%s\\n' '${version}' "$1" "$2"\ncat\n`, { mode: 0o700 });
+  }
+  const currentClock = join(stableTimeRoot, 'current');
+  symlinkSync('releases/old', currentClock);
+  const invokeClock = () => execFileSync(clockLauncher, ['mcp', clockConfig], {
+    env: { ...process.env, HOME: descriptor.pseudoHome, AGENT_BROWSER_RUNTIME_HOST: '0' },
+    input: 'fixture JSON-RPC input\n', encoding: 'utf8',
+  });
+  assert.equal(invokeClock(), `old|mcp|${clockConfig}\nfixture JSON-RPC input\n`);
+  symlinkSync('releases/new', `${currentClock}.next`);
+  renameSync(`${currentClock}.next`, currentClock);
+  assert.equal(invokeClock(), `new|mcp|${clockConfig}\nfixture JSON-RPC input\n`,
+    'a StableTime upgrade must reach the next helper start in the same Agent Browser generation');
+  rmSync(currentClock);
   // Non-activating publication must not replace executable-bound files while
   // any member of the running host/dashboard group still owns the old binary.
   const replacementBinary = join(fixture, 'replacement-agent-browser');
@@ -620,8 +663,10 @@ try {
   const shellSource = readFileSync('packages/dashboard/src/components/compact-native-workspace.tsx', 'utf8');
   assert.match(manifestSource, /"runtimeEnvironment": runtime_environment_label/);
   assert.match(pageSource, /<CompactNativeWorkspace runtimeEnvironment=\{runtimeEnvironment\}/);
-  assert.match(shellSource, /data-runtime-environment=\{runtimeEnvironment\}/);
-  assert.match(shellSource, /runtimeEnvironment === "development"[\s\S]*Development<\/span>/);
+  assert.match(
+    shellSource,
+    /runtimeEnvironment === "development"\s*&&\s*<small\b[^>]*data-runtime-environment=\{runtimeEnvironment\}[^>]*>Development<\/small>/,
+  );
   const productionBefore = {
     selectedGeneration: '/production/generation-a',
     processes: [{ pid: 10, startToken: '100', executable: '/production/generation-a/bin/agent-browser' }],

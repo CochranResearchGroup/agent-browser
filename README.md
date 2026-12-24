@@ -611,6 +611,15 @@ pnpm smoke:development-dashboard-auth -- --dashboard-url https://agent-browser-d
 
 Generated development ingress units do not bootstrap a service backend or runtime host. The dedicated supervisor owns startup, including the interval before it publishes its socket. An older ingress unit can race startup and leave a dashboard-owned host holding the lane port while the host unit reports `port_conflict`; preserve that process and its browsers until explicit supervisor recovery.
 
+The development publisher installs `agent-browser-stable-time` beside the
+generation binary and pins that path in the generated units and wrapper.
+It uses the per-user StableTime client at
+`~/.local/share/stable-time/current/stable-time` even when the browser wrapper
+sets a development pseudo-home. Set `AGENT_BROWSER_STABLE_TIME_BINARY` to
+select a different supported client. The runtime host delegates only the default
+MCP configuration to the user's systemd manager when `/home` maps to the
+overflow UID. StableTime still validates the configuration.
+
 Development runtime JSON status reports configured listener numbers under
 `ports`. Service process identities remain under `units.*.mainPid`. Doctor
 prints each configured port while separately verifying that its listener is
@@ -3375,7 +3384,7 @@ On macOS, `AGENT_BROWSER_KEYCHAIN_PASSWORD` unlocks the login keychain before Ch
 | `AGENT_BROWSER_CONFIRM_INTERACTIVE` | Enable interactive confirmation prompts  |
 | `AGENT_BROWSER_RUNTIME_HOST`        | Enable guarded single-host admission for named runtime lanes |
 | `AGENT_BROWSER_STABLE_TIME_CLIENT` | Absolute supported Native freshness client config; default ~/.local/share/stable-time/client.json |
-| `AGENT_BROWSER_STABLE_TIME_BINARY` | Supported Native freshness client executable, default stable-time |
+| `AGENT_BROWSER_STABLE_TIME_BINARY` | Supported Native freshness executable. Workstation and generated development installations use their generation launcher by default. Standalone callers default to `stable-time`. |
 | `AGENT_BROWSER_LATENCY_PHASE` | Opt-in StableTime sampling: routing, state_read, readiness, startup_lock, cdp, persistence or queue; unset means no sampling |
 | `AGENT_BROWSER_LATENCY_STABLE_TIME_CLIENT` | Absolute supported StableTime MCP client configuration path for selected sampling |
 | `AGENT_BROWSER_LATENCY_STABLE_TIME_BINARY` | Optional supported StableTime executable, default stable-time |
@@ -8417,7 +8426,7 @@ Artifact reference admission uses optional `maximumArtifactReferences` in the sa
 
 Native checkbox, login and image input uses owner-minted StableTime `serviceTime` evidence with service measurement bounds, epoch and counter continuity. Guest wall/boot clocks do not establish freshness. Existing age budgets remain 10 seconds for checkbox/login and 60 seconds for image input. Expired evidence, excessive uncertainty, changed time domain and helper/service failures have distinct recourse. Legacy unqualified evidence requires a fresh supported `native_capture`; original uncertain input is never replayed. A timing failure remains visible in `timeQualificationFailure` on a capture, while freshness-dependent input pauses. Ordinary CDP and read-only task inspection continue.
 
-`AGENT_BROWSER_STABLE_TIME_CLIENT` selects an absolute supported client configuration (default `~/.local/share/stable-time/client.json`); `AGENT_BROWSER_STABLE_TIME_BINARY` selects its executable (default `stable-time`). Credentials remain inside that private supported client. Each helper exchange is bounded to five seconds. Helper/configuration failure is not proof that the StableTime service is down. No local host-counter bridge or guest-clock extrapolation is used.
+`AGENT_BROWSER_STABLE_TIME_CLIENT` selects an absolute supported client configuration (default `~/.local/share/stable-time/client.json`); `AGENT_BROWSER_STABLE_TIME_BINARY` selects its executable. Workstation and generated development installations use their generation launcher by default. Standalone callers default to `stable-time`. Credentials remain inside that private supported client. Each helper exchange is bounded to five seconds. Helper/configuration failure is not proof that the StableTime service is down. No local host-counter bridge or guest-clock extrapolation is used.
 
 ### Running job deadline evidence
 

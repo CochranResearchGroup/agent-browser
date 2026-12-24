@@ -90,6 +90,11 @@ If browser_open is absent, report missing MCP integration and read [CLI fallback
 
 Read [Preserving workstation reapply](references/cli-and-service.md#preserving-workstation-reapply).
 
+Workstation and generated development installations use their generation's
+StableTime launcher. If freshness reports a client failure,
+check the launcher and the user's StableTime `current` client before treating
+it as a service outage. See [Native freshness time](references/cli-and-service.md#native-freshness-time).
+
 ## Application capability discovery
 
 For a requested application and outcome, use the local catalog through
