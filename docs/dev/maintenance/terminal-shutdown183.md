@@ -24,8 +24,13 @@ outside this packet.
 
 ## Qualification
 
-The provider-free source checks passed 126 Lease Authority tests, 12 focused
+The provider-free source checks passed 126 Lease Authority tests, 13 focused
 terminal shutdown CLI tests, and two existing session transaction regressions.
+The host reply test reproduces a fragmented reply exceeding the total attempt
+budget. With a 250 ms test budget, the previous reader accepted a success
+after 500 ms. The reader now checks the remaining budget before and after
+each read. The same fragmented response succeeds within the ordinary budget.
+
 The Lease Authority architecture check and its self-test now distinguish the
 host-control dispatch journal in the included return tests from the protected
 runtime-owner registry. The negative fixture rejects direct registry access.

@@ -19,7 +19,7 @@ use agent_browser_lease_authority::{
     canonical_profile_identity_digest, LeaseResourceKey, OwnerAuthorityClaim, ProfileOwnerState,
     RuntimeLaneLifecycleState, RuntimeLifecycleIntent,
 };
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
@@ -866,16 +866,29 @@ fn control_host(
         .set_write_timeout(Some(budget.remaining()?.min(DISCOVERY_TIME)))
         .map_err(|e| e.to_string())?;
     writeln!(stream, "{command}").map_err(|_| "terminal_shutdown_host_request_unconfirmed")?;
-    stream
-        .set_read_timeout(Some(budget.remaining()?))
-        .map_err(|e| e.to_string())?;
-    let mut line = String::new();
-    let mut reader = BufReader::new(stream.take(4096));
-    reader
-        .read_line(&mut line)
-        .map_err(|_| "terminal_shutdown_host_response_unconfirmed")?;
-    let response: Value =
-        serde_json::from_str(&line).map_err(|_| "terminal_shutdown_host_response_unqualified")?;
+    // Socket timeouts apply to individual reads. A fragmented reply must
+    // share the original deadline, even if every fragment arrives in time.
+    let mut reply = [0; 4096];
+    let mut used = 0;
+    let response: Value = loop {
+        stream
+            .set_read_timeout(Some(budget.remaining()?))
+            .map_err(|e| e.to_string())?;
+        let read = stream.read(&mut reply[used..]);
+        budget.remaining()?;
+        let count = read.map_err(|_| "terminal_shutdown_host_response_unconfirmed")?;
+        if count == 0 {
+            return Err("terminal_shutdown_host_response_unconfirmed".into());
+        }
+        if let Some(end) = reply[used..used + count].iter().position(|b| *b == b'\n') {
+            break serde_json::from_slice(&reply[..used + end])
+                .map_err(|_| "terminal_shutdown_host_response_unqualified")?;
+        }
+        used += count;
+        if used == reply.len() {
+            return Err("terminal_shutdown_host_response_unqualified".into());
+        }
+    };
     if response["success"] != true || response["pid"].as_u64() != Some(u64::from(pid)) {
         return Err(format!(
             "terminal_shutdown_host_operation_refused:{pid}:{operation}"
@@ -2180,6 +2193,52 @@ mod tests {
             }
             assert_eq!(checked.get(), 2);
         }
+    }
+
+    fn fragmented_host_reply(timeout: Duration) -> Result<(), String> {
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = std::env::temp_dir().join(format!("shutdown-{}.sock", uuid::Uuid::new_v4()));
+        let token = path.with_extension("token");
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&token)
+            .unwrap()
+            .write_all(b"fixture")
+            .unwrap();
+        let (client, mut peer) = UnixStream::pair().unwrap();
+        let pid = std::process::id();
+        let responder = thread::spawn(move || {
+            let mut command = String::new();
+            BufReader::new(&peer).read_line(&mut command).unwrap();
+            for _ in 0..10 {
+                if peer.write_all(b" ").is_err() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            let _ = writeln!(peer, "{}", json!({"success": true, "pid": pid}));
+        });
+        let result = control_host(
+            client,
+            &path,
+            pid,
+            "probe",
+            None,
+            Budget(Instant::now() + timeout),
+        );
+        responder.join().unwrap();
+        fs::remove_file(token).unwrap();
+        result
+    }
+
+    #[test]
+    fn terminal_shutdown_fragmented_host_reply_cannot_extend_the_attempt_deadline() {
+        let result = fragmented_host_reply(Duration::from_millis(250));
+        assert_eq!(result.unwrap_err(), "terminal_shutdown_deadline_exhausted");
+        fragmented_host_reply(DEADLINE).unwrap();
     }
 
     #[test]
