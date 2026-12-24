@@ -5829,12 +5829,24 @@ button {
 
 .native-workspace-rail .native-workspace-toolbar { height: auto; flex-wrap: wrap; gap: 1px; padding: 2px 5px; }
 .native-workspace-session-context { display: flex; align-items: center; flex-wrap: wrap; }
-.native-sanitizer-status { padding: 4px 8px; overflow-wrap: anywhere; }
-.native-sanitizer-status dl { margin: 0 0 4px; }
-.native-sanitizer-status dl div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 6px; }
-.native-sanitizer-status dt { color: var(--muted-foreground); }
-.native-sanitizer-status dd { margin: 0; }
-.native-sanitizer-status a { text-decoration: underline; }
+.native-workspace-toolbar .sanitizer-shield {
+  width: 28px; min-height: 32px; height: auto; gap: 1px; align-content: center;
+  padding: 2px 0; font: 8px/1 system-ui, sans-serif;
+}
+.native-workspace-toolbar .sanitizer-shield[data-tone="active"] { color: #86efac; }
+.native-workspace-toolbar .sanitizer-shield[data-tone="disabled"] { color: #b7b7c0; }
+.native-workspace-toolbar .sanitizer-shield[data-tone="reduced"] { color: #fde047; }
+.native-workspace-toolbar .sanitizer-shield[data-tone="blocked"] { color: #fca5a5; }
+.native-workspace-toolbar .sanitizer-shield[data-tone="unknown"] { color: #dedee5; }
+.sanitizer-panel .sanitizer-sections { display: flex; height: auto; width: 100%; flex-wrap: wrap; gap: 4px; }
+.sanitizer-panel .sanitizer-sections button { flex: 0 0 auto; white-space: normal; text-align: left; }
+.sanitizer-panel .sanitizer-sections button[aria-selected="true"] { border-color: #93c5fd; background: #26364b; }
+.sanitizer-panel dl { display: grid; gap: 4px; margin: 8px 0; }
+.sanitizer-panel dl div { display: flex; flex-wrap: wrap; gap: 0 10px; }
+.sanitizer-panel dt { color: #b7b7c0; }
+.sanitizer-panel dd { margin: 0; }
+.sanitizer-panel a { color: #93c5fd; text-decoration: underline; }
+.sanitizer-panel :is(a, [role="tabpanel"]):focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
 
 .native-session-heading { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 1px 4px 1px 20px; color: var(--muted-foreground); }
 .native-session-heading span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

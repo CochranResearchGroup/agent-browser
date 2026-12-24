@@ -178,10 +178,10 @@ class DashboardEditorTest(unittest.TestCase):
                         return route.continue_()
                     if url.hostname == "browser-dashboard.test":
                         if url.path == "/":
-                            return route.fulfill(content_type="text/html",
+                            return route.fulfill(content_type="text/html; charset=utf-8",
                                 body='<div id="root"></div><script src="/bundle.js"></script>')
                         if url.path == "/bundle.js":
-                            return route.fulfill(content_type="application/javascript", body=bundle)
+                            return route.fulfill(content_type="application/javascript; charset=utf-8", body=bundle)
                         if url.path == OPERATOR_STATUS:
                             query = dict(parse_qsl(url.query, strict_parsing=True))
                             result = status.command(dict(query, owner=OWNER.user)).get("result")
@@ -209,8 +209,10 @@ class DashboardEditorTest(unittest.TestCase):
                         lambda response: OPERATOR_STATUS in response.url and response.status == 404
                     ):
                         dashboard.goto(DASHBOARD + "/?browser=alice-browser&tab=bob&session=bob-session")
+                    dashboard.get_by_role("button", name="Sanitizer: Unknown or unconfigured").click()
                     expect(dashboard.get_by_role("link", name="Open Sanitizer editor")).to_have_count(0)
                     dashboard.goto(DASHBOARD + "/?browser=alice-browser&tab=alice&session=alice-session")
+                    dashboard.get_by_role("button", name="Sanitizer: Protected").click()
                     editor_link = dashboard.get_by_role("link", name="Open Sanitizer editor")
                     expect(editor_link).to_have_attribute("href", deployment_url)
                     with dashboard.expect_popup() as opened:
