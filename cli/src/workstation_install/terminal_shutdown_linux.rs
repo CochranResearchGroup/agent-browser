@@ -2384,11 +2384,13 @@ read input
         let guard = crate::test_utils::EnvGuard::new(&[
             "HOME",
             "AGENT_BROWSER_HOME",
+            "AGENT_BROWSER_TEST_ALLOW_LIVE_HOME",
             "AGENT_BROWSER_SOCKET_DIR",
             "AGENT_BROWSER_RUNTIME_HOST_INGRESS_STATE",
             "XDG_RUNTIME_DIR",
         ]);
         guard.set("HOME", root.to_str().unwrap());
+        guard.set("AGENT_BROWSER_TEST_ALLOW_LIVE_HOME", "1");
         guard.remove("AGENT_BROWSER_HOME");
         guard.remove("AGENT_BROWSER_SOCKET_DIR");
         guard.remove("AGENT_BROWSER_RUNTIME_HOST_INGRESS_STATE");
