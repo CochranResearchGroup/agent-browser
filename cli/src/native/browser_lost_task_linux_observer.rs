@@ -2,6 +2,13 @@
 use super::{BrowserProfileCatalogEntry, LostTaskRetirementObservation, RecordedProcessIdentity};
 use std::path::Path;
 
+#[cfg(test)]
+thread_local! {
+    static FIXTURE_ROOT: std::cell::RefCell<Option<std::path::PathBuf>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
 pub(super) struct LinuxOwner {
     #[cfg(test)]
     roots: Option<std::path::PathBuf>,
@@ -30,10 +37,23 @@ impl LinuxOwner {
             roots: Some(root.into()),
         })
     }
+    #[cfg(test)]
+    pub(super) fn with_fixture_root<T>(root: &Path, call: impl FnOnce() -> T) -> T {
+        struct RestoreRoot(Option<std::path::PathBuf>);
+        impl Drop for RestoreRoot {
+            fn drop(&mut self) {
+                FIXTURE_ROOT.with_borrow_mut(|root| *root = self.0.take());
+            }
+        }
+
+        let _restore = RestoreRoot(FIXTURE_ROOT.replace(Some(root.to_path_buf())));
+        call()
+    }
+
     pub(super) fn acquire(browser_id: &str) -> Result<Self, String> {
         Ok(Self {
             #[cfg(test)]
-            roots: std::env::var_os("AGENT_BROWSER_TEST_RETIREMENT_ROOT").map(Into::into),
+            roots: FIXTURE_ROOT.with_borrow(Clone::clone),
             browser_id: browser_id.into(),
             binding_only: false,
             control: crate::native::browser_host_control::retirement_guard(browser_id)?,
@@ -402,6 +422,7 @@ mod tests {
         }
         std::fs::create_dir(&dir).unwrap();
         let _cleanup = Cleanup(dir.clone());
+        let dir = dir.canonicalize().unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         let proc_root = dir.join("proc");
         std::fs::create_dir(&proc_root).unwrap();
