@@ -161,7 +161,10 @@ impl ControlRequest {
 
 enum WorkerMessage {
     Request(Box<ControlRequest>),
-    Shutdown(oneshot::Sender<()>),
+    Shutdown {
+        preserve_browsers: bool,
+        done: oneshot::Sender<()>,
+    },
 }
 
 pub struct ControlPlaneWorker;
@@ -558,8 +561,8 @@ impl ControlPlaneHandle {
                     ServiceTerminalPhase::QueueAdmission,
                 );
             }
-            Err(mpsc::error::TrySendError::Full(WorkerMessage::Shutdown(_)))
-            | Err(mpsc::error::TrySendError::Closed(WorkerMessage::Shutdown(_))) => {
+            Err(mpsc::error::TrySendError::Full(WorkerMessage::Shutdown { .. }))
+            | Err(mpsc::error::TrySendError::Closed(WorkerMessage::Shutdown { .. })) => {
                 self.status.queue_depth.fetch_sub(1, Ordering::Relaxed);
                 return json!({
                     "id": id,
@@ -629,9 +632,27 @@ impl ControlPlaneHandle {
     }
 
     pub async fn shutdown(&self) {
-        let (tx, rx) = oneshot::channel();
-        if self.tx.send(WorkerMessage::Shutdown(tx)).await.is_ok() {
-            let _ = rx.await;
+        let _ = self.shutdown_with_browser_disposition(false).await;
+    }
+
+    pub(crate) async fn shutdown_preserving_browsers(&self) -> bool {
+        self.shutdown_with_browser_disposition(true).await
+    }
+
+    async fn shutdown_with_browser_disposition(&self, preserve_browsers: bool) -> bool {
+        let (done, rx) = oneshot::channel();
+        if self
+            .tx
+            .send(WorkerMessage::Shutdown {
+                preserve_browsers,
+                done,
+            })
+            .await
+            .is_ok()
+        {
+            rx.await.is_ok()
+        } else {
+            false
         }
     }
 
@@ -1617,8 +1638,8 @@ fn enqueue_due_monitor_run(
                 ServiceTerminalPhase::QueueAdmission,
             );
         }
-        Err(mpsc::error::TrySendError::Full(WorkerMessage::Shutdown(_)))
-        | Err(mpsc::error::TrySendError::Closed(WorkerMessage::Shutdown(_))) => {
+        Err(mpsc::error::TrySendError::Full(WorkerMessage::Shutdown { .. }))
+        | Err(mpsc::error::TrySendError::Closed(WorkerMessage::Shutdown { .. })) => {
             status.queue_depth.fetch_sub(1, Ordering::Relaxed);
         }
     }
@@ -2215,10 +2236,16 @@ async fn run_worker(
                         .await;
                         status.set_state(WorkerState::Ready);
                     }
-                    WorkerMessage::Shutdown(done_tx) => {
+                    WorkerMessage::Shutdown { preserve_browsers, done } => {
                         status.set_state(WorkerState::Closing);
-                        close_browser(&mut state).await;
-                        let _ = done_tx.send(());
+                        if preserve_browsers {
+                            if let Some(mut manager) = state.browser.take() {
+                                manager.relinquish_browser_for_handoff();
+                            }
+                        } else {
+                            close_browser(&mut state).await;
+                        }
+                        let _ = done.send(());
                         break;
                     }
                 }

@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
+const TERMINAL_SHUTDOWN_RELEASE: &str = "workstation_control_relinquished_to_external_occupancy";
+
 /// Provider-neutral adoption posture for runtime-owner transfers.
 ///
 /// This preserves the established snake_case wire contract while keeping the
@@ -421,6 +423,16 @@ pub enum RuntimeLifecycleIntent {
         expected_owner_id: String,
         expected_owner_generation: u64,
     },
+    /// Fence all managed cleanup and control for the physically occupied profile.
+    RelinquishForTerminalShutdown {
+        claim: OwnerAuthorityClaim,
+        expected_transfer_nonce_digest: Option<String>,
+    },
+    /// Record physical exit only after the terminal executor verifies its exact
+    /// original process, browser listener, and profile controls are absent.
+    ConfirmRelinquishedBrowserClosed {
+        claim: OwnerAuthorityClaim,
+    },
     PreserveRetained {
         claim: OwnerAuthorityClaim,
     },
@@ -628,6 +640,8 @@ impl RuntimeOwnerRegistry {
                     || lifecycle.owner_generation != current.owner_generation
                     || lifecycle.lifecycle_state != RuntimeLaneLifecycleState::Terminal
                     || lifecycle.cleanup_obligation_state != CleanupObligationState::Satisfied
+                    || (externally_occupied_after_shutdown(&lifecycle)
+                        && !terminal_cleanup_evidence_complete(&lifecycle))
                     || registry
                         .principal_bindings
                         .get(&owner.profile_identity_digest)
@@ -911,6 +925,31 @@ impl RuntimeOwnerRegistry {
                 store_lifecycle(registry, lifecycle)?;
                 Ok(RuntimeLifecycleTransition::LegacyOwnerRevoked(owner))
             }
+            RuntimeLifecycleIntent::RelinquishForTerminalShutdown {
+                claim,
+                expected_transfer_nonce_digest,
+            } => registry.relinquish_for_terminal_shutdown(claim, expected_transfer_nonce_digest),
+            RuntimeLifecycleIntent::ConfirmRelinquishedBrowserClosed { claim } => {
+                let owner = registry
+                    .owner(&claim.profile_identity_digest)
+                    .filter(|owner| {
+                        OwnerAuthorityClaim::from_owner(owner) == claim
+                            && registry.is_terminally_relinquished(owner)
+                    })
+                    .ok_or("terminal_shutdown_physical_exit_owner_changed")?;
+                let mut lifecycle = registry.lifecycle_records[&owner.browser_id].clone();
+                for evidence in ["exact_process_exited", "profile_lock_released"] {
+                    if !lifecycle
+                        .terminal_evidence
+                        .iter()
+                        .any(|entry| entry == evidence)
+                    {
+                        lifecycle.terminal_evidence.push(evidence.to_string());
+                    }
+                }
+                store_lifecycle(registry, lifecycle.clone())?;
+                Ok(RuntimeLifecycleTransition::LaneUpdated(lifecycle))
+            }
             RuntimeLifecycleIntent::PreserveRetained { claim } => update_effect_owned_lane(
                 registry,
                 &claim,
@@ -981,6 +1020,84 @@ impl RuntimeOwnerRegistry {
                 Ok(RuntimeLifecycleTransition::LaneUpdated(lifecycle))
             }
         }
+    }
+
+    fn relinquish_for_terminal_shutdown(
+        &mut self,
+        claim: OwnerAuthorityClaim,
+        expected_transfer_nonce_digest: Option<String>,
+    ) -> Result<RuntimeLifecycleTransition, String> {
+        let mut owner = self
+            .owner(&claim.profile_identity_digest)
+            .cloned()
+            .filter(|owner| {
+                matches!(
+                    owner.state,
+                    ProfileOwnerState::Ready | ProfileOwnerState::Orphaned
+                ) && owner.owner_generation > 0
+                    && OwnerAuthorityClaim::from_owner(owner) == claim
+                    && !self.is_terminally_relinquished(owner)
+            })
+            .ok_or("terminal_shutdown_owner_compare_and_swap_mismatch")?;
+        let transfer = owner.pending_transfer.as_ref();
+        if transfer.map(|transfer| &transfer.request.transfer_nonce_digest)
+            != expected_transfer_nonce_digest.as_ref()
+            || transfer.is_some_and(|transfer| transfer.candidate_effect_capable)
+        {
+            return Err("terminal_shutdown_pending_transfer_changed".into());
+        }
+        let successor = owner
+            .owner_generation
+            .checked_add(1)
+            .ok_or("terminal_shutdown_owner_generation_exhausted")?;
+
+        // Alias qualification can remove an old index key. Stage that repair
+        // together with custody so a conflicting record cannot retire any peer.
+        let mut staged = self.clone();
+        let mut lifecycle = take_or_bootstrap_lifecycle(&mut staged, &owner)?;
+        if lifecycle.owner_generation != owner.owner_generation
+            || !lifecycle.terminal_evidence.is_empty()
+            || matches!(
+                lifecycle.lifecycle_state,
+                RuntimeLaneLifecycleState::Closing
+                    | RuntimeLaneLifecycleState::Terminal
+                    | RuntimeLaneLifecycleState::Quarantined
+            )
+        {
+            return Err("terminal_shutdown_owner_lifecycle_changed".into());
+        }
+        owner.owner_generation = successor;
+        owner.state = ProfileOwnerState::Orphaned;
+        owner.pending_transfer = None;
+        lifecycle.owner_generation = successor;
+        lifecycle.lifecycle_state = RuntimeLaneLifecycleState::Terminal;
+        lifecycle.cleanup_obligation_state = CleanupObligationState::Satisfied;
+        lifecycle
+            .terminal_evidence
+            .push(TERMINAL_SHUTDOWN_RELEASE.into());
+        staged
+            .owners
+            .insert(owner.profile_identity_digest.clone(), owner);
+        staged.revision = staged.revision.saturating_add(1);
+        store_lifecycle(&mut staged, lifecycle.clone())?;
+        *self = staged;
+        Ok(RuntimeLifecycleTransition::LaneUpdated(lifecycle))
+    }
+
+    /// Confirm the current generation relinquished Agent Browser cleanup as
+    /// well as control. The evidence survives a later exact physical close.
+    pub fn is_terminally_relinquished(&self, owner: &ProfileOwner) -> bool {
+        self.owner(&owner.profile_identity_digest) == Some(owner)
+            && owner.state == ProfileOwnerState::Orphaned
+            && owner.pending_transfer.is_none()
+            && self
+                .lifecycle_records
+                .get(&owner.browser_id)
+                .is_some_and(|lifecycle| {
+                    lifecycle.owner_generation == owner.owner_generation
+                        && lifecycle.profile_identity_digest == owner.profile_identity_digest
+                        && externally_occupied_after_shutdown(lifecycle)
+                })
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1317,6 +1434,20 @@ impl RuntimeOwnerRegistry {
         mut request: OwnerTransferRequest,
     ) -> Result<OwnerTransferProposal, OwnerTransferError> {
         validate_request(&request)?;
+        if self
+            .owner(&request.profile_identity_digest)
+            .is_some_and(|owner| {
+                self.is_terminally_relinquished(owner)
+                    && self
+                        .lifecycle_records
+                        .get(&owner.browser_id)
+                        .is_some_and(|lifecycle| !terminal_cleanup_evidence_complete(lifecycle))
+            })
+        {
+            return Err(transfer_error(
+                OwnerTransferFailureCode::UnsupportedOwnerState,
+            ));
+        }
         if !self.owners.contains_key(&request.profile_identity_digest)
             && request.mode == BrowserAdoptionMode::OrphanAdoption
             && request.expected_owner_id.is_none()
@@ -1768,6 +1899,15 @@ fn transfer_error(code: OwnerTransferFailureCode) -> OwnerTransferError {
     OwnerTransferError { code, message }
 }
 
+fn externally_occupied_after_shutdown(lifecycle: &RuntimeLifecycleRecord) -> bool {
+    lifecycle.lifecycle_state == RuntimeLaneLifecycleState::Terminal
+        && lifecycle.cleanup_obligation_state == CleanupObligationState::Satisfied
+        && lifecycle
+            .terminal_evidence
+            .iter()
+            .any(|evidence| evidence == TERMINAL_SHUTDOWN_RELEASE)
+}
+
 fn terminal_cleanup_evidence_complete(lifecycle: &RuntimeLifecycleRecord) -> bool {
     let process_absence_proven = lifecycle.terminal_evidence.iter().any(|evidence| {
         evidence == "exact_process_exited"
@@ -1923,6 +2063,177 @@ mod tests {
             selected_target_identity_digest: digest("target"),
             transfer_nonce_digest: digest("transfer"),
         }
+    }
+
+    #[test]
+    fn terminal_shutdown_relinquishment_releases_cleanup_and_rejects_recovery() {
+        let original = owner();
+        let old_claim = OwnerAuthorityClaim::from_owner(&original);
+        let mut registry = RuntimeOwnerRegistry::from_owner(original.clone());
+        let mut peer = owner();
+        peer.owner_id = "peer-owner".into();
+        peer.browser_id = "peer-browser".into();
+        peer.profile_identity_digest = digest("peer-profile");
+        registry.register_current_owner(peer.clone()).unwrap();
+        let pending = cooperative_request();
+        registry
+            .apply_lifecycle_transition(RuntimeLifecycleIntent::BeginTransfer(pending.clone()))
+            .unwrap();
+
+        let before = registry.clone();
+        for (claim, nonce) in [
+            (old_claim.clone(), Some(digest("different transfer"))),
+            (
+                {
+                    let mut stale = old_claim.clone();
+                    stale.owner_generation -= 1;
+                    stale
+                },
+                Some(pending.transfer_nonce_digest.clone()),
+            ),
+        ] {
+            assert!(registry
+                .apply_lifecycle_transition(RuntimeLifecycleIntent::RelinquishForTerminalShutdown {
+                    claim,
+                    expected_transfer_nonce_digest: nonce,
+                })
+                .is_err());
+            assert_eq!(registry, before);
+        }
+
+        let mut stale_cleanup = registry.clone();
+        stale_cleanup
+            .lifecycle_records
+            .get_mut(&original.browser_id)
+            .unwrap()
+            .terminal_evidence
+            .push("profile_lock_released".into());
+        let conflicting = stale_cleanup.clone();
+        assert!(stale_cleanup
+            .apply_lifecycle_transition(RuntimeLifecycleIntent::RelinquishForTerminalShutdown {
+                claim: old_claim.clone(),
+                expected_transfer_nonce_digest: Some(pending.transfer_nonce_digest.clone()),
+            })
+            .is_err());
+        assert_eq!(stale_cleanup, conflicting);
+
+        let outcome = registry
+            .apply_lifecycle_transition(RuntimeLifecycleIntent::RelinquishForTerminalShutdown {
+                claim: old_claim.clone(),
+                expected_transfer_nonce_digest: Some(pending.transfer_nonce_digest.clone()),
+            })
+            .unwrap();
+        let RuntimeLifecycleTransition::LaneUpdated(lifecycle) = outcome else {
+            panic!("missing lifecycle outcome")
+        };
+        assert_eq!(
+            lifecycle.lifecycle_state,
+            RuntimeLaneLifecycleState::Terminal
+        );
+        assert_eq!(
+            lifecycle.cleanup_obligation_state,
+            CleanupObligationState::Satisfied
+        );
+        assert!(!terminal_cleanup_evidence_complete(&lifecycle));
+        assert!(!registry.authorizes(&old_claim));
+        assert_eq!(registry.owner(&peer.profile_identity_digest), Some(&peer));
+        assert!(registry.authorizes(&OwnerAuthorityClaim::from_owner(&peer)));
+
+        let current = registry
+            .owner(&original.profile_identity_digest)
+            .unwrap()
+            .clone();
+        assert_eq!(current.owner_generation, original.owner_generation + 1);
+        assert!(registry.is_terminally_relinquished(&current));
+        let claim = OwnerAuthorityClaim::from_owner(&current);
+        assert!(registry
+            .apply_lifecycle_transition(RuntimeLifecycleIntent::BeginRecoveryClose {
+                claim: claim.clone()
+            })
+            .is_err());
+        let mut orphan = cooperative_request();
+        orphan.mode = BrowserAdoptionMode::OrphanAdoption;
+        orphan.expected_owner_generation = current.owner_generation;
+        assert_eq!(
+            registry.begin_transfer(orphan).unwrap_err().code,
+            OwnerTransferFailureCode::UnsupportedOwnerState
+        );
+
+        let mut next = original.clone();
+        next.owner_generation = current.owner_generation + 1;
+        next.process_instance_digest = digest("next-process");
+        let replace = RuntimeLifecycleIntent::ActivateTerminalReplacement {
+            owner: next,
+            process_group_id: Some(99),
+            package_launch_identity_digest: digest("new-package"),
+            boot_epoch: None,
+        };
+        assert!(registry
+            .apply_lifecycle_transition(replace.clone())
+            .is_err());
+        assert!(registry
+            .apply_lifecycle_transition(RuntimeLifecycleIntent::ConfirmRelinquishedBrowserClosed {
+                claim: old_claim
+            })
+            .is_err());
+        registry
+            .apply_lifecycle_transition(RuntimeLifecycleIntent::ConfirmRelinquishedBrowserClosed {
+                claim: claim.clone(),
+            })
+            .unwrap();
+        assert!(terminal_cleanup_evidence_complete(
+            &registry.lifecycle_records()[&original.browser_id]
+        ));
+        let revision = registry.revision();
+        registry
+            .apply_lifecycle_transition(RuntimeLifecycleIntent::ConfirmRelinquishedBrowserClosed {
+                claim,
+            })
+            .unwrap();
+        assert_eq!(registry.revision(), revision);
+        assert!(registry.apply_lifecycle_transition(replace).is_ok());
+        assert_eq!(registry.owner(&peer.profile_identity_digest), Some(&peer));
+    }
+
+    #[test]
+    fn terminal_shutdown_can_finish_prior_legacy_revoke_without_changing_ordinary_revoke() {
+        let original = owner();
+        let mut registry = RuntimeOwnerRegistry::from_owner(original.clone());
+        registry
+            .apply_lifecycle_transition(RuntimeLifecycleIntent::RevokeLegacyOwner {
+                profile_identity_digest: original.profile_identity_digest.clone(),
+                logical_browser_id: original.browser_id.clone(),
+                expected_daemon_session_route: original.daemon_session_route.clone(),
+                expected_owner_id: original.owner_id.clone(),
+                expected_owner_generation: original.owner_generation,
+            })
+            .unwrap();
+        let lifecycle = &registry.lifecycle_records()[&original.browser_id];
+        assert_eq!(
+            lifecycle.lifecycle_state,
+            RuntimeLaneLifecycleState::Retained
+        );
+        assert_eq!(
+            lifecycle.cleanup_obligation_state,
+            CleanupObligationState::Owned
+        );
+        let current = registry.owner(&original.profile_identity_digest).unwrap();
+        let claim = OwnerAuthorityClaim::from_owner(current);
+        let mut ordinary_recovery = registry.clone();
+        assert!(ordinary_recovery
+            .apply_lifecycle_transition(RuntimeLifecycleIntent::BeginRecoveryClose {
+                claim: claim.clone()
+            })
+            .is_ok());
+
+        registry
+            .apply_lifecycle_transition(RuntimeLifecycleIntent::RelinquishForTerminalShutdown {
+                claim,
+                expected_transfer_nonce_digest: None,
+            })
+            .unwrap();
+        let current = registry.owner(&original.profile_identity_digest).unwrap();
+        assert!(registry.is_terminally_relinquished(current));
     }
 
     #[test]

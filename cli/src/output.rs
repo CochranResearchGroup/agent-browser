@@ -5819,6 +5819,8 @@ agent-browser install - Install browser binaries
 
 Usage: agent-browser install [--with-deps] [--with-remote-view-privileges]
        agent-browser install workstation <--dry-run|--apply> [--json] [--progress-json] [--force-browserless-upgrade] [--runtime-replacement-policy <preserve|full-shutdown>] [--expected-runtime-replacement-plan-digest <sha256>] [--dashboard-port <port>] [--guacamole-port <port>]
+       agent-browser install workstation shutdown plan [--preserve <browser-id>] [--close <browser-id>] [--json]
+       agent-browser install workstation shutdown apply --plan <path> --expected-digest <sha256> [--json]
        agent-browser install workstation status [--json]
        agent-browser install workstation recover --transaction-id <id> [--json]
        agent-browser install workstation finalize [--json]
@@ -6170,6 +6172,12 @@ Options:
                        Preserve live runtime continuity by default, or explicitly close owned runtime sessions
   --expected-runtime-replacement-plan-digest <sha256>
                        Optional full-shutdown target pin; if supplied, must equal the current observed plan digest
+  --preserve <browser-id>
+                       Keep the exact browser externally occupied during workstation shutdown (repeatable)
+  --close <browser-id> End and close a positively owned browser during workstation shutdown (repeatable)
+  --plan <path>        Read the reviewed workstation shutdown JSON plan
+  --expected-digest <sha256>
+                       Bind shutdown apply to the reviewed plan digest
   --dashboard-port <port>
                        Set the workstation dashboard port (default: 4848)
   --guacamole-port <port>
@@ -6195,6 +6203,8 @@ Examples:
   agent-browser install workstation --apply --json
   agent-browser install workstation --apply --json --progress-json 2>install-progress.jsonl
   agent-browser install workstation --apply --force-browserless-upgrade --json
+  agent-browser install workstation shutdown plan --preserve <browser-id> --json
+  agent-browser install workstation shutdown apply --plan ./shutdown-plan.json --expected-digest <sha256> --json
   agent-browser install workstation --dry-run --runtime-replacement-policy full-shutdown --json
   agent-browser install workstation --apply --runtime-replacement-policy full-shutdown --expected-runtime-replacement-plan-digest <sha256> --json
   agent-browser install workstation live --json  # Advisory live-work observation
