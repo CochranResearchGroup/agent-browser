@@ -8543,6 +8543,7 @@ Environment:
                                   Redeem a host-issued settings grant using the exact setting
                                   command followed by --delegation-id ID.
                                   Protected mode requires supervisor isolation.
+                                  Conflicting modes on a shared browser withhold commands.
                                   Get fresh references after a mode change.
                                   Unsupported commands are withheld.
   AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET  Private dashboard status and settings socket.

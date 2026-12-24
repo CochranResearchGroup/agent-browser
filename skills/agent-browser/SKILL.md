@@ -20,6 +20,9 @@ during an outage. An authenticated operator can direct Codex to change a
 persistent setting. Redeem only the exact `sanitizer settings … --delegation-id ID`
 command authorized by the trusted host. Refresh references after the change.
 Dashboard private previews require a verified operator and selected tab.
+Conflicting modes in a shared browser can withhold commands. Use fresh
+references when the supervisor resumes the task. Verify uncertain actions
+before attempting them again.
 
 For signed-in work, [select an existing profile](references/service-troubleshooting.md#select-an-existing-profile) by account and service first. A service-only miss can hide a working session. The same guide covers retention and native Remote View. A symlink and its target share a physical directory. Keep the same profile ID. Linux skips version probes for Windows `.exe` files.
 

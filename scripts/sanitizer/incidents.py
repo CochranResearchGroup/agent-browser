@@ -6,7 +6,7 @@ from gateway import Policy, Runtime, Session
 
 
 class IncidentRuntime(Runtime):
-    """Admit sessions through open_session and forward trusted broker notices here.
+    """Track protected bindings from admission and accept trusted broker notices.
 
     The supervisor owns the runtime and its command endpoint. An exposed
     runtime cannot be reconfigured. Broker containment keeps its session
@@ -15,6 +15,7 @@ class IncidentRuntime(Runtime):
 
     def __init__(self, policy=Policy(), *, isolated, settings=None):
         super().__init__(policy, isolated=isolated, settings=settings)
+        # A late exposure notice can name a delivery made by a departed task.
         self._bindings = set()
         self._quarantined = False
 
@@ -25,12 +26,14 @@ class IncidentRuntime(Runtime):
         return host.broker, host.identity.session
 
     def open_session(self, profile, ordinary, *, host=None, authorize=lambda enabled: True):
-        binding = self._binding(host)
+        return Session(profile, ordinary, host=host, runtime=self, authorize=authorize)
+
+    def _admit(self, session, requested):
+        binding = self._binding(session._host)
         with self._lock:
-            session = Session(profile, ordinary, host=host, runtime=self, authorize=authorize)
+            super()._admit(session, requested)
             if binding is not None:
                 self._bindings.add(binding)
-            return session
 
     def _configure(self, session, policy, host):
         binding = self._binding(host)

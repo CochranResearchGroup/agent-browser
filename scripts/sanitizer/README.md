@@ -114,10 +114,20 @@ Pass the store to `Runtime(..., settings=store)` or
 revision before admission and final delivery, even when another process
 owns the dashboard socket. It invalidates pending replies and protected
 element references on change. A browser sharing incompatible profile modes
-withholds agent commands until the host can admit a consistent mode. A
-supervisor using this store changes policy through owner controls. Provide
-ordinary automation bound to the same page and keep independent access
-checks for both modes.
+withholds agent commands. Admit incompatible tasks in a separately isolated
+browser or wait until the shared browser's active sessions agree. Call
+`session.close()` from the trusted supervisor on task completion or cancellation.
+It withdraws that session and fences pending replies while preserving its page.
+Use `serve(..., close_on_stop=True)` when the task's command listener owns the
+admission, including cleanup if the listener fails to start. An operator or
+short-lived transport can leave that option unset
+so the supervisor retains the session. For immediate cancellation, close the
+session before stopping its listener. Each new task needs a fresh admission.
+Never replay an action whose reply was withheld.
+
+A supervisor using this store changes policy through owner controls. Provide
+ordinary automation bound to the same page and keep independent access checks
+for both modes.
 
 Construct `OperatorSettings(store, profiles=…)` with profile IDs from the
 trusted host catalog. Mount it before any page exists or pass it to

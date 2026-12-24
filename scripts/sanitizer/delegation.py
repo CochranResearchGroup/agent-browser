@@ -330,6 +330,10 @@ class DelegatedSession:
             raise ValueError("settings do not match the delegated runtime and owner")
         self._settings = settings
 
+    def close(self):
+        """Withdraw the underlying task admission when its listener ends."""
+        self._session.close()
+
     def command(self, argv):
         return self._command(argv, lambda response: response)
 

@@ -5342,6 +5342,10 @@ configured socket refuses commands. If the protected service disconnects,
 status reports **Unavailable · Blocked** and retains the last successful
 protected delivery time.
 
+When tasks sharing one browser have conflicting modes, the supervisor
+withholds commands until the active sessions agree or the tasks use
+separately isolated browsers. Get a fresh snapshot after the task resumes.
+
 With a delegation-aware supervisor, plain status identifies the agent's own
 session with `self` authority. Run
 `agent-browser sanitizer status --delegation-id ID` only with the single-use

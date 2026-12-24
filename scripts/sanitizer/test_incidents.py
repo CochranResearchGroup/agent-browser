@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from sanitizer.delivery import BLOCKED, OFF, ON, PASS, Identity, Refused
 
-from gateway import Policy
+from gateway import Policy, Session
 from incidents import IncidentRuntime
 from protected import BrowserHost
 from test_protected import fixture
@@ -84,7 +84,7 @@ class IncidentTest(unittest.TestCase):
                 broker, Identity("host", "demo", "agent-browser", "shared"), page,
                 host.endpoint, host.authorize,
             )
-            shared = runtime.open_session("demo", None, host=shared_host)
+            shared = Session("demo", None, host=shared_host, runtime=runtime)
             original_ref = button(session)["ref"]
             self.assertEqual(button(shared)["name"], "Customer")
             pending = broker.capture(host.identity, "MarkerABC")
