@@ -10,7 +10,9 @@ import { createMcpStdioClient, createSmokeContext } from './smoke-utils.js';
 
 const binary = process.env.AGENT_BROWSER_SMOKE_AGENT_BROWSER_CMD;
 const chrome = process.env.AGENT_BROWSER_SMOKE_BROWSER_EXECUTABLE;
-assert(process.platform === 'linux' && binary?.startsWith('/') && chrome?.startsWith('/'),
+const browserless = process.argv[2] === '--browserless';
+assert(process.argv.length === (browserless ? 3 : 2), 'Only --browserless is supported');
+assert(process.platform === 'linux' && binary?.startsWith('/') && (browserless || chrome?.startsWith('/')),
   'Pin absolute local Linux candidate and browser executables');
 const context = createSmokeContext({ prefix: 'ab-terminal-', sessionPrefix: 'terminal' });
 const executable = realpathSync(binary);
@@ -31,7 +33,6 @@ context.env = {
   XDG_DATA_HOME: join(context.tempHome, 'data'),
 };
 mkdirSync(context.env.XDG_RUNTIME_DIR, { mode: 0o700 });
-const client = createMcpStdioClient({ context, args: ['mcp', 'serve'], onFatal: () => {} });
 const captured = new Map();
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function procIdentity(pid) {
@@ -78,7 +79,7 @@ function cli(...args) {
     env: context.env, encoding: 'utf8', timeout: 35000,
   }));
 }
-async function request(method, params) {
+async function request(client, method, params) {
   let timer;
   try {
     return await Promise.race([
@@ -96,11 +97,71 @@ async function browserVersion(port) {
   assert(response.ok, 'Observe the original local CDP endpoint');
   return (await response.json()).webSocketDebuggerUrl;
 }
-try {
-  await request('initialize', { protocolVersion: '2025-06-18', capabilities: {},
+function seedFailedUpgrade() {
+  const adoption = join(context.agentHome, 'runtime-adoption');
+  const transactionDir = join(adoption, 'transactions');
+  mkdirSync(transactionDir, { recursive: true, mode: 0o700 });
+  const drain = join(adoption, 'admission-drain.json');
+  writeFileSync(drain, 'stale malformed drain', { mode: 0o600 });
+  const corpus = JSON.parse(readFileSync(new URL('../docs/dev/fixtures/runtime-adoption/schema-samples.v1.json', import.meta.url)));
+  const failed = { ...corpus.upgradeTransaction, state: 'failed_preserved_old_generation' };
+  const transaction = join(transactionDir, 'failed-fixture.json');
+  const failedBytes = JSON.stringify(failed);
+  writeFileSync(transaction, failedBytes, { mode: 0o600 });
+  const staleDirectory = join(context.socketDir, 'runtime-hosts', 'stale');
+  mkdirSync(staleDirectory, { recursive: true, mode: 0o700 });
+  const unrelated = procIdentity(process.pid);
+  assert(unrelated);
+  writeFileSync(join(staleDirectory, 'runtime-host.identity.json'), JSON.stringify({
+    pid: unrelated.pid, executablePath: unrelated.executable, startToken: 'linux:stale:0',
+  }), { mode: 0o600 });
+  return { drain, transaction, failedBytes, unrelated };
+}
+function verifyHistory(applied, { drain, transaction, failedBytes, unrelated }) {
+  const { postconditions } = applied.result;
+  assert.equal(postconditions.drain[0].state, 'malformed_retained');
+  assert(postconditions.transactions.some((record) =>
+    record.name === 'upgrade_transaction:failed-fixture.json'
+      && record.transactionState === 'failed_preserved_old_generation'));
+  assert(postconditions.transactions.some((record) =>
+    record.state === 'stale_recorded_process_absent' && record.name.endsWith('/stale')));
+  assert(sameProcess(unrelated), 'Stale PID evidence never authorizes a signal to its current occupant');
+  assert.equal(readFileSync(drain, 'utf8'), 'stale malformed drain');
+  assert.equal(readFileSync(transaction, 'utf8'), failedBytes);
+}
+function verifyReplay(applied, planPath, plan) {
+  const original = readFileSync(applied.receipt);
+  const replay = cli('apply', '--plan', planPath, '--expected-digest', plan.digest);
+  assert.equal(replay.replayed, true);
+  assert.deepEqual(readFileSync(applied.receipt), original);
+}
+
+function runBrowserless() {
+  const history = seedFailedUpgrade();
+  const plan = cli('plan');
+  assert.equal(plan.targets.root, context.tempHome);
+  for (const key of ['browsers', 'units', 'machinery', 'blockers']) {
+    assert.deepEqual(plan.targets[key], [], key);
+  }
+  const planPath = join(context.tempHome, 'terminal-plan.json');
+  writeFileSync(planPath, JSON.stringify(plan), { mode: 0o600 });
+  const args = ['apply', '--plan', planPath, '--expected-digest'];
+  assert.throws(() => cli(...args, '0'.repeat(64)), (error) =>
+    error.status === 1 && JSON.parse(error.stdout).error === 'terminal_shutdown_plan_identity_mismatch');
+  const applied = cli(...args, plan.digest);
+  assert.equal(applied.result.phase, 'completed');
+  assert.equal(applied.replayed, false);
+  verifyHistory(applied, history);
+  verifyReplay(applied, planPath, plan);
+  console.log(JSON.stringify({ success: true, browserless: true, candidateSha256 }));
+}
+
+async function runBrowser() {
+  const client = createMcpStdioClient({ context, args: ['mcp', 'serve'], onFatal: () => {} });
+  await request(client, 'initialize', { protocolVersion: '2025-06-18', capabilities: {},
     clientInfo: { name: 'terminal-shutdown-fixture', version: '1' } });
   client.notify('notifications/initialized');
-  const opened = await request('tools/call', { name: 'browser_open', arguments: {
+  const opened = await request(client, 'tools/call', { name: 'browser_open', arguments: {
     serviceName: 'terminal-shutdown-fixture', agentName: 'terminal-shutdown-fixture',
     taskName: 'Preserve local browser during terminal shutdown', taskKey: 'terminal',
     profile: 'terminal-preserve', profileMode: 'persistent',
@@ -122,28 +183,21 @@ try {
   const port = Number(readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]);
   const endpoint = await browserVersion(port);
 
-  const adoption = join(context.agentHome, 'runtime-adoption');
-  const transactionDir = join(adoption, 'transactions');
-  mkdirSync(transactionDir, { recursive: true, mode: 0o700 });
-  const drain = join(adoption, 'admission-drain.json');
-  writeFileSync(drain, 'stale malformed drain', { mode: 0o600 });
-  const corpus = JSON.parse(readFileSync(new URL('../docs/dev/fixtures/runtime-adoption/schema-samples.v1.json', import.meta.url)));
-  const failed = { ...corpus.upgradeTransaction, state: 'failed_preserved_old_generation' };
-  const transaction = join(transactionDir, 'failed-fixture.json');
-  const failedBytes = JSON.stringify(failed);
-  writeFileSync(transaction, failedBytes, { mode: 0o600 });
-  const staleDirectory = join(context.socketDir, 'runtime-hosts', 'stale');
-  mkdirSync(staleDirectory, { recursive: true, mode: 0o700 });
-  const unrelated = procIdentity(process.pid);
-  assert(unrelated);
-  writeFileSync(join(staleDirectory, 'runtime-host.identity.json'), JSON.stringify({
-    pid: unrelated.pid, executablePath: unrelated.executable, startToken: 'linux:stale:0',
-  }), { mode: 0o600 });
+  const history = seedFailedUpgrade();
   const draft = cli('plan');
   assert.equal(draft.targets.browsers.length, 1);
   assert.equal(draft.targets.browsers[0].disposition, 'reject_as_ambiguous');
   const plan = cli('plan', '--preserve', draft.targets.browsers[0].id);
+  assert.equal(plan.targets.root, context.tempHome);
+  assert.deepEqual(plan.targets.units, []);
   assert.deepEqual(plan.targets.blockers, []);
+  assert.equal(plan.targets.browsers.length, 1);
+  assert.equal(plan.targets.browsers[0].disposition, 'preserve');
+  for (const target of plan.targets.machinery) {
+    const owned = captured.get(target.process.pid);
+    assert(owned && owned.executable === executable && sameProcess(owned),
+      'Only the exact fixture candidate processes may be retired');
+  }
   assert.equal(plan.targets.browsers[0].process.pid, browser.pid);
   assert.equal(plan.targets.browsers[0].blocker, null);
   assert(plan.targets.machinery.some((target) => target.process.pid === host.pid));
@@ -155,10 +209,7 @@ try {
   assert.equal(applied.result.postconditions.machinery.exactProcessesAbsent, true);
   assert.equal(applied.result.postconditions.listeners.runtimeSocketListenersAbsent, true);
   assert.equal(applied.result.postconditions.browsers[0].profile, 'externally_occupied');
-  assert.equal(applied.result.postconditions.drain[0].state, 'malformed_retained');
-  assert(applied.result.postconditions.transactions.some((record) =>
-    record.state === 'stale_recorded_process_absent' && record.name.endsWith('/stale')));
-  assert(sameProcess(unrelated), 'Stale PID evidence never authorizes a signal to its current occupant');
+  verifyHistory(applied, history);
   const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
   const database = new DatabaseSync(join(context.agentHome, 'service', 'runtime.sqlite3'), { readOnly: true });
   try {
@@ -172,14 +223,11 @@ try {
     database.close();
   }
 
-  assert.equal(readFileSync(drain, 'utf8'), 'stale malformed drain');
-  assert.equal(readFileSync(transaction, 'utf8'), failedBytes);
   assert(sameProcess(browser), 'Same physical Chromium survives');
   assert(!sameProcess(host), 'Original owner exits');
   assert.equal(await browserVersion(port), endpoint);
   assert.equal(readlinkSync(join(profile, 'SingletonLock')), lock);
-  const replay = cli('apply', '--plan', planPath, '--expected-digest', plan.digest);
-  assert.equal(replay.replayed, true);
+  verifyReplay(applied, planPath, plan);
   assert(sameProcess(browser), 'Reapplying the reviewed plan leaves the original browser live');
   assert.equal(createHash('sha256').update(readFileSync(executable)).digest('hex'), candidateSha256);
   console.log(JSON.stringify({
@@ -187,11 +235,18 @@ try {
     runtimeHost: host.pid, browser: browser.pid, planDigest: plan.digest,
     custodyReleased: true, profileOccupied: true, replayVerified: true,
   }));
+}
+
+try {
+  if (browserless) runBrowserless();
+  else await runBrowser();
 } finally {
   for (const record of ownedProcesses()) captured.set(record.pid, record);
   const cleanup = fileURLToPath(new URL('./viewer-fixture-signals.py', import.meta.url));
   const identities = [...captured.values()].map(({ pid, start }) => `${pid}:${start}`);
-  execFileSync('/usr/bin/python3', ['-I', cleanup, 'TERM', ...identities], { timeout: 10000 });
+  if (identities.length && !browserless) {
+    execFileSync('/usr/bin/python3', ['-I', cleanup, 'TERM', ...identities], { timeout: 10000 });
+  }
   await waitFor(() => ownedProcesses().length === 0 && ![...captured.values()].some(sameProcess),
     'Zero exact fixture-owned process residue');
   console.log('Fixture census: zero owned process residue');

@@ -26,8 +26,22 @@ outside this packet.
 
 The provider-free source checks passed 126 Lease Authority tests, 12 focused
 terminal shutdown CLI tests, and two existing session transaction regressions.
-The Lease Authority architecture checker reports the same existing
-`browser_host_return_tests.rs` diagnostic on the baseline and candidate.
+The Lease Authority architecture check and its self-test now distinguish the
+host-control dispatch journal in the included return tests from the protected
+runtime-owner registry. The negative fixture rejects direct registry access.
+
+Run the browserless check against a pinned Linux candidate without launching
+Chrome or starting an MCP host.
+
+```bash
+AGENT_BROWSER_SMOKE_AGENT_BROWSER_CMD=/absolute/candidate/agent-browser \
+node scripts/smoke-install-workstation-terminal-shutdown.js --browserless
+```
+
+The check requires an empty target inventory, rejects a wrong plan digest,
+and verifies that the receipt identifies the failed transaction, malformed
+drain and stale PID record. Replaying the completed plan must leave the
+receipt bytes unchanged. Browser preservation requires the separate run below.
 
 The isolated browser fixture uses a throwaway home, runtime socket, and
 persistent profile. It creates failed upgrade and malformed drain evidence,
