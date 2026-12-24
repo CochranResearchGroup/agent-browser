@@ -2426,6 +2426,85 @@ fn ordinary_first_open_admits_exact_profile_and_reuses_tab_with_navigation_histo
     assert_eq!(calls.get(), 1);
 }
 
+#[cfg(unix)]
+fn install_catalog_symlink(fixture: &Fixture) -> std::path::PathBuf {
+    let directory = fixture.root.join("physical");
+    let alias = fixture.root.join("linked");
+    std::fs::create_dir(&directory).unwrap();
+    std::os::unix::fs::symlink(&directory, &alias).unwrap();
+    let mut catalog = fixture.store(false).load_profile_catalog().unwrap().catalog;
+    let entry = catalog.profiles.get_mut("profile-a").unwrap();
+    entry.user_data_dir = alias.to_string_lossy().into_owned();
+    fixture.store(false).save_profile_catalog(&catalog).unwrap();
+    alias
+}
+
+#[cfg(unix)]
+#[test]
+fn ordinary_open_accepts_physical_path_for_catalog_symlink() {
+    let fixture = Fixture::new();
+    let directory = install_catalog_symlink(&fixture).canonicalize().unwrap();
+    let calls = Rc::new(Cell::new(0));
+    let provider = Rc::new(RefCell::new(Provider::default()));
+    let mut consumer = host(&fixture, provider, calls.clone());
+    let command = serde_json::json!({
+        "action":"navigate", "runtimeProfile":"profile-a", "profile":directory,
+        "url":"https://synthetic.example/", "activityAtMs":100
+    });
+    let opened = consumer
+        .execute_managed_command("Alice", &command)
+        .unwrap()
+        .unwrap();
+    assert_eq!(opened["success"], true, "{opened}");
+    assert_eq!(opened["browserSession"]["profileId"], "profile-a");
+    assert_eq!(calls.get(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn named_session_navigation_accepts_catalog_symlink() {
+    let fixture = Fixture::new();
+    let alias = install_catalog_symlink(&fixture);
+    let calls = Rc::new(Cell::new(0));
+    let provider = Rc::new(RefCell::new(Provider::default()));
+    let mut consumer = host(&fixture, provider, calls.clone());
+    let response = consumer.handle_command(&serde_json::json!({
+        "action":"browser_session_navigate", "sessionName":"Alice", "profileId":"profile-a",
+        "runtimeProfile":"profile-a", "profile":alias, "url":"https://synthetic.example/", "activityAtMs":100
+    }));
+    assert_eq!(response["success"], true, "{response}");
+    assert_eq!(response["data"]["profileId"], "profile-a");
+    assert_eq!(calls.get(), 1);
+    let persisted = fixture.store(false).load_profile_catalog().unwrap().catalog;
+    assert_eq!(
+        persisted.profiles["profile-a"].user_data_dir,
+        alias.to_string_lossy()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn explicit_profile_symlink_rejects_second_identity_before_launch() {
+    let fixture = Fixture::new();
+    let directory = install_catalog_symlink(&fixture).canonicalize().unwrap();
+    let calls = Rc::new(Cell::new(0));
+    let provider = Rc::new(RefCell::new(Provider::default()));
+    let mut consumer = host(&fixture, provider, calls.clone());
+    let command = serde_json::json!({
+        "action":"navigate", "runtimeProfile":"second", "profile":directory,
+        "url":"https://synthetic.example/", "activityAtMs":100
+    });
+    assert_eq!(
+        consumer
+            .execute_managed_command("Alice", &command)
+            .unwrap_err(),
+        "browser_session_profile_selector_conflict"
+    );
+    assert_eq!(calls.get(), 0);
+    let persisted = fixture.store(false).load_profile_catalog().unwrap().catalog;
+    assert!(!persisted.profiles.contains_key("second"));
+}
+
 #[test]
 fn named_session_navigation_registers_explicit_profile_before_open() {
     let fixture = Fixture::new();

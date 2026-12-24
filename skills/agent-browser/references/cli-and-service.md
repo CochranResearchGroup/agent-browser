@@ -5358,7 +5358,9 @@ transaction before continuing.
 
 ## Account and service lookup
 
-For a named account and service, resolve the profile in the registry before opening a task. Use `agent-browser service profiles lookup --account-id '<account>' --target-service-id '<service-id>' --json`. Confirm the selected record contains both the requested account and service, then pass its registry ID to `browser_open` with `profileMode: "existing"`. Use `--search` for free-text hints. If a display-label search misses, retry with the structured fields before reporting the profile missing.
+[Select an existing profile](service-troubleshooting.md#select-an-existing-profile)
+using the requested account and service. Follow the account-only branch if a
+service search misses. Use the selector conflict checks if opening fails.
 
 ## Shared authentication run roles
 

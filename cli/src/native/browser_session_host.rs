@@ -3116,6 +3116,14 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         Ok(())
     }
 
+    // Imported profiles can retain a symlink. Compare the physical directory
+    // without rewriting the durable catalog or resolving relative paths.
+    fn matches_profile_directory(stored: &str, canonical: &Path) -> bool {
+        let stored = Path::new(stored);
+        stored == canonical
+            || (stored.is_absolute() && stored.canonicalize().is_ok_and(|path| path == canonical))
+    }
+
     /// Register an explicitly selected profile path using the same identity
     /// checks for ordinary commands and remote-view opens.
     fn register_explicit_profile(&mut self, command: &serde_json::Value) -> Result<(), String> {
@@ -3139,9 +3147,8 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             let path = path
                 .canonicalize()
                 .map_err(|_| "browser_session_explicit_profile_path_invalid")?;
-            let path = path.to_string_lossy().into_owned();
             if let Some(existing) = self.catalog.profiles.get(id) {
-                if existing.user_data_dir != path {
+                if !Self::matches_profile_directory(&existing.user_data_dir, &path) {
                     return Err("browser_session_profile_selector_conflict".into());
                 }
             } else {
@@ -3149,7 +3156,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                     .catalog
                     .profiles
                     .values()
-                    .any(|profile| profile.user_data_dir == path)
+                    .any(|profile| Self::matches_profile_directory(&profile.user_data_dir, &path))
                 {
                     return Err("browser_session_profile_selector_conflict".into());
                 }
@@ -3160,7 +3167,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                         manual_login_url: None,
                         id: id.into(),
                         name: id.into(),
-                        user_data_dir: path,
+                        user_data_dir: path.to_string_lossy().into_owned(),
                         kind: agent_browser_service_model::BrowserProfileKind::Named,
                     },
                 );
@@ -4606,9 +4613,19 @@ where
                         .map(|allocation| &allocation.profile),
                 )
                 .filter(|profile| {
-                    profile.id == value
-                        || (field == "profile"
-                            && (profile.name == value || profile.user_data_dir == value))
+                    if field != "profile" || profile.id == value {
+                        return profile.id == value;
+                    }
+                    if profile.name == value || profile.user_data_dir == value {
+                        return true;
+                    }
+                    // Only resolve an alternate spelling for the explicitly named ID.
+                    let path = Path::new(value);
+                    optional_string(command, "runtimeProfile") == Some(profile.id.as_str())
+                        && path.is_absolute()
+                        && path.canonicalize().is_ok_and(|canonical| {
+                            Self::matches_profile_directory(&profile.user_data_dir, &canonical)
+                        })
                 })
                 .map(|profile| profile.id.clone())
                 .collect::<Vec<_>>();

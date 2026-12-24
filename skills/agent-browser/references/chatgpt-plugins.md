@@ -1,5 +1,7 @@
 # Connect or qualify a ChatGPT plugin
 
+If you have no task, [select an existing profile](service-troubleshooting.md#select-an-existing-profile) first.
+
 Verify the [account and workspace](family-identity.md), then open **Plugins → Manage**.
 For inventory or connection status, report the visible state and stop.
 Before reusing an existing integration, verify its stable app ID, exact endpoint
