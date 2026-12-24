@@ -2,6 +2,21 @@
 schema_version: 1
 work_item_tracking: required
 lanes:
+  - id: P319
+    product_lane: PL-PLATFORM
+    objective: Manage Sanitizer across Agent Browser with operator-directed delegation
+    plan: docs/dev/plans/0319-2026-12-24-sanitizer-controls.md
+    branch: platform/p319
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#1030]
+    plan_state: IN_PROGRESS
+    custody_state: BRANCH_OWNED
+    dependencies: []
+    overlaps: [P316, P318]
+    reconciled_overlaps: ["P319 owns Sanitizer management and integration. Preserve P316 discovery and P318 supervised delivery."]
+    validation_status: "Approved scope and GitHub blockers verified. Local implementation in progress. Installed acceptance pending."
+    updated_at: 2026-12-24
   - id: P318
     product_lane: PL-PLATFORM
     objective: Protect browser observations using shared Sanitizer
