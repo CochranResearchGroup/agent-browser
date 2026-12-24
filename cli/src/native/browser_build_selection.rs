@@ -252,6 +252,16 @@ fn version_output(path: &Path) -> Option<(String, String)> {
         process::CommandExt,
     };
     use std::process::{Command, Stdio};
+    // WSL can start a Windows GUI even for --version. Its process is outside
+    // the Unix probe group and cannot use the private Linux profile path.
+    #[cfg(target_os = "linux")]
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        return None;
+    }
+
     let root = std::env::temp_dir().join(format!(
         "agent-browser-build-probe-{}",
         uuid::Uuid::new_v4()
@@ -987,6 +997,29 @@ mod testing_brand_tests {
         std::fs::remove_file(&path).unwrap();
         assert!(!inventory_executable(&path).available);
         std::fs::remove_dir(&root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn windows_executable_is_never_started_for_a_unix_version_probe() {
+        let root = std::env::temp_dir().join(format!("probe-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let marker = root.join("started");
+        for name in ["chrome.exe", "chrome.EXE"] {
+            let executable = root.join(name);
+            std::fs::write(
+                &executable,
+                "#!/bin/sh\n: > \"${0%/*}/started\"\necho 'Chromium 123.4'\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let evidence = inspect_executable(&executable);
+            assert!(!marker.exists(), "inventory launched {name}");
+            assert!(evidence.version.is_none());
+            reject_testing_chrome(&executable).unwrap();
+            assert!(!marker.exists(), "brand check launched {name}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

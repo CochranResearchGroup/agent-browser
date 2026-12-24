@@ -1,5 +1,7 @@
 # Claude web connectors
 
+If you have no task, [select an existing profile](service-troubleshooting.md#select-an-existing-profile) first.
+
 SiteGuide candidate v1
 
 Use the existing Agent Browser task for **claude.ai**. For Claude Code or a

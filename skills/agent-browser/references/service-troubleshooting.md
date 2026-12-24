@@ -1,12 +1,58 @@
 # Shared browser troubleshooting
 
-## Can the task use the right profile?
+## Select an existing profile
 
-Use a disposable profile for isolated work. For an existing account, resolve
-the account and service with `agent-browser service profiles lookup` before
-opening a task. Verify the application account and organization on the page.
-If the saved profile needs seeding, follow its readiness instructions. Keep
-credentials inside the approved private channel.
+Reuse an existing task by ID. For a new task with a named account, start here.
+
+```sh
+agent-browser service profiles lookup --account-id '<account>' --target-service-id '<service-id>' --json
+```
+
+Check `data.rankedProfiles`, including each profile's `accountIds`,
+`targetServiceIds` and `authenticatedServiceIds`. A service-only search can
+miss a session held in a shared sign-in profile. If necessary, repeat with
+only the account ID. Use `--search` for labels.
+
+- Prefer an exact account and service pair. A service match alone can belong
+  to someone else.
+- `selectedProfileMatch.reason` can be `account_match` even when the target
+  service is absent. Treat a unique, authorized account match as a candidate
+  for a read-only check. For example, a Google profile may already be signed
+  into Claude. Check the profile access policy and readiness first.
+- If multiple candidates remain, resolve the requested workspace or ask
+  which profile to use. Never try a series of accounts.
+
+Pass the registry ID to `browser_open` with `profileMode: "existing"` and a
+fresh task key. Verify the email and active workspace in the site's account menu
+before any changes. For Claude, open the sidebar account menu. For ChatGPT,
+check Settings → Account and the workspace switcher. Stop on a mismatch.
+If signed out, follow the profile's sign-in guidance. Keep credentials private.
+Use disposable profiles for isolated work without an existing identity.
+
+### Selector conflict
+
+On `browser_session_profile_selector_conflict`, inspect the original outcome
+and active sessions first. Never replay an uncertain action. Compare the
+registry ID and directory with `agent-browser --json runtime list` and the
+registered catalog entry. Compare paths with `realpath`. Stop for different
+IDs, different directories, ambiguous ownership or a conflicting lease.
+
+A configured symlink and its resolved path can select the same directory yet
+fail a literal path comparison. If the original open had no effect, the
+catalog ID is unique and no active owner holds the profile, select the ID
+alone. When the default configuration injects the duplicate path, use a
+private, invocation-only config that omits that path and preserves required
+launch and policy settings. Leave the original config and catalog intact.
+
+```sh
+agent-browser --config "$CONFIG" --runtime-profile "$PROFILE_ID" --session "$SESSION" open "$URL"
+agent-browser --config "$CONFIG" --runtime-profile "$PROFILE_ID" --session "$SESSION" snapshot -i
+```
+
+Use a unique session name. Verify the account again. Close only this session
+with the same flags and `close`. Do not move, copy or reset the profile.
+
+### Shared tasks
 
 Give each workflow a separate task and tab. Reuse a compatible retained
 browser through the service. If another principal holds the lease, wait or

@@ -10,7 +10,7 @@ With `AGENT_BROWSER_SANITIZER_SOCKET`, check `agent-browser sanitizer status`. R
 
 ## Working with browsers
 
-- For shared profiles, retention and native Remote View, read [Service troubleshooting](references/service-troubleshooting.md).
+- For signed-in work, [select an existing profile](references/service-troubleshooting.md#select-an-existing-profile) by account and service first. A service-only miss can hide a working session. The same guide covers retention and native Remote View.
 - To develop or repair a SiteGuide, explore an app or report a defect, read [SiteGuide testing](references/siteguide-testing.md).
 - To inspect an authorized Electron app, read [Electron](references/electron.md).
 
