@@ -318,6 +318,31 @@ the database unchanged. It also reuses the retained Compose project label so
 the existing containers are reconciled in place. A retained container without
 a usable password or project label fails closed.
 
+### Terminal workstation shutdown
+
+Start with <code>agent-browser install workstation shutdown plan --json</code>
+to look up browser IDs, runtime processes, and user units. Regenerate the plan
+with one explicit <code>--preserve &lt;browser-id&gt;</code> or
+<code>--close &lt;browser-id&gt;</code> per browser. Review the plan and save it
+as private JSON.
+
+```bash
+agent-browser install workstation shutdown plan --preserve <browser-id> --json > shutdown-plan.json
+agent-browser install workstation shutdown apply --plan ./shutdown-plan.json --expected-digest <sha256> --json
+```
+
+Use the plan's `digest` for apply. Each attempt shares a 30-second budget across
+preparation, release, retirement, and verification. Preserve ends Agent Browser
+task authority while the original browser, CDP endpoint, and occupied profile
+remain available for external use. Close requires a positively owned managed
+browser. The operation preserves independently owned Native Remote View services.
+
+The receipt tracks browser, profile, authority, process, unit, listener, and
+coordination observations. Existing failed upgrade state and legacy drain
+records remain available for diagnosis. Reuse the reviewed plan and digest
+after interruption. An uncertain browser close requires physical observation
+before it can be settled.
+
 Use <code>agent-browser install workstation reconcile --json</code> to run the
 same lightweight maintenance authority as the installed timer. It reconciles
 route users through the non-PAM helper, applies only identity-proven unattended

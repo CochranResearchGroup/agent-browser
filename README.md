@@ -1084,6 +1084,30 @@ the database unchanged. It also reuses the retained Compose project label so
 the existing containers are reconciled in place. A retained container without
 a usable password or project label fails closed.
 
+#### Terminal workstation shutdown
+
+Use `agent-browser install workstation shutdown plan --json` to discover the
+exact browser IDs, runtime processes, and workstation units. Give each
+browser an explicit disposition with repeatable `--preserve <browser-id>`
+or `--close <browser-id>`, then review and save that plan as private JSON.
+
+```bash
+agent-browser install workstation shutdown plan --preserve <browser-id> --json > shutdown-plan.json
+agent-browser install workstation shutdown apply --plan ./shutdown-plan.json --expected-digest <sha256> --json
+```
+
+Apply requires the saved plan's `digest` and has one 30-second attempt budget.
+Preserve ends Agent Browser task control while verifying the original process,
+CDP endpoint, and occupied profile. Close requires exact managed browser
+ownership. The receipt records browser, profile, authority, machinery,
+listener, and legacy coordination observations. Retry with the original plan
+and digest to reconcile a partial operation. An unconfirmed browser close
+must be resolved by fresh physical observation before the operation can finish.
+
+Native Remote View remains independently owned. Missing or ambiguous physical
+identity, unsupported runtime-host coordination, or a protected claim that
+must be released by its holder appears as a blocking plan finding.
+
 `agent-browser install workstation status --json` reports the selected and
 candidate generations, migration dispositions, blockers, admission state, and
 terminal result without exposing private paths, endpoints, or profile evidence.

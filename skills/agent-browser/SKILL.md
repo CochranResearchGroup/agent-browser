@@ -114,6 +114,19 @@ Read [ChatGPT and SiteGuide workflows](references/cli-and-service.md#chatgpt-and
 
 Remote View inventory 401 asks for Remote View sign-in. For 403, check account access. Refresh after signing in.
 
+## Terminal workstation shutdown
+
+Use `agent-browser install workstation shutdown plan --json` only for a local
+operator-directed retirement. Read the browser IDs from the plan, then review a
+fresh plan with one `--preserve <browser-id>` or `--close <browser-id>` per
+browser. Apply the saved private JSON with `shutdown apply --plan <path>
+--expected-digest <sha256> --json`. The value comes from the plan's `digest`.
+
+Preservation ends Agent Browser task authority while keeping the exact original
+browser, CDP endpoint, and profile occupied by the external browser. Keep the
+same plan for an interrupted apply. Require a complete receipt with independent
+postconditions before reporting shutdown. Native Remote View has its own owner.
+
 ## References
 
 Preserve peers and original task IDs during recovery. Discover advanced

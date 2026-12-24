@@ -1,7 +1,7 @@
 #[cfg(target_os = "linux")]
 mod namespace_observer;
 #[cfg(target_os = "linux")]
-pub(crate) use namespace_observer::{observe_census, observe_profile_files};
+pub(crate) use namespace_observer::{observe_census, observe_census_until, observe_profile_files};
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -810,11 +810,17 @@ fn linux_process_identity(pid: u32, allow_namespace_observer: bool) -> ProcessOb
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) fn linux_live_process_start_token(pid: u32) -> Option<String> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    match linux_process_state(&stat)? {
+        "Z" | "X" | "x" => None,
+        _ => linux_start_token(&stat),
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn same_live_process_birth(identity: &RecordedProcessIdentity) -> bool {
-    std::fs::read_to_string(format!("/proc/{}/stat", identity.pid)).is_ok_and(|stat| {
-        linux_process_state(&stat).is_some_and(|state| !matches!(state, "Z" | "X" | "x"))
-            && linux_start_token(&stat).as_deref() == Some(identity.start_token.as_str())
-    })
+    linux_live_process_start_token(identity.pid).as_deref() == Some(identity.start_token.as_str())
 }
 
 #[cfg(target_os = "linux")]

@@ -180,6 +180,11 @@ struct Receipt {
 }
 
 fn persist(path: &Path, receipt: &Receipt) -> Result<(), String> {
+    persist_private_receipt(path, receipt)
+}
+
+/// Publish a private checkpoint with crash-durable contents and directory entry.
+pub(crate) fn persist_private_receipt(path: &Path, receipt: &impl Serialize) -> Result<(), String> {
     #[cfg(unix)]
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let parent = path
