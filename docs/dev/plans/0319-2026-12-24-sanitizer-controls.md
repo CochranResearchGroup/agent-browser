@@ -1,6 +1,8 @@
 # P319 Manage Sanitizer across Agent Browser
 
-Status: IN_PROGRESS
+Status: OPEN
+
+Roadmap: P319
 
 Product lane: PL-PLATFORM
 
@@ -9,6 +11,11 @@ Owner: ecochran76
 Follow-up to closed P318 (#1010). ADR 0020 and the domain glossary govern.
 [Spec #1030](https://github.com/CochranResearchGroup/agent-browser/issues/1030) tracks delivery. GitHub owns current blocker and assignment state.
 No runtime changes or production rollout are authorized by this plan.
+
+## Current State
+
+Local implementation and fixture validation are in progress. Installed
+acceptance remains open.
 
 ## Problem Statement
 
