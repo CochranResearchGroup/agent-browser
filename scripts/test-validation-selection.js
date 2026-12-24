@@ -249,3 +249,8 @@ for (const file of ['scripts/sanitizer/gateway.py', 'scripts/sanitizer/README.md
 assert.deepEqual(selection(['scripts/sanitizer/unknown.bin']).unknownFiles, ['scripts/sanitizer/unknown.bin']);
 
 assert.equal(selection(['scripts/test-dashboard-sanitizer.cjs']).jobs.dashboard, true);
+
+const leaseArchitecture = selection(['scripts/test-lease-authority-crate-architecture.js']);
+assert.deepEqual(leaseArchitecture.unknownFiles, []);
+assert.equal(leaseArchitecture.tier, 'broad');
+assert(leaseArchitecture.rustCompartments.includes('lease-authority'));
