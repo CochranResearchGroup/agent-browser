@@ -155,18 +155,33 @@ pub(crate) fn record(generation: &str, handoff_id: &str, correlation: &str) -> R
     let proof =
         crate::native::browser_session_remote_view::resolve_native_handoff_journey(handoff_id)
             .map_err(|_| "native_journey_provider_evidence_unavailable")?;
-    let identity = crate::process_identity::capture_process_identity(
-        proof.target.browser.pid,
-        None,
-        Some("chrome"),
-    )
-    .ok_or("native_journey_process_unavailable")?;
+    record_verified(&path, backend, handoff_id, correlation, proof)
+}
+
+/// Commit owner-confirmed viewer use only for a live browser and the selected backend.
+fn record_verified(
+    path: &Path,
+    backend: DashboardBackend,
+    handoff_id: &str,
+    correlation: &str,
+    proof: NativeHandoffJourney,
+) -> Result<(), String> {
+    // ChromiumQ reports the chromium family even when the executable is named chrome.
+    let identity =
+        crate::process_identity::capture_process_identity(proof.target.browser.pid, None, None)
+            .filter(|identity| {
+                matches!(
+                    identity.browser_family.as_deref(),
+                    Some("chrome" | "chromium")
+                )
+            })
+            .ok_or("native_journey_process_unavailable")?;
     let process_digest = hex_sha256(
         &serde_json::to_vec(&identity).map_err(|_| "native_journey_process_unavailable")?,
     );
     let receipt =
         NativeJourneyReceipt::from_use(backend, handoff_id, correlation, proof, process_digest)?;
-    store(&path, &receipt)
+    store(path, &receipt)
 }
 
 fn store(path: &Path, receipt: &NativeJourneyReceipt) -> Result<(), String> {
@@ -332,6 +347,48 @@ mod tests {
                 "condition {condition} accepted unqualified Native evidence"
             );
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_journey_accepts_chromiumq_viewer_use_on_the_selected_backend() {
+        let root = std::env::temp_dir().join(format!("native-journey-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("dashboard-ingress.json");
+        let backend = DashboardBackend::new("selected-native", 4849, "selected-manifest");
+        DashboardIngressRepository::new(&path)
+            .initialize(backend.clone())
+            .unwrap();
+        let executable = root.join("chromiumQ/chrome-linux/chrome");
+        fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        fs::copy("/bin/sleep", &executable).unwrap();
+        let mut browser = std::process::Command::new(executable)
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let mut journey = proof();
+        journey.target.browser.pid = browser.id();
+        let digest = agent_browser_service_model::remote_view_native_target_digest(
+            "handoff-native",
+            &journey.target,
+        )
+        .unwrap();
+        journey.observation.target_digest = digest.clone();
+        journey
+            .observation
+            .used
+            .as_mut()
+            .unwrap()
+            .evidence
+            .context
+            .target_digest = digest;
+        let result = record_verified(&path, backend, "handoff-native", &"c".repeat(64), journey);
+        let _ = browser.kill();
+        browser.wait().unwrap();
+        let status = dashboard_ingress_status_for_path(&path);
+        fs::remove_dir_all(root).unwrap();
+        result.unwrap();
+        assert_eq!(status["operatorJourneyReady"], true);
     }
 
     #[test]
