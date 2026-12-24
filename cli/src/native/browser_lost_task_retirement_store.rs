@@ -341,16 +341,18 @@ mod tests {
     use super::*;
     use agent_browser_service_model::{
         BrowserLaunch, BrowserLaunchCustodyStore, BrowserLaunchIntent, BrowserProfileCatalog,
-        BrowserProfileKind, ManagedBrowserInstance, ManagedBrowserSession, ManagedBrowserTab,
+        BrowserProfileKind, BrowserSessionState, BrowserTaskOperationState, ManagedBrowserInstance,
+        ManagedBrowserSession, ManagedBrowserTab, RemoteViewAssignmentRecord,
         RemoteViewFixedDesktop,
     };
     use rusqlite::Connection;
+    use serde_json::json;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     struct Fixture(PathBuf);
     impl Drop for Fixture {
         fn drop(&mut self) {
-            std::fs::remove_dir_all(&self.0).unwrap();
+            crate::test_utils::remove_owned_fixture_dir(&self.0).unwrap();
         }
     }
     struct SyntheticOwner(RecordedProcessIdentity);
@@ -375,84 +377,39 @@ mod tests {
             })
         }
     }
-    fn fixture() -> (Fixture, BrowserSessionSqliteStore, SyntheticOwner) {
+    fn private_root() -> Fixture {
         let path =
             std::env::temp_dir().join(format!("auth650-retirement-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&path).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        Fixture(path.canonicalize().unwrap())
+    }
+
+    fn fixture() -> (Fixture, BrowserSessionSqliteStore, SyntheticOwner) {
+        let root = private_root();
         let mut store = BrowserSessionSqliteStore::launch_custody_fixture(
-            Connection::open(path.join("runtime.sqlite3")).unwrap(),
+            Connection::open(root.0.join("runtime.sqlite3")).unwrap(),
             true,
         )
         .unwrap();
-        let f: Value = serde_json::from_str(include_str!(
-            "../../../docs/dev/contracts/remote-view-application-r3.v1.fixture.json"
-        ))
-        .unwrap();
-        let intent = BrowserLaunchIntent {
-            intent_id: uuid::Uuid::new_v4().to_string(),
-            profile_id: "profile-a".into(),
-            assignment: serde_json::from_value(f["assignment"].clone()).unwrap(),
-        };
+        let owner = seed_task(&mut store, &root.0);
+        (root, store, owner)
+    }
+
+    fn seed_task(store: &mut BrowserSessionSqliteStore, path: &std::path::Path) -> SyntheticOwner {
         let original = RecordedProcessIdentity {
             pid: 4100,
             start_token: "linux:00000000-0000-0000-0000-000000000001:17".into(),
             executable_path: Some("/synthetic/chromium".into()),
             browser_family: None,
         };
-        let initial = store.load_session_state().unwrap();
-        store.admit_launch_intent(&intent, &initial).unwrap();
-        let launch = BrowserLaunch {
-            process_identity: Some(original.clone()),
-            browser_id: "browser-a".into(),
-            pid: 4100,
-            cdp_endpoint: "http://127.0.0.1:9222".into(),
-            desktop: Some(RemoteViewFixedDesktop {
-                desktop_id: intent.assignment.desktop_id.clone(),
-                generation: intent.assignment.generation,
-                friendly_route_label: "synthetic".into(),
-            }),
-        };
-        store.observe_launch_intent(&intent, &launch).unwrap();
-        let mut state = initial.clone();
-        state.browsers.insert(
-            "browser-a".into(),
-            ManagedBrowserInstance {
-                id: "browser-a".into(),
-                profile_id: "profile-a".into(),
-                pid: 4100,
-                cdp_endpoint: launch.cdp_endpoint.clone(),
-                desktop: launch.desktop.clone(),
-                active_session_ids: vec!["task-a".into()],
-            },
+        publish_task_launch(
+            store,
+            launch_assignment(),
+            &original,
+            ("browser-a", "tab-a", "target-a"),
+            1,
         );
-        state.sessions.insert(
-            "task-a".into(),
-            ManagedBrowserSession {
-                id: "task-a".into(),
-                name: "synthetic".into(),
-                profile_id: "profile-a".into(),
-                browser_id: "browser-a".into(),
-                created_at_ms: 1,
-                last_activity_at_ms: 2,
-                expires_at_ms: 9000,
-                current_tab_id: Some("tab-a".into()),
-            },
-        );
-        state.tabs.insert(
-            "tab-a".into(),
-            ManagedBrowserTab {
-                id: "tab-a".into(),
-                target_id: "target-a".into(),
-                browser_id: "browser-a".into(),
-                session_id: "task-a".into(),
-                created_at_ms: 1,
-                last_activity_at_ms: 2,
-            },
-        );
-        store
-            .publish_launch_intent(&intent, &initial, &state)
-            .unwrap();
         let profile = BrowserProfileCatalogEntry {
             id: "profile-a".into(),
             name: "Synthetic".into(),
@@ -466,7 +423,82 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        (Fixture(path), store, SyntheticOwner(original))
+        SyntheticOwner(original)
+    }
+
+    fn launch_assignment() -> RemoteViewAssignmentRecord {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../docs/dev/contracts/remote-view-application-r3.v1.fixture.json"
+        ))
+        .unwrap();
+        serde_json::from_value(fixture["assignment"].clone()).unwrap()
+    }
+
+    fn publish_task_launch(
+        store: &mut BrowserSessionSqliteStore,
+        assignment: RemoteViewAssignmentRecord,
+        process: &RecordedProcessIdentity,
+        (browser_id, tab_id, target_id): (&str, &str, &str),
+        created_at_ms: u64,
+    ) {
+        let intent = BrowserLaunchIntent {
+            intent_id: uuid::Uuid::new_v4().to_string(),
+            profile_id: "profile-a".into(),
+            assignment,
+        };
+        let initial = store.load_session_state().unwrap();
+        store.admit_launch_intent(&intent, &initial).unwrap();
+        let launch = BrowserLaunch {
+            process_identity: Some(process.clone()),
+            browser_id: browser_id.into(),
+            pid: process.pid,
+            cdp_endpoint: format!("http://127.0.0.1:{}", process.pid),
+            desktop: Some(RemoteViewFixedDesktop {
+                desktop_id: intent.assignment.desktop_id.clone(),
+                generation: intent.assignment.generation,
+                friendly_route_label: "synthetic".into(),
+            }),
+        };
+        store.observe_launch_intent(&intent, &launch).unwrap();
+        let mut state = initial.clone();
+        state.browsers.insert(
+            browser_id.into(),
+            ManagedBrowserInstance {
+                id: browser_id.into(),
+                profile_id: "profile-a".into(),
+                pid: process.pid,
+                cdp_endpoint: launch.cdp_endpoint.clone(),
+                desktop: launch.desktop.clone(),
+                active_session_ids: vec!["task-a".into()],
+            },
+        );
+        state.sessions.insert(
+            "task-a".into(),
+            ManagedBrowserSession {
+                id: "task-a".into(),
+                name: "synthetic".into(),
+                profile_id: "profile-a".into(),
+                browser_id: browser_id.into(),
+                created_at_ms,
+                last_activity_at_ms: created_at_ms + 1,
+                expires_at_ms: 9000,
+                current_tab_id: Some(tab_id.into()),
+            },
+        );
+        state.tabs.insert(
+            tab_id.into(),
+            ManagedBrowserTab {
+                id: tab_id.into(),
+                target_id: target_id.into(),
+                browser_id: browser_id.into(),
+                session_id: "task-a".into(),
+                created_at_ms,
+                last_activity_at_ms: created_at_ms + 1,
+            },
+        );
+        store
+            .publish_launch_intent(&intent, &initial, &state)
+            .unwrap();
     }
     const NEW_BOOT: &str = "linux:00000000-0000-0000-0000-000000000002";
 
@@ -656,16 +688,14 @@ mod tests {
             .is_err());
         assert_eq!(store.load_session_state().unwrap(), completed);
     }
-    #[test]
-    fn lost_task_retirement_guard_kernel_and_sqlite_compose_without_replay() {
+    fn write_control(path: &std::path::Path) {
+        std::fs::write(path, r#"{"epoch":3,"human":false,"pauseReads":false,"awaitingObservation":false,"actor":"fixture","reason":"fixture","flights":{},"owners":{},"audit":[]}"#).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    fn prepare_kernel(fixture: &Fixture) {
         use std::os::unix::fs::symlink;
-        let (fixture, mut store, _synthetic) = fixture();
-        std::fs::write(fixture.0.join("control.json"),r#"{"epoch":3,"human":false,"pauseReads":false,"awaitingObservation":false,"actor":"fixture","reason":"fixture","flights":{},"owners":{},"audit":[]}"#).unwrap();
-        std::fs::set_permissions(
-            fixture.0.join("control.json"),
-            std::fs::Permissions::from_mode(0o600),
-        )
-        .unwrap();
+        write_control(&fixture.0.join("control.json"));
         std::fs::create_dir(fixture.0.join("proc")).unwrap();
         std::fs::write(
             fixture.0.join("boot"),
@@ -674,6 +704,278 @@ mod tests {
         .unwrap();
         std::fs::write(fixture.0.join("hostname"), "synthetic-host").unwrap();
         symlink("synthetic-host-4100", fixture.0.join("SingletonLock")).unwrap();
+    }
+
+    fn original_input(owner: &SyntheticOwner) -> BrowserTaskOperation {
+        BrowserTaskOperation {
+            request_id: "old-input".into(),
+            task_id: "task-a".into(),
+            profile_id: "profile-a".into(),
+            browser_id: "browser-a".into(),
+            tab_id: "tab-a".into(),
+            target_id: "target-a".into(),
+            process_pid: owner.0.pid,
+            process_identity: Some(owner.0.clone()),
+            control_epoch: 3,
+            action: "fill".into(),
+            fingerprint: "synthetic-original-input".into(),
+            state: BrowserTaskOperationState::Pending,
+            created_at_ms: 2,
+            completed_at_ms: None,
+            evidence_references: Default::default(),
+        }
+    }
+
+    fn dispatch(action: &str, params: Value) -> Value {
+        let request = json!({
+            "jsonrpc":"2.0", "id":650, "method":"tools/call",
+            "params":{"name":"browser_command","arguments":{
+                "taskId":"task-a","action":action,"params":params
+            }}
+        });
+        crate::mcp::handle_jsonrpc_line(&request.to_string(), "unused").unwrap()
+    }
+
+    fn public_request(action: &str, params: Value) -> Value {
+        let reply = dispatch(action, params);
+        assert!(reply.get("error").is_none(), "{reply}");
+        let payload: Value =
+            serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        payload["data"].clone()
+    }
+
+    fn public_fixture() -> (
+        Fixture,
+        crate::test_utils::EnvGuard<'static>,
+        BrowserSessionSqliteStore,
+        SyntheticOwner,
+    ) {
+        let fixture = private_root();
+        let env = crate::test_utils::EnvGuard::new(&[
+            "HOME",
+            "AGENT_BROWSER_HOME",
+            "AGENT_BROWSER_TEST_ALLOW_LIVE_HOME",
+            "AGENT_BROWSER_SOCKET_DIR",
+        ]);
+        let root = fixture.0.to_str().unwrap();
+        env.set("HOME", root);
+        env.set("AGENT_BROWSER_HOME", root);
+        env.set("AGENT_BROWSER_TEST_ALLOW_LIVE_HOME", "1");
+        env.set(
+            "AGENT_BROWSER_SOCKET_DIR",
+            fixture.0.join("no-transport").to_str().unwrap(),
+        );
+        let db = BrowserSessionSqliteStore::default_sqlite_path().unwrap();
+        assert!(db.starts_with(&fixture.0));
+        let mut store = BrowserSessionSqliteStore::default_sqlite().unwrap();
+        let owner = seed_task(&mut store, &fixture.0);
+        prepare_kernel(&fixture);
+        let control = crate::native::browser_host_control::path("browser-a").unwrap();
+        std::fs::rename(fixture.0.join("control.json"), control).unwrap();
+        (fixture, env, store, owner)
+    }
+
+    fn dispatch_retirement(fixture: &Fixture, operation_id: &str, inspection: &Value) -> Value {
+        linux_observer::LinuxOwner::with_fixture_root(&fixture.0, || {
+            dispatch(
+                "task_retirement",
+                json!({
+                    "choice":"retire", "operationId":operation_id,
+                    "expectedBindingRef":inspection["ownerBindingRef"]
+                }),
+            )
+        })
+    }
+
+    fn retain_input(store: &BrowserSessionSqliteStore, input: BrowserTaskOperation) {
+        let mut state = store.load_session_state().unwrap();
+        state
+            .task_operations
+            .entry(input.task_id.clone())
+            .or_default()
+            .insert(input.request_id.clone(), input);
+        store.save_session_state(&state).unwrap();
+    }
+
+    #[test]
+    fn lost_task_retirement_refuses_pending_input_admitted_after_inspection() {
+        let (fixture, _env, store, owner) = public_fixture();
+        let inspection = public_request("task_retirement", json!({"choice":"inspect"}));
+        let input = original_input(&owner);
+        retain_input(&store, input);
+        let before = store.load_session_state().unwrap();
+        let version = store.connection_revision().unwrap();
+
+        let id = "refused-with-pending-input";
+        let reply = dispatch_retirement(&fixture, id, &inspection);
+        assert_eq!(reply["error"]["code"], -32602, "{reply}");
+        assert_eq!(
+            reply["error"]["data"]["message"],
+            "browser_task_retirement_resource_held"
+        );
+        let status = dispatch(
+            "task_retirement",
+            json!({"choice":"status","operationId":id}),
+        );
+        assert_eq!(
+            status["error"]["data"]["message"],
+            "browser_task_retirement_receipt_unavailable"
+        );
+        assert_eq!(
+            public_request("task_retirement", json!({"choice":"inspect"})),
+            inspection
+        );
+        assert_eq!(store.connection_revision().unwrap(), version);
+        assert_eq!(store.load_session_state().unwrap(), before);
+        assert!(!fixture.0.join("no-transport").exists());
+    }
+
+    fn assert_replacement(
+        state: &BrowserSessionState,
+        retired: &BrowserSessionState,
+        inspection: &Value,
+        original_binding: &Value,
+    ) {
+        let task = &state.sessions["task-a"];
+        let browser = &state.browsers[&task.browser_id];
+        let tab = &state.tabs[task.current_tab_id.as_ref().unwrap()];
+        assert_eq!(task.id, "task-a");
+        assert_eq!(task.profile_id, "profile-a");
+        assert_eq!(browser.id, "browser-b");
+        assert_eq!(browser.pid, 4200);
+        assert_eq!(browser.desktop.as_ref().unwrap().generation, 8);
+        assert_eq!(tab.id, "tab-b");
+        assert_eq!(tab.target_id, "target-b");
+        assert_eq!(tab.browser_id, browser.id);
+        assert_eq!(tab.session_id, task.id);
+        assert!(!state.browsers.contains_key("browser-a"));
+        assert!(!state.tabs.contains_key("tab-a"));
+        assert_eq!(state.session_history, retired.session_history);
+        assert_eq!(state.tab_history, retired.tab_history);
+        assert_eq!(state.task_operations, retired.task_operations);
+
+        assert_eq!(inspection["taskId"], "task-a");
+        assert_eq!(inspection["profileId"], "profile-a");
+        assert_eq!(inspection["browserId"], "browser-b");
+        assert_eq!(inspection["processPid"], 4200);
+        let binding = inspection["ownerBindingRef"].as_str().unwrap();
+        assert_eq!(binding.len(), 64);
+        assert_ne!(binding, original_binding.as_str().unwrap());
+    }
+
+    #[test]
+    fn lost_task_retirement_public_inspect_and_readback_after_lost_reply() {
+        let (fixture, _env, store, owner) = public_fixture();
+        let input = original_input(&owner);
+        let mut settled = input.clone();
+        settled.state = BrowserTaskOperationState::OwnerAcknowledged;
+        settled.completed_at_ms = Some(3);
+        retain_input(&store, settled);
+        drop(store);
+
+        let inspection = public_request("task_retirement", json!({"choice":"inspect"}));
+        assert_eq!(inspection["browserId"], "browser-a");
+        assert_eq!(inspection["processPid"], 4100);
+        let id = "auth-retire-once";
+        // Drop the response after dispatch. The caller only has the original ID.
+        drop(dispatch_retirement(&fixture, id, &inspection));
+        let control = crate::native::browser_host_control::path("browser-a").unwrap();
+        std::fs::remove_file(control).unwrap();
+        let db = BrowserSessionSqliteStore::default_sqlite_path().unwrap();
+        let reader = BrowserSessionSqliteStore::open_read_only(&db).unwrap();
+        let retired = reader.load_session_state().unwrap();
+        assert!(!retired.sessions.contains_key("task-a"));
+        assert_eq!(retired.session_history.len(), 1);
+        assert_eq!(retired.tab_history.len(), 1);
+        assert_eq!(retired.task_operations["task-a"].len(), 2);
+
+        let status_params = json!({"choice":"status","operationId":id});
+        let version = reader.connection_revision().unwrap();
+        let status = public_request("task_retirement", status_params.clone());
+        let receipt = &status["operation"];
+        assert_eq!(status["currentContext"], "changed_or_missing");
+        assert_eq!(receipt["action"], "lost_task_retirement");
+        assert_eq!(receipt["requestId"], id);
+        assert_eq!(receipt["taskId"], inspection["taskId"]);
+        assert_eq!(receipt["profileId"], inspection["profileId"]);
+        assert_eq!(receipt["browserId"], inspection["browserId"]);
+        assert_eq!(receipt["tabId"], "tab-a");
+        assert_eq!(receipt["targetId"], "target-a");
+        assert_eq!(receipt["processPid"], inspection["processPid"]);
+        assert_eq!(receipt["controlEpoch"], inspection["controlEpoch"]);
+        assert_eq!(receipt["state"], "owner_acknowledged");
+        let completed_at = receipt["completedAtMs"].as_u64().unwrap();
+        assert!(completed_at > 0);
+        assert_eq!(receipt["createdAtMs"].as_u64(), Some(completed_at));
+        assert_eq!(retired.session_history[0].ended_at_ms, completed_at);
+        assert_eq!(retired.tab_history[0].closed_at_ms, completed_at);
+        assert_eq!(
+            receipt["evidenceReferences"]["retirementResult"],
+            "retired_lost"
+        );
+        assert_eq!(
+            receipt["evidenceReferences"]["ownerBindingRef"],
+            inspection["ownerBindingRef"]
+        );
+        assert_eq!(reader.connection_revision().unwrap(), version);
+
+        let mut assignment = launch_assignment();
+        assignment.assignment_id = "assignment-external-2".into();
+        assignment.generation = 8;
+        let mut replacement_process = owner.0;
+        replacement_process.pid = 4200;
+        replacement_process.start_token = format!("{NEW_BOOT}:42");
+        let mut writer = BrowserSessionSqliteStore::default_sqlite().unwrap();
+        publish_task_launch(
+            &mut writer,
+            assignment,
+            &replacement_process,
+            ("browser-b", "tab-b", "target-b"),
+            200,
+        );
+        drop(writer);
+        write_control(&crate::native::browser_host_control::path("browser-b").unwrap());
+
+        let inspect_params = json!({"choice":"inspect"});
+        let before_binding = public_request("task_retirement", inspect_params.clone());
+        let replacement = reader.load_session_state().unwrap();
+        assert_replacement(
+            &replacement,
+            &retired,
+            &before_binding,
+            &inspection["ownerBindingRef"],
+        );
+        let input_params = json!({"requestId":input.request_id});
+        let input_status = public_request("task_operation", input_params.clone());
+        assert_eq!(input_status["operation"]["state"], "owner_acknowledged");
+        assert_eq!(input_status["operation"]["targetId"], "target-a");
+        assert_eq!(
+            public_request("task_retirement", status_params.clone()),
+            status
+        );
+
+        let response = crate::connection::Response {
+            success: true,
+            ..Default::default()
+        };
+        let version = reader.connection_revision().unwrap();
+        assert_eq!(
+            crate::native::browser_task_operations::finish(&input, Some(&response)).unwrap_err(),
+            "browser_task_operation_completion_conflict"
+        );
+        let after_binding = public_request("task_retirement", inspect_params);
+        assert_eq!(after_binding, before_binding);
+        assert_eq!(public_request("task_operation", input_params), input_status);
+        assert_eq!(public_request("task_retirement", status_params), status);
+        assert_eq!(reader.load_session_state().unwrap(), replacement);
+        assert_eq!(reader.connection_revision().unwrap(), version);
+        assert!(!fixture.0.join("no-transport").exists());
+    }
+
+    #[test]
+    fn lost_task_retirement_guard_kernel_and_sqlite_compose_without_replay() {
+        let (fixture, mut store, _synthetic) = fixture();
+        prepare_kernel(&fixture);
         let owner = linux_observer::LinuxOwner::fixture("browser-a", &fixture.0).unwrap();
         let inspection = store
             .inspect_task_retirement_with("task-a", &owner)
