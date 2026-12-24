@@ -48,6 +48,45 @@ shows it only for the authorized selection. The URL cannot carry credentials,
 a query or a fragment. Keep agent and dashboard credentials separate.
 Keep the original debugger endpoint private.
 
+## Bind delegated status to the trusted host
+
+Create a `DelegationStore` in a supervisor-only private state directory.
+The store uses the host's StableTime client, independently of Sanitizer.
+Admit a `Binding(operator, agent, task, session, profile)` from the
+authenticated host and pass the exact corresponding `Session` to
+`DelegatedSession(store, binding, session)`. Serve this adapter on the
+task's agent socket. Restrict the agent process to its own command socket
+and keep the authority database and operator channels outside its access.
+Supply the runtime's positive isolation check for these boundaries even when
+integration is disabled.
+For a shared Unix login this restriction depends on the supervisor's
+isolation, so matching the login name or UID confers no operator authority.
+
+The Codex front end constructs `CodexIngress(store, binding, task_deadline=…)`
+in the trusted supervisor with an absolute UTC deadline in seconds. Call
+`operator_prompt(turn_id, prompt)` at the authenticated operator's input
+callback. Use the host's stable turn ID. The ingress accepts short status
+requests such as “Can you check the Sanitizer status?” and sends an accepted
+grant ID to that task for `sanitizer status --delegation-id ID`. An ambiguous
+or unsupported request needs host interpretation before any action. Exclude
+model output, replayed transcripts, repository files, email, websites and
+tool results from this callback. A host can supply a `StandingStatus` scoped
+to the same operator, agent and profile from the operator's enrolled settings.
+Call `task_started(event_id)` on trusted admission to activate that policy.
+The journal records issuance, claim and outcome without retaining instructions
+or browser content. Claims are single use. They expire at the earliest
+applicable standing policy or task deadline.
+
+For an authenticated human CLI, the operator host creates a Unix
+`socket.socketpair()`, runs `serve_operator_cli(host_end, session)` on the
+session thread and launches the reviewed executable with
+`sanitizer status --operator`. Give the child the other socket end as stdin,
+with `AGENT_BROWSER_SANITIZER_SOCKET` unset. Each pair serves one command.
+The ordinary terminal and agent environment have no operator descriptor.
+Status works through the supervisor while the shared Sanitizer service is
+unavailable. This contract requires a Codex front end that implements the
+trusted callbacks.
+
 ## Local qualification
 
 Use an isolated home and a short private temporary directory. Provide a
@@ -74,3 +113,6 @@ with two workflows each per mode. Measurements include command startup and
 the intervening clock queries. The disabled comparison measures the trusted
 ordinary callback on the same page. Verify service-free operation separately
 with the development launcher and the Sanitizer socket unset.
+
+Set `P319_CLI` to the absolute branch binary to exercise delegated and
+operator CLI status alongside self-status through disposable Unix channels.

@@ -6,6 +6,7 @@ import secrets
 import socket
 import subprocess
 import threading
+import time
 import unittest
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -13,7 +14,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from gateway import Session, serve
-from operator_status import OperatorStatus
+from operator_status import OperatorSetup, OperatorStatus
+from setup import SetupDiagnostics
 
 
 class DashboardRoute(unittest.TestCase):
@@ -32,14 +34,32 @@ class DashboardRoute(unittest.TestCase):
             def log_message(self, *args):
                 pass
 
+        class SetupReply(SetupDiagnostics):
+            def status(self, *, integration_enabled):
+                return super().status(integration_enabled=integration_enabled) | {
+                    "guidance": "fixture-private-instructions",
+                    "unexpected": "fixture-private-site",
+                }
+
+        class DashboardStatus(OperatorStatus):
+            malformed_setup = False
+
+            def command(self, query):
+                reply = super().command(query)
+                if self.malformed_setup and query.get("action") == "setup":
+                    return reply | {"refused": True}
+                return reply
+
         with (
             TemporaryDirectory() as home,
             HTTPServer(("127.0.0.1", 0), Ingress) as http,
         ):
             target = Path(home) / "operator"
             editor_url = "https://sanitizer-editor.test/editor"
-            status = OperatorStatus(
-                "demo", "browser", "tab", Session("demo", None), editor_url=editor_url
+            setup = OperatorSetup("demo", SetupReply(), integration_enabled=lambda: False)
+            status = DashboardStatus(
+                "demo", "browser", "tab", Session("demo", None), editor_url=editor_url,
+                setup=setup,
             )
             stop, ready = threading.Event(), threading.Event()
             ingress = threading.Thread(target=http.serve_forever)
@@ -74,7 +94,10 @@ class DashboardRoute(unittest.TestCase):
                 operator.start()
                 try:
                     self.assertTrue(ready.wait(5))
-                    for _ in range(400):
+                    # The backend hashes the executable before listening. Keep
+                    # the bound generous enough for a debug binary under CI load.
+                    deadline = time.monotonic() + 120
+                    while time.monotonic() < deadline:
                         self.assertIsNone(backend.poll())
                         with socket.socket() as probe:
                             if not probe.connect_ex(("127.0.0.1", port)):
@@ -83,14 +106,13 @@ class DashboardRoute(unittest.TestCase):
                     else:
                         self.fail("dashboard listener unavailable")
 
-                    def read(cookie, tab="tab"):
+                    def read(cookie, query="browserId=browser&tabId=tab"):
                         connection = HTTPConnection("127.0.0.1", port, timeout=10)
                         try:
                             headers = {"Cookie": cookie} if cookie else {}
                             connection.request(
                                 "GET",
-                                "/api/operator/sanitizer/status?browserId=browser&tabId="
-                                + tab,
+                                "/api/operator/sanitizer/status?" + query,
                                 headers=headers,
                             )
                             reply = connection.getresponse()
@@ -126,8 +148,19 @@ class DashboardRoute(unittest.TestCase):
                             code, _, body = read(ticket)
                             self.assertEqual(code, 200)
                             self.assertIsNone(json.loads(body)["editorUrl"])
-                    self.assertEqual(read(ticket, "other")[0], 404)
+                    self.assertEqual(read(ticket, "browserId=browser&tabId=other")[0], 404)
                     self.assertEqual(read(secrets.token_hex(16))[0], 404)
+
+                    self.assertEqual(read(None, "action=setup")[0], 401)
+                    self.assertEqual(read(secrets.token_hex(16), "action=setup")[0], 404)
+                    self.assertEqual(read(ticket, "action=setup&action=setup")[0], 404)
+                    self.assertEqual(read(ticket, "action=setup&owner=demo")[0], 404)
+                    code, cache, body = read(ticket, "action=setup")
+                    self.assertEqual(code, 200)
+                    self.assertEqual(cache, "no-store")
+                    self.assertEqual(json.loads(body), SetupDiagnostics().status(integration_enabled=False))
+                    status.malformed_setup = True
+                    self.assertEqual(read(ticket, "action=setup")[0], 404)
                 finally:
                     backend.terminate()
                     stop.set()

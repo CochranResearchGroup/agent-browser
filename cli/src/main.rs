@@ -2207,6 +2207,9 @@ fn main() {
     if let Some(socket) = env::var_os("AGENT_BROWSER_SANITIZER_SOCKET") {
         exit(sanitizer::run(socket));
     }
+    if let Some(code) = sanitizer::run_local() {
+        exit(code);
+    }
     #[cfg(target_os = "linux")]
     if let Some(result) = process_identity::run_namespace_observer_entry(
         &env::args().collect::<Vec<_>>(),

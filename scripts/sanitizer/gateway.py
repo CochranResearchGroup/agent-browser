@@ -130,6 +130,11 @@ class Session:
             raise ValueError("invalid policy")
         self._runtime._configure(self, policy, host)
 
+    def has_supervisor_isolation(self):
+        """Delegation requires the supervisor to contain ordinary access even when disabled."""
+        with self._runtime._lock:
+            return self._runtime._available(require_isolation=True)
+
     def command(self, argv):
         return self._command(argv, lambda response: response)
 
@@ -188,6 +193,8 @@ class Session:
             if enabled and not result["connected"]:
                 result["protection"] = "Unavailable · Blocked"
             return {"result": result}
+        if argv[0] == "sanitizer":
+            return {"refused": True}
         if not enabled:
             return {"result": self.ordinary(argv)}
         if host is not None and host.connected() is True:
@@ -195,6 +202,23 @@ class Session:
             if result is not None:
                 return {"result": result}
         return {"refused": True}
+
+
+def serve_command_connection(client, dispatch):
+    """Deliver a single framed request on an already-admitted connection."""
+    client.settimeout(2)
+    with client.makefile("rb") as source:
+        line = source.readline(65536)
+    if not line.endswith(b"\n"):
+        return
+
+    def deliver(response):
+        payload = json.dumps(response, allow_nan=False).encode()
+        if len(payload) > 2_000_000:
+            raise ValueError("delivery exceeds transport limit")
+        client.sendall(payload + b"\n")
+
+    dispatch(json.loads(line), deliver)
 
 
 def serve(path, session, stop, *, ready=None):
@@ -216,19 +240,8 @@ def serve(path, session, stop, *, ready=None):
                 except TimeoutError:
                     continue
                 with client:
-                    client.settimeout(2)
                     try:
-                        with client.makefile("rb") as source:
-                            line = source.readline(65536)
-                        if not line.endswith(b"\n"):
-                            continue
-                        def deliver(response):
-                            payload = json.dumps(response, allow_nan=False).encode()
-                            if len(payload) > 2_000_000:
-                                raise ValueError("delivery exceeds transport limit")
-                            client.sendall(payload + b"\n")
-
-                        session._command(json.loads(line), deliver)
+                        serve_command_connection(client, session._command)
                     except Exception:
                         continue
         finally:

@@ -3447,6 +3447,16 @@ configured socket refuses commands. If the protected service disconnects,
 status reports **Unavailable · Blocked** and retains the last successful
 protected delivery time.
 
+Under the delegation-aware supervisor, plain status identifies the agent's
+own session with the `self` authority. For an operator-authorized read, use
+`agent-browser sanitizer status --delegation-id ID` with the single-use ID
+issued by the trusted host for this agent and task. The authenticated operator
+host can launch `agent-browser sanitizer status --operator` through its private
+connected descriptor. Direct Codex requests such as “Can you check the
+Sanitizer status?” and preauthorized standing policies enter through the
+operator's trusted front end. The agent CLI can redeem grants through its
+session socket. See [the supervisor integration](scripts/sanitizer/README.md).
+
 In a protected session only qualified commands are available. Never bypass a
 refusal through another CLI, debugger, profile, viewer or file. Ask the operator
 to check the integration. Only the operator can disable it. Changing optional

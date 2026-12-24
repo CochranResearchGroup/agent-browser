@@ -46,3 +46,40 @@ rollback. Other tests use stand-ins to inject incompatibility and roster changes
 Sanitizer's checked-in hosted systemd target serves the editor. Managing an
 installed deployment requires a real owner adapter for delivery compatibility,
 staging and atomic activation.
+
+## Operator setup diagnostics
+
+An authenticated operator can request setup diagnostics before selecting a tab
+through `/api/operator/sanitizer/status?action=setup`. The dashboard sends only
+`{"owner":"<verified operator>","action":"setup"}` to the private supervisor
+socket. Serve `OperatorSetup` from `operator_status.py` there, or attach it to
+an existing `OperatorStatus` for the same owner. Its `integration_enabled`
+callback reads the supervisor's saved integration decision independently of the
+shared service. Ordinary operation with integration off needs no supervisor
+socket, Sanitizer packages, or OCR.
+
+Configure `SetupDiagnostics` from `setup.py` with the owner adapter's `snapshot`
+method, the exact `asba_application` identifier from the reviewed consumer
+roster, and an `editor_for(deployment)` factory. The factory returns the
+authenticated `sanitizer_editor.Client` for that exact revision and owner on
+the private management socket. The owner must verify the deployment identity
+and roster. Sanitizer's hosted editor unit serves HTTPS editor traffic through
+ingress. The ASBA SDK's legacy `--sanitizer-settings` file selects rule data.
+Neither source identifies the shared protected delivery service. The trusted
+ASBA supervisor supplies the reviewed broker binding and application identity.
+
+Diagnostics compare the owner's active protocol with Agent Browser and each
+existing consumer. A matching deployment is reused as-is. If the owner confirms
+absence, coordinate a reviewed installation with that owner. For an incompatible
+revision, coordinate compatibility with every consumer before any switch. For an
+unreachable owner or management listener, restore the private binding and check
+again. An unconfigured binding needs the shared deployment and private client
+from the ASBA supervisor. Diagnostics never stage, activate, or replace a release.
+
+The authenticated `connections` response supplies application registration,
+current application connectivity and the last successful protected delivery
+timestamp independently. The timestamp is Unix seconds. That application-wide
+metadata does not describe the effective policy of a selected tab. Continue to
+use the separate session status endpoint for that selection. Compatibility here
+means a protocol match and authenticated diagnostics, while installed protected
+delivery is qualified through the actual consumer path.

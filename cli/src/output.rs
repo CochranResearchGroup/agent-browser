@@ -8535,6 +8535,9 @@ Environment:
                                  Force an unsafe launch when a runtime profile browserFamily does not match the resolved executable family
   AGENT_BROWSER_SANITIZER_SOCKET  Supervised Unix socket. Use sanitizer status,
                                   snapshot, click @e1 or screenshot (inline JSON).
+                                  Use sanitizer status --delegation-id ID for a host-issued grant.
+                                  The trusted operator host supplies a connected input descriptor
+                                  for sanitizer status --operator.
                                   Protected mode requires supervisor isolation.
                                   Get fresh references after a mode change.
                                   Unsupported commands are withheld.
@@ -8641,6 +8644,9 @@ Examples:
   agent-browser --auto-connect snapshot  # Auto-discover running Chrome
   agent-browser stream enable            # Start runtime streaming on an auto-selected port
   agent-browser stream status            # Inspect runtime streaming state
+  agent-browser sanitizer status         # Inspect your supervised session
+  agent-browser sanitizer status --delegation-id ID # Redeem the host's grant
+  agent-browser sanitizer status --operator # From the authenticated operator host
   agent-browser service status           # Inspect service control-plane state
   agent-browser service watch            # Watch service health until interrupted
   agent-browser service reconcile        # Refresh persisted browser health and retained route definitions
