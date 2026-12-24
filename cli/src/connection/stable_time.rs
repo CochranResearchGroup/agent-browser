@@ -2,6 +2,7 @@
 //! OS waits bound the helper only; they never prove observation age.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::ffi::OsString;
 #[cfg(unix)]
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -22,9 +23,46 @@ const INITIALIZE: &str = concat!(
 const MAX_RESPONSE_BYTES: usize = 131_072;
 const CLIENT_WAIT: Duration = Duration::from_secs(5);
 
+pub(crate) const WORKSTATION_LAUNCHER: &str = "scripts/agent-browser-stable-time";
+
+/// A managed workstation process uses the helper sealed with its own binary.
+/// This also covers a candidate host or dashboard before selection changes.
+#[cfg(target_os = "linux")]
+fn workstation_launcher(executable: &std::path::Path) -> Option<PathBuf> {
+    let bin = executable.parent()?;
+    let generation = bin.parent()?;
+    let generations = generation.parent()?;
+    if bin.file_name()? != "bin"
+        || generations.file_name()? != "generations"
+        || !generations.parent()?.ends_with(".local/lib/agent-browser")
+    {
+        return None;
+    }
+
+    Some(generation.join("support").join(WORKSTATION_LAUNCHER))
+}
+
+#[cfg(not(test))]
+fn native_clock_executable() -> OsString {
+    if let Ok(binary) = std::env::var("AGENT_BROWSER_STABLE_TIME_BINARY") {
+        return binary.into();
+    }
+
+    #[cfg(target_os = "linux")]
+    if let Some(launcher) = std::env::current_exe()
+        .ok()
+        .as_deref()
+        .and_then(workstation_launcher)
+    {
+        return launcher.into_os_string();
+    }
+
+    "stable-time".into()
+}
+
 #[derive(Clone)]
 pub(super) struct Client {
-    binary: String,
+    binary: OsString,
     config: PathBuf,
 }
 
@@ -36,7 +74,8 @@ impl Client {
             .ok_or("stable_time_client_configuration_missing")?;
         Ok(Self {
             binary: std::env::var("AGENT_BROWSER_LATENCY_STABLE_TIME_BINARY")
-                .unwrap_or_else(|_| "stable-time".into()),
+                .unwrap_or_else(|_| "stable-time".into())
+                .into(),
             config,
         })
     }
@@ -52,8 +91,7 @@ impl Client {
             .filter(|path| path.is_absolute())
             .ok_or("stable_time_client_configuration_missing")?;
         Ok(Self {
-            binary: std::env::var("AGENT_BROWSER_STABLE_TIME_BINARY")
-                .unwrap_or_else(|_| "stable-time".into()),
+            binary: native_clock_executable(),
             config,
         })
     }
@@ -547,6 +585,30 @@ mod tests {
             .unwrap_err()
             .starts_with("browser_native_time_continuity_changed"));
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn workstation_stable_time_launcher_follows_executing_generation() {
+        use std::path::Path;
+        let store = Path::new("/fixture/.local/lib/agent-browser/generations");
+        for generation in ["old", "candidate"] {
+            let root = store.join(generation);
+            assert_eq!(
+                workstation_launcher(&root.join("bin/agent-browser")),
+                Some(root.join("support/scripts/agent-browser-stable-time")),
+            );
+        }
+        assert_eq!(
+            workstation_launcher(Path::new("/fixture/.local/bin/agent-browser")),
+            None
+        );
+        assert_eq!(
+            workstation_launcher(Path::new(
+                "/fixture/.local/lib/agent-browser-dev/generations/candidate/bin/agent-browser"
+            )),
+            None
+        );
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn repeated_observations_request_fresh_time_on_one_client() {

@@ -8550,7 +8550,8 @@ Environment:
   AGENT_BROWSER_STABLE_TIME_CLIENT
                                  Absolute supported Native freshness client config (default: ~/.local/share/stable-time/client.json)
   AGENT_BROWSER_STABLE_TIME_BINARY
-                                 Supported Native freshness executable (default: stable-time); no guest-clock fallback
+                                 Supported Native freshness executable (standalone default: stable-time)
+                                 Workstation and generated development installations use their generation launcher.
   AGENT_BROWSER_LATENCY_PHASE    Optional StableTime phase: routing, state_read, readiness, startup_lock, cdp, persistence, queue
   AGENT_BROWSER_LATENCY_STABLE_TIME_CLIENT
                                  Absolute supported StableTime MCP client config; selected samples only, no guest-time fallback
