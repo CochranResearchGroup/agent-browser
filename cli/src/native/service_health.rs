@@ -6181,6 +6181,133 @@ mod tests {
         assert_eq!(remote_view["clearedControllerLeases"], 1);
     }
 
+    #[test]
+    fn terminal_viewer_rows_grow_across_reconcile_prune_and_reload() {
+        use crate::native::service_store::{JsonServiceStateStore, ServiceStateStore};
+
+        let mut state = ServiceState {
+            browsers: BTreeMap::from([(
+                "browser-1".to_string(),
+                BrowserProcess {
+                    id: "browser-1".to_string(),
+                    health: BrowserHealth::Ready,
+                    display_allocation_id: Some("display-1".to_string()),
+                    ..BrowserProcess::default()
+                },
+            )]),
+            display_allocations: BTreeMap::from([(
+                "display-1".to_string(),
+                DisplayAllocation {
+                    id: "display-1".to_string(),
+                    owner_browser_id: Some("browser-1".to_string()),
+                    state: "ready".to_string(),
+                    ..DisplayAllocation::default()
+                },
+            )]),
+            remote_view_routes: BTreeMap::from([(
+                "route-1".to_string(),
+                RemoteViewRoute {
+                    id: "route-1".to_string(),
+                    display_allocation_id: Some("display-1".to_string()),
+                    browser_id: Some("browser-1".to_string()),
+                    state: "ready".to_string(),
+                    viewer_lease_ids: vec!["expired-lease".to_string(), "active-lease".to_string()],
+                    controller_lease_id: Some("expired-lease".to_string()),
+                    controller_epoch: 3,
+                    ..RemoteViewRoute::default()
+                },
+            )]),
+            viewer_leases: BTreeMap::from([
+                (
+                    "expired-lease".to_string(),
+                    ViewerLease {
+                        id: "expired-lease".to_string(),
+                        route_id: Some("route-1".to_string()),
+                        browser_id: Some("browser-1".to_string()),
+                        state: "controlling".to_string(),
+                        expires_at: Some("2000-01-01T00:00:00Z".to_string()),
+                        ..ViewerLease::default()
+                    },
+                ),
+                (
+                    "active-lease".to_string(),
+                    ViewerLease {
+                        id: "active-lease".to_string(),
+                        route_id: Some("route-1".to_string()),
+                        browser_id: Some("browser-1".to_string()),
+                        state: "observing".to_string(),
+                        ..ViewerLease::default()
+                    },
+                ),
+            ]),
+            ..ServiceState::default()
+        };
+
+        let home = temp_home("viewer-retention-inventory");
+        let path = home.join("service").join("state.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let store = JsonServiceStateStore::new(&path);
+        let baseline = reconcile_remote_view_state_with_display_probe(&mut state, |_| true, true);
+        assert_eq!(baseline.expired_viewer_leases, 1);
+        assert_eq!(
+            state.remote_view_routes["route-1"].viewer_lease_ids,
+            ["active-lease"]
+        );
+
+        for cycle in 1..=64 {
+            let id = format!("viewer-{cycle:02}");
+            state.viewer_leases.insert(
+                id.clone(),
+                ViewerLease {
+                    id: id.clone(),
+                    route_id: Some("route-1".into()),
+                    browser_id: Some("browser-1".into()),
+                    state: "observing".into(),
+                    expires_at: Some("2000-01-01T00:00:00Z".into()),
+                    ..ViewerLease::default()
+                },
+            );
+            state
+                .remote_view_routes
+                .get_mut("route-1")
+                .unwrap()
+                .viewer_lease_ids
+                .push(id.clone());
+            let repair = reconcile_remote_view_state_with_display_probe(&mut state, |_| true, true);
+            assert_eq!(repair.expired_viewer_leases, 1);
+            assert_eq!(state.viewer_leases[&id].state, "expired");
+            if matches!(cycle, 8 | 64) {
+                crate::native::service_retained_state::automatically_prune_retained_service_state(
+                    &mut state, true,
+                );
+                store.save(&state).unwrap();
+                state = store.load().unwrap();
+                assert_eq!(state.remote_view_routes["route-1"].state, "ready");
+                assert_eq!(
+                    state.remote_view_routes["route-1"].viewer_lease_ids,
+                    ["active-lease"]
+                );
+                assert_eq!(state.viewer_leases["active-lease"].state, "observing");
+                assert_eq!(state.viewer_leases["viewer-01"].state, "expired");
+                assert_eq!(state.viewer_leases.len(), cycle + 2);
+                assert_eq!(
+                    state
+                        .viewer_leases
+                        .values()
+                        .filter(|row| row.state == "expired")
+                        .count(),
+                    cycle + 1
+                );
+                eprintln!("cycles={cycle} active=1 expired={} compact_viewer_bytes={} primary_json_bytes={}",
+                    cycle + 1,
+                    serde_json::to_vec(&state.viewer_leases).unwrap().len(),
+                    fs::metadata(&path).unwrap().len(),
+                );
+            }
+        }
+        fs::remove_dir_all(home).unwrap();
+    }
+
     #[tokio::test]
     async fn persisted_reconcile_preserves_overlapping_state_mutations() {
         let home = temp_home("service-reconcile-overlap");
