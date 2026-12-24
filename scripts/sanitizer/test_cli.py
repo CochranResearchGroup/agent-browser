@@ -7,7 +7,7 @@ import tempfile
 import threading
 import unittest
 
-from gateway import Policy, Session, serve
+from gateway import Policy, Runtime, Session, serve
 
 
 class SupervisedCli(unittest.TestCase):
@@ -24,7 +24,7 @@ class SupervisedCli(unittest.TestCase):
 
             self.assertNotEqual(run("--version").returncode, 0)
             stop = threading.Event()
-            session = Session("test", None, policy=Policy(True))
+            session = Session("test", None, runtime=Runtime(Policy(True), isolated=lambda: True))
             ready = threading.Event()
             server = threading.Thread(target=serve, args=(path, session, stop), kwargs={"ready": ready})
             server.start()

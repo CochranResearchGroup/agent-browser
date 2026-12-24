@@ -3421,20 +3421,31 @@ This is useful for multimodal AI models that can reason about visual layout, unl
 Use `snapshot` to get protected accessibility rows and fresh element references.
 Use `get text @e1`, `get value @e1`, `get attr @e1 title`, `get html @e1`,
 `is visible @e1`, `fill @e1 hello`, `type @e1 world` or `click @e1` with an
-actual returned reference. Click consumes its reference. Use `get title`,
+actual returned reference. Click consumes its reference. A runtime mode change
+requires a fresh snapshot. Form edits focus the original field and use browser
+input. Use `get title`,
 `get url` or `screenshot` for protected page information. Results are JSON.
 Screenshots contain an inline JPEG and metadata. File output, arbitrary
 evaluation and unsupported reads are withheld. Never repeat an uncertain action.
 
 The dashboard server can receive a separate private status endpoint through
-`AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET`. Only a bound human superuser
-can inspect the selected tab and open the shared editor.
+`AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET`. An authenticated, bound human
+superuser can inspect the selected tab. To show the editor link, the trusted
+supervisor supplies `OperatorStatus(..., editor_url=...)` with the deployment's
+canonical HTTPS `/editor` URL, without credentials, a query or a fragment.
+If a previously available status read fails, the dashboard clears the displayed
+status and editor link. It retries transient failures up to three times and
+offers **Retry status**.
 
 A trusted supervisor can bind a Unix agent process to a private command
 socket with `AGENT_BROWSER_SANITIZER_SOCKET`. Run `agent-browser sanitizer status`
 to check integration, profile inheritance and connection status. The supervisor
-sets the global default and profile overrides. An unset socket preserves ordinary
-native startup. An unreachable configured socket refuses commands.
+sets the global default and profile overrides. Protected mode requires an
+explicit supervisor isolation check covering the runtime's ordinary access
+paths. An unset socket preserves ordinary native startup. An unreachable
+configured socket refuses commands. If the protected service disconnects,
+status reports **Unavailable · Blocked** and retains the last successful
+protected delivery time.
 
 In a protected session only qualified commands are available. Never bypass a
 refusal through another CLI, debugger, profile, viewer or file. Ask the operator
@@ -3446,6 +3457,7 @@ Sanitizer edits leaves mandatory protection in force.
 | Option | Description |
 |--------|-------------|
 | `AGENT_BROWSER_SANITIZER_SOCKET` | Supervisor-provided Unix command socket |
+| `AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET` | Private operator dashboard status and editor binding |
 | `--session <name>` | Use isolated session (or `AGENT_BROWSER_SESSION` env) |
 | `--session-name <name>` | Auto-save/restore session state (or `AGENT_BROWSER_SESSION_NAME` env) |
 | `--runtime-profile <name>` | Managed runtime profile name (or `AGENT_BROWSER_RUNTIME_PROFILE` env) |

@@ -11,10 +11,15 @@ _OPERATION = """function(action, arg) {
     if (!this.matches('textarea,input:not([type]),input[type=text],input[type=email],input[type=search],input[type=tel],input[type=url]')) throw Error();
     if (action === 'value') return this.value;
     if (this.matches(':disabled, :read-only')) throw Error();
-    this.value = action === 'type' ? this.value + arg : arg;
-    this.dispatchEvent(new Event('input', {bubbles: true}));
-    this.dispatchEvent(new Event('change', {bubbles: true}));
-    return true;
+    if (action === 'focused') return this.getRootNode().activeElement === this;
+    this.focus({preventScroll: true});
+    if (this.getRootNode().activeElement !== this) throw Error();
+    if (action === 'type' && this.selectionStart !== null) {
+        this.setSelectionRange(this.value.length, this.value.length);
+        return arg;
+    }
+    this.select();
+    return action === 'type' ? this.value + arg : arg;
 }"""
 
 
@@ -49,11 +54,21 @@ def form(host, argv):
         if key != bound:
             raise Refused()
         value = element_call(cdp, key, node, check, _OPERATION, [action, arg])
-        if action in ("type", "fill", "visible"):
+        if action in ("type", "fill"):
+            # The isolated script only prepares selection. Chrome generates the
+            # trusted edit after rechecking the same DOM node and page binding.
+            if type(value) is not str or element_call(
+                cdp, key, node, check, _OPERATION, ["focused", None]
+            ) is not True:
+                raise Refused()
+            check()
+            cdp.send("Input.insertText", {"text": value})
+            check()
+            return True
+        if action == "visible":
             if type(value) is not bool:
                 raise Refused()
-            if action == "visible":
-                check()
+            check()
             return value
         if type(value) is not str:
             raise Refused()

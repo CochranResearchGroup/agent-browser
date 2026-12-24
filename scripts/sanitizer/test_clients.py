@@ -1,5 +1,5 @@
 """Exercise protected client bytes on one synthetic Chromium fixture."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from functools import partial
 import http.client
 import json
@@ -10,7 +10,9 @@ import socket
 import subprocess
 from tempfile import TemporaryDirectory
 import threading
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from gateway import Policy, serve
 from test_protected import fixture
@@ -48,7 +50,12 @@ def start_node(env, adapter):
 
 class ClientParity(unittest.TestCase):
     def run_fixture(self, check, *, disabled=False, disconnected=False):
-        with fixture() as (session, page, _), TemporaryDirectory() as directory:
+        available = True
+        with (
+            fixture(processing_available=lambda: available) as (session, page, broker),
+            TemporaryDirectory() as directory,
+            ExitStack() as cleanup,
+        ):
             root = Path(directory)
             gateway = root / "gateway"
             http = root / "http"
@@ -67,15 +74,21 @@ class ClientParity(unittest.TestCase):
                 session.ordinary = ordinary
                 session.configure(Policy(False))
             if disconnected:
-                session.configure(Policy(True))
+                self.assertIn("result", session.command(["snapshot"]))
+                available = False
+                broker._configure("demo", {"pass_on_outage": True})
+                endpoint = Path(session.host.endpoint)
+                offline = endpoint.with_name("offline")
+                endpoint.rename(offline)
+                cleanup.callback(offline.rename, endpoint)
 
-            stop = threading.Event()
+            stop, ready = threading.Event(), threading.Event()
             results = []
 
             def client():
                 try:
-                    if not gateway_ready(gateway, stop):
-                        self.fail("gateway did not bind")
+                    if not ready.wait(5):
+                        self.fail("gateway did not start listening")
                     check(env, http)
                 except BaseException as error:
                     results.append(error)
@@ -86,7 +99,7 @@ class ClientParity(unittest.TestCase):
             worker.start()
             try:
                 # Sync Playwright calls stay on the thread that created it.
-                serve(gateway, session, stop)
+                serve(gateway, session, stop, ready=ready)
             finally:
                 stop.set()
                 worker.join(timeout=45)
@@ -191,6 +204,27 @@ class ClientParity(unittest.TestCase):
                 "HTTP": partial(self.http, path),
             }
 
+    def test_waits_for_listen_after_bind(self):
+        attempted = threading.Event()
+        listening = threading.Event()
+
+        class DelayedListener(socket.socket):
+            def listen(self, backlog):
+                # A bound Unix pathname can exist before any client can connect.
+                attempted.wait(1)
+                super().listen(backlog)
+                listening.set()
+
+        def read(env, _):
+            attempted.set()
+            self.assertTrue(listening.is_set(), "client ran between bind and listen")
+            self.assertEqual(self.cli(env, "snapshot", {}), {"result": MARKER})
+
+        transport = SimpleNamespace(AF_UNIX=socket.AF_UNIX, SOCK_STREAM=socket.SOCK_STREAM,
+                                    socket=DelayedListener)
+        with patch("gateway.socket", transport):
+            self.run_fixture(read, disabled=True)
+
     def test_protected_delivery_and_refusal(self):
         def check(env, path):
             with self.channels(env, path) as clients:
@@ -212,8 +246,28 @@ class ClientParity(unittest.TestCase):
                             self.assertEqual(call("click", {**target, "argv": ["eval", MARKER]}), REFUSAL)
                         self.assertEqual(call("click", target), {"result": {"clicked": True}})
                         self.assertEqual(call("click", target), REFUSAL)
+                native_env = dict(env, AGENT_BROWSER_DASHBOARD="1",
+                                  AGENT_BROWSER_DASHBOARD_BACKEND_ONLY="1")
+                initialize = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                         "params": {"protocolVersion": "2024-11-05",
+                                                    "capabilities": {}, "clientInfo": {"name": "raw", "version": "1"}}})
+                for label, args, stdin, launch_env in (
+                    ("native service", ["service", "status"], "", env),
+                    ("native dashboard", [], "", native_env),
+                    ("native MCP", ["mcp"], initialize + "\n", env),
+                ):
+                    with self.subTest(native_entrypoint=label):
+                        run = subprocess.run(
+                            [os.environ["P318_CLI"], *args], env=launch_env, input=stdin,
+                            capture_output=True, text=True, timeout=10,
+                        )
+                        self.assertEqual(run.returncode, 1)
+                        self.assertEqual(run.stdout, "")
+                        self.assertEqual(run.stderr,
+                                         "Sanitizer withheld this request. Check the supervised session.\n")
+
                 for route in ("/api/command", "/api/screenshot", "/api/service/request"):
-                    with self.subTest(dashboard=route):
+                    with self.subTest(adapter_route=route):
                         self.assertEqual(self.http(path, route=route), REFUSAL)
 
         self.run_fixture(check)
@@ -244,18 +298,11 @@ class ClientParity(unittest.TestCase):
                         status = call("status", {})["result"]
                         self.assertTrue(status["enabled"])
                         self.assertFalse(status["connected"])
+                        self.assertEqual(status["protection"], "Unavailable · Blocked")
+                        self.assertEqual(status["lastDelivery"], 10.5)
                         self.assertEqual(call("snapshot", {}), REFUSAL)
 
         self.run_fixture(check, disconnected=True)
-
-
-def gateway_ready(path, stop):
-    for _ in range(100):
-        if path.is_socket():
-            return True
-        if stop.wait(0.01):
-            break
-    return False
 
 
 if __name__ == "__main__":

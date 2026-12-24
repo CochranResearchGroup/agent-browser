@@ -35,7 +35,14 @@ complete expected snapshot and switches atomically under owner custody. It
 preserves collections and the previous release. Return a conflict on a snapshot
 mismatch, and use `OwnerUnavailable` when an outcome cannot be established.
 
-The isolated tests use synthetic service executables and consumers. Sanitizer's
-checked-in hosted systemd target serves the editor. A real owner adapter for
-delivery compatibility, staging, and atomic activation is still required before
-using this module to manage an installed deployment.
+The isolated install, reuse, upgrade and rollback test archives Sanitizer
+commits `0f065c125a3ece06e673d7cf2561143eeaa4f8a3` and
+`0fdb29404f144832a261e99e66e126bd28186e0d`. Each probe loads the staged
+broker and restricted client, redeems a real Unix socket observation for each
+synthetic application identity and checks its application-specific replacement.
+Active probes reopen the same synthetic owner state across the switch and
+rollback. Other tests use stand-ins to inject incompatibility and roster changes.
+
+Sanitizer's checked-in hosted systemd target serves the editor. Managing an
+installed deployment requires a real owner adapter for delivery compatibility,
+staging and atomic activation.

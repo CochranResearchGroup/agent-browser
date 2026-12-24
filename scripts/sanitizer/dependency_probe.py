@@ -1,0 +1,43 @@
+"""Disposable wire probe for a staged Sanitizer revision and one consumer."""
+
+import json
+from pathlib import Path
+import sys
+from contextlib import closing
+
+
+def probe(release, store, endpoint, application):
+    # Invoked with Python -I. Both packages must come from the Git archive,
+    # regardless of which Sanitizer revision a developer has installed.
+    sys.path[:0] = [str(release / "src"), str(release / "client/src")]
+    from sanitizer import __file__ as service_module
+    from sanitizer.delivery import Broker, Identity
+    from sanitizer.transport import serve
+    from sanitizer_client import __file__ as client_module, redeem
+
+    for module in (service_module, client_module):
+        if not Path(module).resolve().is_relative_to(release.resolve()):
+            raise RuntimeError("probe loaded an unpinned Sanitizer package")
+
+    initialize = not store.exists()
+    broker = Broker(store, lambda: (10, 11))
+    with closing(broker.db):
+        if initialize:
+            broker.activate("synthetic-owner", [
+                {"app": "agent-browser",
+                 "rules": [{"search": "synthetic-customer", "replace": "[browser]"}]},
+                {"app": "scrapaper",
+                 "rules": [{"search": "synthetic-customer", "replace": "[paper]"}]},
+            ])
+        host = Identity("host", "synthetic-owner", application, "fixture-session")
+        grant = broker.grant(Identity("agent", *host.binding))
+        with serve(broker, str(endpoint)):
+            reference = broker.capture(host, "synthetic-customer", page={
+                "url": "https://example.invalid/synthetic", "title": "Synthetic owner fixture",
+            })
+            return redeem(str(endpoint), grant, reference)
+
+
+if __name__ == "__main__":
+    release, store, endpoint, application = sys.argv[1:]
+    print(json.dumps(probe(Path(release), Path(store), Path(endpoint), application)))

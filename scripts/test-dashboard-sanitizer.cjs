@@ -6,7 +6,7 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-browser-fixture.cjs');
 
-const editorUrl = 'https://sanitizer.ecochran.dyndns.org/';
+const editorUrl = 'https://sanitizer-editor.test/editor';
 
 async function main() {
   const root = path.resolve(__dirname, '..');
@@ -35,21 +35,26 @@ async function main() {
     page.on('pageerror', error => pageErrors.push(error.message));
     const requests = [];
     const statuses = {
-      alice: { enabled: true, connected: true, protection: 'On', lastDelivery: 10.5 },
+      alice: { enabled: true, connected: true, protection: 'On', lastDelivery: 10.5, editorUrl },
       bob: { enabled: true, connected: false, protection: 'Unavailable · Blocked', lastDelivery: null },
     };
     let aliceHold;
+    let aliceFailures = 0;
     await page.route('**/api/operator/sanitizer/status?*', async route => {
       const request = route.request();
       const url = new URL(request.url());
       const tab = url.searchParams.get('tabId');
       requests.push([request.method(), url.origin, [...url.searchParams.entries()]]);
       const status = statuses[tab];
+      if (tab === 'alice' && aliceFailures > 0) {
+        aliceFailures--;
+        return route.fulfill({ status: 503, json: { error: 'SYNTHETIC-PRIVATE' } });
+      }
       if (tab === 'alice' && aliceHold) {
         await aliceHold;
       }
       await route.fulfill(status
-        ? { json: { ...status, editorUrl: 'https://invalid.test/SYNTHETIC-PRIVATE', diagnostic: 'SYNTHETIC-PRIVATE' },
+        ? { json: { ...status, diagnostic: 'SYNTHETIC-PRIVATE' },
             headers: { 'cache-control': 'no-store' } }
         : { status: 403, json: { error: 'SYNTHETIC-PRIVATE' } });
     });
@@ -85,6 +90,19 @@ async function main() {
     assert.equal(await popup.evaluate(() => window.opener), null);
     await popup.close();
 
+    // A focused tab recovers after temporary transport failures without relying on focus changes.
+    aliceFailures = 2;
+    statuses.alice.lastDelivery = 11.5;
+    await page.evaluate(() => dispatchEvent(new Event('focus')));
+    await status.getByText('Sanitizer status unavailable', { exact: true }).waitFor();
+    assert.equal(await editor.count(), 0);
+    assert.equal(await status.locator('time').count(), 0);
+    await status.getByRole('button', { name: 'Retry status' }).waitFor();
+    await status.getByText('Protected', { exact: true }).waitFor();
+    assert.equal(aliceFailures, 0);
+    assert.equal(await status.locator('time').getAttribute('datetime'), '1970-01-01T00:00:11.500Z');
+    assert.equal(await editor.getAttribute('href'), editorUrl);
+
     // A late response for Alice cannot replace Bob's status or reveal Alice's delivery time.
     let release;
     const didHold = page.waitForRequest(request =>
@@ -104,15 +122,17 @@ async function main() {
     await status.getByText('Disconnected', { exact: true }).waitFor();
     await status.getByText('None recorded', { exact: true }).waitFor();
     assert.equal(await status.locator('time').count(), 0);
+    assert.equal(await editor.count(), 0);
 
     for (const [data, label] of [
       [{ enabled: true, connected: true, protection: 'Off' }, 'Optional edits off'],
       [{ enabled: true, connected: true, protection: 'Unavailable · Passing through' }, 'Processor passthrough authorized'],
       [{ enabled: false, connected: false, protection: null }, 'Integration disabled'],
     ]) {
-      statuses.bob = { ...data, lastDelivery: null };
+      statuses.bob = { ...data, lastDelivery: null, editorUrl: 'javascript:alert(1)' };
       await page.evaluate(() => dispatchEvent(new Event('focus')));
       await status.getByText(label, { exact: true }).waitFor();
+      assert.equal(await editor.count(), 0);
     }
     statuses.bob = { enabled: true, connected: false, protection: 'On', lastDelivery: null };
     await page.evaluate(() => dispatchEvent(new Event('focus')));

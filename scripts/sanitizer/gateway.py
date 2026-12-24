@@ -41,7 +41,7 @@ class Runtime:
     """
 
     def __init__(self, policy=Policy(), *, isolated):
-        if type(policy) is not Policy or not callable(isolated):
+        if type(policy) is not Policy or (isolated is not None and not callable(isolated)):
             raise ValueError("invalid runtime settings")
         self._lock = RLock()
         self._policy = policy
@@ -51,7 +51,9 @@ class Runtime:
         self._usable = True
         self._busy = False
 
-    def _available(self):
+    def _available(self, *, require_isolation=False):
+        if self._isolated is None:
+            return self._usable and not require_isolation
         if self._usable and not _allowed(self._isolated):
             self._usable = False
             self._generation += 1
@@ -59,9 +61,9 @@ class Runtime:
 
     def _admit(self, profile, requested, authorize):
         with self._lock:
-            if not self._available():
-                raise ValueError("fresh isolated session required")
             enabled = self._policy.profiles.get(profile, self._policy.enabled)
+            if not self._available(require_isolation=enabled):
+                raise ValueError("fresh isolated session required")
             if requested is not None and requested.profiles.get(profile, requested.enabled) != enabled:
                 raise ValueError("conflicting runtime mode")
             if any(self._policy.profiles.get(member, self._policy.enabled) != enabled
@@ -73,9 +75,9 @@ class Runtime:
 
     def _configure(self, session, policy, host):
         with self._lock:
-            if not self._available():
-                raise ValueError("fresh isolated session required")
             enabled = policy.profiles.get(session.profile, policy.enabled)
+            if not self._available(require_isolation=enabled):
+                raise ValueError("fresh isolated session required")
             if any(policy.profiles.get(member, policy.enabled) != enabled
                    for member in self._profiles):
                 raise ValueError("conflicting runtime mode")
@@ -96,8 +98,9 @@ class Session:
         if not callable(authorize):
             raise ValueError("invalid permission check")
         if runtime is None:
-            # The original API serves a single session in a supervisor-isolated runtime.
-            runtime = Runtime(policy, isolated=lambda: True)
+            # Ordinary sessions need no isolation attestation. Protected
+            # admission requires an explicitly supplied supervisor runtime.
+            runtime = Runtime(policy, isolated=None)
         self.profile = profile
         self.ordinary = ordinary
         self._runtime = runtime
@@ -144,6 +147,9 @@ class Session:
             if not _allowed(self._authorize, enabled) or generation != runtime._generation:
                 return deliver(refused)
             inherited, host = self.inherited, self.host
+            fence = getattr(host, "fence_references", None)
+            if callable(fence):
+                fence(runtime, generation)
             runtime._busy = True
 
         try:
@@ -168,7 +174,7 @@ class Session:
     def _execute(self, argv, enabled, inherited, host):
         if argv == ["sanitizer", "status"]:
             result = dict(enabled=enabled, inherited=inherited,
-                          connected=host is not None and host.connected() is True)
+                          connected=host is not None and _allowed(host.connected))
             status = getattr(host, "status", None)
             if callable(status):
                 try:
@@ -179,6 +185,8 @@ class Session:
                     for key in ("lastDelivery", "protection"):
                         if key in details:
                             result[key] = details[key]
+            if enabled and not result["connected"]:
+                result["protection"] = "Unavailable · Blocked"
             return {"result": result}
         if not enabled:
             return {"result": self.ordinary(argv)}

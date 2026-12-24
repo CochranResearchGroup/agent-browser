@@ -5,6 +5,32 @@ from test_protected import fixture
 
 
 class FormsTest(unittest.TestCase):
+    def test_browser_trusted_input_stays_on_the_original_field(self):
+        with fixture() as (session, page, _):
+            page.set_content("""<title>Demo</title>
+              <label>Name <input id="name" value="MarkerABC"></label>
+              <label>Other <input id="other" value="Keep" autofocus></label>
+              <label>Readonly <input readonly value="Still"></label>
+              <label>Secret <input type="password"></label>
+              <script>
+                window.inputs = [];
+                document.addEventListener("input", (event) => {
+                  if (event.isTrusted) inputs.push([event.target.id, event.target.value]);
+                });
+              </script>""")
+            run = session.command
+            rows = run(["snapshot"])["result"]
+            fields = {x.get("name"): x["ref"] for x in rows if x["role"] == "textbox"}
+            name = fields["Name"]
+            self.assertEqual(run(["fill", name, "Hello"]), {"result": True})
+            self.assertEqual(run(["type", name, " world"]), {"result": True})
+            self.assertEqual(run(["fill", name, ""]), {"result": True})
+            self.assertEqual(page.evaluate("window.inputs"),
+                             [["name", "Hello"], ["name", "Hello world"], ["name", ""]])
+            self.assertEqual(page.locator("#other").input_value(), "Keep")
+            self.assertEqual(run(["type", fields["Readonly"], "extra"]), {"refused": True})
+            self.assertEqual(run(["fill", fields["Secret"], "secret"]), {"refused": True})
+
     def test_read_and_fill_by_reference(self):
         with fixture(recognize=lambda _: self.fail("OCR on DOM")) as (session, page, _):
             page.set_content("""<title>Demo</title>

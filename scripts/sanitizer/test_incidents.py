@@ -61,7 +61,8 @@ class IncidentTest(unittest.TestCase):
                 with patch.object(session.host, "dispatch", lose_reply):
                     self.assertEqual(session.command(click), REFUSED)
                 status = session.command(["sanitizer", "status"])["result"]
-                self.assertEqual((status["connected"], status["protection"]), (False, PASS))
+                self.assertEqual((status["connected"], status["protection"]), (False, BLOCKED))
+                self.assertEqual(status["lastDelivery"], protected_delivery)
                 self.assertEqual(session.command(["snapshot"]), REFUSED)
                 self.assertEqual(page.evaluate("window.calls"), 1)
             finally:
