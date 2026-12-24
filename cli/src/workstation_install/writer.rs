@@ -105,6 +105,13 @@ impl WorkstationLock {
     }
 }
 
+/// Verify the local peer owns the current exact workstation writer claim.
+#[cfg(target_os = "linux")]
+pub(super) fn terminal_writer_matches(root: &Path, peer_pid: u32) -> Result<bool, String> {
+    let path = root.join(".agent-browser/convergence/workstation.lock");
+    Ok(owner_pid(&path)? == Some(peer_pid))
+}
+
 pub(crate) fn workstation_transaction_is_foreign(
     path: &Path,
     current_pid: u32,

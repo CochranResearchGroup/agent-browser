@@ -157,8 +157,16 @@ fn commit_fenced(
     Ok(result)
 }
 
-fn retire(state: &mut BrowserSessionState, now: u64) -> Result<(), String> {
-    for tab in state.tabs.values() {
+fn archive_sessions(
+    state: &mut BrowserSessionState,
+    now: u64,
+    includes_browser: impl Fn(&str) -> bool,
+) -> Result<(), String> {
+    for tab in state
+        .tabs
+        .values()
+        .filter(|tab| includes_browser(&tab.browser_id))
+    {
         let profile_id = state
             .sessions
             .get(&tab.session_id)
@@ -183,7 +191,11 @@ fn retire(state: &mut BrowserSessionState, now: u64) -> Result<(), String> {
             session_end_reason: Some(SessionEndReason::ExplicitClose),
         });
     }
-    for session in state.sessions.values() {
+    for session in state
+        .sessions
+        .values()
+        .filter(|session| includes_browser(&session.browser_id))
+    {
         state.session_history.push(TerminalBrowserSession {
             id: session.id.clone(),
             name: session.name.clone(),
@@ -195,6 +207,11 @@ fn retire(state: &mut BrowserSessionState, now: u64) -> Result<(), String> {
             reason: SessionEndReason::ExplicitClose,
         });
     }
+    Ok(())
+}
+
+fn retire(state: &mut BrowserSessionState, now: u64) -> Result<(), String> {
+    archive_sessions(state, now, |_| true)?;
     state.sessions.clear();
     state.tabs.clear();
     state.browsers.clear();
@@ -213,6 +230,172 @@ fn retire(state: &mut BrowserSessionState, now: u64) -> Result<(), String> {
     // managed_tab_requests, task_operations and profile_operation_ids preserve
     // replay and uncertain-effect custody. Links resolve against terminal history.
     Ok(())
+}
+
+/// End the exact workstation shutdown task authorities and archive their
+/// references. Physical browsers, profile directories, task operation journals,
+/// and Native Remote View custody are independent of these active rows.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct TerminalBrowserSessions {
+    pub(crate) pid: u32,
+    pub(crate) profile_id: String,
+    pub(crate) sessions: Vec<String>,
+    pub(crate) tabs: Vec<String>,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn release_terminal_browser_sessions(
+    plan_digest: &str,
+    approved: &BTreeMap<String, TerminalBrowserSessions>,
+    now: u64,
+    timeout: Duration,
+) -> Result<(), String> {
+    let path = BrowserSessionSqliteStore::default_sqlite_path()?;
+    if !path.try_exists().map_err(|e| e.to_string())? {
+        return if approved.is_empty() {
+            Ok(())
+        } else {
+            Err("terminal_shutdown_runtime_database_missing".into())
+        };
+    }
+    let mut store = BrowserSessionSqliteStore::open(
+        path.parent()
+            .ok_or("terminal_shutdown_runtime_database_parent_missing")?,
+    )?;
+    store
+        .connection
+        .busy_timeout(timeout)
+        .map_err(|e| e.to_string())?;
+    let key = format!("terminal_shutdown_authority:{plan_digest}");
+    store.mutate_session_state_with_connection(|state, connection| {
+        if let Some(committed) = terminal_browser_session_release(connection, &key)? {
+            return if committed == *approved
+                && state.browsers.is_empty()
+                && state.sessions.is_empty()
+            {
+                Ok(())
+            } else {
+                Err("terminal_shutdown_runtime_release_checkpoint_conflict".into())
+            };
+        }
+        if state.browsers.len() != approved.len() {
+            return Err("terminal_shutdown_runtime_browser_set_changed".into());
+        }
+        for (id, browser) in &state.browsers {
+            if approved.get(id).is_none_or(|approved| {
+                browser.pid != approved.pid
+                    || browser.profile_id != approved.profile_id
+                    || !state
+                        .sessions
+                        .values()
+                        .filter(|row| row.browser_id == *id)
+                        .map(|row| &row.id)
+                        .eq(&approved.sessions)
+                    || !state
+                        .tabs
+                        .values()
+                        .filter(|row| row.browser_id == *id)
+                        .map(|row| &row.id)
+                        .eq(&approved.tabs)
+            }) {
+                return Err(format!("terminal_shutdown_runtime_browser_changed:{id}"));
+            }
+        }
+        for session in state.sessions.values() {
+            if !state.browsers.contains_key(&session.browser_id) {
+                return Err("terminal_shutdown_runtime_session_owner_unresolved".into());
+            }
+        }
+        let ids: std::collections::BTreeSet<_> = state.browsers.keys().cloned().collect();
+        let sessions: std::collections::BTreeSet<_> = state
+            .sessions
+            .values()
+            .filter(|session| ids.contains(&session.browser_id))
+            .map(|session| session.id.clone())
+            .collect();
+        let tabs: std::collections::BTreeSet<_> = state
+            .tabs
+            .values()
+            .filter(|tab| ids.contains(&tab.browser_id))
+            .map(|tab| tab.id.clone())
+            .collect();
+        archive_sessions(state, now, |id| ids.contains(id))?;
+        state.sessions.retain(|id, _| !sessions.contains(id));
+        state.tabs.retain(|id, _| !tabs.contains(id));
+        state.browsers.retain(|id, _| !ids.contains(id));
+        state.idle_closed_browsers.retain(|id, _| !ids.contains(id));
+        state.shared_browser_ids.retain(|id| !ids.contains(id));
+        state
+            .adopted_browser_process_identities
+            .retain(|id, _| !ids.contains(id));
+        state
+            .app_browser_attachments
+            .retain(|id, _| !ids.contains(id));
+        state
+            .remote_view_presentations
+            .retain(|id, _| !ids.contains(id));
+        state.host_bindings.retain(|id, _| !sessions.contains(id));
+        state
+            .leave_open_session_ids
+            .retain(|id| !sessions.contains(id));
+        state
+            .retention_claims
+            .retain(|id, _| !sessions.contains(id));
+        state
+            .attached_task_targets
+            .retain(|id, _| !tabs.contains(id));
+        state.tab_lifetimes.retain(|id, _| !tabs.contains(id));
+        state
+            .tab_lifetime_policy_sources
+            .retain(|id, _| !tabs.contains(id));
+        state.tab_metadata.retain(|id, _| !tabs.contains(id));
+        state.normal_expiry_tab_ids.retain(|id| !tabs.contains(id));
+        state.pending_human_tabs.retain(|id, _| !tabs.contains(id));
+        save_document(
+            connection,
+            &key,
+            "agent-browser.terminal-shutdown-authority.v1",
+            approved,
+        )
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn terminal_browser_session_release(
+    connection: &Connection,
+    key: &str,
+) -> Result<Option<BTreeMap<String, TerminalBrowserSessions>>, String> {
+    let raw: Option<String> = connection
+        .query_row(
+            "SELECT json FROM state_documents WHERE kind=?1",
+            [key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| format!("terminal_shutdown_runtime_release_checkpoint_read:{error}"))?;
+    raw.map(|text| {
+        serde_json::from_str(&text).map_err(|error| {
+            format!("terminal_shutdown_runtime_release_checkpoint_invalid:{error}")
+        })
+    })
+    .transpose()
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn terminal_browser_session_release_readback(
+    plan_digest: &str,
+) -> Result<Option<BTreeMap<String, TerminalBrowserSessions>>, String> {
+    let path = BrowserSessionSqliteStore::default_sqlite_path()?;
+    if !path.try_exists().map_err(|error| error.to_string())? {
+        return Ok(None);
+    }
+    let store = BrowserSessionSqliteStore::open_read_only(&path)?;
+    terminal_browser_session_release(
+        &store.connection,
+        &format!("terminal_shutdown_authority:{plan_digest}"),
+    )
 }
 
 #[cfg(test)]
