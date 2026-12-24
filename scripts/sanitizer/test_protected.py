@@ -14,7 +14,7 @@ from protected import BrowserHost
 
 
 @contextmanager
-def fixture(*, clock=lambda: (10, 11), runtime=None, **options):
+def fixture(*, clock=lambda: (10, 11), runtime=None, transport=serve, **options):
     with TemporaryDirectory() as directory, sync_playwright() as driver:
         root = Path(directory)
         broker = Broker(root / "broker", clock, **options)
@@ -27,7 +27,7 @@ def fixture(*, clock=lambda: (10, 11), runtime=None, **options):
                 <button onclick="window.calls=(window.calls||0)+1">MarkerABC</button>"""))
             page.goto("https://example.invalid/demo")
             endpoint = str(root / "redeem")
-            with serve(broker, endpoint):
+            with transport(broker, endpoint):
                 host = BrowserHost(broker, Identity("host", "demo", "agent-browser", "session"),
                                    page, endpoint, lambda url, title:
                                    url == "https://example.invalid/demo" and title == "Demo")

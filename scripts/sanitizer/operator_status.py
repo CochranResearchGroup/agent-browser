@@ -120,8 +120,9 @@ class OperatorStatus:
         enabled = status["enabled"]
         connected = status["connected"]
         protection = status.get("protection") if enabled else None
+        editor_url = self.editor_url if connected or not enabled else None
         result = dict(enabled=enabled, connected=connected, protection=protection,
-                      lastDelivery=status.get("lastDelivery"), editorUrl=self.editor_url)
+                      lastDelivery=status.get("lastDelivery"), editorUrl=editor_url)
         if connected and self.preview_url is not None:
             result["previewUrl"] = self.preview_url
         return {"result": result}

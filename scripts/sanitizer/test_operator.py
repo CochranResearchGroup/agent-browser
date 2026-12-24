@@ -28,7 +28,7 @@ class OperatorTest(unittest.TestCase):
         projection = OperatorStatus("owner", "browser", "tab", session, editor_url=editor_url)
         query = dict(owner="owner", browserId="browser", tabId="tab")
         self.assertEqual(projection.command(query)["result"], dict(
-            enabled=True, connected=False, protection="Unavailable · Blocked", lastDelivery=None, editorUrl=editor_url))
+            enabled=True, connected=False, protection="Unavailable · Blocked", lastDelivery=None, editorUrl=None))
         self.assertNotIn("editorUrl", session.command(["sanitizer", "status"])["result"])
         for field in (*query, "editorUrl", "extra"):
             self.assertEqual(projection.command(query | {field: "other"}), {"refused": True})

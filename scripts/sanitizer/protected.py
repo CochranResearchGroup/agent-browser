@@ -1,5 +1,7 @@
 """Trusted Chromium adapter in the Sanitizer delivery service."""
 import secrets
+import socket
+import stat
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -26,6 +28,10 @@ class BrowserHost:
         self._reference_version = None
         self._reference_scope = None
         self._delivery_version = None
+        self._endpoint_identity = None
+        self._connection_epoch = 0
+        self._inflight_epoch = None
+        self._delivery_epoch = None
         self._observed = False
 
     def fence_references(self, admission, generation):
@@ -38,8 +44,42 @@ class BrowserHost:
 
     def connected(self):
         with self.broker.lock:
-            return (self.broker.grants.get(self.grant) == self.agent
-                    and Path(self.endpoint).is_socket() and not self.page.is_closed())
+            endpoint = None
+            if self.broker.grants.get(self.grant) == self.agent and not self.page.is_closed():
+                endpoint = self._probe_endpoint()
+            if endpoint != self._endpoint_identity:
+                self._endpoint_identity = endpoint
+                self._connection_epoch += 1
+                self.refs.clear()
+                self._reference_version = None
+            return endpoint is not None
+
+    def _probe_endpoint(self):
+        """Require the restricted listener to answer and fence endpoint replacements."""
+        path = Path(self.endpoint)
+
+        def identity():
+            info = path.lstat()
+            if stat.S_ISSOCK(info.st_mode):
+                return info.st_dev, info.st_ino, info.st_ctime_ns
+            return None
+
+        try:
+            endpoint = identity()
+            if endpoint is None:
+                return None
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+                connection.settimeout(0.25)
+                connection.connect(self.endpoint)
+                # The v1 listener refuses an empty request before grant lookup.
+                # This checks responsiveness without credentials or observation data.
+                connection.sendall(b"{}\n")
+                with connection.makefile("rb") as reply:
+                    if reply.readline(64) == b'{"v":1,"refused":true}\n' and identity() == endpoint:
+                        return endpoint
+        except OSError:
+            pass
+        return None
 
     def status(self):
         with self.broker.lock:
@@ -49,6 +89,10 @@ class BrowserHost:
     @contextmanager
     def target(self):
         """Fence reloads and same-URL history changes during observation."""
+        if (not self.connected()
+                or self._inflight_epoch not in (None, self._connection_epoch)):
+            raise Refused()
+        epoch = self._connection_epoch
         cdp = self.page.context.new_cdp_session(self.page)
         changes = []
         try:
@@ -60,7 +104,7 @@ class BrowserHost:
 
             def check():
                 if (_identity(cdp) != key or self.authorize(*key[-2:]) is not True
-                        or changes or not self.connected()):
+                        or changes or not self.connected() or epoch != self._connection_epoch):
                     raise Refused()
 
             check()
@@ -89,7 +133,8 @@ class BrowserHost:
         version = self._delivery_version
         with self.broker.lock:
             try:
-                if not self.connected() or version != _activation(self.broker, self.identity.user):
+                if (not self.connected() or self._delivery_epoch != self._connection_epoch
+                        or version != _activation(self.broker, self.identity.user)):
                     raise Refused()
                 timestamp = None
                 if self._observed and version.endswith(":" + ON):
@@ -150,12 +195,20 @@ class BrowserHost:
             return {"clicked": True}
 
     def dispatch(self, argv):
+        if not self.connected():
+            raise Refused()
         version = _activation(self.broker, self.identity.user)
         if version != self._reference_version:
             self.refs.clear()
         self._delivery_version = version
         self._observed = False
-        return self._dispatch(argv)
+        self._inflight_epoch = self._connection_epoch
+        try:
+            result = self._dispatch(argv)
+            self._delivery_epoch = self._inflight_epoch
+            return result
+        finally:
+            self._inflight_epoch = None
 
     def _dispatch(self, argv):
         if argv[0] == "screenshot":

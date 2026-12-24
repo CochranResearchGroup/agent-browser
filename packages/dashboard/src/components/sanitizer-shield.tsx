@@ -11,6 +11,7 @@ import {
 } from "@/components/sanitizer-settings";
 
 const RETRY_DELAYS_MS = [500, 1000, 2000];
+const STATUS_REFRESH_MS = 5000;
 const STATUS_URL = "/api/operator/sanitizer/status";
 const PROTECTION_MODE = {
   "On": "active",
@@ -90,7 +91,7 @@ function parseStatus(value: unknown): OperatorStatus | null {
     || (!connected && protection !== "Unavailable · Blocked"))) return null;
   const delivery = parseDelivery(lastDelivery);
   if (delivery === undefined) return null;
-  const editor = parseOperatorUrl(editorUrl, "/editor");
+  const editor = connected || !enabled ? parseOperatorUrl(editorUrl, "/editor") : null;
   const preview = connected ? parseOperatorUrl(previewUrl, "/sanitizer/diagnostics") : null;
 
   return {
@@ -166,7 +167,7 @@ function useSelectedStatus(path: string | null) {
         previouslyBound = true;
         retryIndex = 0;
         setRead({ path, status: next });
-        timer = setTimeout(refresh, 5000);
+        timer = setTimeout(refresh, STATUS_REFRESH_MS);
         return;
       }
 
@@ -175,6 +176,8 @@ function useSelectedStatus(path: string | null) {
       setRead({ path, status: unavailable ? "unavailable" : "unknown" });
       if (unavailable && retryIndex < RETRY_DELAYS_MS.length) {
         timer = setTimeout(refresh, RETRY_DELAYS_MS[retryIndex++]);
+      } else if (httpStatus === 0 || httpStatus >= 500) {
+        timer = setTimeout(refresh, STATUS_REFRESH_MS);
       }
     };
 
@@ -280,6 +283,9 @@ export function SanitizerShield({ selection }: { selection: Selection | null }) 
           <DialogTitle>Sanitizer</DialogTitle>
           <DialogDescription>Protection for agent observations in Agent Browser.</DialogDescription>
         </DialogHeader>
+        {confirmed?.mode === "blocked" && !confirmed.connected &&
+          <p role="alert">Sanitizer is disconnected. Take a fresh observation once the service reconnects.
+            To resume ordinary automation now, turn off the master switch in Protection settings.</p>}
         <Tabs defaultValue="overview">
           <TabsList className="sanitizer-sections" aria-label="Sanitizer sections">
             <TabsTrigger value="overview">Overview</TabsTrigger>

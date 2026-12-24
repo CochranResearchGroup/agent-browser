@@ -97,13 +97,15 @@ test("the shield describes authenticated tab protection independently of connect
     ["Protected", "Active", "On", true],
     ["Optional edits off", "Reduced", "Off", true],
     ["Processor passthrough authorized", "Passing", "Unavailable · Passing through", true],
+    ["Outage blocked", "Blocked", "Unavailable · Blocked", true],
     ["Outage blocked", "Blocked", "Unavailable · Blocked", false],
     ["Integration disabled", "Off", null, false],
   ];
   await page.goto("https://dashboard.test" + tabUrl("alice"));
   await page.getByRole("button", { name: /^Sanitizer:/ }).waitFor();
   for (const [label, short, protection, connected] of cases) {
-    current = { enabled: protection !== null, connected, protection, lastDelivery: connected ? 100 : null };
+    current = { enabled: protection !== null, connected, protection, lastDelivery: connected ? 100 : null,
+      editorUrl: editor, previewUrl: "https://sanitizer-editor.test/sanitizer/diagnostics" };
     const read = page.waitForResponse(response => new URL(response.url()).searchParams.get("tabId") === "alice");
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     assert.deepEqual(await (await read).json(), current);
@@ -117,6 +119,15 @@ test("the shield describes authenticated tab protection independently of connect
     await dialog.getByText(connected ? "Connected" : "Disconnected", { exact: true }).waitFor();
     if (connected) assert.equal(await dialog.locator("time").getAttribute("datetime"), "1970-01-01T00:01:40.000Z");
     else await dialog.getByText("None recorded", { exact: true }).waitFor();
+    if (!connected && current.enabled) {
+      await dialog.getByRole("alert").getByText(/Sanitizer is disconnected/).waitFor();
+      assert.equal(await dialog.getByRole("link", { name: "Open Sanitizer editor" }).count(), 0);
+      await dialog.getByRole("tab", { name: "Diagnostics and previews" }).click();
+      assert.equal(await dialog.getByRole("link", { name: "Open private previews" }).count(), 0);
+      await dialog.getByRole("tab", { name: "Overview" }).click();
+    } else {
+      assert.equal(await dialog.getByRole("alert").count(), 0);
+    }
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "hidden" });
   }
