@@ -327,8 +327,14 @@ with one explicit <code>--preserve &lt;browser-id&gt;</code> or
 as private JSON.
 
 ```bash
-agent-browser install workstation shutdown plan --preserve <browser-id> --json > shutdown-plan.json
-agent-browser install workstation shutdown apply --plan ./shutdown-plan.json --expected-digest <sha256> --json
+browser_id='reviewed-browser-id'
+plan_dir=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/agent-browser-shutdown.XXXXXXXX")
+plan="$plan_dir/shutdown-plan.json"
+(umask 077; agent-browser install workstation shutdown plan --preserve "$browser_id" --json > "$plan")
+
+# Review the saved plan and substitute its digest.
+digest='reviewed-plan-digest'
+agent-browser install workstation shutdown apply --plan "$plan" --expected-digest "$digest" --json
 ```
 
 Use the plan's `digest` for apply. Each attempt shares a 30-second budget across
@@ -341,7 +347,10 @@ The receipt tracks browser, profile, authority, process, unit, listener, and
 coordination observations. Existing failed upgrade state and legacy drain
 records remain available for diagnosis. Reuse the reviewed plan and digest
 after interruption. An uncertain browser close requires physical observation
-before it can be settled.
+before it can be settled. Active managed user units produce an exact-target
+blocker. The systemd stop request addresses a unit name that a replacement
+invocation may already own. Without active managed user units, eligible local
+processes can be retired by exact process identity.
 
 Use <code>agent-browser install workstation reconcile --json</code> to run the
 same lightweight maintenance authority as the installed timer. It reconciles
@@ -583,6 +592,11 @@ Generated development units and the development wrapper use the
 The launcher follows the per-user StableTime `current/stable-time` executable
 and keeps StableTime's configuration checks in force. Set
 `AGENT_BROWSER_STABLE_TIME_BINARY` to choose a different supported client.
+
+When a protected runtime host sees the overflow UID for `/home`, the launcher
+delegates the default MCP client configuration path to the user systemd manager.
+Alternate configuration paths stay in the runtime host namespace. They can fail
+StableTime ownership checks there.
 
 For isolated development, run <code>agent-browser-dev install doctor</code>
 or the namespaced development launcher. The check binds the selected binary,

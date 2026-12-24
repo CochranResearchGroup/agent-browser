@@ -312,34 +312,44 @@ impl LocalEffects {
             }
             records.push(record);
         }
+        let unavailable = || CoordinationObservation {
+            name: "upgrade_transaction_inventory".into(),
+            state: "observation_unavailable".into(),
+            sha256: None,
+            transaction_state: None,
+        };
         let entries = match fs::read_dir(adoption.join("transactions")) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(records),
-            Err(e) => {
-                return Err(format!(
-                    "terminal_shutdown_transaction_inventory_unavailable:{e}"
-                ))
+            Err(_) => {
+                records.push(unavailable());
+                return Ok(records);
             }
         };
         let mut paths = Vec::new();
+        let mut incomplete = false;
         for entry in entries {
             budget.remaining()?;
-            let entry = entry.map_err(|e| e.to_string())?;
-            if entry
-                .path()
-                .extension()
-                .is_some_and(|extension| extension == "json")
-            {
-                paths.push(entry.path());
+            match entry {
+                Ok(entry)
+                    if entry
+                        .path()
+                        .extension()
+                        .is_some_and(|extension| extension == "json") =>
+                {
+                    paths.push(entry.path());
+                }
+                Ok(_) => {}
+                Err(_) => incomplete = true,
             }
         }
         paths.sort();
         for path in paths {
             budget.remaining()?;
-            let name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .ok_or("terminal_shutdown_transaction_name_unavailable")?;
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                incomplete = true;
+                continue;
+            };
             let mut record = coordination_file(&format!("upgrade_transaction:{name}"), &path)?;
             if let Ok(Some(bytes)) = read_hint(&path) {
                 if record.sha256.as_deref()
@@ -360,6 +370,9 @@ impl LocalEffects {
                 }
             }
             records.push(record);
+        }
+        if incomplete {
+            records.push(unavailable());
         }
         Ok(records)
     }
@@ -446,9 +459,12 @@ impl Effects for LocalEffects {
                     .push(crate::connection::acquire_terminal_startup_guard(&dir)?);
             }
         }
-        let (stable_machinery, blockers) = self.observe_machinery(budget)?;
+        let (stable_machinery, mut blockers) = self.observe_machinery(budget)?;
+        self.observe_units(&stable_machinery, budget, &mut blockers)?;
         if stable_machinery != machinery || !blockers.is_empty() {
-            return Err("terminal_shutdown_machinery_changed_during_admission".into());
+            return Err(format!(
+                "terminal_shutdown_machinery_changed_during_admission:{blockers:?}"
+            ));
         }
         for host in machinery
             .iter()
@@ -466,7 +482,13 @@ impl Effects for LocalEffects {
                 "prepare",
                 Some(&plan.digest),
                 budget,
-            )?;
+            )
+            .map_err(|error| {
+                format!(
+                    "terminal_shutdown_host_preparation_unconfirmed:{}:{error}",
+                    host.process.pid
+                )
+            })?;
         }
         Ok(())
     }
@@ -566,8 +588,8 @@ impl Effects for LocalEffects {
     }
 
     fn retire_machinery(&mut self, plan: &Plan, budget: Budget) -> Result<(), String> {
-        confirm_closed_lifecycles(plan, budget)?;
-        let (fresh, blockers) = self.observe_machinery(budget)?;
+        let (fresh, mut blockers) = self.observe_machinery(budget)?;
+        self.observe_units(&fresh, budget, &mut blockers)?;
         if !blockers.is_empty() {
             return Err(format!(
                 "terminal_shutdown_machinery_identity_unproved:{blockers:?}"
@@ -583,9 +605,7 @@ impl Effects for LocalEffects {
                 ));
             }
         }
-        for unit in &plan.targets.units {
-            self.stop_unit(unit, plan, budget)?;
-        }
+        confirm_closed_lifecycles(plan, budget)?;
         for role in ["mcp_stdio", "runtime_host"] {
             for machine in fresh.iter().filter(|target| target.role == role) {
                 if plan
@@ -855,12 +875,27 @@ fn control_host(
     }
     let token =
         fs::read_to_string(&token_path).map_err(|_| "terminal_shutdown_host_token_unavailable")?;
+    let deadline = if operation == "prepare" {
+        // Reading the wire clock before the local remaining duration prevents
+        // serialization latency from extending the executor's original budget.
+        let sample = terminal_host_monotonic_nanos()?;
+        let remaining = u64::try_from(budget.remaining()?.as_nanos())
+            .map_err(|_| "terminal_shutdown_host_deadline_out_of_scope")?;
+        Some(
+            sample
+                .checked_add(remaining)
+                .ok_or("terminal_shutdown_host_deadline_out_of_scope")?,
+        )
+    } else {
+        None
+    };
     let command = json!({
         "action":crate::native::daemon::TERMINAL_SHUTDOWN_CONTROL,
         "_agentBrowserAuthToken":token.trim(),
         "operation":operation,
         "expectedPid":pid,
         "planDigest":digest,
+        "deadlineMonotonicNanos":deadline,
     });
     stream
         .set_write_timeout(Some(budget.remaining()?.min(DISCOVERY_TIME)))
@@ -892,6 +927,13 @@ fn control_host(
     if response["success"] != true || response["pid"].as_u64() != Some(u64::from(pid)) {
         return Err(format!(
             "terminal_shutdown_host_operation_refused:{pid}:{operation}"
+        ));
+    }
+    if response["controlVersion"].as_u64()
+        != Some(crate::native::daemon::TERMINAL_SHUTDOWN_CONTROL_VERSION)
+    {
+        return Err(format!(
+            "terminal_shutdown_host_deadline_protocol_unavailable:{pid}"
         ));
     }
     Ok(())
@@ -1765,15 +1807,10 @@ impl LocalEffects {
         if !self.account_workstation {
             return Ok(Vec::new());
         }
-        let mut units = Vec::new();
-        for name in OWNED_UNITS {
-            match self.observe_unit(name, machinery, budget) {
-                Ok(Some(unit)) => units.push(unit),
-                Ok(None) => (),
-                Err(error) => blockers.push(error),
-            }
-        }
-        Ok(units)
+        Ok(review_systemd_units(
+            |name| self.observe_unit(name, machinery, budget),
+            blockers,
+        ))
     }
 
     fn observe_unit(
@@ -1894,53 +1931,29 @@ impl LocalEffects {
             suffix == Path::new(generation.as_os_str()).join("units").join(name)
         })
     }
+}
 
-    fn stop_unit(&self, unit: &UnitTarget, plan: &Plan, budget: Budget) -> Result<(), String> {
-        match self.observe_unit(&unit.name, &plan.targets.machinery, budget)? {
-            None => return Ok(()),
-            Some(current) if unit.matches_current(&current) => {}
-            _ => {
-                return Err(format!(
-                    "terminal_shutdown_service_unit_changed:{}",
-                    unit.name
-                ))
-            }
-        }
-        systemctl(&["stop", "--no-block", &unit.name], budget)?;
-        loop {
-            budget.remaining()?;
-            let status = systemctl(
-                &[
-                    "show",
-                    "--property=ActiveState,InvocationID,MainPID",
-                    &unit.name,
-                ],
-                budget,
-            )?;
-            if status
-                .lines()
-                .any(|line| matches!(line, "ActiveState=inactive" | "ActiveState=failed"))
-                && (unit.main.is_none() || status.lines().any(|line| line == "MainPID=0"))
-            {
-                return Ok(());
-            }
-            if status
-                .lines()
-                .filter_map(|line| line.strip_prefix("InvocationID="))
-                .any(|id| {
-                    !id.is_empty()
-                        && id != "00000000000000000000000000000000"
-                        && id != unit.invocation
-                })
-            {
-                return Err(format!(
-                    "terminal_shutdown_service_unit_replaced:{}",
-                    unit.name
+/// A systemd unit name is mutable. The manager's StopUnit request has no
+/// expected InvocationID, so a preceding read cannot bind it to the review.
+/// Keep the exact observation in the plan and refuse before any shutdown effects.
+fn review_systemd_units(
+    mut observe: impl FnMut(&str) -> Result<Option<UnitTarget>, String>,
+    blockers: &mut Vec<String>,
+) -> Vec<UnitTarget> {
+    let mut units = Vec::new();
+    for name in OWNED_UNITS {
+        match observe(name) {
+            Ok(Some(unit)) => {
+                blockers.push(format!(
+                    "terminal_shutdown_exact_systemd_stop_unavailable:{name}"
                 ));
+                units.push(unit);
             }
-            thread::sleep(POLL.min(budget.remaining()?));
+            Ok(None) => (),
+            Err(error) => blockers.push(error),
         }
     }
+    units
 }
 
 fn kernel_child_of(pid: u32, parent: u32) -> bool {
@@ -2123,6 +2136,36 @@ mod tests {
     use crate::process_identity::ObservedProcessIdentity;
 
     #[test]
+    fn terminal_shutdown_unit_name_cannot_authorize_stopping_an_invocation() {
+        let name = "agent-browser-runtime-interlock.timer";
+        let original = UnitTarget {
+            name: name.into(),
+            invocation: "a".repeat(32),
+            fragment: "/fixture/agent-browser-runtime-interlock.timer".into(),
+            main: None,
+            control_group: String::new(),
+            tcp_listener_inodes: Vec::new(),
+        };
+        let mut replacement = original.clone();
+        replacement.invocation = "b".repeat(32);
+        for snapshot in [original, replacement] {
+            let mut blockers = Vec::new();
+            let observed = review_systemd_units(
+                |unit| Ok((unit == name).then(|| snapshot.clone())),
+                &mut blockers,
+            );
+            assert_eq!(observed, vec![snapshot]);
+            assert_eq!(
+                blockers,
+                ["terminal_shutdown_exact_systemd_stop_unavailable:agent-browser-runtime-interlock.timer"]
+            );
+        }
+        let mut blockers = Vec::new();
+        assert!(review_systemd_units(|_| Ok(None), &mut blockers).is_empty());
+        assert!(blockers.is_empty());
+    }
+
+    #[test]
     fn terminal_shutdown_service_projection_releases_cleanup_and_keeps_external_occupancy() {
         let root =
             std::env::temp_dir().join(format!("ab-terminal-authority-{}", uuid::Uuid::new_v4()));
@@ -2284,7 +2327,11 @@ mod tests {
                 }
                 thread::sleep(Duration::from_millis(50));
             }
-            let _ = writeln!(peer, "{}", json!({"success": true, "pid": pid}));
+            let _ = writeln!(
+                peer,
+                "{}",
+                json!({"success": true, "pid": pid, "controlVersion": crate::native::daemon::TERMINAL_SHUTDOWN_CONTROL_VERSION})
+            );
         });
         let result = control_host(
             client,
