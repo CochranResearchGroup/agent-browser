@@ -131,7 +131,10 @@ class SwitchTest(unittest.TestCase):
             first.configure(Policy(True, {"also-protected": False}))
         for member in first, second:
             self.assertEqual(member.command(["sanitizer", "status"]), {
-                "result": {"enabled": True, "inherited": True, "connected": False}
+                "result": {
+                        "enabled": True, "inherited": True, "connected": False,
+                        "protection": "Unavailable · Blocked",
+                    }
             })
 
     def test_isolation_loss_requires_fresh_runtime(self):

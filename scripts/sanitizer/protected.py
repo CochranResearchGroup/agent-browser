@@ -24,8 +24,17 @@ class BrowserHost:
         self.refs = {}
         self.last_delivery = None
         self._reference_version = None
+        self._runtime_generation = None
         self._delivery_version = None
         self._observed = False
+
+    def fence_references(self, runtime, generation):
+        """Discard host references issued before the current runtime generation."""
+        current = (runtime, generation)
+        if current != self._runtime_generation:
+            self.refs.clear()
+            self._reference_version = None
+            self._runtime_generation = current
 
     def connected(self):
         with self.broker.lock:

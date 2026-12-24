@@ -1,12 +1,21 @@
 """Public lifecycle contract with two synthetic consumers and isolated releases."""
 
+import io
+import json
+import os
+import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 
 from dependency import Consumer, Deployment, OwnerUnavailable, SharedDependency, SharedState
+
+
+PINNED_PRIOR = "0f065c125a3ece06e673d7cf2561143eeaa4f8a3"
+PINNED_CURRENT = "0fdb29404f144832a261e99e66e126bd28186e0d"
 
 
 class CompatibleReuse(unittest.TestCase):
@@ -84,6 +93,63 @@ class IsolatedOwner:
         return True
 
 
+def sanitizer_source():
+    if configured := os.environ.get("P318_SANITIZER_SOURCE"):
+        return Path(configured)
+    common = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        cwd=Path(__file__).resolve().parents[2],
+        capture_output=True, text=True, check=True, timeout=10,
+    ).stdout.strip()
+    return Path(common).parents[1] / "sanitizer"
+
+
+class PinnedOwner(IsolatedOwner):
+    """Fixture coordinator for actual archived packages and durable synthetic rules."""
+
+    def __init__(self, root):
+        root.mkdir()
+        super().__init__(root)
+        self.store = root / "owner"
+        self.active_deliveries = []
+
+    def revision_dir(self, revision):
+        return self.root / revision
+
+    def stage(self, revision):
+        if revision not in {PINNED_PRIOR, PINNED_CURRENT}:
+            raise OwnerUnavailable("unknown fixture revision")
+        destination = self.revision_dir(revision)
+        archive = subprocess.run(
+            ["git", "-C", str(sanitizer_source()), "archive", "--format=tar", revision,
+             "src", "client/src"],
+            capture_output=True, check=True, timeout=20,
+        ).stdout
+        destination.mkdir()
+        with tarfile.open(fileobj=io.BytesIO(archive)) as source:
+            source.extractall(destination, filter="data")
+        return Deployment(revision, 1)
+
+    def probe(self, deployment, consumer):
+        active = deployment == self.selected
+        with tempfile.TemporaryDirectory(dir=self.root) as scratch:
+            store = self.store if active else Path(scratch) / "owner"
+            if not active and self.store.exists():
+                shutil.copytree(self.store, store)
+            executable = Path(__file__).with_name("dependency_probe.py").resolve()
+            command = [
+                sys.executable, "-I", str(executable), str(self.revision_dir(deployment.revision)),
+                str(store), str(self.root / "r"), consumer.name,
+            ]
+            reply = subprocess.run(command, capture_output=True, text=True, timeout=10, check=False)
+        if reply.returncode:
+            raise AssertionError(f"Pinned synthetic delivery failed for {consumer.name}: {reply.stderr}")
+        value = json.loads(reply.stdout)
+        if active:
+            self.active_deliveries.append((deployment.revision, consumer.name, value))
+        return value == {"agent-browser": "[browser]", "scrapaper": "[paper]"}[consumer.name]
+
+
 class IsolatedInstall(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -105,13 +171,27 @@ class IsolatedInstall(unittest.TestCase):
         self.assertEqual(self.dependency.doctor().state, "compatible")
         self.assert_consumers_work("first")
 
-    def test_coordinated_upgrade_and_rollback_preserve_both_consumers(self):
-        self.assertEqual(self.dependency.ensure("first").state, "installed")
-        self.assertEqual(self.dependency.upgrade("first", "second").state, "upgraded")
-        self.assert_consumers_work("second")
-        self.assertEqual(self.dependency.rollback("second", "first").state, "rolled-back")
-        self.assert_consumers_work("first")
+    def test_pinned_install_upgrade_and_rollback_preserve_both_consumers(self):
+        self.owner = PinnedOwner(self.owner.root / "pinned")
+        self.dependency = SharedDependency(self.owner, self.browser)
+        self.assertEqual(self.dependency.doctor().state, "missing")
+        self.assertEqual(self.dependency.ensure(PINNED_PRIOR).state, "installed")
+        self.assertEqual(self.owner.snapshot().active.revision, PINNED_PRIOR)
+        self.assertEqual(self.dependency.ensure(PINNED_CURRENT).state, "reused")
+        self.assertFalse(self.owner.revision_dir(PINNED_CURRENT).exists())
 
+        self.assertEqual(self.dependency.upgrade(PINNED_PRIOR, PINNED_CURRENT).state, "upgraded")
+        self.assertEqual(self.owner.snapshot().active.revision, PINNED_CURRENT)
+        self.assertEqual(self.owner.snapshot().previous.revision, PINNED_PRIOR)
+
+        self.assertEqual(self.dependency.rollback(PINNED_CURRENT, PINNED_PRIOR).state, "rolled-back")
+        self.assertEqual(self.owner.snapshot().active.revision, PINNED_PRIOR)
+        self.assertEqual(self.owner.snapshot().previous.revision, PINNED_CURRENT)
+        self.assertEqual(self.owner.active_deliveries, [
+            (revision, name, expected)
+            for revision in (PINNED_PRIOR, PINNED_PRIOR, PINNED_CURRENT, PINNED_PRIOR)
+            for name, expected in (("scrapaper", "[paper]"), ("agent-browser", "[browser]"))
+        ])
 
     def test_diagnoses_incompatible_existing_service_without_replacement(self):
         self.owner.consumers = (Consumer("scrapaper", frozenset({1, 2})),)

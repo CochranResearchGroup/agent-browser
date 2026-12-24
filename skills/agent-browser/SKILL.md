@@ -6,7 +6,7 @@ allowed-tools: Bash(agent-browser:*)
 
 # Agent Browser
 
-With `AGENT_BROWSER_SANITIZER_SOCKET`, check `agent-browser sanitizer status`. Never bypass a refusal. Read [Supervised Sanitizer sessions](references/cli-and-service.md#supervised-sanitizer-sessions).
+With `AGENT_BROWSER_SANITIZER_SOCKET`, check `agent-browser sanitizer status`. Refresh refs after mode changes. Never bypass refusals. See [Supervised Sanitizer sessions](references/cli-and-service.md#supervised-sanitizer-sessions).
 
 ## Working with browsers
 

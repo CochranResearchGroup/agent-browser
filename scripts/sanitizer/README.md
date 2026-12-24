@@ -1,7 +1,7 @@
 # Supervised browser commands
 
-The trusted supervisor binds one session to a profile. Pass a validated Policy
-to Session at construction. Only a trusted operator can call configure.
+The trusted supervisor binds each session to a profile. Apply the validated
+Policy to the shared runtime. Only a trusted operator can call configure.
 For ordinary sessions leave the CLI socket unset for full native behavior.
 The optional ordinary callback is for trusted hosts that keep a session
 open across changes. It must stay bound to that session.
@@ -42,8 +42,11 @@ after confirmation in a clean context with fresh grants.
 Serve OperatorStatus on a different private socket. Bind it to the authenticated
 dashboard username, browser identifier, workspace tab identifier and session.
 Supply AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET only to the dashboard server.
-The superuser status endpoint fails closed on missing bindings. Keep agent
-and dashboard credentials separate. Never publish a direct debugger endpoint.
+Supply the deployment's canonical HTTPS `/editor` URL as the optional
+`editor_url` argument to `OperatorStatus`. The dashboard checks this URL and
+shows it only for the authorized selection. The URL cannot carry credentials,
+a query or a fragment. Keep agent and dashboard credentials separate.
+Keep the original debugger endpoint private.
 
 ## Local qualification
 
@@ -51,12 +54,16 @@ Use an isolated home and a short private temporary directory. Provide a
 synthetic Python environment with the pinned Sanitizer host, restricted client,
 editor web dependencies, Playwright and Pillow. Install Stock Chrome and
 Tesseract with English data. Set P318_CLI to the absolute branch binary.
-Run python3 -m unittest discover -s scripts/sanitizer from the checkout.
-Use synthetic collections only. No test needs the owner's rules.
+Run `python3 -m unittest discover -s scripts/sanitizer` from the checkout.
+Use synthetic collections. Set `P318_SANITIZER_SOURCE` if the Sanitizer checkout
+is somewhere other than alongside the Agent Browser repository. The dependency
+fixture reads both pinned source revisions from that repository. See
+[shared deployment qualification](dependency.md).
 
 For the installed workflow, point P318_CLI at a disposable development
 launcher. Set P318_BACKEND to its installed generation binary for the isolated
-HTTP test. Set P318_VIEWER_SHELL to the native web/viewer-shell.html fixture.
+HTTP test. Set `P318_VIEWER_SHELL` to the native `web/viewer-shell.html` fixture
+for the browser test of the dashboard and native viewer links.
 Use Remote View revision 8722d047b43f1f8ac6f0c279846cbfb3968384cd for that
 file and put its tests directory on PYTHONPATH for administrator_time_observation.
 Use the provisioned StableTime client configuration through

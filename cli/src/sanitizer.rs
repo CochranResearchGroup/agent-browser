@@ -63,7 +63,7 @@ pub async fn status_response(owner: String, params: Vec<(String, String)>) -> St
         )
 }
 
-/// Project only the four public status fields for the authenticated operator.
+/// Project status and the trusted editor binding for the authenticated operator.
 /// The supervisor independently checks the actor, browser and tab binding.
 fn operator_status(owner: String, params: Vec<(String, String)>) -> Option<serde_json::Value> {
     #[cfg(not(unix))]
@@ -111,9 +111,30 @@ fn status_fields(value: &serde_json::Value) -> Option<serde_json::Value> {
     {
         return None;
     }
-    Some(
-        serde_json::json!({"enabled":enabled,"connected":connected,"protection":protection,"lastDelivery":last}),
-    )
+    let editor = value
+        .get("editorUrl")
+        .and_then(serde_json::Value::as_str)
+        .filter(|raw| {
+            // Accept only the explicit canonical HTTPS editor destination.
+            raw.len() <= 2048
+                && url::Url::parse(raw).is_ok_and(|url| {
+                    url.as_str() == *raw
+                        && url.scheme() == "https"
+                        && url.host().is_some()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.path() == "/editor"
+                        && url.query().is_none()
+                        && url.fragment().is_none()
+                })
+        });
+    Some(serde_json::json!({
+        "enabled": enabled,
+        "connected": connected,
+        "protection": protection,
+        "lastDelivery": last,
+        "editorUrl": editor
+    }))
 }
 
 #[cfg(test)]

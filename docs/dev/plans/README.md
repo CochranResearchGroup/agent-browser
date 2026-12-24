@@ -2,7 +2,7 @@
 
 # Active plan index
 
-[P318 Sanitizer integration](0318-2026-12-23-sanitizer.md) is in progress under PL-PLATFORM.
+[P318 Sanitizer integration](0318-2026-12-23-sanitizer.md) records closed spec #1010, tickets #1011–1023 and the post-closure repair in PR #1026. PL-PLATFORM.
 
 [P317 installed Service State migration](0317-2026-12-21-installed-sqlite.md) tracks #977 and its six acceptance tickets.
 

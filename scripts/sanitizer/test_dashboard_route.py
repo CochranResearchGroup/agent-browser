@@ -37,7 +37,10 @@ class DashboardRoute(unittest.TestCase):
             HTTPServer(("127.0.0.1", 0), Ingress) as http,
         ):
             target = Path(home) / "operator"
-            status = OperatorStatus("demo", "browser", "tab", Session("demo", None))
+            editor_url = "https://sanitizer-editor.test/editor"
+            status = OperatorStatus(
+                "demo", "browser", "tab", Session("demo", None), editor_url=editor_url
+            )
             stop, ready = threading.Event(), threading.Event()
             ingress = threading.Thread(target=http.serve_forever)
             operator = threading.Thread(
@@ -110,8 +113,19 @@ class DashboardRoute(unittest.TestCase):
                             "connected": False,
                             "protection": None,
                             "lastDelivery": None,
+                            "editorUrl": editor_url,
                         },
                     )
+                    for invalid in (None, "http://sanitizer-editor.test/editor",
+                                    "https://user@sanitizer-editor.test/editor",
+                                    "https://sanitizer-editor.test/other",
+                                    "https://sanitizer-editor.test/editor?q=anything",
+                                    "https://sanitizer-editor.test/editor#fragment"):
+                        with self.subTest(editor_url=invalid):
+                            status.editor_url = invalid
+                            code, _, body = read(ticket)
+                            self.assertEqual(code, 200)
+                            self.assertIsNone(json.loads(body)["editorUrl"])
                     self.assertEqual(read(ticket, "other")[0], 404)
                     self.assertEqual(read(secrets.token_hex(16))[0], 404)
                 finally:

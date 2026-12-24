@@ -8533,8 +8533,11 @@ Environment:
                                  Force an unsafe launch when a runtime profile browserFamily does not match the resolved executable family
   AGENT_BROWSER_SANITIZER_SOCKET  Supervised Unix socket. Use sanitizer status,
                                   snapshot, click @e1 or screenshot (inline JSON).
+                                  Protected mode requires supervisor isolation.
+                                  Get fresh references after a mode change.
                                   Unsupported commands are withheld.
-  AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET  Private dashboard status socket
+  AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET  Private dashboard status socket.
+                                  A trusted operator binding can supply an HTTPS /editor URL.
   AGENT_BROWSER_PROFILE_LEASE_MODE
                                  Emergency service acquisition mode. fail_open_ephemeral redirects duplicate or exclusively leased requests to an isolated unauthenticated profile. unsafe_claim_any lets an attributable client reuse an explicitly named session/profile across principal-continuity and profile-lease conflicts. Upgrade, action-policy, owner-generation, viewer, and controller authority remain enforced.
   AGENT_BROWSER_EXTENSIONS       Comma-separated browser extension paths
