@@ -8537,7 +8537,7 @@ Environment:
                                   snapshot, click @e1 or screenshot (inline JSON).
                                   Use sanitizer status --delegation-id ID for a host-issued grant.
                                   The trusted operator host supplies a connected input descriptor
-                                  for sanitizer status --operator and sanitizer settings --operator.
+                                  for sanitizer status, settings and overrides with --operator.
                                   Settings commands: master on|off, global on|off,
                                   profile PROFILE inherit|enabled|disabled.
                                   Redeem a host-issued settings grant using the exact setting
@@ -8546,7 +8546,9 @@ Environment:
                                   Conflicting modes on a shared browser withhold commands.
                                   Get fresh references after a mode change.
                                   Unsupported commands are withheld.
-  AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET  Private dashboard status and settings socket.
+  AGENT_BROWSER_SANITIZER_DASHBOARD_SOCKET  Private Unix listener for a supervised dashboard backend.
+  AGENT_BROWSER_SANITIZER_DASHBOARD_AGENT   Verified ingress username for that backend.
+  AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET  Private dashboard status, settings and overrides socket.
                                   A trusted operator binding can supply an HTTPS /editor URL
                                   and a private /sanitizer/diagnostics URL on the editor origin.
                                   Profile-specific rules depend on shared Sanitizer support.
@@ -8657,6 +8659,9 @@ Examples:
   agent-browser sanitizer settings --operator # Read persistent settings
   agent-browser sanitizer settings master off --operator # Restore ordinary automation
   agent-browser sanitizer settings profile PROFILE inherit --operator # Use the global default
+  agent-browser sanitizer override off task --delegation-id ID # Redeem a temporary host grant
+  agent-browser sanitizer overrides --operator # List active temporary overrides
+  agent-browser sanitizer overrides revoke ID --operator # Restore current preferences
   agent-browser service status           # Inspect service control-plane state
   agent-browser service watch            # Watch service health until interrupted
   agent-browser service reconcile        # Refresh persisted browser health and retained route definitions

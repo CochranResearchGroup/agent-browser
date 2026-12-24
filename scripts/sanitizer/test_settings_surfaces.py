@@ -33,7 +33,7 @@ class SettingsSurfaces(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="s-") as directory:
             root = Path(directory)
             profile = "demo"
-            store = SettingsStore(root / "settings", "owner")
+            store = SettingsStore(root / "settings", "owner", clock=lambda: (100, 101))
             settings = OperatorSettings(store, profiles=(profile,))
             session = Session(profile, lambda argv: "page", runtime=Runtime(isolated=lambda: True, settings=store))
             binding = Binding("owner", "agent", "task", "session", profile)
@@ -50,13 +50,13 @@ class SettingsSurfaces(unittest.TestCase):
                 return subprocess.run([os.environ["P319_CLI"], *args], input=None, stdin=stdin,
                                       env=environment, capture_output=True, text=True, timeout=10)
 
-            def owner(*args):
+            def owner(*args, command="settings"):
                 control, frontend = socket.socketpair()
                 with control, frontend:
                     server = Thread(target=serve_operator_cli, args=(control,), kwargs={"settings": settings})
                     server.start()
                     try:
-                        reply = cli("sanitizer", "settings", *args, "--operator", stdin=frontend)
+                        reply = cli("sanitizer", command, *args, "--operator", stdin=frontend)
                         self.assertEqual(reply.returncode, 0, reply.stderr)
                         return json.loads(reply.stdout)["result"]
                     finally:
@@ -84,6 +84,17 @@ class SettingsSurfaces(unittest.TestCase):
                 self.assertEqual(json.loads(eval_reply.stdout)["result"], "page")
                 self.assertEqual(owner("master", "on")["profiles"][profile],
                                  {"configured": "enabled", "effectiveEnabled": True})
+                command = host.authorized_command("override-turn", "Temporarily disable Sanitizer")
+                reply = cli(*command, environment=agent_env)
+                self.assertEqual(reply.returncode, 0, reply.stderr)
+                override_id = json.loads(reply.stdout)["result"]["overrideId"]
+                entries = owner(command="overrides")["temporaryOverrides"]
+                self.assertEqual([(row["id"], row["scope"]) for row in entries], [(override_id, "task")])
+                self.assertEqual(cli("eval", "document.title", environment=agent_env).returncode, 0)
+                self.assertEqual(cli("sanitizer", "overrides", "revoke", override_id, "--operator",
+                                     environment=agent_env).returncode, 1)
+                self.assertEqual(owner("revoke", override_id, command="overrides")["temporaryOverrides"], [])
+                self.assertEqual(cli("eval", "document.title", environment=agent_env).returncode, 1)
             finally:
                 stop.set()
                 agent_thread.join(5)
@@ -110,7 +121,16 @@ class SettingsSurfaces(unittest.TestCase):
             ("127.0.0.1", 0), VerifyIngress
         ) as ingress:
             root = Path(directory)
-            settings = OperatorSettings(SettingsStore(root / "preferences", "demo"), profiles=("default",))
+            def clock():
+                return 100, 101
+
+            store = SettingsStore(root / "preferences", "demo", clock=clock)
+            settings = OperatorSettings(store, profiles=("default",))
+            grants = DelegationStore(root / "grants", clock=clock)
+            binding = Binding("demo", "assigned-agent", "browser-task", "session", "default")
+            task = DelegatedSession(grants, binding, Session(
+                "default", lambda _: "ordinary", runtime=Runtime(isolated=lambda: True, settings=store),
+            ), settings=settings)
             stop, ready = Event(), Event()
             operator_socket = root / "operator"
             operator_thread = Thread(target=serve, args=(operator_socket, settings, stop), kwargs={"ready": ready})
@@ -196,7 +216,23 @@ class SettingsSurfaces(unittest.TestCase):
                         self.assertEqual(reply.status, 200)
                         self.assertTrue(json.loads(reply.read())["globalEnabled"])
                     self.assertEqual(call("POST", headers=HEADERS, body=json.dumps(payload))[0], 409)
-                    if not native_stream:
+                    command = CodexIngress(grants, binding, task_deadline=200).authorized_command(
+                        "turn", "Temporarily disable Sanitizer for this session")
+                    override_id = task.command(command)["result"]["overrideId"]
+                    state = call()[2]
+                    self.assertEqual(state["temporaryOverrides"], [{
+                        "agent": "assigned-agent", "enabled": False, "expiresAt": 200,
+                        "id": override_id, "operator": "demo", "scope": "session", "target": "session",
+                    }])
+                    revoke = dict(setting="revoke-override", value=override_id, revision=state["revision"])
+                    self.assertEqual(call("POST", cookie="fixture=agent", headers=HEADERS,
+                                          body=json.dumps(revoke))[0], 404)
+                    self.assertEqual(call("POST", headers=HEADERS | {"Sec-Fetch-Site": "cross-site"},
+                                          body=json.dumps(revoke))[0], 403)
+                    if native_stream:
+                        code, cache, response = call("POST", headers=HEADERS, body=json.dumps(revoke))
+                        self.assertEqual((code, cache, response["temporaryOverrides"]), (200, "no-store", []))
+                    else:
                         self._dashboard_panel(root, call)
                 finally:
                     backend.terminate()
@@ -252,6 +288,13 @@ class SettingsSurfaces(unittest.TestCase):
                     page = browser.new_page()
                     page.goto(f"http://127.0.0.1:{http.server_port}/")
                     page.get_by_role("button", name="Sanitizer:", exact=False).click()
+                    page.get_by_role("tab", name="Protection settings").click()
+                    expect(page.get_by_role("heading", name="Temporary overrides")).to_be_visible()
+                    expect(page.get_by_text("assigned-agent", exact=True)).to_be_visible()
+                    expect(page.locator('time[datetime="1970-01-01T00:03:20.000Z"]')).to_be_visible()
+                    page.get_by_role("button", name="Revoke session override for assigned-agent").click()
+                    expect(page.get_by_text("No active temporary overrides.")).to_be_visible()
+                    self.assertEqual(call()[2]["temporaryOverrides"], [])
                     page.get_by_role("tab", name="Profiles and applications").click()
                     choice = page.get_by_label("Configured choice")
                     expect(choice).to_have_value("inherit")

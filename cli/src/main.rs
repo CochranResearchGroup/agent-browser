@@ -2205,6 +2205,18 @@ fn exit_close_identity_failure(error: &str, json_mode: bool) -> ! {
 
 fn main() {
     if let Some(socket) = env::var_os("AGENT_BROWSER_SANITIZER_SOCKET") {
+        let args = env::args_os().skip(1).collect::<Vec<_>>();
+        if args.as_slice() == ["mcp", "serve"] {
+            exit(crate::mcp::run_supervised_stdio(&socket));
+        }
+        if args.is_empty()
+            && env::var("AGENT_BROWSER_DASHBOARD").as_deref() == Ok("1")
+            && env::var("AGENT_BROWSER_DASHBOARD_BACKEND_ONLY").as_deref() == Ok("1")
+            && env::var_os("AGENT_BROWSER_DASHBOARD_INGRESS").is_none()
+            && env::var_os("AGENT_BROWSER_SANITIZER_DASHBOARD_AGENT").is_some()
+        {
+            exit(native::stream::run_supervised_dashboard(&socket));
+        }
         exit(sanitizer::run(socket));
     }
     if let Some(code) = sanitizer::run_local() {

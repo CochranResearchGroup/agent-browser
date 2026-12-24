@@ -51,7 +51,8 @@ class Runtime:
         self._lock = RLock()
         self._policy = policy
         self._settings = settings
-        self._settings_revision = None
+        self._settings_snapshot = None
+        self._settings_key = None
         self._isolated = isolated
         self._sessions = set()
         self._generation = 0
@@ -77,29 +78,44 @@ class Runtime:
             except (OSError, sqlite3.Error, ValueError):
                 yield False
                 return
-            if snapshot.revision != self._settings_revision:
+            key = snapshot.revision, snapshot.override_clock_qualified
+            if key != self._settings_key:
                 self._policy = Policy(snapshot.master and snapshot.default, {
                     profile: snapshot.enabled(profile) for profile in snapshot.profiles
                 })
-                self._settings_revision = snapshot.revision
+                self._settings_snapshot = snapshot
+                self._settings_key = key
                 self._generation += 1
             yield True
 
-    def _mode_agrees(self, enabled):
-        return all(self._policy.effective(member.profile) == enabled for member in self._sessions)
+    def _temporary(self, session):
+        snapshot = self._settings_snapshot
+        return snapshot.temporary(session._override_identity) if snapshot and snapshot.master else None
+
+    def _mode(self, session):
+        temporary = self._temporary(session)
+        return temporary.enabled if temporary is not None else self._policy.effective(session.profile)
+
+    def _mode_agrees(self, session, enabled):
+        members = self._sessions | {session}
+        if all(self._mode(member) == enabled for member in members):
+            return True
+        # A conflicting temporary override is withheld pending its own runtime.
+        # Peers at the common configured mode retain their existing access.
+        return all(self._policy.effective(member.profile) == enabled for member in members)
 
     def _admit(self, session, requested):
         with self._lock, self._current_policy() as current:
             if not current:
                 raise ValueError("settings unavailable")
             profile = session.profile
-            enabled = self._policy.effective(profile)
+            enabled = self._mode(session)
             generation = self._generation
             if not self._available(require_isolation=enabled):
                 raise ValueError("fresh isolated session required")
             if requested is not None and requested.effective(profile) != enabled:
                 raise ValueError("conflicting runtime mode")
-            if not self._mode_agrees(enabled):
+            if not self._mode_agrees(session, enabled):
                 raise ValueError("conflicting runtime mode")
             if not _allowed(session._authorize, enabled) or generation != self._generation:
                 raise ValueError("session admission refused")
@@ -148,6 +164,7 @@ class Session:
         self._authorize = authorize
         self._host = host
         self._reference_scope = object()
+        self._override_identity = None
         requested = None if policy is _DEFAULT_POLICY else policy
         runtime._admit(self, requested)
 
@@ -158,13 +175,13 @@ class Session:
     @property
     def inherited(self):
         with self._runtime._lock:
-            return self.profile not in self._runtime._policy.profiles
+            return (self._runtime._temporary(self) is None
+                    and self.profile not in self._runtime._policy.profiles)
 
     @property
     def enabled(self):
         with self._runtime._lock:
-            policy = self._runtime._policy
-            return policy.effective(self.profile)
+            return self._runtime._mode(self)
 
     @property
     def host(self):
@@ -182,6 +199,19 @@ class Session:
 
     def uses_settings(self, settings):
         return self._runtime._settings is settings
+
+    def bind_override_identity(self, binding):
+        """Attach the trusted host admission once and fence earlier observations."""
+        runtime = self._runtime
+        with runtime._lock:
+            if (self not in runtime._sessions or binding.profile != self.profile
+                    or runtime._settings is None or binding.operator != runtime._settings.owner):
+                raise ValueError("temporary override admission mismatch")
+            if self._override_identity is not None and self._override_identity != binding:
+                raise ValueError("temporary override admission is already bound")
+            if self._override_identity is None:
+                self._override_identity = binding
+                runtime._generation += 1
 
     @contextmanager
     def isolated_operation(self):
@@ -206,10 +236,16 @@ class Session:
         runtime = self._runtime
         with runtime._lock, runtime._current_policy() as current:
             enabled = self.enabled
+            requires_isolation = enabled or runtime._temporary(self) is not None
             if (not current or self not in runtime._sessions
-                    or not runtime._available(require_isolation=enabled)
-                    or runtime._busy or not runtime._mode_agrees(enabled)):
+                    or not runtime._available(require_isolation=requires_isolation)
+                    or runtime._busy):
                 return deliver(refused)
+            if runtime._temporary(self) is not None and not runtime._settings_snapshot.override_clock_qualified:
+                return deliver({"refused": "delegation_clock_unavailable"})
+            if not runtime._mode_agrees(self, enabled):
+                return deliver({"refused": "temporary_override_isolation_required"}
+                               if runtime._temporary(self) is not None else refused)
             generation = runtime._generation
             if not _allowed(self._authorize, enabled) or generation != runtime._generation:
                 return deliver(refused)
@@ -225,10 +261,11 @@ class Session:
             except Exception:
                 result = refused
             with runtime._lock, runtime._current_policy() as current:
-                if (not current or not runtime._available(require_isolation=enabled)
+                if (not current or not runtime._available(require_isolation=requires_isolation)
                         or generation != runtime._generation
                         or not _allowed(self._authorize, enabled)
-                        or generation != runtime._generation):
+                        or generation != runtime._generation
+                        or not runtime._mode_agrees(self, enabled)):
                     result = refused
                 # Serialize and write while the generation is still current.
                 if (enabled and "result" in result and argv != ["sanitizer", "status"]

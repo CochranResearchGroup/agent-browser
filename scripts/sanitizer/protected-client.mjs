@@ -12,6 +12,7 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 const refusal = Object.freeze({ refused: true });
 const refPattern = "^@e[0-9]{1,20}$";
 const ref = new RegExp(refPattern);
+const expressionLimit = 4096;
 const operations = new Map([
   ["status", { argv: ["sanitizer", "status"] }],
   ["snapshot", { argv: ["snapshot"] }],
@@ -23,6 +24,7 @@ const operations = new Map([
   ["html", { argv: ["get", "html"], needsRef: true }],
   ["click", { argv: ["click"], needsRef: true }],
   ["screenshot", { argv: ["screenshot"] }],
+  ["eval", { argv: ["eval"], ordinaryOnly: true }],
 ]);
 
 function hasKeys(value, ...keys) {
@@ -34,6 +36,14 @@ function hasKeys(value, ...keys) {
 function command(name, args) {
   const operation = operations.get(name);
   if (!operation) return undefined;
+  if (operation.ordinaryOnly) {
+    const expression = args?.expression;
+    if (!hasKeys(args, "expression") || typeof expression !== "string"
+        || expression.length === 0 || expression.length > expressionLimit) return undefined;
+    // The gateway applies current policy at execution and delivery. A catalog
+    // read provides discovery only and must never authorize this operation.
+    return [...operation.argv, expression];
+  }
   if (!operation.needsRef) return hasKeys(args) ? operation.argv : undefined;
   if (!hasKeys(args, "ref")) return undefined;
   const { ref: target } = args;
@@ -164,11 +174,13 @@ async function serveHttp(request) {
 
 const toolList = [...operations].map(([name, operation]) => ({
   name,
-  description: "Protected browser " + name,
+  description: operation.ordinaryOnly ? "Evaluate JavaScript when integration is disabled" : "Browser " + name,
   inputSchema: {
     type: "object",
-    properties: operation.needsRef ? { ref: { type: "string", pattern: refPattern } } : {},
-    required: operation.needsRef ? ["ref"] : [],
+    properties: operation.ordinaryOnly
+      ? { expression: { type: "string", minLength: 1, maxLength: expressionLimit } }
+      : operation.needsRef ? { ref: { type: "string", pattern: refPattern } } : {},
+    required: operation.ordinaryOnly ? ["expression"] : operation.needsRef ? ["ref"] : [],
     additionalProperties: false,
   },
 }));
@@ -187,7 +199,12 @@ async function mcpReply(request, message) {
     } };
   }
   if (method === "ping") return { ...base, result: {} };
-  if (method === "tools/list") return { ...base, result: { tools: toolList } };
+  if (method === "tools/list") {
+    const status = await request("status");
+    const tools = status.result?.enabled === false ? toolList
+      : toolList.filter((tool) => !operations.get(tool.name).ordinaryOnly);
+    return { ...base, result: { tools } };
+  }
   if (method !== "tools/call") {
     return { ...base, error: { code: -32601, message: "Method not found" } };
   }

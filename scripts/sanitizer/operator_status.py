@@ -32,6 +32,8 @@ class OperatorSettings:
         revision = request["revision"]
         if type(revision) is not int or revision < 0:
             return {"refused": True}
+        if request["setting"] == "revoke-override":
+            return self.revoke_override(request["value"], revision=revision)
         try:
             change = SettingsChange(request["setting"], request["value"], request.get("profile"))
         except (TypeError, ValueError):
@@ -44,6 +46,15 @@ class OperatorSettings:
                 return {"result": settings.project(self.profiles)}
         except (OSError, sqlite3.Error, ValueError):
             return {"refused": True}
+
+    def revoke_override(self, id_, *, revision=None):
+        try:
+            settings = self.store.revoke_override(id_, revision=revision)
+        except (OSError, sqlite3.Error, ValueError):
+            return {"refused": True}
+        if settings is None:
+            return {"refused": "settings_changed"}
+        return {"result": settings.project(self.profiles)}
 
     def apply(self, change, *, source, agent=None, revision=None, authorize=None):
         if change.profile is not None and change.profile not in self.profiles:

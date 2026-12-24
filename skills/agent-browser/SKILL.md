@@ -19,7 +19,20 @@ state. It launches `sanitizer settings --operator` to read them or
 during an outage. An authenticated operator can direct Codex to change a
 persistent setting. Redeem only the exact `sanitizer settings … --delegation-id ID`
 command authorized by the trusted host. Refresh references after the change.
-Dashboard private previews require a verified operator and selected tab.
+Redeem `sanitizer override on|off SCOPE --delegation-id ID` only when the
+trusted host supplies that exact command. Temporary overrides default to the
+current task and restore current preferences on task completion, cancellation,
+deadline or revocation. The authenticated operator can list and revoke them
+in Protection settings or through `sanitizer overrides --operator` and
+`sanitizer overrides revoke ID --operator` on the private owner connection.
+If the shared service disconnects, protected observations are withheld. On
+recovery, take a fresh observation on the same tab without replaying an
+uncertain interaction.
+
+Supervised `agent-browser mcp serve` uses the session's limited browser
+catalog. A separately bound supervised dashboard backend serves approved
+commands over its private `POST /api/exec` route. Dashboard private previews
+require a verified operator and selected tab.
 Conflicting modes in a shared browser can withhold commands. Use fresh
 references when the supervisor resumes the task. Verify uncertain actions
 before attempting them again.

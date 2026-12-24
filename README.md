@@ -3485,6 +3485,32 @@ single-use settings grant from the trusted operator front end. For example,
 has no independent settings authority. Refresh element references after a
 change.
 
+Tell the trusted Codex host “Temporarily disable Sanitizer” for the current
+task, or explicitly request session, profile or global scope. The host
+issues one exact `sanitizer override on|off SCOPE --delegation-id ID`
+command. Every scope stays bound to the executing agent. A conflicting
+override needs an isolated browser runtime before it can affect delivery.
+Completion, cancellation, expiry and revocation restore the current
+preferences, including subsequent settings changes.
+
+Manage active overrides in **Sanitizer → Protection settings**. The owner
+CLI can use `agent-browser sanitizer overrides --operator` to list them and
+`agent-browser sanitizer overrides revoke ID --operator` to revoke one
+through the private owner connection. Each override shows the operator,
+agent, scope and deadline. The master switch continues to take precedence.
+
+If the Sanitizer service disconnects while integration is enabled, the
+shield reports that observations are blocked. An owner policy permitting
+processor passthrough does not apply to loss of the service itself.
+Reconnect and take a fresh observation on the same tab. Verify any
+uncertain action before attempting it again.
+
+A supervised `agent-browser mcp serve` exposes a bound browser-tool
+catalog through the same gateway. A private supervised dashboard backend
+can run approved commands through `POST /api/exec`. The supervisor binds
+that backend to one authenticated dashboard user and a private local
+socket.
+
 In a protected session only qualified commands are available. Never bypass a
 refusal through another CLI, debugger, profile, viewer or file. Ask the operator
 to check the integration. Only the operator can disable it. Changing optional
@@ -3495,7 +3521,9 @@ Sanitizer edits leaves mandatory protection in force.
 | Option | Description |
 |--------|-------------|
 | `AGENT_BROWSER_SANITIZER_SOCKET` | Supervisor-provided Unix command socket |
-| `AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET` | Private operator dashboard status and editor binding |
+| `AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET` | Private operator dashboard settings, override, status and editor binding |
+| `AGENT_BROWSER_SANITIZER_DASHBOARD_SOCKET` | Private Unix listener for one supervised dashboard backend |
+| `AGENT_BROWSER_SANITIZER_DASHBOARD_AGENT` | Verified ingress username for that supervised dashboard backend |
 | `--session <name>` | Use isolated session (or `AGENT_BROWSER_SESSION` env) |
 | `--session-name <name>` | Auto-save/restore session state (or `AGENT_BROWSER_SESSION_NAME` env) |
 | `--runtime-profile <name>` | Managed runtime profile name (or `AGENT_BROWSER_RUNTIME_PROFILE` env) |

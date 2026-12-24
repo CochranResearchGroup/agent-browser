@@ -1,17 +1,15 @@
 """Operator instructions and agent command dispatch stay on separate sides of the host."""
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
-from datetime import datetime
-import json
 import os
 from pathlib import Path
 import re
 import sqlite3
 import stat
-import subprocess
 from uuid import uuid4
 
 from gateway import serve_command_connection
+from overrides import SCOPES, OverrideChange, qualified_bounds, stable_time_bounds
 from settings import SettingsChange, parse_change
 
 _STATUS = "status"
@@ -34,26 +32,6 @@ def _refusal(reason):
     return {"refused": "delegation_" + reason}
 
 
-def stable_time_bounds():
-    """Read the trusted host's StableTime client independently of Sanitizer."""
-    reading = json.loads(subprocess.run(
-        ["stable-time", "time"], check=True, capture_output=True, timeout=3
-    ).stdout)
-    if (reading["bound"] != "finite"
-            or reading["status"] not in ("qualified_live", "qualified_holdover")):
-        raise ValueError("StableTime returned no qualified bounds")
-
-    def bound(value, *, upper=False):
-        whole, fraction = value.removesuffix("Z").split(".")
-        if not value.endswith("Z") or not re.fullmatch(r"[0-9]{1,9}", fraction):
-            raise ValueError("invalid StableTime UTC bound")
-        seconds = int(datetime.fromisoformat(whole + "+00:00").timestamp())
-        return seconds + int(upper and int(fraction) != 0)
-
-    estimate = reading["estimate"]
-    return bound(estimate["earliest_utc"]), bound(estimate["latest_utc"], upper=True)
-
-
 def _status(session, authority, deliver):
     return session._command(["sanitizer", "status"], lambda response: deliver(
         {"result": {**response["result"], "authority": authority}}
@@ -70,6 +48,18 @@ def serve_operator_cli(connection, session=None, *, settings=None):
     def dispatch(argv, deliver):
         if argv == ["sanitizer", "status", "--operator"] and session is not None:
             return _status(session, "operator", deliver)
+        if settings is not None and type(argv) is list:
+            if argv == ["sanitizer", "overrides", "--operator"]:
+                response = settings.read()
+                if "result" in response:
+                    response = {"result": {
+                        key: response["result"][key] for key in
+                        ("revision", "temporaryOverrides", "temporaryOverridesClockQualified")
+                    }}
+                return deliver(response)
+            if (len(argv) == 5 and argv[:3] == ["sanitizer", "overrides", "revoke"]
+                    and argv[-1] == "--operator"):
+                return deliver(settings.revoke_override(argv[3]))
         if (settings is not None and type(argv) is list and len(argv) >= 3
                 and argv[:2] == ["sanitizer", "settings"] and argv[-1] == "--operator"):
             if len(argv) == 3:
@@ -146,13 +136,7 @@ class DelegationStore:
             db.close()
 
     def _now(self):
-        try:
-            lower, upper = self.clock()
-            if not (type(lower) is int and type(upper) is int and 0 <= lower <= upper):
-                raise ValueError("missing qualified clock bounds")
-            return lower, upper
-        except Exception:
-            return None
+        return qualified_bounds(self.clock)
 
     def issue(self, binding, action, source, event, deadline):
         """Accept only from trusted host code after authenticating the instruction."""
@@ -221,6 +205,13 @@ class DelegationStore:
             reason = self._lifetime_refusal(row)
             return "delegation_" + reason if reason else None
 
+    def claimed_lifetime(self, grant):
+        with self._transaction() as db:
+            row = db.execute("SELECT * FROM grants WHERE id = ?", (grant,)).fetchone()
+            if row is not None and row["consumed"] and self._lifetime_refusal(row) is None:
+                return row["issued_at"], row["expires_at"]
+            return None
+
     def finish_effect(self, grant, applied):
         with self._transaction() as db:
             self._record(db, grant, "completed" if applied else "withheld")
@@ -230,7 +221,8 @@ class DelegationStore:
         with self._transaction() as db:
             return [dict(row) for row in db.execute("""
                 SELECT g.id AS grantId, g.operator, g.agent,
-                       CASE WHEN g.action LIKE 'settings:profile:%' THEN 'profile'
+                       CASE WHEN g.action LIKE 'override:%' THEN substr(g.action, 10, instr(substr(g.action, 10), ':') - 1)
+                            WHEN g.action LIKE 'settings:profile:%' THEN 'profile'
                             WHEN g.action LIKE 'settings:%' THEN 'global' ELSE 'task' END AS scope,
                        g.task, g.session, g.profile,
                        g.action, g.source, g.issued_at AS issuedAt, g.expires_at AS expiresAt,
@@ -247,11 +239,12 @@ class CodexIngress:
     canonical turn identity and prompt directly from its operator input handler.
     """
 
-    def __init__(self, store, binding, *, task_deadline, standing_status=None):
+    def __init__(self, store, binding, *, task_deadline, standing_status=None, standing_override=None):
         self._store = store
         self._binding = binding
         self._deadline = task_deadline
         self._standing = standing_status
+        self._standing_override = standing_override
 
     def operator_prompt(self, turn, prompt):
         """Compatibility entry point for hosts forwarding a separately mapped grant ID."""
@@ -266,17 +259,27 @@ class CodexIngress:
         if _STATUS_PROMPT.fullmatch(text):
             command, action = ["sanitizer", "status"], _STATUS
         else:
-            change = self._operator_setting(text.rstrip(".!?"))
-            if change is None:
-                return None
-            target = [change.profile] if change.profile is not None else []
-            command = ["sanitizer", "settings", change.setting, *target, change.value]
-            action = change.action
+            text = text.rstrip(".!?").removeprefix("please ")
+            temporary = re.fullmatch(
+                r"(?:temporarily )?(enable|disable|turn on|turn off) (?:the )?sanitizer"
+                r"(?: (?:for (?:this |my |the )?(task|session|profile)|(globally)))?",
+                text,
+            )
+            if temporary:
+                scope = temporary[2] or ("global" if temporary[3] else "task")
+                override = OverrideChange(temporary[1] in ("enable", "turn on"), scope)
+                command, action = override.command, override.action
+            else:
+                change = self._operator_setting(text)
+                if change is None:
+                    return None
+                target = [change.profile] if change.profile is not None else []
+                command = ["sanitizer", "settings", change.setting, *target, change.value]
+                action = change.action
         grant = self._store.issue(self._binding, action, "direct", turn, self._deadline)
         return [*command, "--delegation-id", grant] if grant is not None else None
 
     def _operator_setting(self, text):
-        text = text.removeprefix("please ")
         master = re.fullmatch(r"turn (on|off) (?:the )?sanitizer master switch", text)
         if master:
             return SettingsChange("master", master[1])
@@ -288,17 +291,23 @@ class CodexIngress:
             return SettingsChange("profile", profile[1].removeprefix("always "), self._binding.profile)
         return None
 
-    def task_started(self, event):
-        """Activate an operator-enrolled standing policy on trusted host task start."""
-        rule = self._standing
-        if rule is None:
-            return None
+    def _standing_grant(self, rule, action, event):
         binding = self._binding
         if (binding.operator, binding.agent, binding.profile) != (rule.operator, rule.agent, rule.profile):
             return None
-        return self._store.issue(
-            binding, _STATUS, "standing", event, min(self._deadline, rule.expires_at)
-        )
+        return self._store.issue(binding, action, "standing", event, min(self._deadline, rule.expires_at))
+
+    def task_started(self, event):
+        """Activate an operator-enrolled standing policy on trusted host task start."""
+        return self._standing_grant(self._standing, _STATUS, event) if self._standing else None
+
+    def task_started_override(self, event):
+        """Return the exact override command from an enrolled, trusted task-start event."""
+        rule = self._standing_override
+        if type(rule) is not StandingOverride:
+            return None
+        grant = self._standing_grant(rule, rule.change.action, event)
+        return [*rule.change.command, "--delegation-id", grant] if grant is not None else None
 
 
 @dataclass(frozen=True)
@@ -316,6 +325,18 @@ class StandingStatus:
             raise ValueError("invalid standing status binding")
 
 
+@dataclass(frozen=True)
+class StandingOverride(StandingStatus):
+    """Enroll the exact temporary change from the operator's trusted host settings."""
+
+    change: OverrideChange
+
+    def __post_init__(self):
+        super().__post_init__()
+        if type(self.change) is not OverrideChange:
+            raise ValueError("invalid standing override change")
+
+
 class DelegatedSession:
     """Agent socket adapter. Agent-supplied arguments never select an identity."""
 
@@ -329,10 +350,20 @@ class DelegatedSession:
                                      or not session.uses_settings(settings.store)):
             raise ValueError("settings do not match the delegated runtime and owner")
         self._settings = settings
+        if settings is not None:
+            session.bind_override_identity(binding)
+
+    def task_finished(self, outcome):
+        """Withdraw admission and reconcile all overrides issued for this task."""
+        if outcome not in ("completed", "cancelled"):
+            raise ValueError("invalid task outcome")
+        self._session.close()
+        if self._settings is not None:
+            self._settings.store.end_task_overrides(self._binding, outcome)
 
     def close(self):
-        """Withdraw the underlying task admission when its listener ends."""
-        self._session.close()
+        """Listener exit withdraws its task and cancels any remaining overrides."""
+        self.task_finished("cancelled")
 
     def command(self, argv):
         return self._command(argv, lambda response: response)
@@ -342,7 +373,7 @@ class DelegatedSession:
             return self._session._command(argv, deliver)
         if argv == ["sanitizer", "status"]:
             return _status(self._session, "self", deliver)
-        change = None
+        change = override = None
         if argv == ["sanitizer", "settings"] or len(argv) < 4 or argv[-2] != "--delegation-id":
             return deliver(_refusal("request_invalid"))
         if argv[:2] == ["sanitizer", "settings"]:
@@ -353,14 +384,41 @@ class DelegatedSession:
                 return deliver(_refusal("outside_scope"))
             if self._settings is None:
                 return deliver(_refusal("host_unavailable"))
+        elif argv[:2] == ["sanitizer", "override"]:
+            if (len(argv) != 6 or argv[2] not in ("on", "off")
+                    or argv[3] not in SCOPES):
+                return deliver(_refusal("request_invalid"))
+            if self._settings is None:
+                return deliver(_refusal("host_unavailable"))
+            override = OverrideChange(argv[2] == "on", argv[3])
         elif len(argv) != 4 or argv[:2] != ["sanitizer", "status"]:
             return deliver(_refusal("request_invalid"))
         if not self._session.has_supervisor_isolation():
             return deliver(_refusal("host_unavailable"))
         grant = argv[-1]
-        reason = self._store.claim(grant, self._binding, change.action if change else _STATUS)
+        action = change or override
+        reason = self._store.claim(grant, self._binding, action.action if action else _STATUS)
         if reason is not None:
             return deliver(_refusal(reason))
+
+        if override:
+            with self._session.isolated_operation() as isolated:
+                def authorize():
+                    if self._session.has_supervisor_isolation():
+                        return self._store.claimed_lifetime(grant)
+                    return None
+
+                created = isolated and self._settings.store.activate_override(
+                    grant, self._binding, override, authorize,
+                )
+            self._store.finish_effect(grant, created)
+            if not created:
+                return deliver(_refusal("override_unavailable"))
+            return deliver({"result": {
+                "authority": "delegated",
+                "action": override.action,
+                "overrideId": grant,
+            }})
 
         if change:
             def authorize():

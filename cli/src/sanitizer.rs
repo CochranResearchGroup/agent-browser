@@ -49,7 +49,8 @@ fn operator_command(args: &[OsString]) -> bool {
     if args == ["status", "--operator"] {
         return true;
     }
-    matches!(args, [command, .., flag] if command == "settings" && flag == "--operator")
+    matches!(args, [command, .., flag]
+        if (command == "settings" || command == "overrides") && flag == "--operator")
 }
 
 #[cfg(unix)]
@@ -76,6 +77,12 @@ fn print_reply(reply: Result<serde_json::Value, Box<dyn std::error::Error>>) -> 
         }
         Some("delegation_expired") => "This operator grant has expired.",
         Some("delegation_replayed") => "This operator grant has already been used.",
+        Some("delegation_override_unavailable") => {
+            "The supervisor could not commit the temporary override."
+        }
+        Some("temporary_override_isolation_required") => {
+            "The override conflicts with this browser's mode. Ask the supervisor for an isolated session."
+        }
         _ => "Check the supervised session.",
     };
     eprintln!("Sanitizer withheld this request. {reason}");
@@ -96,7 +103,7 @@ fn command(
 
 #[cfg(unix)]
 fn exchange(
-    socket: OsString,
+    socket: impl AsRef<std::path::Path>,
     request: &impl serde::Serialize,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     use std::os::unix::net::UnixStream;
@@ -104,6 +111,22 @@ fn exchange(
     match reply.as_object() {
         Some(obj) if obj.len() == 1 && obj.contains_key("result") => Ok(reply),
         _ => Err("withheld".into()),
+    }
+}
+
+/// Read one already-admitted session's response, without native fallback.
+pub(crate) fn supervised_request(
+    socket: &std::ffi::OsStr,
+    argv: &[&str],
+) -> Option<serde_json::Value> {
+    #[cfg(unix)]
+    {
+        exchange(socket, &argv).ok()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (socket, argv);
+        None
     }
 }
 
@@ -157,12 +180,20 @@ fn settings_identifier(value: &str) -> bool {
         })
 }
 
+fn override_identifier(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+}
+
 impl SettingsMutation {
     pub fn valid(&self) -> bool {
         match self.setting.as_str() {
             "master" | "global" => {
                 self.profile.is_none() && matches!(self.value.as_str(), "on" | "off")
             }
+            "revoke-override" => self.profile.is_none() && override_identifier(&self.value),
             "profile" => {
                 self.profile.as_deref().is_some_and(settings_identifier)
                     && matches!(self.value.as_str(), "inherit" | "enabled" | "disabled")
@@ -221,12 +252,12 @@ fn operator_settings(
         if response["refused"] == "settings_changed" {
             return Some(Err(()));
         }
-        settings_fields(response.get("result")?).map(Ok)
+        settings_fields(response.get("result")?, &owner).map(Ok)
     }
 }
 
 #[cfg(unix)]
-fn settings_fields(value: &serde_json::Value) -> Option<serde_json::Value> {
+fn settings_fields(value: &serde_json::Value, owner: &str) -> Option<serde_json::Value> {
     use serde_json::{json, Map, Value};
     let master = value.get("masterEnabled")?.as_bool()?;
     let default = value.get("globalEnabled")?.as_bool()?;
@@ -255,11 +286,55 @@ fn settings_fields(value: &serde_json::Value) -> Option<serde_json::Value> {
             }),
         );
     }
-    Some(json!({
+    let mut settings = json!({
         "revision": revision,
         "masterEnabled": master,
         "globalEnabled": default,
         "profiles": Value::Object(profiles),
+    });
+    if let Some(rows) = value.get("temporaryOverrides") {
+        settings["temporaryOverrides"] = Value::Array(
+            rows.as_array()?
+                .iter()
+                .map(|row| override_fields(row, owner))
+                .collect::<Option<Vec<_>>>()?,
+        );
+        settings["temporaryOverridesClockQualified"] =
+            json!(value.get("temporaryOverridesClockQualified")?.as_bool()?);
+    }
+    Some(settings)
+}
+
+/// Project only the identifiers and policy metadata needed by the operator.
+#[cfg(unix)]
+fn override_fields(value: &serde_json::Value, owner: &str) -> Option<serde_json::Value> {
+    use serde_json::json;
+    let id = value.get("id")?.as_str()?;
+    let operator = value.get("operator")?.as_str()?;
+    let agent = value.get("agent")?.as_str()?;
+    let scope = value.get("scope")?.as_str()?;
+    let target = value.get("target")?;
+    let expires = value.get("expiresAt")?.as_u64()?;
+    if !override_identifier(id)
+        || operator != owner
+        || !settings_identifier(agent)
+        || expires > 253_402_300_799
+        || !match scope {
+            "global" => target.is_null(),
+            "task" | "session" | "profile" => target.as_str().is_some_and(settings_identifier),
+            _ => false,
+        }
+    {
+        return None;
+    }
+    Some(json!({
+        "id": id,
+        "operator": operator,
+        "agent": agent,
+        "scope": scope,
+        "target": target,
+        "enabled": value.get("enabled")?.as_bool()?,
+        "expiresAt": expires,
     }))
 }
 

@@ -23,6 +23,8 @@ mod native_login_tests;
 mod native_policy_tests;
 mod playbooks;
 mod profile_duplicate;
+mod supervised;
+pub(crate) use supervised::run_supervised_stdio;
 mod task_operations;
 #[cfg(test)]
 mod task_operations_tests;

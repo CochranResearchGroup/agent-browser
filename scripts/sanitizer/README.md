@@ -19,6 +19,16 @@ JSON reply per connection. Only a result or a refusal crosses this boundary.
 A refusal or timeout cannot establish whether a prior action took effect.
 Do not automatically repeat the action.
 
+Run `agent-browser mcp serve` with that socket and without routing flags
+to expose the bound browser-tool catalog. Resources and history stay withheld.
+For a private supervised dashboard backend, set `AGENT_BROWSER_DASHBOARD=1`,
+`AGENT_BROWSER_DASHBOARD_BACKEND_ONLY=1`, the absolute private Unix listener
+at `AGENT_BROWSER_SANITIZER_DASHBOARD_SOCKET`, and the authenticated ingress
+username at `AGENT_BROWSER_SANITIZER_DASHBOARD_AGENT`. The backend exposes
+the existing `POST /api/exec` on its private listener and uses the same
+admission and delivery checks. Node client evaluation is available through
+the gateway when integration is disabled.
+
 ## Running the trusted host
 
 Use a reviewed matching build of the Sanitizer service and restricted client.
@@ -152,7 +162,54 @@ the authenticated operator input callback. Pass the returned CLI argument
 array to the admitted task. It includes the exact change and a single-use
 `--delegation-id ID`. Profile changes are bound to the admitted
 profile. The grant checks the operator, agent, task, session, exact action
-and expiry. Temporary overrides have a separate lifecycle.
+and expiry.
+
+## Bind temporary overrides to the same trusted admission
+
+At the authenticated operator input callback, `authorized_command` accepts
+“Temporarily disable Sanitizer” and explicit phrases such as “Temporarily
+enable Sanitizer for this session”, “Temporarily disable Sanitizer for my
+profile” and “Temporarily disable Sanitizer globally”. Pass the exact array
+returned by the host to the admitted agent. A pre-enrolled
+`StandingOverride(operator, agent, profile, expires_at, OverrideChange(...))`
+can be supplied to `CodexIngress` as `standing_override`. Call
+`task_started_override(event_id)` on trusted task admission. The host sets
+a UTC task deadline. Standing authority ends at the earlier of its enrolled
+expiry and the task deadline.
+
+A temporary change uses the same `SettingsStore` as the runtime. It applies
+to the executing agent, constrained to the admitted task, session or profile
+unless the operator explicitly chooses global scope for that agent. Existing
+owner preferences and mandatory access controls remain authoritative. If
+a temporary mode conflicts with peers on a shared browser, the task must
+move to a separately isolated runtime or wait for the conflict to clear.
+An active override does not grant original-preview access.
+
+The supervisor calls `DelegatedSession.task_finished("completed")` or
+`task_finished("cancelled")` on the trusted lifecycle event. An owned task
+listener also cancels the override on close. Restore on deadline using the
+same durable store and qualified StableTime bounds, including when a host
+reopens it after interruption. The bound command is withheld while the
+override deadline cannot be verified. Revocation and trusted task exit can
+still remove it. Each restoration clears the overlay, advances the shared
+revision and records the terminal outcome against the new revision. Subsequent
+owner settings continue to apply. Keep task identifiers stable during
+legitimate resume and distinct between independent tasks.
+
+In **Protection settings**, the owner sees the authorizing operator, assigned
+agent, scope, integration choice and deadline. The owner can revoke an
+override from that panel or over the private operator CLI connection with
+`sanitizer overrides revoke ID --operator`. Use
+`sanitizer overrides --operator` to obtain the current list and IDs.
+The separate grant and settings journals record authorization and
+restoration metadata without storing the instruction or browser content.
+
+When the Sanitizer service is unreachable, an owner-approved processor
+passthrough policy cannot keep protected observations flowing. The shield
+shows the outage and clears disconnected editor and preview links. Recovery
+uses a fresh observation on the same tab. The prior protected-delivery time
+is historical. Use the persistent master switch on the trusted operator CLI
+or in Codex to restore ordinary automation while offline.
 
 ## Local qualification
 
