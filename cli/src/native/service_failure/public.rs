@@ -355,6 +355,20 @@ pub(crate) fn attach_public_failure(response: &mut Value, command: &Value, sourc
         .and_then(code_token)
         .unwrap_or(&code)
         .to_owned();
+    if matches!(
+        journal_code.as_str(),
+        "remote_view_native_target_unavailable"
+            | "remote_view_native_replacement_target_unavailable"
+            | "remote_view_focus_window_readback_required"
+    ) {
+        if let Some((prefix, cause @ ("viewer_mapping_pending" | "verification_overdue"))) =
+            error.rsplit_once(':')
+        {
+            if prefix.rsplit(':').next() == Some(journal_code.as_str()) {
+                failure["providerCause"] = json!(cause);
+            }
+        }
+    }
     let provisioning_failure = journal_code == "remote_view_pool_provisioning_failed"
         && error.ends_with(agent_browser_service_model::POOL_PROVISIONING_FAILURE);
     let summary = if provisioning_failure {
@@ -377,6 +391,12 @@ pub(crate) fn attach_public_failure(response: &mut Value, command: &Value, sourc
         "recoveryCoverage":failure["recoveryRegistry"]["coverage"],
         "operationIdSha256":command.get("operationId").or_else(||command.get("params").and_then(|params|params.get("operationId"))).and_then(Value::as_str).filter(|id|id.len()<=128).map(|id|format!("{:x}",Sha256::digest(id.as_bytes())))
     });
+    if matches!(
+        failure["providerCause"].as_str(),
+        Some("viewer_mapping_pending" | "verification_overdue")
+    ) {
+        details["providerCause"] = failure["providerCause"].clone();
+    }
     if provisioning_failure {
         // This registered operator read uses only a fixed visibility flag.
         // Preserve it for occurrence-only readers before an open has a task.
@@ -433,6 +453,32 @@ mod registry_projection_tests {
                 "params":{"choice":"inspect","operationId":"mode-operation"}})
             );
             assert_eq!(next["executable"], true);
+        }
+    }
+
+    #[test]
+    fn assignment_observation_exposes_only_known_provider_causes() {
+        for code in [
+            "remote_view_native_target_unavailable",
+            "remote_view_focus_window_readback_required",
+        ] {
+            for cause in [
+                "viewer_mapping_pending",
+                "verification_overdue",
+                "private_detail",
+            ] {
+                let mut response = json!({"success":false,"error":format!("{code}:{cause}")});
+                attach_public_failure(
+                    &mut response,
+                    &json!({"action":"browser_native_observe"}),
+                    "fixture",
+                );
+                assert_eq!(response["failure"]["code"], code);
+                assert_eq!(
+                    response["failure"]["providerCause"].as_str(),
+                    (cause != "private_detail").then_some(cause)
+                );
+            }
         }
     }
 

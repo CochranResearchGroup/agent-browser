@@ -5146,7 +5146,9 @@ during migration. New service output uses `chromiumQ`.
 
 When existing assignments have no observable viewing target, a fresh browser open requests another desktop until it finds a usable one or reaches the pool limit, provided the previous acquisition is confirmed. A confirmed replacement remains eligible if another desktop leaves the pool. Before reporting that no target is usable, a fresh open rechecks transient observation failures once. At the limit, restore a viewing target or make capacity available before opening again.
 
-For `remote_view_pool_provisioning_failed`, Remote View exhausted both desktop reservations. Submit a fresh open for the same task once provisioning is available. If supplying a request ID, use a new one. An ambiguous acquisition keeps its original request for reconciliation.
+For Native target or focus failures, check `failure.providerCause`. `viewer_mapping_pending` means Remote View has not confirmed the desktop connection. `verification_overdue` means its readiness proof expired. Check the original desktop before retrying. Focus may already have changed.
+
+For `remote_view_pool_provisioning_failed`, Remote View could not provision a desktop or supply a replacement. Submit a fresh open for the same task once provisioning is available. If supplying a request ID, use a new one. An ambiguous acquisition keeps its original request for reconciliation.
 
 If the open fails before creating a task, call `browser_command` with action `failure_log` and the returned `failure.occurrenceId` in `params.occurrenceId`. The matching record contains `details.providerCause` and `details.executableNextAction`.
 

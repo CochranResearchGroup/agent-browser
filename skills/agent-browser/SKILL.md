@@ -112,6 +112,8 @@ For ChatGPT plugin installation, OAuth recovery or a hosted test, read
 [ChatGPT plugins](references/chatgpt-plugins.md).
 Read [ChatGPT and SiteGuide workflows](references/cli-and-service.md#chatgpt-and-siteguide-workflows).
 
+For Native target or focus failures, check `failure.providerCause`. `viewer_mapping_pending` means Remote View has not confirmed the desktop connection. `verification_overdue` means its readiness proof expired. Check the original desktop before retrying. Focus may already have changed.
+
 Remote View inventory 401 asks for Remote View sign-in. For 403, check account access. Refresh after signing in.
 
 ## Terminal workstation shutdown

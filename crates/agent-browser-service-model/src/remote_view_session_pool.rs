@@ -15,7 +15,7 @@ pub struct RemoteViewPreparedSessionPool {
 
 const ACQUISITION_READBACK_REQUIRED: &str = "remote_view_pool_acquisition_readback_required";
 
-pub const POOL_PROVISIONING_FAILURE: &str = "remote_view_pool_provisioning_failed: Remote View failed to provision the initial desktop and its replacement (desktop_provisioning_failed). Inspect the failed reservations in Remote View. After provisioning is available, submit a fresh browser open for the same task (use a new requestId if supplied).";
+pub const POOL_PROVISIONING_FAILURE: &str = "remote_view_pool_provisioning_failed: Remote View could not provision a desktop or supply a replacement (desktop_provisioning_failed). Inspect the failed reservations in Remote View. After provisioning is available, submit a fresh browser open for the same task (use a new requestId if supplied).";
 
 pub(crate) const POOL_PHYSICAL_CAPACITY_EXHAUSTED: &str = "remote_view_pool_capacity_exhausted: Remote View has no free desktop capacity. Release a desktop or retry when capacity becomes available.";
 

@@ -564,13 +564,16 @@ impl RemoteViewApplicationTransport for RemoteViewApplicationHttp {
                     if status == reqwest::StatusCode::BAD_REQUEST
                         && envelope_operation == "observe_assignment"
                         && value["schema_version"].as_u64() == Some(1)
-                        && value["code"] == "verification_overdue"
                         && value["retryable"] == true
                     {
-                        return Err(Error::OwnerFailure {
-                            status: 400,
-                            cause: "verification_overdue",
-                        });
+                        let cause = match value["code"].as_str() {
+                            Some("verification_overdue") => Some("verification_overdue"),
+                            Some("viewer_mapping_pending") => Some("viewer_mapping_pending"),
+                            _ => None,
+                        };
+                        if let Some(cause) = cause {
+                            return Err(Error::OwnerFailure { status: 400, cause });
+                        }
                     }
                     if status == reqwest::StatusCode::BAD_REQUEST
                         && envelope_operation == "acquire"
@@ -880,6 +883,15 @@ mod tests {
 
     #[test]
     fn assignment_observation_preserves_retryable_verification_delay() {
+        assert_observation_delay("verification_overdue");
+    }
+
+    #[test]
+    fn assignment_observation_preserves_retryable_mapping_delay() {
+        assert_observation_delay("viewer_mapping_pending");
+    }
+
+    fn assert_observation_delay(cause: &'static str) {
         let guard =
             crate::test_utils::EnvGuard::new(&["AGENT_BROWSER_REMOTE_VIEW_CONTROL_TOKEN_FILE"]);
         guard.remove("AGENT_BROWSER_REMOTE_VIEW_CONTROL_TOKEN_FILE");
@@ -888,7 +900,7 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
             assert!(read_request(&mut socket).contains("observe_assignment"));
-            let body = r#"{"schema_version":1,"code":"verification_overdue","retryable":true}"#;
+            let body = serde_json::json!({"schema_version":1,"code":cause,"retryable":true,"message":"NEVER_REFLECT"}).to_string();
             write!(socket, "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
         });
         let mut http = RemoteViewApplicationHttp::new(&origin, Duration::from_secs(2)).unwrap();
@@ -901,10 +913,7 @@ mod tests {
         };
         assert_eq!(
             http.request(&envelope).unwrap_err(),
-            Error::OwnerFailure {
-                status: 400,
-                cause: "verification_overdue"
-            }
+            Error::OwnerFailure { status: 400, cause }
         );
         server.join().unwrap();
     }
