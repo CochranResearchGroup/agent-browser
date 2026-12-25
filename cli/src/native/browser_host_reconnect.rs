@@ -725,6 +725,10 @@ fn update_binding(
     Ok(())
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "browser_host_reconnect_journey_tests.rs"]
+mod journey_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -740,7 +744,7 @@ mod tests {
         }
     }
     use std::collections::BTreeSet;
-    struct Effects {
+    pub(super) struct Effects {
         live: bool,
         recoveries: u32,
         attachments: u32,
@@ -893,13 +897,15 @@ mod tests {
             panic!("unexpected deletion")
         }
     }
-    fn fixture(run: impl FnOnce(BrowserSessionState, BrowserProfileCatalog, &str)) {
+    pub(super) fn fixture(run: impl FnOnce(BrowserSessionState, BrowserProfileCatalog, &str)) {
         let guard = EnvGuard::new(&[
             "HOME",
             "AGENT_BROWSER_HOME",
             "AGENT_BROWSER_HOSTS_FILE",
             "AGENT_BROWSER_REMOTE_VIEW_APPLICATION",
             "AGENT_BROWSER_TEST_ALLOW_LIVE_HOME",
+            "AGENT_BROWSER_SOCKET_DIR",
+            "AGENT_BROWSER_RUNTIME_HOST",
         ]);
         let directory =
             std::env::temp_dir().join(format!("hosted-reconnect-{}", uuid::Uuid::new_v4()));
@@ -914,6 +920,10 @@ mod tests {
         guard.set("AGENT_BROWSER_HOSTS_FILE", registry.to_str().unwrap());
         guard.set("AGENT_BROWSER_REMOTE_VIEW_APPLICATION", "app");
         guard.set("AGENT_BROWSER_TEST_ALLOW_LIVE_HOME", "1");
+        let sockets = directory.join("sockets");
+        std::fs::create_dir(&sockets).unwrap();
+        guard.set("AGENT_BROWSER_SOCKET_DIR", sockets.to_str().unwrap());
+        guard.set("AGENT_BROWSER_RUNTIME_HOST", "0");
         let desktop = RemoteViewFixedDesktop {
             desktop_id: "desktop".into(),
             generation: 1,
@@ -991,7 +1001,7 @@ mod tests {
     fn command(operation: &str, revision: u64) -> Value {
         json!({"sessionId":"task","operation":operation,"requestId":format!("{operation}-{revision}"),"expectedRevision":revision})
     }
-    fn effects(live: bool) -> Effects {
+    pub(super) fn effects(live: bool) -> Effects {
         Effects {
             live,
             recoveries: 0,
