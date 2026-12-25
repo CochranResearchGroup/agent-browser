@@ -99,6 +99,8 @@ struct CoordinationObservation {
     state: String,
     sha256: Option<String>,
     transaction_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observation_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,6 +213,8 @@ struct BrowserPostcondition {
     process: String,
     cdp: String,
     profile: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observation_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -282,7 +286,12 @@ trait Effects {
         budget: Budget,
     ) -> Result<(), String>;
     fn retire_machinery(&mut self, plan: &Plan, budget: Budget) -> Result<(), String>;
-    fn settle(&mut self, receipt: &Receipt, budget: Budget) -> Result<Postconditions, String>;
+    /// Return evidence even when independent observations cannot all be proved.
+    fn observe_postconditions(
+        &self,
+        receipt: &Receipt,
+        budget: Budget,
+    ) -> (Postconditions, Result<(), String>);
 }
 
 fn execute(
@@ -301,7 +310,7 @@ fn execute(
     if receipt.phase == Phase::Completed {
         // Replay is observation-only. A completed result does not authorize
         // a shutdown of subsequently started machinery or any new browser.
-        effects.settle(receipt, budget)?;
+        effects.observe_postconditions(receipt, budget).1?;
         return Ok(());
     }
     if receipt.phase == Phase::Prepared {
@@ -352,7 +361,9 @@ fn execute(
     checkpoint(receipt)?;
     budget.remaining()?;
     effects.retire_machinery(&receipt.plan, budget)?;
-    receipt.postconditions = Some(effects.settle(receipt, budget)?);
+    let (postconditions, settled) = effects.observe_postconditions(receipt, budget);
+    receipt.postconditions = Some(postconditions);
+    settled?;
     receipt.phase = Phase::Completed;
     receipt.last_error = None;
     checkpoint(receipt)
@@ -610,9 +621,16 @@ fn apply_plan(
     let checkpoint =
         |receipt: &Receipt| crate::runtime_reset::persist_private_receipt(&path, receipt);
     let replayed = receipt.phase == Phase::Completed;
+    if !replayed {
+        // A prior attempt's evidence cannot attest to this attempt's state.
+        receipt.postconditions = None;
+    }
     let result = execute(&mut receipt, &mut adapter, checkpoint, budget);
     if let Err(error) = result {
         if receipt.phase != Phase::Completed {
+            if receipt.postconditions.is_none() {
+                receipt.postconditions = Some(adapter.observe_postconditions(&receipt, budget).0);
+            }
             receipt.last_error = Some(error.clone());
             checkpoint(&receipt)?;
         }
@@ -682,12 +700,14 @@ mod tests {
                     state: "malformed_retained".into(),
                     sha256: Some("old-drain".into()),
                     transaction_state: None,
+                    observation_error: None,
                 },
                 CoordinationObservation {
                     name: "upgrade_transaction:fixture".into(),
                     state: "observed_retained".into(),
                     sha256: Some("old-transaction".into()),
                     transaction_state: Some("failed_preserved_old_generation".into()),
+                    observation_error: None,
                 },
             ],
             authority: AuthorityTargets::default(),
@@ -733,6 +753,7 @@ mod tests {
                 process: process.into(),
                 cdp: cdp.into(),
                 profile: profile.into(),
+                observation_error: None,
             })
         }
         fn close_browser(&mut self, _: &str, _: &BrowserTarget, _: Budget) -> Result<(), String> {
@@ -751,7 +772,11 @@ mod tests {
                 Ok(())
             }
         }
-        fn settle(&mut self, receipt: &Receipt, budget: Budget) -> Result<Postconditions, String> {
+        fn observe_postconditions(
+            &self,
+            receipt: &Receipt,
+            budget: Budget,
+        ) -> (Postconditions, Result<(), String>) {
             self.visits.borrow_mut().push("settle");
             let browsers = receipt
                 .plan
@@ -759,7 +784,8 @@ mod tests {
                 .browsers
                 .iter()
                 .map(|target| self.observe_browser(target, budget))
-                .collect::<Result<_, _>>()?;
+                .collect::<Result<_, _>>()
+                .unwrap();
             let (drain, transactions) = receipt
                 .plan
                 .targets
@@ -767,14 +793,26 @@ mod tests {
                 .iter()
                 .cloned()
                 .partition(|record| record.name == "legacy_drain");
-            Ok(Postconditions {
-                browsers,
-                authority: json!("released"),
-                machinery: json!("exact_absent"),
-                listeners: json!("verified_absent"),
-                drain,
-                transactions,
-            })
+            let (machinery, status) = if self.fail_retire {
+                let error = "fixture_machinery_observation_unavailable";
+                (
+                    json!({"status":"unavailable","error":error}),
+                    Err(error.into()),
+                )
+            } else {
+                (json!("exact_absent"), Ok(()))
+            };
+            (
+                Postconditions {
+                    browsers,
+                    authority: json!("released"),
+                    machinery,
+                    listeners: json!("verified_absent"),
+                    drain,
+                    transactions,
+                },
+                status,
+            )
         }
     }
 
@@ -815,6 +853,31 @@ mod tests {
             "--expected-digest".into(),
             plan["digest"].as_str().unwrap().into(),
         ];
+        let parsed_plan: Plan = serde_json::from_value(plan).unwrap();
+        let partial_path = root
+            .join(".agent-browser/convergence/terminal-shutdown")
+            .join(format!("{}.json", parsed_plan.digest));
+        let error = apply_plan(
+            parsed_plan,
+            &root,
+            linux::LocalEffects::new(root.clone()).unwrap(),
+            Budget(Instant::now()),
+        )
+        .unwrap_err();
+        assert!(error.starts_with("terminal_shutdown_deadline_exhausted"));
+        let interrupted: Receipt = read_json(&partial_path).unwrap();
+        assert_eq!(interrupted.phase, Phase::Planned);
+        let observed = interrupted
+            .postconditions
+            .expect("typed deadline observations");
+        assert!(observed.browsers.is_empty());
+        for axis in [observed.authority, observed.machinery, observed.listeners] {
+            assert_eq!(axis["status"], "unavailable");
+            assert_eq!(axis["error"], "terminal_shutdown_deadline_exhausted");
+        }
+        assert_eq!(observed.drain[0].state, "observation_unavailable");
+        assert_eq!(observed.transactions[0].state, "observation_unavailable");
+
         let first = run(&args).unwrap();
         assert_eq!(first["result"]["phase"], "completed");
         let receipt = first["receipt"].as_str().unwrap();
@@ -974,6 +1037,41 @@ mod tests {
                 "browser_observed"
             ]
         );
+    }
+
+    #[test]
+    fn terminal_shutdown_persists_independent_observations_after_interruption() {
+        let root =
+            std::env::temp_dir().join(format!("ab-terminal-partial-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let plan = make_plan(Disposition::Preserve);
+        let path = root
+            .join(".agent-browser/convergence/terminal-shutdown")
+            .join(format!("{}.json", plan.digest));
+        let error = apply_plan(
+            plan,
+            &root,
+            Fixture {
+                fail_retire: true,
+                ..Default::default()
+            },
+            Budget::new(),
+        )
+        .unwrap_err();
+        let receipt: Receipt = read_json(&path).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert!(error.starts_with("fixture_retirement_timeout"));
+        assert_eq!(receipt.phase, Phase::Retiring);
+        let evidence = receipt
+            .postconditions
+            .expect("interrupted attempt observations");
+        assert_eq!(evidence.browsers[0].process, "same_live");
+        assert_eq!(evidence.browsers[0].profile, "externally_occupied");
+        assert_eq!(evidence.authority, json!("released"));
+        assert_eq!(evidence.machinery["status"], "unavailable");
+        assert_eq!(evidence.listeners, json!("verified_absent"));
+        assert_eq!(evidence.drain[0].state, "malformed_retained");
+        assert_eq!(evidence.transactions[0].state, "observed_retained");
     }
 
     #[test]

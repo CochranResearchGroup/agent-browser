@@ -5,7 +5,9 @@ use crate::native::browser_session_store::{
     release_terminal_browser_sessions, terminal_browser_session_release_readback,
     BrowserSessionSqliteStore, TerminalBrowserSessions,
 };
-use crate::native::service_model::{BrowserHealth, BrowserHost, LeaseState, ServiceState};
+use crate::native::service_model::{
+    BrowserHealth, BrowserHost, BrowserSession, LeaseState, ServiceState,
+};
 use crate::native::service_store::{
     default_service_state_path, selected_service_state, JsonServiceStateStore,
     LockedServiceStateRepository, ServiceStateStore,
@@ -15,6 +17,7 @@ use crate::process_identity::{
     linux_live_process_start_token, observe_census_until, observe_process, LegacyProfileProof,
     ProcessObservation, RuntimeProcessOwnership, VerifiedProcessSignal, VerifiedProcessTermination,
 };
+use crate::workstation_install::mcp_clients::mcp_serve_arguments;
 use agent_browser_lease_authority::{
     canonical_profile_identity_digest, LeaseResourceKey, OwnerAuthorityClaim, ProfileOwnerState,
     RuntimeLaneLifecycleState, RuntimeLifecycleIntent,
@@ -287,12 +290,23 @@ impl LocalEffects {
     }
 
     fn observe_coordination(&self, budget: Budget) -> Result<Vec<CoordinationObservation>, String> {
-        let registry = self.root.join(".agent-browser");
-        let adoption = registry.join("runtime-adoption");
-        let mut records = vec![
-            coordination_file("legacy_drain", &adoption.join("admission-drain.json"))?,
-            coordination_file("runtime_ingress", &self.ingress_path)?,
-        ];
+        let mut records = self.observe_drain(budget)?;
+        records.extend(self.observe_transactions(budget)?);
+        Ok(records)
+    }
+
+    fn observe_drain(&self, budget: Budget) -> Result<Vec<CoordinationObservation>, String> {
+        budget.remaining()?;
+        let path = self
+            .root
+            .join(".agent-browser/runtime-adoption/admission-drain.json");
+        Ok(vec![coordination_file("legacy_drain", &path)?])
+    }
+
+    fn observe_transactions(&self, budget: Budget) -> Result<Vec<CoordinationObservation>, String> {
+        budget.remaining()?;
+        let adoption = self.root.join(".agent-browser/runtime-adoption");
+        let mut records = vec![coordination_file("runtime_ingress", &self.ingress_path)?];
         for directory in self.socket_directories()? {
             budget.remaining()?;
             let sidecar = directory.join("runtime-host.identity.json");
@@ -317,6 +331,7 @@ impl LocalEffects {
             state: "observation_unavailable".into(),
             sha256: None,
             transaction_state: None,
+            observation_error: None,
         };
         let entries = match fs::read_dir(adoption.join("transactions")) {
             Ok(entries) => entries,
@@ -621,37 +636,101 @@ impl Effects for LocalEffects {
         Ok(())
     }
 
-    fn settle(&mut self, receipt: &Receipt, budget: Budget) -> Result<Postconditions, String> {
-        let mut browsers = Vec::new();
-        for target in &receipt.plan.targets.browsers {
-            let evidence = observe_browser(target, budget)?;
-            match target.disposition {
-                Disposition::Preserve => verify_preserve(&evidence)?,
-                Disposition::Close if closed_verified(&evidence) => {}
-                _ => {
-                    return Err(format!(
-                        "terminal_shutdown_browser_postcondition_unproved:{}",
-                        target.id
-                    ))
+    fn observe_postconditions(
+        &self,
+        receipt: &Receipt,
+        budget: Budget,
+    ) -> (Postconditions, Result<(), String>) {
+        let mut first_error = None;
+        let browsers = receipt
+            .plan
+            .targets
+            .browsers
+            .iter()
+            .map(|target| {
+                let evidence = observe_browser_details(target, budget).unwrap_or_else(|error| {
+                    BrowserPostcondition {
+                        id: target.id.clone(),
+                        process: "observation_unavailable".into(),
+                        cdp: "observation_unavailable".into(),
+                        profile: "observation_unavailable".into(),
+                        observation_error: Some(error),
+                    }
+                });
+                let verified = match &evidence.observation_error {
+                    Some(error) => Err(error.clone()),
+                    None => match target.disposition {
+                        Disposition::Preserve => verify_preserve(&evidence),
+                        Disposition::Close if closed_verified(&evidence) => Ok(()),
+                        _ => Err(format!(
+                            "terminal_shutdown_browser_postcondition_unproved:{}",
+                            target.id
+                        )),
+                    },
+                };
+                if let Err(error) = verified {
+                    first_error.get_or_insert(error);
                 }
-            }
-            browsers.push(evidence);
-        }
-        let (machinery, mut blockers) = self.observe_machinery(budget)?;
-        let units = self.observe_units(&machinery, budget, &mut blockers)?;
-        let listeners = unix_listeners()?;
-        let socket_dirs = self.socket_directories()?;
-        if !machinery.is_empty()
-            || !units.is_empty()
-            || !blockers.is_empty()
-            || listeners.iter().any(|path| {
-                path.parent()
-                    .is_some_and(|parent| socket_dirs.contains(parent))
+                evidence
             })
-        {
+            .collect();
+        let authority = collect_postcondition(
+            budget,
+            &mut first_error,
+            || observe_authority_postcondition(&receipt.plan, budget),
+            unavailable_postcondition,
+        );
+        let machinery = collect_postcondition(
+            budget,
+            &mut first_error,
+            || self.observe_machinery_postcondition(&receipt.plan, budget),
+            unavailable_postcondition,
+        );
+        let listeners = collect_postcondition(
+            budget,
+            &mut first_error,
+            || self.observe_listener_postcondition(&receipt.plan, budget),
+            unavailable_postcondition,
+        );
+        let drain = collect_postcondition(
+            budget,
+            &mut first_error,
+            || self.observe_drain(budget),
+            |error| unavailable_coordination("legacy_drain", error),
+        );
+        let transactions = collect_postcondition(
+            budget,
+            &mut first_error,
+            || self.observe_transactions(budget),
+            |error| unavailable_coordination("transaction_inventory", error),
+        );
+        (
+            Postconditions {
+                browsers,
+                authority,
+                machinery,
+                listeners,
+                drain,
+                transactions,
+            },
+            first_error.map_or(Ok(()), Err),
+        )
+    }
+}
+
+impl LocalEffects {
+    fn observe_machinery_postcondition(
+        &self,
+        plan: &Plan,
+        budget: Budget,
+    ) -> Result<Value, String> {
+        let (machinery, mut blockers) = self.observe_machinery(budget)?;
+        budget.remaining()?;
+        let units = self.observe_units(&machinery, budget, &mut blockers)?;
+        if !machinery.is_empty() || !units.is_empty() || !blockers.is_empty() {
             return Err("terminal_shutdown_machinery_or_listener_remains".into());
         }
-        for target in &receipt.plan.targets.machinery {
+        for target in &plan.targets.machinery {
             budget.remaining()?;
             if instance_present(&target.process)? {
                 return Err(format!(
@@ -660,7 +739,7 @@ impl Effects for LocalEffects {
                 ));
             }
         }
-        for unit in &receipt.plan.targets.units {
+        for unit in &plan.targets.units {
             budget.remaining()?;
             if let Some(main) = &unit.main {
                 if instance_present(main)? {
@@ -671,17 +750,32 @@ impl Effects for LocalEffects {
                 }
             }
         }
+        Ok(json!({
+            "exactProcessesAbsent": true,
+            "processes": plan.targets.machinery.len(),
+            "serviceUnitsInactive": true,
+            "units": plan.targets.units.iter().map(|unit| unit.name.as_str()).collect::<Vec<_>>()
+        }))
+    }
+
+    fn observe_listener_postcondition(&self, plan: &Plan, budget: Budget) -> Result<Value, String> {
+        let listeners = unix_listeners()?;
+        let socket_dirs = self.socket_directories()?;
+        if listeners.iter().any(|path| {
+            path.parent()
+                .is_some_and(|parent| socket_dirs.contains(parent))
+        }) {
+            return Err("terminal_shutdown_machinery_or_listener_remains".into());
+        }
+        budget.remaining()?;
         let remaining_tcp = tcp_listener_inodes(std::process::id(), None)?;
-        let target_tcp = receipt
-            .plan
+        let target_tcp = plan
             .targets
             .machinery
             .iter()
             .flat_map(|machine| &machine.tcp_listener_inodes)
             .chain(
-                receipt
-                    .plan
-                    .targets
+                plan.targets
                     .units
                     .iter()
                     .flat_map(|unit| &unit.tcp_listener_inodes),
@@ -693,40 +787,79 @@ impl Effects for LocalEffects {
         {
             return Err("terminal_shutdown_exact_tcp_listener_remains".into());
         }
-        let service = read_service_state()?;
-        validate_authority(&service, &receipt.plan)?;
-        let native = BrowserSessionSqliteStore::default_session_state_read_only()?;
-        if native.is_some_and(|native| !native.browsers.is_empty() || !native.sessions.is_empty()) {
-            return Err("terminal_shutdown_runtime_authority_remains".into());
-        }
-        for original in &receipt.plan.targets.authority.profile_owners {
-            let current = service
-                .runtime_owner_registry
-                .owner(&original.profile_identity_digest)
-                .ok_or("terminal_shutdown_service_owner_unavailable")?;
-            if !service
-                .runtime_owner_registry
-                .is_terminally_relinquished(current)
-            {
-                return Err("terminal_shutdown_service_owner_or_cleanup_custody_remains".into());
-            }
-        }
-        if !active_service_targets(&service, &receipt.plan.targets.browsers)?.is_empty() {
-            return Err("terminal_shutdown_service_session_lease_remains".into());
-        }
-        let history = self.observe_coordination(budget)?;
-        let (drain, transactions) = history
-            .into_iter()
-            .partition(|record| record.name == "legacy_drain");
-        Ok(Postconditions {
-            browsers,
-            authority: json!({"scope":"planned_runtime_targets","browserRuntimeSessions":"released","serviceSessionLeases":"released","canonicalProfileClaims":"none","runtimeOwners":"released"}),
-            machinery: json!({"exactProcessesAbsent":true,"processes":receipt.plan.targets.machinery.len(),"serviceUnitsInactive":true,"units":receipt.plan.targets.units.iter().map(|unit| unit.name.as_str()).collect::<Vec<_>>()}),
-            listeners: json!({"runtimeSocketListenersAbsent":true,"exactTcpListenersAbsent":true,"tcpListenerCount":target_tcp.len()}),
-            drain,
-            transactions,
-        })
+        Ok(json!({
+            "runtimeSocketListenersAbsent": true,
+            "exactTcpListenersAbsent": true,
+            "tcpListenerCount": target_tcp.len()
+        }))
     }
+}
+
+fn observe_authority_postcondition(plan: &Plan, budget: Budget) -> Result<Value, String> {
+    let service = read_service_state()?;
+    budget.remaining()?;
+    validate_authority(&service, plan)?;
+    budget.remaining()?;
+    let native = BrowserSessionSqliteStore::default_session_state_read_only()?;
+    if native.is_some_and(|native| !native.browsers.is_empty() || !native.sessions.is_empty()) {
+        return Err("terminal_shutdown_runtime_authority_remains".into());
+    }
+    for original in &plan.targets.authority.profile_owners {
+        let current = service
+            .runtime_owner_registry
+            .owner(&original.profile_identity_digest)
+            .ok_or("terminal_shutdown_service_owner_unavailable")?;
+        if !service
+            .runtime_owner_registry
+            .is_terminally_relinquished(current)
+        {
+            return Err("terminal_shutdown_service_owner_or_cleanup_custody_remains".into());
+        }
+    }
+    if !active_service_targets(&service, &plan.targets.browsers)?.is_empty() {
+        return Err("terminal_shutdown_service_session_lease_remains".into());
+    }
+    Ok(json!({
+        "scope": "planned_runtime_targets",
+        "browserRuntimeSessions": "released",
+        "serviceSessionLeases": "released",
+        "canonicalProfileClaims": "none",
+        "runtimeOwners": "released"
+    }))
+}
+
+fn collect_postcondition<T>(
+    budget: Budget,
+    first_error: &mut Option<String>,
+    observe: impl FnOnce() -> Result<T, String>,
+    unavailable: impl FnOnce(String) -> T,
+) -> T {
+    let result = budget.remaining().and_then(|_| {
+        let observed = observe()?;
+        budget.remaining()?;
+        Ok(observed)
+    });
+    match result {
+        Ok(observed) => observed,
+        Err(error) => {
+            first_error.get_or_insert_with(|| error.clone());
+            unavailable(error)
+        }
+    }
+}
+
+fn unavailable_postcondition(error: String) -> Value {
+    json!({"status":"unavailable","error":error})
+}
+
+fn unavailable_coordination(name: &str, error: String) -> Vec<CoordinationObservation> {
+    vec![CoordinationObservation {
+        name: name.into(),
+        state: "observation_unavailable".into(),
+        sha256: None,
+        transaction_state: None,
+        observation_error: Some(error),
+    }]
 }
 
 fn uid() -> u32 {
@@ -779,6 +912,7 @@ fn coordination_file(name: &str, path: &Path) -> Result<CoordinationObservation,
                 state: "observation_unavailable".into(),
                 sha256: None,
                 transaction_state: None,
+                observation_error: None,
             })
         }
     };
@@ -792,6 +926,7 @@ fn coordination_file(name: &str, path: &Path) -> Result<CoordinationObservation,
         .into(),
         sha256: raw.map(|bytes| format!("{:x}", Sha256::digest(bytes))),
         transaction_state: None,
+        observation_error: None,
     })
 }
 
@@ -1168,6 +1303,17 @@ fn process_uses_profile(pid: u32, profile: &Path) -> Result<bool, String> {
 }
 
 fn observe_browser(target: &BrowserTarget, budget: Budget) -> Result<BrowserPostcondition, String> {
+    let observation = observe_browser_details(target, budget)?;
+    if let Some(error) = observation.observation_error {
+        return Err(error);
+    }
+    Ok(observation)
+}
+
+fn observe_browser_details(
+    target: &BrowserTarget,
+    budget: Budget,
+) -> Result<BrowserPostcondition, String> {
     budget.remaining()?;
     let original = target
         .process
@@ -1190,20 +1336,10 @@ fn observe_browser(target: &BrowserTarget, budget: Budget) -> Result<BrowserPost
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => return Err("terminal_shutdown_profile_lock_observation_unavailable".into()),
     };
-    let port = target
-        .cdp_port
-        .ok_or("terminal_shutdown_cdp_port_unavailable")?;
-    let (process, cdp, physical_profile) = if live {
-        let endpoint = process_owns_listener(original.pid, port)?
-            .then(|| read_cdp_endpoint(port, budget).and_then(|value| digest(&value)))
-            .transpose()?;
+    budget.remaining()?;
+    let (process, physical_profile) = if live {
         (
             "same_live",
-            if endpoint.is_some() && endpoint == target.cdp_identity {
-                "same_reachable"
-            } else {
-                "unverified"
-            },
             if lock.is_some() && lock == target.profile_lock {
                 "externally_occupied"
             } else {
@@ -1211,19 +1347,9 @@ fn observe_browser(target: &BrowserTarget, budget: Budget) -> Result<BrowserPost
             },
         )
     } else {
-        // A newer borrower is never called released. A left-behind exact lock
-        // is reported separately and requires explicit profile reconciliation.
-        let endpoint_absent = matches!(TcpStream::connect_timeout(
-            &SocketAddrV4::new(Ipv4Addr::LOCALHOST, port).into(),
-            budget.remaining()?.min(DISCOVERY_TIME),
-        ), Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused);
+        // A newer borrower or stale lock requires explicit reconciliation.
         (
             "exact_absent",
-            if endpoint_absent {
-                "listener_absent"
-            } else {
-                "unverified"
-            },
             if lock.is_none() {
                 "released"
             } else {
@@ -1231,11 +1357,50 @@ fn observe_browser(target: &BrowserTarget, budget: Budget) -> Result<BrowserPost
             },
         )
     };
+    let endpoint = observe_browser_endpoint(target, original, live, budget);
+    let (cdp, observation_error) = match endpoint {
+        Ok(state) => (state, None),
+        Err(error) => ("observation_unavailable", Some(error)),
+    };
     Ok(BrowserPostcondition {
         id: target.id.clone(),
         process: process.into(),
         cdp: cdp.into(),
         profile: physical_profile.into(),
+        observation_error,
+    })
+}
+
+fn observe_browser_endpoint(
+    target: &BrowserTarget,
+    original: &RecordedProcessIdentity,
+    live: bool,
+    budget: Budget,
+) -> Result<&'static str, String> {
+    let port = target
+        .cdp_port
+        .ok_or("terminal_shutdown_cdp_port_unavailable")?;
+    let remaining = budget.remaining()?;
+    if live {
+        let endpoint = process_owns_listener(original.pid, port)?
+            .then(|| read_cdp_endpoint(port, budget).and_then(|value| digest(&value)))
+            .transpose()?;
+        budget.remaining()?;
+        return Ok(if endpoint.is_some() && endpoint == target.cdp_identity {
+            "same_reachable"
+        } else {
+            "unverified"
+        });
+    }
+    let endpoint_absent = matches!(TcpStream::connect_timeout(
+        &SocketAddrV4::new(Ipv4Addr::LOCALHOST, port).into(),
+        remaining.min(DISCOVERY_TIME),
+    ), Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused);
+    budget.remaining()?;
+    Ok(if endpoint_absent {
+        "listener_absent"
+    } else {
+        "unverified"
     })
 }
 
@@ -1315,15 +1480,25 @@ fn read_cdp_endpoint(port: u16, budget: Budget) -> Result<String, String> {
         "GET /json/version HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
     )
     .map_err(|_| "terminal_shutdown_cdp_request_failed")?;
+    read_cdp_version_response(budget, |buffer, timeout| {
+        stream
+            .set_read_timeout(Some(timeout))
+            .map_err(|e| e.to_string())?;
+        stream
+            .read(buffer)
+            .map_err(|_| "terminal_shutdown_cdp_response_unavailable".into())
+    })
+}
+
+fn read_cdp_version_response(
+    budget: Budget,
+    mut read: impl FnMut(&mut [u8], Duration) -> Result<usize, String>,
+) -> Result<String, String> {
     let mut bytes = Vec::new();
     let mut buffer = [0; 2048];
     while bytes.len() < 16 * 1024 {
-        stream
-            .set_read_timeout(Some(budget.remaining()?.min(DISCOVERY_TIME)))
-            .map_err(|e| e.to_string())?;
-        let count = stream
-            .read(&mut buffer)
-            .map_err(|_| "terminal_shutdown_cdp_response_unavailable")?;
+        let count = read(&mut buffer, budget.remaining()?.min(DISCOVERY_TIME))?;
+        budget.remaining()?;
         if count == 0 {
             return Err("terminal_shutdown_cdp_response_invalid".into());
         }
@@ -1422,20 +1597,21 @@ fn active_service_targets(
                 "terminal_shutdown_independent_human_authority_present:{id}"
             ));
         }
-        leases.insert(
-            id.clone(),
-            digest(&json!({
-                "owner": session.owner,
-                "principal": session.principal_id,
-                "profile": session.profile_id,
-                "workLease": session.work_lease_id,
-                "workLeaseRevision": session.work_lease_revision,
-                "lease": session.lease,
-                "browsers": session.browser_ids,
-            }))?,
-        );
+        leases.insert(id.clone(), service_session_fingerprint(session)?);
     }
     Ok(leases)
+}
+
+fn service_session_fingerprint(session: &BrowserSession) -> Result<String, String> {
+    digest(&json!({
+        "owner": session.owner,
+        "principal": session.principal_id,
+        "profile": session.profile_id,
+        "workLease": session.work_lease_id,
+        "workLeaseRevision": session.work_lease_revision,
+        "lease": session.lease,
+        "browsers": session.browser_ids,
+    }))
 }
 
 fn authority_targets(
@@ -1569,6 +1745,19 @@ fn validate_authority(state: &ServiceState, plan: &Plan) -> Result<(), String> {
 
 fn release_service_authority(state: &mut ServiceState, plan: &Plan) -> Result<(), String> {
     validate_authority(state, plan)?;
+    // Check the exact active rows before any mutation. A replacement may
+    // have moved outside the profile and browser scope used for discovery.
+    for (id, expected) in &plan.targets.authority.service_session_fingerprints {
+        if let Some(session) = state
+            .sessions
+            .get(id)
+            .filter(|row| !row.lease.is_inactive())
+        {
+            if &service_session_fingerprint(session)? != expected {
+                return Err(format!("terminal_shutdown_service_authority_changed:{id}"));
+            }
+        }
+    }
     for owner in &plan.targets.authority.profile_owners {
         if state
             .runtime_owner_registry
@@ -1699,12 +1888,11 @@ impl LocalEffects {
             let Ok(command) = fs::read(entry.path().join("cmdline")) else {
                 continue;
             };
-            let mut args = command.split(|byte| *byte == 0).skip(1);
-            if args.next() != Some(b"mcp") || args.next() != Some(b"serve") {
+            let Some(args) = mcp_serve_arguments(&command) else {
                 continue;
-            }
+            };
             if let Some(start) = linux_live_process_start_token(pid) {
-                candidates.insert(pid, (start, command));
+                candidates.insert(pid, (start, command, args));
             }
         }
 
@@ -1715,14 +1903,14 @@ impl LocalEffects {
         // requires fresh executable and exact process birth evidence.
         let expected = candidates
             .iter()
-            .map(|(&pid, (start, _))| (pid, start.clone()))
+            .map(|(&pid, (start, _, _))| (pid, start.clone()))
             .collect();
         let observed = observe_census_until(&expected, budget.0);
         budget.remaining()?;
         let observed = observed
             .map_err(|error| format!("terminal_shutdown_mcp_census_unobservable:{error}"))?;
         let mut targets = Vec::new();
-        for (pid, (start, command)) in candidates {
+        for (pid, (start, command, args)) in candidates {
             budget.remaining()?;
             let sample = match observed.get(&pid) {
                 Some(ProcessObservation::Observed(sample)) => sample,
@@ -1774,10 +1962,9 @@ impl LocalEffects {
                 blockers.push(format!("terminal_shutdown_mcp_command_changed:{pid}"));
                 continue;
             }
-            if current_command
-                .split(|byte| *byte == 0)
-                .skip(3)
-                .any(|argument| matches!(argument, b"--listen" | b"--http"))
+            if args
+                .iter()
+                .any(|argument| matches!(argument.split('=').next(), Some("--listen" | "--http")))
             {
                 blockers.push(format!(
                     "terminal_shutdown_non_stdio_mcp_requires_owner:{pid}"
@@ -2134,6 +2321,146 @@ fn unaccounted_browser_children(
 mod tests {
     use super::*;
     use crate::process_identity::ObservedProcessIdentity;
+
+    #[test]
+    fn terminal_shutdown_refuses_a_rebound_service_session() {
+        let mut state = ServiceState::default();
+        state.sessions.insert(
+            "reviewed".into(),
+            BrowserSession {
+                id: "reviewed".into(),
+                profile_id: Some("planned".into()),
+                lease: LeaseState::Exclusive,
+                ..Default::default()
+            },
+        );
+        let browsers = vec![BrowserTarget {
+            id: "browser".into(),
+            profile_id: "planned".into(),
+            session_ids: Vec::new(),
+            tab_ids: Vec::new(),
+            process: None,
+            profile_path: None,
+            cdp_port: None,
+            cdp_identity: None,
+            profile_lock: None,
+            disposition: Disposition::Preserve,
+            blocker: None,
+        }];
+        let authority = AuthorityTargets {
+            service_session_fingerprints: active_service_targets(&state, &browsers).unwrap(),
+            ..Default::default()
+        };
+        let plan = Plan::new(Targets {
+            root: "/fixture".into(),
+            boot: "linux:boot".into(),
+            socket_directory: "/fixture/sockets".into(),
+            browsers,
+            machinery: Vec::new(),
+            units: Vec::new(),
+            coordination: Vec::new(),
+            authority,
+            blockers: Vec::new(),
+        })
+        .unwrap();
+
+        let mut unchanged = state.clone();
+        release_service_authority(&mut unchanged, &plan).unwrap();
+        release_service_authority(&mut unchanged, &plan).unwrap();
+        assert_eq!(unchanged.sessions["reviewed"].lease, LeaseState::Released);
+
+        let replacement = state.sessions.get_mut("reviewed").unwrap();
+        replacement.profile_id = Some("unrelated".into());
+        let result = release_service_authority(&mut state, &plan);
+        assert_eq!(state.sessions["reviewed"].lease, LeaseState::Exclusive);
+        assert!(result
+            .unwrap_err()
+            .starts_with("terminal_shutdown_service_authority_changed"));
+    }
+
+    #[test]
+    fn terminal_shutdown_discovers_owned_mcp_with_a_global_flag_before_the_command() {
+        let root = std::env::temp_dir().join(format!("ab-terminal-mcp-{}", uuid::Uuid::new_v4()));
+        let bin = root.join(".local/lib/agent-browser/generations/fixture/bin");
+        fs::create_dir_all(&bin).unwrap();
+        // A small stdio process with the installed executable path and the
+        // same process argument shape as the Agent Browser global flag parser.
+        let binary = bin.join("agent-browser");
+        fs::copy("/bin/sh", &binary).unwrap();
+        fs::write(
+            root.join("mcp"),
+            "#!/bin/sh
+printf 'ready\n'
+read input
+",
+        )
+        .unwrap();
+        let guard = crate::test_utils::EnvGuard::new(&[
+            "HOME",
+            "AGENT_BROWSER_HOME",
+            "AGENT_BROWSER_TEST_ALLOW_LIVE_HOME",
+            "AGENT_BROWSER_SOCKET_DIR",
+            "AGENT_BROWSER_RUNTIME_HOST_INGRESS_STATE",
+            "XDG_RUNTIME_DIR",
+        ]);
+        guard.set("HOME", root.to_str().unwrap());
+        guard.set("AGENT_BROWSER_TEST_ALLOW_LIVE_HOME", "1");
+        guard.remove("AGENT_BROWSER_HOME");
+        guard.remove("AGENT_BROWSER_SOCKET_DIR");
+        guard.remove("AGENT_BROWSER_RUNTIME_HOST_INGRESS_STATE");
+        guard.remove("XDG_RUNTIME_DIR");
+        let adapter = LocalEffects::new(root.clone()).unwrap();
+        let mut child = Command::new(binary)
+            .args(["-v", "mcp", "serve"])
+            .current_dir(&root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(child.stdout.take().unwrap()),
+            &mut line,
+        )
+        .unwrap();
+        let mut blockers = Vec::new();
+        let observed = adapter.observe_mcp_processes(Budget::new(), &mut blockers);
+        let pid = child.id();
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(line, "ready\n");
+        assert!(blockers.is_empty(), "{blockers:?}");
+        let discovered = observed.unwrap();
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].process.pid, pid);
+        assert_eq!(discovered[0].role, "mcp_stdio");
+    }
+
+    #[test]
+    fn terminal_shutdown_rejects_cdp_replies_delivered_after_deadline() {
+        const BODY: &str = r#"{"webSocketDebuggerUrl":"ws://localhost/fixture"}"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{BODY}",
+            BODY.len()
+        );
+        let read_reply = |buffer: &mut [u8]| {
+            buffer[..reply.len()].copy_from_slice(reply.as_bytes());
+            Ok(reply.len())
+        };
+        let fresh = read_cdp_version_response(Budget::new(), |buffer, _| read_reply(buffer));
+        assert_eq!(fresh.unwrap(), "ws://localhost/fixture");
+
+        let delayed = read_cdp_version_response(
+            Budget(Instant::now() + Duration::from_millis(50)),
+            |buffer, timeout| {
+                thread::sleep(timeout + Duration::from_millis(1));
+                read_reply(buffer)
+            },
+        );
+        assert_eq!(delayed.unwrap_err(), "terminal_shutdown_deadline_exhausted");
+    }
 
     #[test]
     fn terminal_shutdown_unit_name_cannot_authorize_stopping_an_invocation() {
