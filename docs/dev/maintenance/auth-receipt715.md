@@ -1,7 +1,7 @@
 # Missing Browser receipt scope and recovery
 
 Product lane: PL-BUGFIX
-Disposition: active-input
+Disposition: accepted-evidence
 Owning work item: CochranResearchGroup/auth-receipts#715
 Related lane: PL-AUTH
 
@@ -21,18 +21,33 @@ exits. Archive-only records do not supply positive dispatch scope.
 
 ## Qualification
 
-- Baseline is Agent Browser origin/main
-  `dbbd7ca05fd651d707bc895b162c281060dd9d6e`.
+- Development started on `dbbd7ca05fd651d707bc895b162c281060dd9d6e`.
+  Source qualification used `a62a5c8b5aa02d52d96799bf836cdf9ff957ae4a`,
+  composed on Agent Browser main `5617228a0d86d477c204936935ccdfc180f7938a`.
 - Use the synthetic public MCP/CLI cases in `cli/src/mcp/host_control_tests.rs`.
   `receipt715_public` verifies independent same-browser recovery, peer receipt
   retention, Native restraint and original ownership recovery after exit.
+- Both new Browser cases, all nine terminal-reconciliation regressions, and
+  the two exact task briefing and task-operation readbacks passed. The broader
+  public control module passed 11 of 15. Its four standalone return fixtures
+  failed with `browser_control_epoch_changed`. The unchanged base sets epoch
+  0, creates an invitation with `begin_handoff`, then requests return at
+  epoch 1. The invitation preserves the epoch after Agent Browser #752.
+  The unchanged standalone return preflight therefore rejects the fixture
+  before transport. This attribution is verified from the base source.
+  The focused tests ran with disposable state and a short private `TMPDIR`.
 - The Auth receiver independently owns admission and verification of a receiving
   target, credential and website effect. Installed integration and authorized
   provider qualification remain open under the owning work item.
 
-The task briefing client and TypeScript check, Service Client suite, policy
-wiring, Remote View guidance checks and docs production build passed locally.
+Workspace Rust formatting and strict Clippy passed. The task briefing client
+and TypeScript check, Service Client suite, policy wiring, Remote View guidance
+checks and docs production build passed locally.
 The docs build reported the workspace's multiple-lockfile warning and generated
 all 44 pages. The branch is for source review through the normal PR to main.
-Run exact-head Rust quality and public control checks before source integration.
+Shared main later advanced to `9176beac6758b1ee69ec999ec86121140335cb1a`.
+Git's merge-tree check against the qualified source produced
+`718b4fb8044046882c4c2428f8ac46a348f25921` without conflicts. Reconcile that
+target before integration and rerun the affected Rust gates on a composed
+candidate.
 Publish the user-scope skill only from pushed main.
