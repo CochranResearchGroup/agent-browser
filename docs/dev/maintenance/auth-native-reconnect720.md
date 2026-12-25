@@ -16,8 +16,8 @@ browser, profile, tab, and task. Native input still waits for reconciliation.
 
 The public `browser_control reconcile` operation waits for the original
 dispatcher to exit and rejects a response from a different target. After it
-observes the exact original, the current control
-epoch remains fenced and a new, harmless Native move reaches the synthetic
+observes the exact original, control retains epoch 2 and a new Native move
+reaches the synthetic
 desktop input boundary once. `browser_command task_operation` continues to
 report the original effect as uncertain, its site outcome as unverified,
 and its replay as disallowed.
@@ -36,3 +36,20 @@ The standalone CDP-free URL path can return the requested URL with
 website-target reconciliation on that route needs separate evidence.
 Installed Agent Browser and Auth consumer recovery, actual Remote View
 transport restart, and authorized provider acceptance remain open.
+
+## Local result
+
+Source `0c939994aca707fef47bfc6c40c1e1e445e2dcbb` passed all 12 tests
+selected by the guarded Cargo command below. The suite reported 0 failures
+and 0 ignored tests. The scoped fixture census found no added temporary
+directories and no matching processes at 2026-12-25T00:17:17.250Z UTC
+(StableTime uncertainty ±84 ms). Workspace formatting, policy wiring, and
+changed documentation links passed. Workspace Clippy for the composed
+integration candidate remains a separate gate.
+
+```sh
+env CARGO_TARGET_DIR=/home/ecochran76/workspace.local/agent-browser/cli/target \
+  CARGO_NET_OFFLINE=true RUST_MIN_STACK=16777216 \
+  scripts/ci/cargo-safe.sh test --manifest-path cli/Cargo.toml --bin agent-browser \
+  native::browser_host_reconnect:: -- --test-threads=1
+```

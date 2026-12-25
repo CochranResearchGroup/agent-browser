@@ -15,8 +15,8 @@ lanes:
     dependencies: [AUTH-RECEIPT-715]
     overlaps: [AUTH-RECEIPT-715]
     reconciled_overlaps: ["720 owns hosted Native reconnect qualification and its evidence. 715 owns existing browser-wide and task-scoped receipt and reconciliation behavior."]
-    validation_status: "Public hosted fixture with synthetic desktop and CDP observations; exact focused Rust run pending."
-    limitations: ["Local source only; exact installed browser and authorized provider acceptance remain open.", "Standalone CDP-free reconciliation needs a qualified exact task target observation."]
+    validation_status: "Focused Rust source pass at 0c939994a. All 12 reconnect tests passed, including the public hosted Native journey."
+    limitations: ["Installed browser and authorized provider acceptance remain open.", "Standalone CDP-free reconciliation needs a qualified exact task target observation."]
     updated_at: 2026-12-25
   - id: AUTH-RECEIPT-715
     product_lane: PL-BUGFIX
