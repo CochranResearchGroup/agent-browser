@@ -3,6 +3,20 @@ use crate::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 
+// Retain the existing operation code and effect boundary. A retryable
+// observation after focus never authorizes replay of the focus operation.
+fn assignment_read_error(code: &'static str, error: RemoteViewApplicationAdapterError) -> String {
+    match error {
+        RemoteViewApplicationAdapterError::Transport(
+            RemoteViewApplicationTransportError::OwnerFailure {
+                status: 400,
+                cause: cause @ ("viewer_mapping_pending" | "verification_overdue"),
+            },
+        ) => format!("{code}:{cause}"),
+        _ => code.into(),
+    }
+}
+
 struct IdleRetirementGuard {
     _local: Box<dyn BrowserIdleRetirementGuard>,
     _scope: Arc<()>,
@@ -965,7 +979,7 @@ impl<
         self.adapter
             .observe_assignment(&assignment)
             .map(|observed| observed.target)
-            .map_err(|_| "remote_view_native_target_unavailable".into())
+            .map_err(|error| assignment_read_error("remote_view_native_target_unavailable", error))
     }
     fn native_replacement_assignment_target(
         &mut self,
@@ -1022,7 +1036,9 @@ impl<
         self.adapter
             .observe_assignment(&intent.assignment)
             .map(|observed| observed.target)
-            .map_err(|_| "remote_view_native_replacement_target_unavailable".into())
+            .map_err(|error| {
+                assignment_read_error("remote_view_native_replacement_target_unavailable", error)
+            })
     }
     fn register_native_handoff_observation(
         &mut self,
@@ -1975,10 +1991,9 @@ impl<
         // This is window proof only; it does not establish viewer connectivity.
         self.refresh_manual_native_context(browser)?;
         self.with_browser_activity(browser, |effects| effects.focus_browser(browser, tab))?;
-        let windows = self
-            .adapter
-            .windows(&assignment)
-            .map_err(|_| "remote_view_focus_window_readback_required")?;
+        let windows = self.adapter.windows(&assignment).map_err(|error| {
+            assignment_read_error("remote_view_focus_window_readback_required", error)
+        })?;
         let count = windows
             .windows
             .iter()
@@ -2486,4 +2501,33 @@ fn launch_readback(code: &str, intent: &BrowserLaunchIntent) -> String {
         "{code}: profileId={}; launchId={}; inspect with browser_command action=launch_status params.launchId={}",
         intent.profile_id, intent.intent_id, intent.intent_id
     )
+}
+
+#[cfg(test)]
+mod assignment_read_tests {
+    use super::*;
+
+    #[test]
+    fn assignment_observation_keeps_only_known_delay_codes_on_bad_request() {
+        for code in [
+            "remote_view_native_target_unavailable",
+            "remote_view_native_replacement_target_unavailable",
+            "remote_view_focus_window_readback_required",
+        ] {
+            for (status, cause, include) in [
+                (400, "viewer_mapping_pending", true),
+                (400, "verification_overdue", true),
+                (500, "viewer_mapping_pending", false),
+                (400, "private", false),
+            ] {
+                let error = RemoteViewApplicationTransportError::OwnerFailure { status, cause };
+                let expected = if include {
+                    format!("{code}:{cause}")
+                } else {
+                    code.to_owned()
+                };
+                assert_eq!(assignment_read_error(code, error.into()), expected);
+            }
+        }
+    }
 }

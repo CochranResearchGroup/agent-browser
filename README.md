@@ -7695,7 +7695,9 @@ An interrupted acquisition retains its original request across restart. The next
 placement request reconciles that same provider idempotency key and requires the
 assignment in current inventory before launch. Failed reconciliation returns
 `remote_view_pool_acquisition_readback_required`; it does not allocate using a new key.
-A terminal `remote_view_pool_provisioning_failed` means both provider reservations failed. After Remote View provisioning is available, submit a fresh browser open for the same task. If supplying a request ID, use a new one. A new open may acquire a fresh desktop while background maintenance preserves the failed request.
+For Native target or focus failures, check `failure.providerCause`. `viewer_mapping_pending` means Remote View has not confirmed the desktop connection. `verification_overdue` means its readiness proof expired. Check the original desktop before retrying. Focus may already have changed.
+
+A terminal `remote_view_pool_provisioning_failed` means provisioning failed and no replacement succeeded. After Remote View provisioning is available, submit a fresh browser open for the same task. If supplying a request ID, use a new one. A new open may acquire a fresh desktop while background maintenance preserves the failed request.
 
 If the open fails before creating a task, call `browser_command` with action `failure_log` and the returned `failure.occurrenceId` in `params.occurrenceId`. The matching record contains `details.providerCause` and `details.executableNextAction`.
 If the same-key replay returns a released assignment, reconciliation records that
