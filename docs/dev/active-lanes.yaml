@@ -31,7 +31,7 @@ lanes:
     dependencies: [TERMINAL-REQUEST-619]
     overlaps: [TERMINAL-REQUEST-619, P318]
     reconciled_overlaps: ["AUTH-RECEIPT-715 owns the Browser task briefing dispatch scope and exact-original reconciliation. Preserve existing terminal dispatcher and protected observation contracts."]
-    validation_status: "Local a62a5c8 passes 13 relevant public cases, strict Rust quality, client and docs checks. Four unchanged standalone return fixtures fail before dispatch. Latest main readback and installed/provider boundaries are recorded in the maintenance receipt."
+    validation_status: "Combined af193b66 on main 9176beac passes 25 relevant #715 and #720 Rust cases, strict Rust quality, client and docs checks. The same four standalone return fixtures fail on main and the candidate. Installed and provider qualification remain open."
     updated_at: 2026-12-24
   - id: TERMINAL183
     product_lane: PL-BUGFIX

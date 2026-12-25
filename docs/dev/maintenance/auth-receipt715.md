@@ -51,3 +51,37 @@ Git's merge-tree check against the qualified source produced
 target before integration and rerun the affected Rust gates on a composed
 candidate.
 Publish the user-scope skill only from pushed main.
+
+## Integrated Browser source qualification
+
+The combined executable source is
+`af193b66af27a0fbf2e8f4d915b21bfaa5ff5694` on main
+`9176beac6758b1ee69ec999ec86121140335cb1a`. It includes the #715 local
+receipt `48be2e38eca2204523495fb277b8ccbb80bd3377` and the #720 source
+`0c939994aca707fef47bfc6c40c1e1e445e2dcbb` with its evidence tip
+`a7001f553d5ff79dd2c2138bf6554210eae8b878`. The owning Rust source and
+fixtures for both work items matched their independently qualified files.
+
+- The exact base ran the four `mcp::host_control::tests::standalone_handoff`
+  cases in isolation. All four failed with `browser_control_epoch_changed`.
+- The combined `mcp::host_control::tests::` module passed all 11 scoped
+  receipt and terminal-reconciliation cases. Its other four cases matched
+  the base's failing names and error code exactly. The standalone return
+  fixture failure therefore predates both integrated changes.
+- All 12 `native::browser_host_reconnect::` cases passed, including the
+  public #720 reconnect journey. Both exact briefing and original-operation
+  readbacks passed. The total is 25 relevant Rust passes.
+- Workspace formatting and strict Clippy, Task Briefing client and types,
+  Service Client, policy wiring, handoff guidance, changed documentation
+  links, and the 44-page docs build passed locally.
+
+The scoped Rust checks used `scripts/ci/rust-tests.sh --focused` with a
+short private temporary directory and synthetic fixtures. Rust quality used
+`scripts/ci/cargo-safe.sh fmt --all --manifest-path Cargo.toml -- --check`
+and `scripts/ci/cargo-safe.sh clippy --workspace --manifest-path Cargo.toml -- -D warnings`.
+The documentation build emitted the multiple-lockfile warning and completed.
+
+The normal source PR into main can carry this exact local validation and
+the baseline failure comparison. Installed Browser/Auth interoperability,
+real Native reconnect and authorized provider acceptance remain separate
+qualification gates. Publish the user-scope skill only from pushed main.
