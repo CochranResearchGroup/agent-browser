@@ -33,7 +33,7 @@ Read [Account and service lookup](references/cli-and-service.md#account-and-serv
 
 Use `browser_open` with `{"serviceName":"my-app","agentName":"editor","taskName":"Edit draft","profile":"editorial","profileMode":"persistent","taskKey":"editing","url":"https://example.com"}`. Read `data.taskId`, `profileId`, `browserId`, `tabId`, `url`. Address actions with `taskId`. Reuse `taskKey` to preserve the page/edits without navigation; distinct keys separate tasks. `browser_close` ends only the addressed task. After a reattached browser closes, the service retries exit observations for up to five seconds. If the result is uncertain, use the recovery action returned with the error.
 
-Check idle deadlines and holds with `task_briefing`. See [activity and recovery](references/cli-and-service.md#activity-and-recovery-details).
+Check idle deadlines and holds with `task_briefing`. See [activity and recovery](references/cli-and-service.md#activity-and-recovery-details). Inspect pending `dispatchScope` in the briefing or `browser_control` status. `other_target` with `terminal_checkbox_dispatch` proves disjoint Browser dispatch on the bound task. Application and private-input authority still require their own evidence.
 
 Clicks deliver pointer input; verify page state. [Profile rules](references/cli-and-service.md#task-clicks-and-profiles).
 

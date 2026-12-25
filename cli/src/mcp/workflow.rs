@@ -264,9 +264,11 @@ pub(super) fn inspect_briefing(task_id: &str) -> Result<Value, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(_) => return Err("browser_task_control_read_failed".into()),
     };
-    let control = crate::native::browser_host_control::metadata(&task.browser_id)?;
+    let control = crate::native::browser_host_control::read(&task.browser_id)?;
     let original_uncertainty =
-        crate::native::browser_host_control::uncertain_operation_references(&task.browser_id)?;
+        crate::native::browser_host_control::uncertain_operation_references(&control);
+    let control =
+        crate::native::browser_host_control::task_metadata(&control, &store, &state, task);
     let mut uncertain = original_uncertainty["operations"]
         .as_array()
         .cloned()
@@ -387,7 +389,9 @@ pub(super) fn inspect_briefing(task_id: &str) -> Result<Value, String> {
         "tabLifetime":tab_lifetime,"retentionHolds":retention_holds,
         "lastRetentionObservation":BrowserSessionSqliteStore::last_retention_observation(&task.browser_id, &task.id, tab.map(|tab| tab.id.as_str())),
         "assistance":assistance,"control":{"epoch":control["epoch"],"owner":if control_recorded {control["owner"].clone()} else {json!("unverified")},
-            "pauseReads":control["pauseReads"],"cooperativeOnly":true},
+            "pauseReads":control["pauseReads"],"cooperativeOnly":true,
+            "pendingOutcomeCount":control["pendingOutcomeCount"],"pendingOutcomes":control["pendingOutcomes"],
+            "outcomesTruncated":control["outcomesTruncated"]},
         "uncertainOperations":uncertain,"uncertaintyTruncated":uncertainty_truncated,
         "legacyRequestAttribution":if unique_lane {"exact_retained_lane"} else {"ambiguous_excluded"},
         "browserEffects":"none","liveObservation":"not_performed"}),

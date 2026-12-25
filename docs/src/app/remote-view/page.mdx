@@ -220,13 +220,22 @@ A terminal uncertain request can be reconciled on its exact owned task without
 creating another human return. Supply its original request ID, current epoch,
 actor and reason. The server freshly observes the retained target and checks
 original browser/process custody plus positive dispatcher absence or PID reuse.
-For a completed ordinary click or evaluate request, an owner-terminal flight and matching existing producer
-completion record can instead establish dispatch completion while a shared
-supervisor stays alive. Pending requests, missing provenance and native/private
-input do not receive that exception. Human control and changed identities remain
-refused; fresh target/process/epoch checks still apply.
-The original row becomes `observed_uncertain_no_replay`; its history remains and
-it never grants retry authority. Other standalone control changes remain unsupported.
+A terminal ordinary request such as `click`, `evaluate` or `check` can use a
+terminal owner flight and matching producer completion while a shared supervisor
+stays alive. Reconciliation verifies the current controller, epoch, process
+and target. Control records `observed_uncertain_no_replay` and the original task
+operation retains its historical outcome.
+
+Status and `task_briefing` report `control.pendingOutcomes` with each
+request's `dispatchScope` relative to the requested task. A terminal CDP
+`check` or `uncheck` qualifies as `other_target` only when the original
+completion and current process, epoch and distinct peer target all match.
+`terminal_checkbox_dispatch` binds that proof to the requested task's
+`tabId`, `targetId` and `processPid`. Uncertain Native or submission effects,
+unverified identity and missing completion remain browser-scoped. Consumers
+still verify current ownership and application-specific authority. Original
+receipts retain their uncertainty and remain available for exact-task
+reconciliation without replay.
 
 
 

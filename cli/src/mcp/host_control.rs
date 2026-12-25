@@ -10,7 +10,7 @@ use crate::native::{
 use serde_json::{json, Value};
 
 pub(super) fn tool() -> Value {
-    json!({"name":"browser_control","title":"View or return browser control; hosted takeover","description":"Viewing does not pause. Read automation_status to observe the green arrow. Only enable_automation or block_automation on explicit human instruction. A click request alone never enables input. Explicit takeover persists across restart and gates supported automation routes. Standalone return verifies the original process and observes the same retained target before resuming; takeover and override require a hosted binding; pending effects are never replayed. Direct CDP/OS controllers must cooperate. Override requires an attributable actor/reason and current epoch using existing caller authority.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"taskId":{"type":"string"},"operation":{"type":"string","enum":["status","view","automation_status","enable_automation","block_automation","takeover","return","override","reconcile"]},"expectedEpoch":{"type":"integer","minimum":0},"actor":{"type":"string"},"reason":{"type":"string"},"pauseReads":{"type":"boolean"},"requestId":{"type":"string"}},"required":["taskId","operation"]}})
+    json!({"name":"browser_control","title":"View or return browser control; hosted takeover","description":"Viewing does not pause. Read automation_status to observe the green arrow. Only enable_automation or block_automation on explicit human instruction. A click request alone never enables input. Explicit takeover persists across restart and gates supported automation routes. Standalone return verifies the original process and observes the same retained target before resuming; takeover and override require a hosted binding; pending effects are never replayed. Status and view report each pending dispatch scope for the exact task. Direct CDP/OS controllers must cooperate. Override requires an attributable actor/reason and current epoch using existing caller authority.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"taskId":{"type":"string"},"operation":{"type":"string","enum":["status","view","automation_status","enable_automation","block_automation","takeover","return","override","reconcile"]},"expectedEpoch":{"type":"integer","minimum":0},"actor":{"type":"string"},"reason":{"type":"string"},"pauseReads":{"type":"boolean"},"requestId":{"type":"string"}},"required":["taskId","operation"]}})
 }
 fn issue(error: impl Into<String>) -> JsonRpcError {
     JsonRpcError::invalid_params(&error.into())
@@ -25,6 +25,7 @@ pub(super) fn call(arguments: &Value, transport: &str) -> Result<Value, JsonRpcE
     let task = state
         .sessions
         .get(task_id)
+        .filter(|task| task.id == task_id)
         .ok_or_else(|| issue("browser_control_task_missing"))?;
     if matches!(
         operation,
@@ -201,8 +202,18 @@ pub(super) fn call(arguments: &Value, transport: &str) -> Result<Value, JsonRpcE
             }
         }
     }
-    let mut metadata = control::metadata(&browser_id).map_err(issue)?;
-    if matches!(operation, "view" | "status") {
+    let read_status = matches!(operation, "view" | "status");
+    let mut metadata = if read_status {
+        control::task_metadata(
+            &control::read(&browser_id).map_err(issue)?,
+            &store,
+            &state,
+            task,
+        )
+    } else {
+        control::metadata(&browser_id).map_err(issue)?
+    };
+    if read_status {
         let enabled = crate::native::browser_session_remote_view::desktop_automation_input(
             &state,
             &browser_id,
