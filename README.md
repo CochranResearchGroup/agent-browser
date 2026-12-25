@@ -627,7 +627,9 @@ It uses the per-user StableTime client at
 sets a development pseudo-home. Set `AGENT_BROWSER_STABLE_TIME_BINARY` to
 select a different supported client. The runtime host delegates only the default
 MCP configuration to the user's systemd manager when `/home` maps to the
-overflow UID. StableTime still validates the configuration.
+overflow UID. StableTime still validates the configuration. An alternate MCP
+configuration path remains in the host namespace and may fail its ownership
+checks there.
 
 Development runtime JSON status reports configured listener numbers under
 `ports`. Service process identities remain under `units.*.mainPid`. Doctor
@@ -1101,8 +1103,14 @@ browser an explicit disposition with repeatable `--preserve <browser-id>`
 or `--close <browser-id>`, then review and save that plan as private JSON.
 
 ```bash
-agent-browser install workstation shutdown plan --preserve <browser-id> --json > shutdown-plan.json
-agent-browser install workstation shutdown apply --plan ./shutdown-plan.json --expected-digest <sha256> --json
+browser_id='reviewed-browser-id'
+plan_dir=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/agent-browser-shutdown.XXXXXXXX")
+plan="$plan_dir/shutdown-plan.json"
+(umask 077; agent-browser install workstation shutdown plan --preserve "$browser_id" --json > "$plan")
+
+# Review the saved plan and substitute its digest.
+digest='reviewed-plan-digest'
+agent-browser install workstation shutdown apply --plan "$plan" --expected-digest "$digest" --json
 ```
 
 Apply requires the saved plan's `digest` and has one 30-second attempt budget.
@@ -1115,7 +1123,10 @@ must be resolved by fresh physical observation before the operation can finish.
 
 Native Remote View remains independently owned. Missing or ambiguous physical
 identity, unsupported runtime-host coordination, or a protected claim that
-must be released by its holder appears as a blocking plan finding.
+must be released by its holder appears as a blocking plan finding. Active user
+units also block apply because a stop request cannot be bound to the reviewed
+systemd invocation. Workstations without active managed user units can retire
+eligible, exactly identified local processes.
 
 `agent-browser install workstation status --json` reports the selected and
 candidate generations, migration dispositions, blockers, admission state, and
@@ -3498,6 +3509,10 @@ Sanitizer edits leaves mandatory protection in force.
 
 | Option | Description |
 |--------|-------------|
+| `--preserve <browser-id>` | For `install workstation shutdown plan`, preserve the exact browser and end Agent Browser control (repeatable) |
+| `--close <browser-id>` | For `install workstation shutdown plan`, close an exactly owned browser (repeatable) |
+| `--plan <path>` | For `install workstation shutdown apply`, read the reviewed private JSON plan |
+| `--expected-digest <sha256>` | For `install workstation shutdown apply`, bind the request to the plan's digest |
 | `AGENT_BROWSER_SANITIZER_SOCKET` | Supervisor-provided Unix command socket |
 | `AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET` | Private operator dashboard status and editor binding |
 | `--session <name>` | Use isolated session (or `AGENT_BROWSER_SESSION` env) |

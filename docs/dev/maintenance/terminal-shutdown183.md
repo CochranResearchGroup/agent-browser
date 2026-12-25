@@ -83,3 +83,20 @@ Protected canonical claims still require the established claim-holder release or
 administrator recovery. A running host lacking the terminal control
 acknowledgement prevents apply. Record those gaps independently from the
 source fixture results until the wider workstation behavior is qualified.
+
+## Postclosure source follow-up
+
+The December Chrome preservation fixture ran in an isolated namespace with
+empty managed user unit inventory. A live managed systemd unit now produces
+`terminal_shutdown_exact_systemd_stop_unavailable:<unit>` during planning.
+The systemd stop request addresses a mutable unit name. A replacement can take
+that name after invocation readback. Active timers and services require an
+invocation-bound retirement mechanism before this workflow can apply to them.
+
+Runtime hosts must advertise deadline-bound preparation. Client and host use
+one monotonic deadline in the same Linux time namespace. An authorized host
+that begins preparation and cannot establish completion retains a fence tied
+to the original plan. A same-plan retry can verify a completed preparation
+and reports uncertainty for a partial one. Failed upgrade history stays
+advisory, including when its directory is unavailable. Physical process,
+listener and authority readbacks still govern completion.

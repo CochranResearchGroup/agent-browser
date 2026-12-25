@@ -6192,6 +6192,9 @@ Options:
                        Exact runtimeCensusDigest from transaction inspect, or none when null
   --json               Output install or doctor results as JSON
 
+Workstation shutdown apply requires exact retirement targets. Active managed
+systemd user units block apply until their invocation can be addressed safely.
+
 Examples:
   agent-browser install
   agent-browser install chromiumQ
@@ -6204,7 +6207,7 @@ Examples:
   agent-browser install workstation --apply --json --progress-json 2>install-progress.jsonl
   agent-browser install workstation --apply --force-browserless-upgrade --json
   agent-browser install workstation shutdown plan --preserve <browser-id> --json
-  agent-browser install workstation shutdown apply --plan ./shutdown-plan.json --expected-digest <sha256> --json
+  agent-browser install workstation shutdown apply --plan <private-absolute-path> --expected-digest <sha256> --json
   agent-browser install workstation --dry-run --runtime-replacement-policy full-shutdown --json
   agent-browser install workstation --apply --runtime-replacement-policy full-shutdown --expected-runtime-replacement-plan-digest <sha256> --json
   agent-browser install workstation live --json  # Advisory live-work observation
