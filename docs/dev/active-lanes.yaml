@@ -2,6 +2,22 @@
 schema_version: 1
 work_item_tracking: required
 lanes:
+  - id: AUTH-NATIVE-RECONNECT-720
+    product_lane: PL-BUGFIX
+    objective: Qualify same-task Native reconnect and exact control reconciliation after helper loss
+    plan: docs/dev/maintenance/auth-native-reconnect720.md
+    branch: fix/auth-native-reconnect-720
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/auth-receipts#720]
+    plan_state: IN_PROGRESS
+    custody_state: ACTIVE_WORKTREE
+    dependencies: [AUTH-RECEIPT-715]
+    overlaps: [AUTH-RECEIPT-715]
+    reconciled_overlaps: ["720 owns hosted Native reconnect qualification and its evidence. 715 owns existing browser-wide and task-scoped receipt and reconciliation behavior."]
+    validation_status: "Public hosted fixture with synthetic desktop and CDP observations; exact focused Rust run pending."
+    limitations: ["Local source only; exact installed browser and authorized provider acceptance remain open.", "Standalone CDP-free reconciliation needs a qualified exact task target observation."]
+    updated_at: 2026-12-25
   - id: AUTH-RECEIPT-715
     product_lane: PL-BUGFIX
     objective: Scope missing Browser receipts and recover the original task without replay
