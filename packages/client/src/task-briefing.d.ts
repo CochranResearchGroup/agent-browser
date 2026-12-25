@@ -35,7 +35,29 @@ export interface TaskBriefing {
     }>;
   } | null;
   assistance: { status: string; [key: string]: unknown };
-  control: { epoch: number; owner: string; pauseReads: boolean; cooperativeOnly: true };
+  control: {
+    epoch: number;
+    owner: string;
+    pauseReads: boolean;
+    cooperativeOnly: true;
+    /** Browser-wide outstanding count, including flights on peer tasks. */
+    pendingOutcomeCount?: number;
+    pendingOutcomes?: Array<{
+      requestId: string;
+      state: string;
+      dispatchScope:
+        | { kind: 'browser' }
+        | {
+          /** Dispatch evidence for this task's exact target only. */
+          kind: 'other_target';
+          proof: 'terminal_checkbox_dispatch';
+          tabId: string;
+          targetId: string;
+          processPid: number;
+        };
+    }>;
+    outcomesTruncated?: boolean;
+  };
   uncertainOperations: Array<{source: string; operationId: string; action?: string; retryAllowed: boolean; scope?: string; state?: string}>;
   uncertaintyTruncated: boolean;
   legacyRequestAttribution: 'exact_retained_lane' | 'ambiguous_excluded';

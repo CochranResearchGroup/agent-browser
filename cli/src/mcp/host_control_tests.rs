@@ -575,6 +575,248 @@ fn terminal_request619_public_peer_task_cannot_clear_original_completed_click() 
     assert!(f.commands.lock().unwrap().is_empty());
 }
 
+fn shared_task_receipts(action: &str) {
+    BrowserSessionSqliteStore::default_sqlite()
+        .unwrap()
+        .mutate_session_state(|state| {
+            let mut peer = state.sessions["task"].clone();
+            peer.id = "peer".into();
+            peer.name = "peer-lane".into();
+            peer.current_tab_id = Some("peer-tab".into());
+            state.sessions.insert(peer.id.clone(), peer);
+            let mut tab = state.tabs["tab"].clone();
+            tab.id = "peer-tab".into();
+            tab.session_id = "peer".into();
+            tab.target_id = "peer-target".into();
+            state.tabs.insert(tab.id.clone(), tab);
+            state
+                .browsers
+                .get_mut("browser")
+                .unwrap()
+                .active_session_ids
+                .push("peer".into());
+            let identity = &state.adopted_browser_process_identities["browser"].process;
+            for (task, id, tab, target, action) in [
+                ("task", "original", "tab", "target", action),
+                ("peer", "peer-check", "peer-tab", "peer-target", "check"),
+            ] {
+                let original = json!({"requestId":id,"taskId":task,"profileId":"profile",
+                    "browserId":"browser","tabId":tab,"targetId":target,"processPid":identity.pid,
+                    "processIdentity":identity,"controlEpoch":2,"action":action,
+                    "fingerprint":"a".repeat(64),"state":"uncertain","createdAtMs":1,
+                    "completedAtMs":2,"evidenceReferences":{}});
+                state
+                    .task_operations
+                    .entry(task.into())
+                    .or_default()
+                    .insert(id.into(), serde_json::from_value(original).unwrap());
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+fn data(result: Value) -> Value {
+    assert!(result.get("error").is_none(), "{result}");
+    let payload: Value =
+        serde_json::from_str(result["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["success"], true, "{payload}");
+    payload["data"].clone()
+}
+
+fn public_tool(name: &str, arguments: Value) -> Value {
+    call(json!({"jsonrpc":"2.0","id":715,"method":"tools/call",
+        "params":{"name":name,"arguments":arguments}}))
+}
+
+fn pending_dispatch(task: &str, id: &str) -> Value {
+    let status = data(public_tool(
+        "browser_control",
+        json!({"taskId":task,"operation":"status"}),
+    ));
+    let briefing = data(public_tool(
+        "browser_command",
+        json!({"taskId":task,"action":"task_briefing"}),
+    ));
+    assert_eq!(status["taskId"], task);
+    assert_eq!(briefing["taskId"], task);
+    for field in [
+        "owner",
+        "epoch",
+        "pendingOutcomeCount",
+        "pendingOutcomes",
+        "outcomesTruncated",
+    ] {
+        assert_eq!(
+            status["control"][field], briefing["control"][field],
+            "{field}"
+        );
+    }
+    assert_eq!(briefing["control"]["owner"], "agent");
+    assert_eq!(briefing["control"]["outcomesTruncated"], false);
+    briefing["control"]["pendingOutcomes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["requestId"] == id)
+        .unwrap()
+        .clone()
+}
+
+fn operation_readback(task: &str, id: &str) -> Value {
+    let readback = data(public_tool(
+        "browser_command",
+        json!({"taskId":task,
+        "action":"task_operation","params":{"requestId":id}}),
+    ));
+    assert_eq!(readback["liveObservation"], "not_performed");
+    assert_eq!(readback["operation"]["retryAllowed"], false);
+    assert_eq!(readback["operation"]["effectStatus"], "uncertain");
+    assert_eq!(readback["operation"]["siteOutcome"], "unverified");
+    readback["operation"].clone()
+}
+
+#[test]
+fn receipt715_public_independent_target_recovers_while_peer_checkbox_stays_unmatched() {
+    let f = fixture();
+    shared_task_receipts("check");
+    let peer_dispatch = control::admit("browser", "check", "peer-check")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        pending_dispatch("task", "peer-check")["dispatchScope"],
+        json!({"kind":"browser"})
+    );
+    peer_dispatch.finish(false).unwrap();
+    let mut store = BrowserSessionSqliteStore::default_sqlite().unwrap();
+    for completed in [None, Some(2)] {
+        store
+            .mutate_session_state(|state| {
+                state
+                    .task_operations
+                    .get_mut("peer")
+                    .unwrap()
+                    .get_mut("peer-check")
+                    .unwrap()
+                    .completed_at_ms = completed;
+                Ok(())
+            })
+            .unwrap();
+        if completed.is_none() {
+            assert_eq!(
+                pending_dispatch("task", "peer-check")["dispatchScope"],
+                json!({"kind":"browser"})
+            );
+        }
+    }
+    let original = operation_readback("task", "original");
+    let peer = operation_readback("peer", "peer-check");
+    let proof = pending_dispatch("task", "peer-check");
+    assert_eq!(
+        proof,
+        json!({"requestId":"peer-check","state":"uncertain_no_replay",
+        "dispatchScope":{"kind":"other_target","proof":"terminal_checkbox_dispatch",
+        "tabId":"tab","targetId":"target","processPid":f.child.id()}})
+    );
+    assert_eq!(
+        pending_dispatch("peer", "peer-check")["dispatchScope"],
+        json!({"kind":"browser"})
+    );
+    let cli =
+        crate::mcp::mcp_command_response(&["mcp".into(), "task-briefing".into(), "task".into()])
+            .unwrap();
+    assert!(cli["data"]["control"]["pendingOutcomes"]
+        .as_array()
+        .unwrap()
+        .contains(&proof));
+    assert!(f.commands.lock().unwrap().is_empty());
+
+    // The requested task makes actual recovery progress through an exact
+    // fresh observation. The unmatched peer checkbox stays in the journal.
+    let recovered = data(call(request()));
+    assert_eq!(recovered["control"]["owner"], "agent");
+    assert_eq!(recovered["control"]["pendingOutcomeCount"], 1);
+    assert_eq!(pending_dispatch("task", "peer-check"), proof);
+    let control = read_control();
+    assert_eq!(
+        control["flights"]["original"],
+        "observed_uncertain_no_replay"
+    );
+    assert_eq!(control["flights"]["peer-check"], "uncertain_no_replay");
+    assert_eq!(control["audit"].as_array().unwrap().len(), 1);
+    assert_eq!(operation_readback("task", "original"), original);
+    assert_eq!(operation_readback("peer", "peer-check"), peer);
+
+    let replay = call(request());
+    assert!(
+        replay
+            .to_string()
+            .contains("browser_control_outcome_already_observed"),
+        "{replay}"
+    );
+    let commands = f.commands.lock().unwrap();
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0]["action"], "url");
+    assert_eq!(commands[0]["sessionId"], "task");
+    assert_eq!(commands[0]["targetId"], "target");
+}
+
+#[test]
+fn receipt715_public_unknown_submission_holds_peers_and_recovers_exact_original_after_exit() {
+    let f = fixture();
+    shared_task_receipts("native_input");
+    let absent_owner = read_control();
+    let mut active_owner = absent_owner.clone();
+    let crate::process_identity::ProcessObservation::Observed(owner) =
+        crate::process_identity::observe_process(std::process::id())
+    else {
+        panic!("fixture dispatcher");
+    };
+    active_owner["owners"]["original"] = json!([owner.pid, owner.start_token]);
+    let path = control::path("browser").unwrap();
+    std::fs::write(&path, active_owner.to_string()).unwrap();
+    let original = operation_readback("task", "original");
+
+    assert_eq!(
+        pending_dispatch("peer", "original")["dispatchScope"],
+        json!({"kind":"browser"})
+    );
+    let held = call(request());
+    assert!(
+        held.to_string()
+            .contains("browser_control_dispatch_still_in_flight"),
+        "{held}"
+    );
+    assert_eq!(read_control(), active_owner);
+    assert!(f.commands.lock().unwrap().is_empty());
+
+    // Positive dispatcher exit affects control recovery, not the site's result.
+    std::fs::write(&path, absent_owner.to_string()).unwrap();
+    let mut peer_request = request();
+    peer_request["params"]["arguments"]["taskId"] = json!("peer");
+    let held = call(peer_request);
+    assert!(
+        held.to_string()
+            .contains("browser_control_original_operation_scope_changed"),
+        "{held}"
+    );
+    assert_eq!(read_control(), absent_owner);
+    assert!(f.commands.lock().unwrap().is_empty());
+
+    let recovered = data(call(request()));
+    assert_eq!(recovered["control"]["pendingOutcomeCount"], 0);
+    assert_eq!(recovered["control"]["owner"], "agent");
+    assert_eq!(
+        read_control()["flights"]["original"],
+        "observed_uncertain_no_replay"
+    );
+    assert_eq!(operation_readback("task", "original"), original);
+    let commands = f.commands.lock().unwrap();
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0]["action"], "url");
+    assert_eq!(commands[0]["targetId"], "target");
+}
+
 #[test]
 fn standalone_handoff_public_return_observes_same_target_before_resuming() {
     let f = fixture();

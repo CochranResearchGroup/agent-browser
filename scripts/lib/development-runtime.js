@@ -91,14 +91,15 @@ export function developmentRuntimeDescriptor(env = process.env) {
     backend: `${namespace.name}-dashboard-backend.service`,
     dashboard: `${namespace.name}-dashboard.service`,
   };
-  const installedClock = join(userHome, '.local/bin/stable-time');
+  const clockClientRoot = join(userHome, '.local/share/stable-time');
   const descriptor = {
     schemaVersion: DEVELOPMENT_RUNTIME_SCHEMA,
     environment: 'development',
     namespace: namespace.namespace,
     externalBrowserDiscovery: 'disabled',
-    clockBinary: env.AGENT_BROWSER_STABLE_TIME_BINARY || (existsSync(installedClock) ? installedClock : 'stable-time'),
-    clockConfig: env.AGENT_BROWSER_STABLE_TIME_CLIENT || join(userHome, '.local/share/stable-time/client.json'),
+    clockBinary: env.AGENT_BROWSER_STABLE_TIME_BINARY || null,
+    clockClientRoot,
+    clockConfig: env.AGENT_BROWSER_STABLE_TIME_CLIENT || join(clockClientRoot, 'client.json'),
     executable: resolve(env.AGENT_BROWSER_DEV_BIN || join(userHome, '.local', 'bin', namespace.name)),
     installRoot,
     remoteView,
@@ -215,6 +216,17 @@ function validateNamespacedRuntimeIsolation(descriptor, env, userHome) {
   }
 }
 
+/** Pin managed callers to their own generation unless the publisher selected an override. */
+function developmentClockExecutable(descriptor, generationBinary) {
+  return descriptor.clockBinary || join(dirname(generationBinary), 'agent-browser-stable-time');
+}
+
+function renderDevelopmentClockLauncher(descriptor) {
+  const template = readFileSync(new URL('./stable-time-launcher.sh', import.meta.url), 'utf8');
+  return template.replace(/^stable_time_root=.*$/m,
+    () => `stable_time_root=${shellQuote(descriptor.clockClientRoot)}`);
+}
+
 /** Keep ingress a client: the dedicated supervisor owns host startup, including boot races. */
 export function renderDevelopmentUnits(descriptor, generationBinary, environment = process.env) {
   const resourceValue = (name, maximum = 18446744073709551615n) => {
@@ -237,7 +249,10 @@ export function renderDevelopmentUnits(descriptor, generationBinary, environment
   }).filter(Boolean).join('\n');
   const common = [
     `Environment=HOME=${descriptor.pseudoHome}`,
-    ...Object.entries({ AGENT_BROWSER_STABLE_TIME_BINARY: descriptor.clockBinary, AGENT_BROWSER_STABLE_TIME_CLIENT: descriptor.clockConfig })
+    ...Object.entries({
+      AGENT_BROWSER_STABLE_TIME_BINARY: developmentClockExecutable(descriptor, generationBinary),
+      AGENT_BROWSER_STABLE_TIME_CLIENT: descriptor.clockConfig,
+    })
       .map(([name, value]) => {
         if (/[\r\n\0]/u.test(value)) throw new Error(`Invalid clock client setting: ${name}`);
         return `Environment="${name}=${value.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('%', '%%')}"`;
@@ -406,6 +421,18 @@ export function installDevelopmentRuntime({
   } else {
     copyFileSync(sourceBinary, generationBinary);
     chmodSync(generationBinary, 0o755);
+  }
+  if (!descriptor.clockBinary) {
+    const clockLauncher = developmentClockExecutable(descriptor, generationBinary);
+    const source = renderDevelopmentClockLauncher(descriptor);
+    if (existsSync(clockLauncher)) {
+      if (!executableFile(clockLauncher) || lstatSync(clockLauncher).isSymbolicLink() ||
+          readFileSync(clockLauncher, 'utf8') !== source) {
+        throw new Error(`Immutable development StableTime launcher mismatch: ${clockLauncher}`);
+      }
+    } else {
+      writeFileAtomic(clockLauncher, source, 0o700);
+    }
   }
   writeJsonAtomic(join(generationDir, 'generation.json'), {
     schemaVersion: DEVELOPMENT_RUNTIME_SCHEMA,
@@ -775,7 +802,7 @@ export function renderDevelopmentLauncher(descriptor, generationBinary) {
   return `#!/usr/bin/env sh
 set -eu
 export HOME=${shellQuote(descriptor.pseudoHome)}
-if [ -z "\${AGENT_BROWSER_STABLE_TIME_BINARY:-}" ]; then export AGENT_BROWSER_STABLE_TIME_BINARY=${shellQuote(descriptor.clockBinary)}; fi
+if [ -z "\${AGENT_BROWSER_STABLE_TIME_BINARY:-}" ]; then export AGENT_BROWSER_STABLE_TIME_BINARY=${shellQuote(developmentClockExecutable(descriptor, generationBinary))}; fi
 if [ -z "\${AGENT_BROWSER_STABLE_TIME_CLIENT:-}" ]; then export AGENT_BROWSER_STABLE_TIME_CLIENT=${shellQuote(descriptor.clockConfig)}; fi
 ${descriptor.namespace ? `export AGENT_BROWSER_DEV_NAMESPACE=${shellQuote(descriptor.namespace)}\n` : ''}export AGENT_BROWSER_RUNTIME_ENVIRONMENT=development
 export AGENT_BROWSER_EXTERNAL_BROWSER_DISCOVERY=disabled

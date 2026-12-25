@@ -504,6 +504,81 @@ pub(super) fn authorize_host_preparation(
     Ok(())
 }
 
+/// CLOCK_MONOTONIC deadlines only cross a verified shared Linux time namespace.
+pub(crate) fn terminal_host_monotonic_nanos() -> Result<u64, String> {
+    let mut clock = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: clock is writable for the duration of this call.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut clock) } != 0 {
+        return Err("terminal_shutdown_monotonic_clock_unavailable".into());
+    }
+    u64::try_from(i128::from(clock.tv_sec) * 1_000_000_000 + i128::from(clock.tv_nsec))
+        .map_err(|_| "terminal_shutdown_monotonic_clock_unavailable".into())
+}
+
+pub(crate) fn terminal_host_deadline(peer: u32, nanos: Option<u64>) -> Result<Instant, String> {
+    use std::os::unix::fs::MetadataExt;
+
+    let nanos = nanos.ok_or("terminal_shutdown_host_deadline_unavailable")?;
+    let time_namespace = |pid| {
+        fs::metadata(format!("/proc/{pid}/ns/time"))
+            .map(|metadata| (metadata.dev(), metadata.ino()))
+            .map_err(|_| "terminal_shutdown_host_time_namespace_unavailable")
+    };
+    if time_namespace(peer)? != time_namespace(std::process::id())? {
+        return Err("terminal_shutdown_host_time_namespace_mismatch".into());
+    }
+    // Take the local sample first so conversion cannot extend the caller's bound.
+    let observed = Instant::now();
+    let remaining = nanos
+        .checked_sub(terminal_host_monotonic_nanos()?)
+        .filter(|remaining| *remaining != 0)
+        .map(Duration::from_nanos)
+        .ok_or("terminal_shutdown_host_preparation_deadline_exhausted")?;
+    if remaining > DEADLINE {
+        return Err("terminal_shutdown_host_deadline_out_of_scope".into());
+    }
+    Ok(observed + remaining)
+}
+
+#[cfg(test)]
+pub(crate) fn terminal_host_fixture_writer(root: &Path, socket_dir: &Path) -> (String, impl Drop) {
+    let plan = Plan::new(Targets {
+        root: root.to_path_buf(),
+        boot: crate::process_identity::current_boot_epoch().unwrap(),
+        socket_directory: socket_dir.to_path_buf(),
+        browsers: Vec::new(),
+        machinery: vec![MachineTarget {
+            process: crate::process_identity::capture_process_identity(
+                std::process::id(),
+                None,
+                None,
+            )
+            .unwrap(),
+            generation: "fixture".into(),
+            role: "runtime_host".into(),
+            sockets: vec![socket_dir.join("runtime-host.sock")],
+            tcp_listener_inodes: Vec::new(),
+        }],
+        units: Vec::new(),
+        coordination: Vec::new(),
+        authority: AuthorityTargets::default(),
+        blockers: Vec::new(),
+    })
+    .unwrap();
+    let writer = WorkstationLock::acquire(root).unwrap();
+    let digest = plan.digest.clone();
+    let mut receipt = Receipt::prepared(plan);
+    receipt.phase = Phase::Prepared;
+    let path = root
+        .join(".agent-browser/convergence/terminal-shutdown")
+        .join(format!("{digest}.json"));
+    crate::runtime_reset::persist_private_receipt(&path, &receipt).unwrap();
+    (digest, writer)
+}
+
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
     use std::io::Read;
     const LIMIT: u64 = 2 * 1024 * 1024;
@@ -805,6 +880,71 @@ mod tests {
 
         let first = run(&args).unwrap();
         assert_eq!(first["result"]["phase"], "completed");
+        let receipt = first["receipt"].as_str().unwrap();
+        let bytes = fs::read(receipt).unwrap();
+        assert_eq!(run(&args).unwrap()["replayed"], true);
+        assert_eq!(fs::read(receipt).unwrap(), bytes);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn terminal_shutdown_unavailable_history_is_advisory_during_plan_and_settlement() {
+        let root =
+            std::env::temp_dir().join(format!("ab-terminal-history-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let socket_dir = root.join("sockets");
+        fs::create_dir(&socket_dir).unwrap();
+        let guard = crate::test_utils::EnvGuard::new(&[
+            "HOME",
+            "AGENT_BROWSER_SOCKET_DIR",
+            "AGENT_BROWSER_WORKSTATION_ROOT",
+            "AGENT_BROWSER_TEST_ALLOW_LIVE_HOME",
+            "AGENT_BROWSER_RUNTIME_HOST_INGRESS_STATE",
+        ]);
+        guard.set("HOME", root.to_str().unwrap());
+        guard.set("AGENT_BROWSER_WORKSTATION_ROOT", root.to_str().unwrap());
+        guard.set("AGENT_BROWSER_SOCKET_DIR", socket_dir.to_str().unwrap());
+        guard.set("AGENT_BROWSER_TEST_ALLOW_LIVE_HOME", "1");
+        guard.remove("AGENT_BROWSER_RUNTIME_HOST_INGRESS_STATE");
+        let history = root.join(".agent-browser/runtime-adoption/transactions");
+        fs::create_dir_all(history.parent().unwrap()).unwrap();
+        // ENOTDIR is deterministic even under privileged fixture runners.
+        fs::write(&history, "unavailable history inventory").unwrap();
+        let warning = json!({
+            "name": "upgrade_transaction_inventory",
+            "state": "observation_unavailable",
+            "sha256": null,
+            "transactionState": null,
+        });
+        let plan = run(&["plan".into()]).unwrap();
+        assert_eq!(plan["targets"]["blockers"], json!([]));
+        assert_eq!(plan["targets"]["browsers"], json!([]));
+        assert_eq!(plan["targets"]["units"], json!([]));
+        assert!(plan["targets"]["coordination"]
+            .as_array()
+            .unwrap()
+            .contains(&warning));
+
+        let plan_path = root.join("plan.json");
+        fs::write(&plan_path, serde_json::to_vec(&plan).unwrap()).unwrap();
+        let args = vec![
+            "apply".into(),
+            "--plan".into(),
+            plan_path.to_string_lossy().into_owned(),
+            "--expected-digest".into(),
+            plan["digest"].as_str().unwrap().into(),
+        ];
+        let first = run(&args).unwrap();
+        assert_eq!(first["result"]["phase"], "completed");
+        assert!(first["result"]["postconditions"]["transactions"]
+            .as_array()
+            .unwrap()
+            .contains(&warning));
+        assert_eq!(
+            fs::read_to_string(&history).unwrap(),
+            "unavailable history inventory"
+        );
         let receipt = first["receipt"].as_str().unwrap();
         let bytes = fs::read(receipt).unwrap();
         assert_eq!(run(&args).unwrap()["replayed"], true);

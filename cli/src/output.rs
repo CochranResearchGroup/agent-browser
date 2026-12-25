@@ -6192,6 +6192,9 @@ Options:
                        Exact runtimeCensusDigest from transaction inspect, or none when null
   --json               Output install or doctor results as JSON
 
+Workstation shutdown apply requires exact retirement targets. Active managed
+systemd user units block apply until their invocation can be addressed safely.
+
 Examples:
   agent-browser install
   agent-browser install chromiumQ
@@ -6204,7 +6207,7 @@ Examples:
   agent-browser install workstation --apply --json --progress-json 2>install-progress.jsonl
   agent-browser install workstation --apply --force-browserless-upgrade --json
   agent-browser install workstation shutdown plan --preserve <browser-id> --json
-  agent-browser install workstation shutdown apply --plan ./shutdown-plan.json --expected-digest <sha256> --json
+  agent-browser install workstation shutdown apply --plan <private-absolute-path> --expected-digest <sha256> --json
   agent-browser install workstation --dry-run --runtime-replacement-policy full-shutdown --json
   agent-browser install workstation --apply --runtime-replacement-policy full-shutdown --expected-runtime-replacement-plan-digest <sha256> --json
   agent-browser install workstation live --json  # Advisory live-work observation
@@ -7510,6 +7513,7 @@ Commands:
   host-task TASK    Read app metadata
   task-briefing TASK Read retained task context without browser effects
   host-control TASK status|view reads any retained managed task; standalone return verifies the original process and freshly observes the same target before release; reconcile checks exact owned task and terminal dispatcher; takeover/override require hosted app binding.
+  Status and task briefing include pending Browser dispatch scope. An exact terminal peer checkbox can qualify as other_target.
   Task briefing processPid is retained metadata; authentication verifies current physical ownership separately.
   Task briefing reports the effective tab inactivity window, qualified deadline, and current retention holds when available.
   task-operation TASK REQUEST [reconcile] Inspect original outcome, action and time. Reconcile checks new evidence without repeating input.
@@ -8560,7 +8564,8 @@ Environment:
   AGENT_BROWSER_STABLE_TIME_CLIENT
                                  Absolute supported Native freshness client config (default: ~/.local/share/stable-time/client.json)
   AGENT_BROWSER_STABLE_TIME_BINARY
-                                 Supported Native freshness executable (default: stable-time); no guest-clock fallback
+                                 Supported Native freshness executable (standalone default: stable-time)
+                                 Workstation and generated development installations use their generation launcher.
   AGENT_BROWSER_LATENCY_PHASE    Optional StableTime phase: routing, state_read, readiness, startup_lock, cdp, persistence, queue
   AGENT_BROWSER_LATENCY_STABLE_TIME_CLIENT
                                  Absolute supported StableTime MCP client config; selected samples only, no guest-time fallback

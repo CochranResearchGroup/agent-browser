@@ -25,6 +25,8 @@ const DAEMON_AUTH_FIELD: &str = "_agentBrowserAuthToken";
 const CONNECTION_READ_AHEAD_CAPACITY: usize = 8;
 const DAEMON_EXIT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(1);
 pub(crate) const TERMINAL_SHUTDOWN_CONTROL: &str = "_terminal_shutdown_control";
+pub(crate) const TERMINAL_SHUTDOWN_CONTROL_VERSION: u64 = 2;
+const TERMINAL_PREPARATION_DEADLINE: &str = "terminal_shutdown_host_preparation_deadline_exhausted";
 
 /// Build the runtime host on the same bounded stack used for Service State
 /// serialization. Commands may own large parsed snapshots until dispatch
@@ -710,19 +712,40 @@ impl RuntimeHostRouter {
             .terminal_shutdown
             .try_read()
             .map_or(true, |gate| gate.is_some());
-        let _ = self.shutdown_lanes(preserve).await;
+        let _ = self.shutdown_lanes(preserve, None).await;
     }
 
     /// Fence new user requests, wait for admitted requests, and drop every
     /// process handle without closing its browser. Keep the listener alive so
     /// the terminal executor can separately verify and release durable authority.
-    async fn prepare_terminal_shutdown(&self, digest: &str, peer: u32) -> Result<(), String> {
-        let mut gate = self.terminal_shutdown.write().await;
-        crate::workstation_install::authorize_terminal_host_preparation(
-            peer,
-            &self.socket_dir,
-            digest,
-        )?;
+    async fn prepare_terminal_shutdown(
+        &self,
+        digest: &str,
+        peer: u32,
+        deadline: Instant,
+    ) -> Result<(), String> {
+        let mut gate = tokio::time::timeout_at(deadline.into(), self.terminal_shutdown.write())
+            .await
+            .map_err(|_| TERMINAL_PREPARATION_DEADLINE)?;
+        if Instant::now() >= deadline {
+            return Err(TERMINAL_PREPARATION_DEADLINE.into());
+        }
+        let socket_dir = self.socket_dir.clone();
+        let reviewed_digest = digest.to_owned();
+        let authorization = tokio::task::spawn_blocking(move || {
+            crate::workstation_install::authorize_terminal_host_preparation(
+                peer,
+                &socket_dir,
+                &reviewed_digest,
+            )
+        });
+        tokio::time::timeout_at(deadline.into(), authorization)
+            .await
+            .map_err(|_| TERMINAL_PREPARATION_DEADLINE)?
+            .map_err(|_| "terminal_shutdown_host_authority_unavailable")??;
+        if Instant::now() >= deadline {
+            return Err(TERMINAL_PREPARATION_DEADLINE.into());
+        }
         if let Some((active, detached)) = gate.as_ref() {
             return if active != digest {
                 Err("terminal_shutdown_host_bound_to_another_plan".into())
@@ -732,22 +755,54 @@ impl RuntimeHostRouter {
                 Err("terminal_shutdown_browser_handle_release_unconfirmed".into())
             };
         }
-        let detached = self.shutdown_lanes(true).await;
-        *gate = Some((digest.to_string(), detached.is_ok()));
-        detached
+        // Fence before the first detach. A timeout, partial acknowledgement,
+        // or cancelled waiter leaves this exact plan bound and unreplayable.
+        *gate = Some((digest.to_string(), false));
+        tokio::time::timeout_at(deadline.into(), self.shutdown_lanes(true, Some(deadline)))
+            .await
+            .map_err(|_| TERMINAL_PREPARATION_DEADLINE)??;
+        if Instant::now() >= deadline {
+            return Err(TERMINAL_PREPARATION_DEADLINE.into());
+        }
+        *gate = Some((digest.to_string(), true));
+        Ok(())
     }
 
-    async fn shutdown_lanes(&self, preserve_browsers: bool) -> Result<(), String> {
+    async fn shutdown_lanes(
+        &self,
+        preserve_browsers: bool,
+        deadline: Option<Instant>,
+    ) -> Result<(), String> {
+        let check_deadline = move || {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                Err(TERMINAL_PREPARATION_DEADLINE.to_owned())
+            } else {
+                Ok(())
+            }
+        };
+        check_deadline()?;
+        let lanes = if deadline.is_some() {
+            // Retain owner handles until the terminal preparation is confirmed.
+            self.lanes.lanes_for_shutdown()?
+        } else {
+            self.lanes.take_all()
+        };
         let mut detached = true;
-        for lane in self.lanes.take_all() {
+        for lane in lanes {
+            check_deadline()?;
             if preserve_browsers {
-                detached &= lane.control_plane.shutdown_preserving_browsers().await;
+                detached &= lane
+                    .control_plane
+                    .shutdown_preserving_browsers(deadline)
+                    .await;
             } else {
                 lane.control_plane.shutdown().await;
             }
+            check_deadline()?;
             if let Some(server) = lane.stream_server {
                 server.shutdown().await;
             }
+            check_deadline()?;
             if let Some(path) = lane.stream_file {
                 let _ = fs::remove_file(path);
             }
@@ -757,18 +812,29 @@ impl RuntimeHostRouter {
             // Drop each retained adapter independently; never hold both locks.
             let mut detached = true;
             for owner in [&browser_sessions.requests, &browser_sessions.maintenance] {
-                match owner.lock() {
-                    Ok(mut host) => {
-                        host.take();
-                    }
-                    Err(_) => detached = false,
+                let host = if deadline.is_some() {
+                    owner.try_lock().ok()
+                } else {
+                    owner.lock().ok()
+                };
+                if check_deadline().is_err() {
+                    return false;
+                }
+                if let Some(mut host) = host {
+                    host.take();
+                } else {
+                    detached = false;
                 }
             }
             detached
         })
         .await
         .unwrap_or(false);
+        check_deadline()?;
         if detached && adapters_detached {
+            if deadline.is_some() {
+                self.lanes.take_all();
+            }
             Ok(())
         } else {
             Err("terminal_shutdown_browser_handle_release_unconfirmed".into())
@@ -1357,12 +1423,26 @@ async fn handle_connection<S>(
                         (Some(peer), Some(pid), Some("prepare"), Some(digest))
                             if is_runtime_host && pid == u64::from(process::id()) =>
                         {
-                            router.prepare_terminal_shutdown(digest, peer).await
+                            match crate::workstation_install::terminal_host_deadline(
+                                peer,
+                                cmd["deadlineMonotonicNanos"].as_u64(),
+                            ) {
+                                Ok(deadline) => {
+                                    router
+                                        .prepare_terminal_shutdown(digest, peer, deadline)
+                                        .await
+                                }
+                                Err(error) => Err(error),
+                            }
                         }
                         _ => Err("terminal_shutdown_host_authority_unavailable".into()),
                     };
                     let response = match result {
-                        Ok(()) => serde_json::json!({"success":true,"pid":process::id()}),
+                        Ok(()) => serde_json::json!({
+                            "success": true,
+                            "pid": process::id(),
+                            "controlVersion": TERMINAL_SHUTDOWN_CONTROL_VERSION,
+                        }),
                         Err(error) => serde_json::json!({"success":false,"error":error}),
                     };
                     let serialized = format!("{response}\n");
@@ -1855,7 +1935,11 @@ mod tests {
             .unwrap();
         let preparation = tokio::time::timeout(
             Duration::from_secs(1),
-            router.prepare_terminal_shutdown(&"a".repeat(64), process::id()),
+            router.prepare_terminal_shutdown(
+                &"a".repeat(64),
+                process::id(),
+                Instant::now() + Duration::from_secs(2),
+            ),
         )
         .await;
         drop(client);
@@ -1868,6 +1952,104 @@ mod tests {
                 .unwrap_err(),
             "terminal_shutdown_host_peer_has_no_workstation_writer_claim"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn terminal_shutdown_does_not_apply_a_queued_detach_after_host_deadline() {
+        let guard = crate::test_utils::EnvGuard::new(&["HOME", "AGENT_BROWSER_RUNTIME_HOST"]);
+        let home =
+            std::env::temp_dir().join(format!("ab-terminal-deadline-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&home).unwrap();
+        guard.set("HOME", home.to_str().unwrap());
+        guard.set("AGENT_BROWSER_RUNTIME_HOST", "1");
+        let router = RuntimeHostRouter::new(
+            home.clone(),
+            "fixture-lane",
+            None,
+            None,
+            None,
+            RuntimeHostWorkerOptions {
+                service_reconcile_interval_ms: None,
+                service_job_timeout_ms: None,
+                service_monitor_interval_ms: None,
+            },
+        )
+        .unwrap();
+        let (digest, writer_claim) =
+            crate::workstation_install::terminal_host_fixture_writer(&home, &home);
+        let mut lane = router.lanes.remove("fixture-lane").unwrap();
+        lane.control_plane.shutdown().await;
+        let (resume, paused) = tokio::sync::oneshot::channel();
+        let worker_drained = lane.control_plane.defer_worker_for_terminal_fixture(paused);
+        let worker = lane.control_plane.clone();
+        router.lanes.insert("fixture-lane".into(), lane).unwrap();
+
+        let (client, server) = tokio::io::duplex(4096);
+        let task = tokio::spawn(handle_connection(
+            server,
+            router.clone(),
+            "fixture-lane",
+            None,
+            None,
+            Arc::new(Notify::new()),
+            Arc::new("test-daemon-token".into()),
+            Some(process::id()),
+        ));
+        let (reader, mut writer) = tokio::io::split(client);
+        let mut reader = BufReader::new(reader);
+        for (budget_ms, expected) in [
+            (250, "terminal_shutdown_host_preparation_deadline_exhausted"),
+            (2000, "terminal_shutdown_browser_handle_release_unconfirmed"),
+        ] {
+            let now_ns = crate::workstation_install::terminal_host_monotonic_nanos().unwrap();
+            let command = serde_json::json!({
+                "action": TERMINAL_SHUTDOWN_CONTROL,
+                "_agentBrowserAuthToken": "test-daemon-token",
+                "operation": "prepare",
+                "expectedPid": process::id(),
+                "planDigest": digest,
+                "deadlineMonotonicNanos": now_ns + budget_ms * 1_000_000,
+            });
+            writer
+                .write_all(format!("{command}\n").as_bytes())
+                .await
+                .unwrap();
+            let mut line = String::new();
+            tokio::time::timeout(Duration::from_secs(3), reader.read_line(&mut line))
+                .await
+                .expect("authorized host preparation must answer within its deadline")
+                .unwrap();
+            let response: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(response["success"], false, "{response}");
+            assert_eq!(response["error"], expected);
+        }
+        assert_eq!(
+            router.terminal_shutdown.read().await.as_ref(),
+            Some(&(digest, false))
+        );
+        assert!(
+            !worker_drained(),
+            "the deadline expired with a detach queued"
+        );
+        resume.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !worker_drained() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            worker.status_response("fixture")["data"]["worker_state"],
+            "Ready"
+        );
+        worker.shutdown().await;
+        drop(writer);
+        drop(reader);
+        task.await.unwrap();
+        drop(writer_claim);
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[cfg(target_os = "linux")]
@@ -1915,6 +2097,8 @@ mod tests {
                 "operation": operation,
                 "expectedPid": process::id(),
                 "planDigest": digest,
+                "deadlineMonotonicNanos":
+                    crate::workstation_install::terminal_host_monotonic_nanos().unwrap() + 2_000_000_000u64,
             });
             writer
                 .write_all(format!("{command}\n").as_bytes())

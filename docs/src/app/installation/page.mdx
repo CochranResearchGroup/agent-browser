@@ -327,16 +327,14 @@ with one explicit <code>--preserve &lt;browser-id&gt;</code> or
 as private JSON.
 
 ```bash
-plan_dir="${XDG_STATE_HOME:-$HOME/.local/state}/agent-browser/terminal-shutdown"
-(umask 077 && mkdir -p -- "$plan_dir") &&
-  plan_path="$(mktemp -- "$plan_dir/plan.XXXXXXXX")" &&
-  agent-browser install workstation shutdown plan --preserve <browser-id> --json > "$plan_path"
-```
+browser_id='reviewed-browser-id'
+plan_dir=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/agent-browser-shutdown.XXXXXXXX")
+plan="$plan_dir/shutdown-plan.json"
+(umask 077; agent-browser install workstation shutdown plan --preserve "$browser_id" --json > "$plan")
 
-Review the saved plan, then apply it using its digest.
-
-```bash
-agent-browser install workstation shutdown apply --plan "$plan_path" --expected-digest <sha256> --json
+# Review the saved plan and substitute its digest.
+digest='reviewed-plan-digest'
+agent-browser install workstation shutdown apply --plan "$plan" --expected-digest "$digest" --json
 ```
 
 Use the plan's `digest` for apply. Each attempt shares a 30-second budget across
@@ -349,7 +347,10 @@ The receipt tracks browser, profile, authority, process, unit, listener, and
 coordination observations. Existing failed upgrade state and legacy drain
 records remain available for diagnosis. Reuse the reviewed plan and digest
 after interruption. An uncertain browser close requires physical observation
-before it can be settled.
+before it can be settled. Active managed user units produce an exact-target
+blocker. The systemd stop request addresses a unit name that a replacement
+invocation may already own. Without active managed user units, eligible local
+processes can be retired by exact process identity.
 
 Use <code>agent-browser install workstation reconcile --json</code> to run the
 same lightweight maintenance authority as the installed timer. It reconciles
@@ -579,6 +580,23 @@ hash, generation, and socket identity.
 Headless development validation does not require legacy RDP helpers. Explicitly configured native or required legacy presentation providers keep their own readiness checks. Older SQLite migration evidence is read without replacing browser or profile state. Sealed development publication retains the source commit, tree and candidate manifest digest independently of the original build path. Unsealed binaries do not imply source provenance.
 
 Generated development ingress stays a client during boot; the dedicated supervisor owns runtime startup. Older units may let ingress spawn a competing host before supervisor publication. A failed host unit with a live dashboard-owned lane listener is an ownership conflict: retain its browser processes and use explicit supervisor recovery rather than repeatedly starting another host.
+
+Each Linux workstation generation stages a checked StableTime launcher with
+its support assets. The runtime host and dashboard use the launcher belonging
+to their executing generation, including during a staged upgrade. An explicit
+`AGENT_BROWSER_STABLE_TIME_BINARY` in the installed service environment takes
+precedence.
+
+Generated development units and the development wrapper use the
+`agent-browser-stable-time` launcher beside the selected generation binary.
+The launcher follows the per-user StableTime `current/stable-time` executable
+and keeps StableTime's configuration checks in force. Set
+`AGENT_BROWSER_STABLE_TIME_BINARY` to choose a different supported client.
+
+When a protected runtime host sees the overflow UID for `/home`, the launcher
+delegates the default MCP client configuration path to the user systemd manager.
+Alternate configuration paths stay in the runtime host namespace. They can fail
+StableTime ownership checks there.
 
 For isolated development, run <code>agent-browser-dev install doctor</code>
 or the namespaced development launcher. The check binds the selected binary,

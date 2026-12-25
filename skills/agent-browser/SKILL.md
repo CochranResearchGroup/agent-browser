@@ -33,7 +33,7 @@ Read [Account and service lookup](references/cli-and-service.md#account-and-serv
 
 Use `browser_open` with `{"serviceName":"my-app","agentName":"editor","taskName":"Edit draft","profile":"editorial","profileMode":"persistent","taskKey":"editing","url":"https://example.com"}`. Read `data.taskId`, `profileId`, `browserId`, `tabId`, `url`. Address actions with `taskId`. Reuse `taskKey` to preserve the page/edits without navigation; distinct keys separate tasks. `browser_close` ends only the addressed task. After a reattached browser closes, the service retries exit observations for up to five seconds. If the result is uncertain, use the recovery action returned with the error.
 
-Check idle deadlines and holds with `task_briefing`. See [activity and recovery](references/cli-and-service.md#activity-and-recovery-details).
+Check idle deadlines and holds with `task_briefing`. See [activity and recovery](references/cli-and-service.md#activity-and-recovery-details). Inspect pending `dispatchScope` in the briefing or `browser_control` status. `other_target` with `terminal_checkbox_dispatch` proves disjoint Browser dispatch on the bound task. Application and private-input authority still require their own evidence.
 
 Clicks deliver pointer input; verify page state. [Profile rules](references/cli-and-service.md#task-clicks-and-profiles).
 
@@ -90,6 +90,11 @@ If browser_open is absent, report missing MCP integration and read [CLI fallback
 
 Read [Preserving workstation reapply](references/cli-and-service.md#preserving-workstation-reapply).
 
+Workstation and generated development installations use their generation's
+StableTime launcher. If freshness reports a client failure,
+check the launcher and the user's StableTime `current` client before treating
+it as a service outage. See [Native freshness time](references/cli-and-service.md#native-freshness-time).
+
 ## Application capability discovery
 
 For a requested application and outcome, use the local catalog through
@@ -114,13 +119,16 @@ Remote View inventory 401 asks for Remote View sign-in. For 403, check account a
 Use `agent-browser install workstation shutdown plan --json` only for a local
 operator-directed retirement. Read the browser IDs from the plan, then review a
 fresh plan with one `--preserve <browser-id>` or `--close <browser-id>` per
-browser. Apply the saved private JSON with `shutdown apply --plan <path>
+browser. Save the plan in a private runtime directory with owner-only
+permissions. Apply it with `shutdown apply --plan <path>
 --expected-digest <sha256> --json`. The value comes from the plan's `digest`.
 
 Preservation ends Agent Browser task authority while keeping the exact original
 browser, CDP endpoint, and profile occupied by the external browser. Keep the
 same plan for an interrupted apply. Require a complete receipt with independent
-postconditions before reporting shutdown. Native Remote View has its own owner.
+postconditions before reporting shutdown. An active managed systemd unit blocks
+apply until an invocation-bound stop is available. Native Remote View has its
+own owner.
 
 ## References
 
