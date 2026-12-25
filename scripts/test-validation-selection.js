@@ -11,6 +11,9 @@ function selection(files, options) {
 }
 
 for (const [file, job] of [
+  ['scripts/lib/stable-time-launcher.sh', 'repositoryTooling'],
+  ['scripts/lib/terminal-shutdown-process.js', 'workstation'],
+  ['scripts/test-terminal-shutdown-process.js', 'workstation'],
   ['scripts/test-native-checkbox-assistance.js', 'serviceClient'],
   ['scripts/test-native-saved-login.js', 'serviceClient'],
   ['scripts/test-authentication-skills.mjs', 'serviceClient'],
