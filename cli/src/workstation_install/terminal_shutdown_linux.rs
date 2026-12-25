@@ -331,6 +331,9 @@ impl LocalEffects {
             state: "observation_unavailable".into(),
             sha256: None,
             transaction_state: None,
+            observation_error: Some(
+                "terminal_shutdown_upgrade_transaction_inventory_unavailable".into(),
+            ),
         };
         let entries = match fs::read_dir(adoption.join("transactions")) {
             Ok(entries) => entries,
