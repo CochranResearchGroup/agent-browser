@@ -187,7 +187,24 @@ class SettingsStore:
         profiles = {profile: bool(enabled) for profile, enabled in db.execute("SELECT * FROM profiles")}
         return SettingsSnapshot(revision, master, default, profiles, overrides, qualified)
 
-    def activate_override(self, id_, binding, change, authorize):
+    def _decision(self, db):
+        """Revision of the latest settings change or revocation, ignoring automatic restoration."""
+        return db.execute("""
+            SELECT max(COALESCE((SELECT max(revision) FROM settings_audit), 0),
+                       COALESCE((SELECT max(restored_revision) FROM temporary_overrides
+                                 WHERE outcome = 'revoked'), 0))
+        """).fetchone()[0]
+
+    def decision(self):
+        """Pin a delegated change to the operator decision it was issued against."""
+        with self._transaction() as db:
+            return self._decision(db)
+
+    def _require_current(self, db, decision):
+        if decision != self._decision(db):
+            raise SettingsDenied("delegation_superseded")
+
+    def activate_override(self, id_, binding, change, authorize, *, decision):
         """Commit a claimed host instruction while the admitted session stays isolated."""
         if not override_id(id_) or binding.operator != self.owner:
             return False
@@ -197,6 +214,7 @@ class SettingsStore:
             lifetime = authorize() if ended is None else None
             if lifetime is None:
                 return False
+            self._require_current(db, decision)
             issued, expires = lifetime
             now = qualified_bounds(self._clock)
             if now is None or now[0] < issued or now[1] >= expires:
@@ -252,7 +270,8 @@ class SettingsStore:
         with self._transaction() as db:
             yield self._snapshot(db)
 
-    def change(self, change, *, source, agent=None, revision=None, authorize=None):
+    def change(self, change, *, source, agent=None, revision=None, authorize=None,
+               decision=None):
         if source not in ("dashboard", "cli", "codex") or (
             source == "codex" and not identifier(agent)
         ):
@@ -263,6 +282,8 @@ class SettingsStore:
                 return None
             if authorize is not None and (reason := authorize()) is not None:
                 raise SettingsDenied(reason)
+            if source == "codex":
+                self._require_current(db, decision)
             if change.setting == "profile":
                 if change.value == "inherit":
                     db.execute("DELETE FROM profiles WHERE id = ?", (change.profile,))

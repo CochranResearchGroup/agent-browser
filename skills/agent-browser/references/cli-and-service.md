@@ -5376,7 +5376,9 @@ during an outage. An authenticated operator can direct Codex to change a
 persistent setting. Redeem only the exact `sanitizer settings … --delegation-id ID`
 command authorized by the trusted host. Refresh references after the change.
 Redeem `sanitizer override on|off SCOPE --delegation-id ID` only when the
-trusted host supplies that exact command. Temporary overrides default to the
+trusted host supplies that exact command. A newer operator decision supersedes
+an unredeemed command, which returns `delegation_superseded`. Ask the operator
+again instead of retrying. Temporary overrides default to the
 current task and restore current preferences on task completion, cancellation,
 deadline or revocation. The authenticated operator can list and revoke them
 in Protection settings or through `sanitizer overrides --operator` and

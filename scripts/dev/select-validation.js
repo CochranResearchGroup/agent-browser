@@ -144,7 +144,7 @@ function selectRecommendations(files, base) {
     add('node scripts/test-dashboard-sanitizer-shield.cjs', 'persistent Sanitizer shield and settings');
   }
   if (files.some(file => file.startsWith('scripts/sanitizer/'))) {
-    add('python3 -m unittest discover -s scripts/sanitizer', 'supervised session with Sanitizer, Chromium, Tesseract and P318_CLI');
+    add('python3 -m unittest discover -s scripts/sanitizer', 'supervised session with Sanitizer, Chromium, Tesseract, P318_CLI and P319_CLI; report skipped tests');
   }
 
   if (files.some(isRustWorkspaceSurface)) {

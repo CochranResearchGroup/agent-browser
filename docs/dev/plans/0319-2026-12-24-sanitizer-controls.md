@@ -214,7 +214,7 @@ Change master, global default and profile settings from the panel, CLI and autho
 
 ### [#1035](https://github.com/CochranResearchGroup/agent-browser/issues/1035) Shared editor and private comparisons
 
-Blocked by: #1031, #1032
+Blocked by: #1031, #1032, sanitizer#38
 
 Open the shared editor from the dashboard and compare the same original capture with active and draft results.
 
@@ -242,7 +242,7 @@ Apply effective settings to the next agent observation without exposing in-fligh
 
 ### [#1038](https://github.com/CochranResearchGroup/agent-browser/issues/1038) Consistent coverage across clients
 
-Blocked by: #1037
+Blocked by: #1037, #1055, #1056, asba-sdk#265
 
 Run the same workflow through CLI, MCP, HTTP, JavaScript, dashboard agent endpoints, ASBA and background jobs.
 
@@ -282,9 +282,22 @@ Warn the operator, withhold protected results and recover on the same tab withou
 
 ### [#1042](https://github.com/CochranResearchGroup/agent-browser/issues/1042) Installed workflow acceptance
 
-Blocked by: #1036, #1038, #1040, #1041
+Blocked by: #1036, #1038, #1040, #1041, #1057
 
 Prove the integrated operator and agent experience on an authorized installed generation.
 
 - [ ] Record source, executable digest, selected generation and shared service identity. Authenticate both shields, exercise real editor changes, and verify protected DOM and screenshot deliveries before and after live changes.
 - [ ] Exercise scoped delegation, peer isolation, outage recovery, disable and re-enable. Restore previous settings, close disposable tasks and verify health and cleanup. Keep open for any missing installed path.
+- [ ] Include evidence of a coordinated upgrade and rollback across Agent Browser, Sanitizer and ASBA SDK, with rules and settings preserved.
+
+### Coordinated additions
+
+GitHub owns the acceptance criteria for these tickets.
+
+- [sanitizer#37](https://github.com/CochranResearchGroup/sanitizer/issues/37) Apply rules by stable profile identity. Blocked by: None
+- [sanitizer#38](https://github.com/CochranResearchGroup/sanitizer/issues/38) Manage linked rules across consumers. Blocked by: sanitizer#37
+- [#1054](https://github.com/CochranResearchGroup/agent-browser/issues/1054) Protect browser launch and continuation. Blocked by: #1037
+- [asba-sdk#265](https://github.com/CochranResearchGroup/asba-sdk/issues/265) Run the real adapter through protected sessions. Blocked by: #1054
+- [#1055](https://github.com/CochranResearchGroup/agent-browser/issues/1055) Enforce current policy on scheduled work. Blocked by: #1037
+- [#1056](https://github.com/CochranResearchGroup/agent-browser/issues/1056) Protect retained observations on retrieval. Blocked by: #1037, sanitizer#37
+- [#1057](https://github.com/CochranResearchGroup/agent-browser/issues/1057) Coordinate upgrades and rollback. Blocked by: #1032, #1034, sanitizer#38, asba-sdk#265

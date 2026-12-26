@@ -164,6 +164,15 @@ array to the admitted task. It includes the exact change and a single-use
 profile. The grant checks the operator, agent, task, session, exact action
 and expiry.
 
+Pass the runtime's store to `CodexIngress(..., settings=store)`. Without it
+the ingress issues status grants only. Each change is pinned to the operator
+decision current when it was issued. A later dashboard or CLI change, a
+revocation or a newer direct instruction supersedes it, and redemption returns
+`delegation_superseded`. Temporary overrides for different agents stay
+independent. Expiry and task completion supersede nothing. Ask the operator
+again after a superseded grant. A question such as “Disable Sanitizer?” is
+not an instruction.
+
 ## Bind temporary overrides to the same trusted admission
 
 At the authenticated operator input callback, `authorized_command` accepts

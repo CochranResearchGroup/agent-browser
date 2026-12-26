@@ -21,7 +21,7 @@ class OverrideTests(unittest.TestCase):
             session = Session("profile", lambda _: "ordinary", runtime=Runtime(
                 isolated=lambda: True, settings=store))
             agent = DelegatedSession(grants, binding, session, settings=controls)
-            ingress = CodexIngress(grants, binding, task_deadline=200)
+            ingress = CodexIngress(grants, binding, task_deadline=200, settings=store)
             command = ingress.authorized_command("turn", "Temporarily disable Sanitizer")
             self.assertIsNotNone(command)
             self.assertEqual(agent.command([*command[:-1], "0" * 32]),
@@ -64,7 +64,7 @@ class OverrideTests(unittest.TestCase):
             agent = DelegatedSession(grants, binding, Session(
                 "profile", ordinary, runtime=Runtime(isolated=lambda: True, settings=store)),
                 settings=controls)
-            command = CodexIngress(grants, binding, task_deadline=200).authorized_command(
+            command = CodexIngress(grants, binding, task_deadline=200, settings=store).authorized_command(
                 "turn", "Temporarily disable Sanitizer")
             override = agent.command(command)["result"]["overrideId"]
             request = {"owner": "owner", "action": "settings", "setting": "revoke-override",
@@ -124,7 +124,7 @@ class OverrideTests(unittest.TestCase):
                 runtime = Runtime(isolated=lambda: True, settings=store)
                 shared_issuer = open_agent(identities[0], runtime)
                 shared_peer = open_agent(identities[-1], runtime, host=FixtureProtectedHost())
-                ingress = CodexIngress(grants, identities[0], task_deadline=200)
+                ingress = CodexIngress(grants, identities[0], task_deadline=200, settings=store)
                 command = ingress.authorized_command("turn", f"Temporarily disable Sanitizer {phrase}")
                 broadened = [*command[:3], "task", *command[4:]]
                 self.assertEqual(agents[0].command(broadened), {"refused": "delegation_outside_scope"})
@@ -142,6 +142,97 @@ class OverrideTests(unittest.TestCase):
                 self.assertEqual(store.override_audit()[0]["outcome"], "cancelled")
                 self.assertEqual(shared_peer.command(["snapshot"]), {"result": "protected"})
                 self.assertEqual(agents[1].command(read), {"refused": True})
+
+    def _supersession_host(self, directory):
+        root, clock = Path(directory), lambda: (100, 101)
+        store = SettingsStore(root / "settings", "owner", clock=clock)
+        controls = OperatorSettings(store, profiles=("profile",))
+        controls.apply(SettingsChange("global", "on"), source="cli")
+        grants = DelegationStore(root / "grants", clock=clock)
+
+        def admit(agent, task):
+            binding = Binding("owner", agent, task, "session-" + agent, "profile")
+            return (CodexIngress(grants, binding, task_deadline=200, settings=store),
+                    DelegatedSession(grants, binding, Session(
+                        "profile", lambda _: "ordinary",
+                        runtime=Runtime(isolated=lambda: True, settings=store)), settings=controls))
+
+        return controls, grants, admit
+
+    def test_newer_dashboard_or_cli_decision_supersedes_an_unredeemed_instruction(self):
+        for source in ("dashboard", "cli"):
+            for prompt in ("Turn off the Sanitizer master switch", "Temporarily disable Sanitizer"):
+                with self.subTest(source=source, prompt=prompt), tempfile.TemporaryDirectory() as directory:
+                    controls, grants, admit = self._supersession_host(directory)
+                    ingress, agent = admit("agent", "task")
+                    stale = ingress.authorized_command("turn", prompt)
+                    controls.apply(SettingsChange("master", "on"), source=source)
+                    self.assertEqual(agent.command(stale), {"refused": "delegation_superseded"})
+                    self.assertTrue(controls.read()["result"]["masterEnabled"])
+                    self.assertEqual(agent.command(["eval", "example"]), {"refused": True})
+                    self.assertEqual(agent.command(stale), {"refused": "delegation_replayed"})
+                    renewed = ingress.authorized_command("later-turn", prompt)
+                    self.assertIn("result", agent.command(renewed))
+
+    def test_revocation_supersedes_other_unredeemed_overrides(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controls, grants, admit = self._supersession_host(directory)
+            ingress, agent = admit("agent", "task")
+            active = ingress.authorized_command("turn-1", "Temporarily disable Sanitizer")
+            override = agent.command(active)["result"]["overrideId"]
+            pending = ingress.authorized_command("turn-2", "Temporarily disable Sanitizer")
+            controls.revoke_override(override)
+            self.assertEqual(agent.command(pending), {"refused": "delegation_superseded"})
+            self.assertEqual(agent.command(["eval", "example"]), {"refused": True})
+
+    def test_newer_instruction_wins_whatever_order_the_agent_redeems(self):
+        for older, newer in (
+            ("Disable Sanitizer", "Enable Sanitizer"),
+            ("Turn off the Sanitizer master switch", "Enable Sanitizer"),
+            ("Turn off the Sanitizer master switch", "Turn on the Sanitizer master switch"),
+        ):
+            with self.subTest(older=older, newer=newer), tempfile.TemporaryDirectory() as directory:
+                controls, grants, admit = self._supersession_host(directory)
+                ingress, agent = admit("agent", "task")
+                stale = ingress.authorized_command("turn-1", older)
+                current = ingress.authorized_command("turn-2", newer)
+                self.assertIn("result", agent.command(current))
+                self.assertEqual(agent.command(stale), {"refused": "delegation_superseded"})
+                self.assertTrue(controls.read()["result"]["masterEnabled"])
+                self.assertEqual(agent.command(["eval", "example"]), {"refused": True})
+                self.assertIn("superseded", [row["outcome"] for row in grants.audit()])
+
+    def test_persistent_instruction_to_a_peer_supersedes_but_peer_overrides_stay_independent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controls, grants, admit = self._supersession_host(directory)
+            first_ingress, first = admit("agent", "task")
+            peer_ingress, peer = admit("peer", "peer-task")
+            stale = first_ingress.authorized_command("turn-1", "Turn off the Sanitizer master switch")
+            peer_ingress.authorized_command("turn-2", "Turn on the Sanitizer master switch")
+            self.assertEqual(first.command(stale), {"refused": "delegation_superseded"})
+            one = first_ingress.authorized_command("turn-3", "Temporarily disable Sanitizer")
+            two = peer_ingress.authorized_command("turn-4", "Temporarily disable Sanitizer")
+            self.assertIn("result", first.command(one))
+            self.assertIn("result", peer.command(two))
+
+    def test_a_question_is_not_an_instruction_to_change_protection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controls, grants, admit = self._supersession_host(directory)
+            ingress, agent = admit("agent", "task")
+            for index, prompt in enumerate((
+                "Disable Sanitizer?", "Turn off the Sanitizer master switch?",
+                "Temporarily disable Sanitizer globally?!",
+            )):
+                self.assertIsNone(ingress.authorized_command(f"turn-{index}", prompt))
+            self.assertEqual(grants.audit(), [])
+
+    def test_a_host_without_the_settings_store_cannot_issue_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            grants = DelegationStore(Path(directory) / "grants", clock=lambda: (100, 101))
+            ingress = CodexIngress(grants, Binding("owner", "agent", "task", "session", "profile"),
+                                   task_deadline=200)
+            self.assertIsNone(ingress.authorized_command("turn", "Disable Sanitizer"))
+            self.assertIsNotNone(ingress.authorized_command("status", "Show Sanitizer status"))
 
     def test_new_protected_peer_fences_an_inflight_ordinary_result(self):
         from threading import Event, Thread
@@ -165,7 +256,7 @@ class OverrideTests(unittest.TestCase):
 
             agent = DelegatedSession(grants, binding, Session("profile", ordinary, runtime=runtime),
                                      settings=controls)
-            override = CodexIngress(grants, binding, task_deadline=200).authorized_command(
+            override = CodexIngress(grants, binding, task_deadline=200, settings=store).authorized_command(
                 "turn", "Temporarily disable Sanitizer")
             self.assertIn("result", agent.command(override))
             replies = []
@@ -197,9 +288,9 @@ class OverrideTests(unittest.TestCase):
             rule = StandingOverride("owner", "agent", "profile", 150, OverrideChange(True))
             binding = Binding("owner", "agent", "task", "session", "profile")
             denied = CodexIngress(grants, Binding("owner", "peer", "task", "session", "profile"),
-                                  task_deadline=200, standing_override=rule)
+                                  task_deadline=200, settings=store, standing_override=rule)
             self.assertIsNone(denied.task_started_override("start"))
-            host = CodexIngress(grants, binding, task_deadline=200, standing_override=rule)
+            host = CodexIngress(grants, binding, task_deadline=200, settings=store, standing_override=rule)
             agent = DelegatedSession(grants, binding, Session(
                 "profile", lambda _: "ordinary", host=FixtureProtectedHost(),
                 runtime=Runtime(isolated=lambda: True, settings=store)), settings=controls)
@@ -232,7 +323,7 @@ class OverrideTests(unittest.TestCase):
                 return controls, grants, DelegatedSession(grants, binding, session, settings=controls)
 
             controls, grants, agent = open_agent()
-            ingress = CodexIngress(grants, binding, task_deadline=200)
+            ingress = CodexIngress(grants, binding, task_deadline=200, settings=controls.store)
             command = ingress.authorized_command("turn", "Temporarily enable Sanitizer for this task")
             self.assertIn("result", agent.command(command))
             self.assertEqual(agent.command(["snapshot"]), {"result": "protected"})

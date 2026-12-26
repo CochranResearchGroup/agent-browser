@@ -222,7 +222,7 @@ function TemporaryOverrides({ settings, working, save }: Pick<Controls, "setting
               <dl>
                 <div><dt>Authorized by</dt><dd>{operator}</dd></div>
                 <div><dt>Assigned agent</dt><dd>{agent}</dd></div>
-                <div><dt>Scope</dt><dd className="capitalize">{scope}{target && ` · ${target}`}</dd></div>
+                <div><dt>Scope</dt><dd className="capitalize">{scope === "global" ? "This agent · all profiles" : scope}{target && ` · ${target}`}</dd></div>
                 <div><dt>Requested integration</dt><dd>{enabled ? "Enabled" : "Disabled"}</dd></div>
                 <div><dt>Expires</dt><dd><time dateTime={end.toISOString()}>{end.toLocaleString()}</time></dd></div>
               </dl>

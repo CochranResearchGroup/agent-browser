@@ -71,7 +71,7 @@ class SettingsSurfaces(unittest.TestCase):
                 self.assertEqual(cli("sanitizer", "settings", "master", "off", "--operator").returncode, 1)
                 self.assertEqual(owner("profile", profile, "enabled")["profiles"][profile]["configured"], "enabled")
                 self.assertEqual(cli("eval", "document.title", environment=agent_env).returncode, 1)
-                host = CodexIngress(grants, binding, task_deadline=200)
+                host = CodexIngress(grants, binding, task_deadline=200, settings=store)
                 command = host.authorized_command("turn", "Turn off the Sanitizer master switch.")
                 self.assertEqual(command[:-1], ["sanitizer", "settings", "master", "off", "--delegation-id"])
                 denied = cli(*command[:3], "on", *command[4:], environment=agent_env)
@@ -216,7 +216,7 @@ class SettingsSurfaces(unittest.TestCase):
                         self.assertEqual(reply.status, 200)
                         self.assertTrue(json.loads(reply.read())["globalEnabled"])
                     self.assertEqual(call("POST", headers=HEADERS, body=json.dumps(payload))[0], 409)
-                    command = CodexIngress(grants, binding, task_deadline=200).authorized_command(
+                    command = CodexIngress(grants, binding, task_deadline=200, settings=store).authorized_command(
                         "turn", "Temporarily disable Sanitizer for this session")
                     override_id = task.command(command)["result"]["overrideId"]
                     state = call()[2]

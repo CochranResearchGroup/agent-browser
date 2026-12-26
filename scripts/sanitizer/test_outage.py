@@ -175,7 +175,7 @@ class OutageTest(unittest.TestCase):
                 binding = Binding("demo", "agent", "task", "session", "demo")
                 grants = DelegationStore(root / "grants", clock=lambda: (100, 101))
                 delegated = DelegatedSession(grants, binding, session, settings=settings)
-                codex = CodexIngress(grants, binding, task_deadline=200)
+                codex = CodexIngress(grants, binding, task_deadline=200, settings=store)
                 page.context.add_cookies([dict(name="synthetic-session", value="retained",
                                                url="https://example.invalid")])
                 reference = buttons(session.command)[0]["ref"]

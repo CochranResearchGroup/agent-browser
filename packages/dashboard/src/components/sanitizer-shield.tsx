@@ -38,7 +38,7 @@ const INSTALLATION = {
   compatible: ["Compatible", "The configured Sanitizer installation is compatible."],
   incompatible: ["Incompatible", "Check the installed version before using this shared service."],
   unreachable: ["Unreachable", "Check the configured shared service connection."],
-  changed: ["Changed", "Review the installed service identity before reconnecting."],
+  changed: ["Changed", "The shared installation changed while it was being checked. Refresh the status."],
 } as const;
 const REGISTRATION = { registered: "Registered", unregistered: "Unregistered", unknown: "Unknown" } as const;
 const CONNECTIVITY = { connected: "Connected", disconnected: "Disconnected", unknown: "Unknown" } as const;

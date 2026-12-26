@@ -60,7 +60,7 @@ class SettingsTests(unittest.TestCase):
             grants = DelegationStore(root / "grants.sqlite", clock=lambda: time)
             binding = Binding("human", "agent", "task", "session", "first")
             session = Session("first", None, runtime=Runtime(isolated=lambda: True, settings=store))
-            ingress = CodexIngress(grants, binding, task_deadline=200)
+            ingress = CodexIngress(grants, binding, task_deadline=200, settings=store)
             agent = DelegatedSession(grants, binding, session, settings=control)
 
             def read():

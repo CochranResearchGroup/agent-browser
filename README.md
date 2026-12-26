@@ -3545,6 +3545,8 @@ command. Every scope stays bound to the executing agent. A conflicting
 override needs an isolated browser runtime before it can affect delivery.
 Completion, cancellation, expiry and revocation restore the current
 preferences, including subsequent settings changes.
+A newer operator decision supersedes an unredeemed instruction, which is then
+refused with `delegation_superseded`. Ask the operator again instead of retrying.
 
 Manage active overrides in **Sanitizer → Protection settings**. The owner
 CLI can use `agent-browser sanitizer overrides --operator` to list them and

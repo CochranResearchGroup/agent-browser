@@ -56,12 +56,13 @@ class OperatorSettings:
             return {"refused": "settings_changed"}
         return {"result": settings.project(self.profiles)}
 
-    def apply(self, change, *, source, agent=None, revision=None, authorize=None):
+    def apply(self, change, *, source, agent=None, revision=None, authorize=None,
+              decision=None):
         if change.profile is not None and change.profile not in self.profiles:
             return {"refused": True}
         try:
             settings = self.store.change(change, source=source, agent=agent, revision=revision,
-                                         authorize=authorize)
+                                         authorize=authorize, decision=decision)
         except SettingsDenied as denial:
             return {"refused": str(denial)}
         except (OSError, sqlite3.Error, ValueError):
