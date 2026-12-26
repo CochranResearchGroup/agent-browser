@@ -25,7 +25,7 @@ const routes = {
 };
 const skill = suffix => read('skills/' + name + suffix + '/SKILL.md');
 const named = text => [...new Set(text.match(/sign-in\/[a-z-]+/g))].sort();
-const missing = text => text.split('## If the guide is missing\n')[1]?.split('skill.\n')[0];
+const missing = text => text.split('## If the guide is missing\n')[1]?.split('copy of this skill.\n')[0];
 
 test('Agent Browser reaches the authentication family and every Auth Receipts branch', () => {
   assert.ok(family);
@@ -54,7 +54,7 @@ for (const [suffix, { guides, kept }] of Object.entries(routes)) {
 
 test('each skill gives the same repair when Auth Receipts is missing or out of date', () => {
   const expected = missing(skill(''));
-  assert.match(expected.replace(/\s+/g, ' '), /missing or out of date.*repair is to install.*Do not use an older copy/);
+  assert.match(expected.replace(/\s+/g, ' '), /missing or out of date.*repair is to install.*If you have no checkout, continue.*Do not use an older /);
   for (const suffix of Object.keys(routes)) assert.equal(missing(skill('-' + suffix)), expected, suffix);
   assert.match(read('skills/agent-browser/references/authentication.md').replace(/\s+/g, ' '),
     /missing or out of date on this machine\. Report that\. The repair is to install/);

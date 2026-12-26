@@ -17,5 +17,5 @@ If `auth-receipts` is not found, prints its usage text instead of a guide, or ha
 no **Sign in to a site** section, Auth Receipts is missing or out of date on this
 machine. Say so in your report. The repair is to install the current Auth Receipts
 release with its agent skill. Until then, read the same file in an up-to-date Auth
-Receipts checkout, under `skills/auth-receipts/`. Do not use an older copy of this
-skill.
+Receipts checkout, under `skills/auth-receipts/`. If you have no checkout, continue
+with Agent Browser's own controls. Do not use an older copy of this skill.
