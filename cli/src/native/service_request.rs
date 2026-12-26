@@ -4980,7 +4980,15 @@ mod tests {
             assert_eq!(mcp["error"]["code"], -32602);
             assert_eq!(mcp["error"]["message"], "Invalid params");
             assert_eq!(mcp["error"]["data"]["message"], issue.message());
-            assert_eq!(mcp["error"]["data"]["failure"], http["body"]["failure"]);
+            // Each refusal is logged independently, even for identical requests.
+            let mut expected = http["body"]["failure"].clone();
+            let actual = &mcp["error"]["data"]["failure"];
+            for failure in [&expected, actual] {
+                uuid::Uuid::parse_str(failure["occurrenceId"].as_str().unwrap()).unwrap();
+            }
+            assert_ne!(expected["occurrenceId"], actual["occurrenceId"]);
+            expected["occurrenceId"] = actual["occurrenceId"].clone();
+            assert_eq!(actual, &expected);
             assert!(mcp["error"]["data"]["requestId"]
                 .as_str()
                 .unwrap()

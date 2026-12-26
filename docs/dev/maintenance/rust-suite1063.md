@@ -1,12 +1,13 @@
-# Rust suite repair: human control tests
+# Rust suite repair for issue #1063
 
 Product lane: PL-BUGFIX
 Disposition: active-input
 Owning work item: CochranResearchGroup/agent-browser#1063
 Base: `e84d2b2cd`
 
-This record covers the 24 human control and handoff tests of the 42 failures
-in #1063. The other 18 remain open. No assertion was ignored or deleted.
+PR #1076 addressed the first 24 human control and handoff failures.
+The remaining 18 cases follow below. Full acceptance requires a passing
+comprehensive run on main.
 
 ## Product repairs
 
@@ -45,3 +46,38 @@ in #1063. The other 18 remain open. No assertion was ignored or deleted.
 - Limits that measured machine load were widened: fence setup, argument probe
   exit, dashboard client, queued handoff, stand-in browser lifetime and fixture cleanup. Product limits are
   unchanged.
+
+## Remaining 18 cases after PR #1076
+
+The follow-up includes PR #1077 from main at `1b7e7b4ca`.
+
+- Six missing clock fixtures affected the native owner allowance test, challenge
+  task start, both native policy publication focus tests and both native owner
+  policy tests. Captures need qualified time from the same test clock.
+- The missing original capture test also needs a private fixture key for caller
+  fingerprinting and a clock for admission before the original lookup. It still
+  requires the specific missing observation error and zero transport effects.
+- Desktop demand uses vacant desktops first and falls back to observed occupied
+  desktops only at the growth limit (5fd702a02). Unobserved desktops stay out.
+- Stale launch admission compares profile inputs (4533bc711). Advance the
+  selected profile operation instead of an unrelated session counter.
+- Exact tab expiry commits before browser maintenance (daa274729). A later
+  failure preserves the sessions and tab history. Only the browser close
+  belongs to the retirement journal. The host lost a borrowed tab hold between
+  phases and dispatched an uncertain close twice. The host now carries the
+  affected session forward. The regression test recorded two attempts before
+  the fix and one afterward, with unrelated expiry still committed.
+- Disabled native input now reports unavailable owner evidence. A private
+  assignment read reports owner failure without ending a grant. Both tests
+  check the precise current refusal.
+- Two field ledger tests predated openRequestId. It counts toward the 103
+  fields but applies only to a launching remote view request.
+- HTTP and MCP log separate refusal occurrences. Validate distinct UUIDs and
+  compare every other field exactly.
+- The public tool catalog grew beyond 15,000 bytes. Omit redundant titles and
+  shorten text while retaining the byte limit. Check the taskless launch and
+  failure readback alternatives, including the occurrence requirement.
+- The job timeout fixture allowed only 100 ms for follow-up work. Keep the
+  10 ms timeout and require follow-up well before the simulated job ends.
+- The workspace launcher HTTP test timed out twice and passed unchanged on
+  retry. The cause of the timing variation remains unconfirmed.
