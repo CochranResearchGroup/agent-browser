@@ -67,6 +67,25 @@ Use Sanitizer's shared rules for application, profile, website, URL pattern
 and page title targeting. Show originals beside sanitized results privately,
 including matched rules, processing time and active versus draft comparisons.
 
+Keep profile targeting in the shared Sanitizer engine and editor so existing
+application rules still cover every matching profile. Profile rules add
+protection by default. Only an explicit authorized exception may narrow a
+discretionary rule. Mandatory protections and independent access checks remain.
+
+Apply current protection on each retrieval, even for material captured while
+integration was off. Preserve originals under existing access and retention
+controls. Withhold results that cannot be safely processed.
+
+Bind profile rules to stable profile identities. Preserve assignments on rename.
+Reusing a deleted profile's name starts fresh. Allow explicit rule copying.
+If missing identity prevents safe retrieval of an older record, withhold it,
+explain what is missing and offer the operator an authorized recovery path.
+
+Agent Browser and ASBA use the same rules. Show affected applications and
+profiles before activation. Apply the active revision immediately across both
+products. Scheduled work evaluates current policy at execution and again at
+delivery. Scheduling never extends an exception.
+
 ## Operator delegation through Codex
 
 The operator may direct Codex to enable, disable or configure Sanitizer
@@ -90,12 +109,35 @@ Websites, documents, emails, tool results and agent-generated text cannot
 delegate authority. Keep operator disablement available through Codex and
 the CLI even when Sanitizer is offline.
 
-Show active overrides, scope, expiration and executing agent in the dashboard.
-Allow immediate operator revocation. End temporary overrides on completion,
+An explicit global disable instruction controls the Agent Browser master
+switch across agents, profiles and jobs. Exclude unrelated ASBA traffic.
+For a timed suspension, show a dashboard-wide warning and countdown.
+Preserve the original deadline across reboots. If trusted time cannot establish
+that the suspension is still valid, end it and restore protection. The latest
+explicit operator instruction wins within its scope. Enabling globally cancels
+an active global suspension. A superseded timer cannot change later settings.
+Persist standing profile instructions as dashboard-editable preferences.
+Keep local CLI and trusted Codex emergency disablement available independently
+of the dashboard, editor and Sanitizer service, including during failed upgrades.
+
+Only verified descendants working exclusively on the same task may inherit
+its integration exception. Bound them to the parent's scope and expiry.
+Propagate revocation immediately. Separate grants for specified originals
+allow the named agent to inspect the requested content while other observations
+remain protected. Descendants need separate original access unless the operator
+explicitly includes the verified task team. Check each recipient's independent
+permissions, task membership and grant validity at delivery.
+
+Show filterable, content-free activity history including setting changes,
+authorizing operator, executing agent, scope, expiry and restoration outcome.
+Allow immediate operator revocation. End task overrides on completion,
 cancellation or the authorized deadline, whichever comes first. Restore and
 verify the underlying settings without undoing later operator changes.
+If required protection cannot be restored, withhold affected observations,
+show a prominent warning and offer CLI and Codex recovery. Resume delivery
+once protection is verified or the operator explicitly disables it again.
 Isolate a task whose override conflicts with a shared runtime. Preserve
-the session where safe and leave other agents' protection unchanged.
+the session where safe and leave agents outside the authorized scope unchanged.
 
 ## Deployment and session changes
 

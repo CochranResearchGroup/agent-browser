@@ -12,7 +12,13 @@ Agent Browser coordinates browser automation and operator-visible remote control
 
 **Sanitizer delegation**: An explicit instruction from the authorized operator, including through Codex, allowing an agent to perform a specified Sanitizer action on the operator's behalf. A configuration instruction alone grants no access to private previews.
 
-**Temporary Sanitizer override**: A revocable change limited to the authorized scope and lifetime. It expires on task completion, cancellation or the authorized deadline, whichever comes first. Agent Browser verifies restoration.
+**Temporary Sanitizer override**: A revocable change limited to the authorized scope and lifetime. A task exception ends on completion, cancellation or the authorized deadline, whichever comes first.
+
+**Timed global disablement**: An operator-directed suspension of Sanitizer across all Agent Browser agents, profiles and jobs for a specified interval. It leaves unrelated ASBA activity untouched.
+
+**Original access grant**: Explicit permission to inspect specified unredacted content for a particular task. It covers the named agent unless the operator explicitly includes the verified task team.
+
+**Linked rule set**: A set of Sanitizer rules shared by multiple profiles. Activated edits apply to every linked profile. An independent copy follows its own edits.
 
 **Sanitizer master switch**: The authorized human operator's control over integration across Agent Browser. Off takes precedence over every profile. On restores the saved global default and profile overrides.
 
@@ -21,6 +27,12 @@ Agent Browser coordinates browser automation and operator-visible remote control
 **Sanitizer protection**: The owner's policy for processing observations while the **Sanitizer integration** is enabled. Turning off optional transformations leaves mandatory protections in force.
 
 **Sanitizer shield**: The persistent dashboard entry to Sanitizer management. Its contextual counterpart in Remote View opens the same controls for the active browser, application and page.
+
+**Sanitizer profile identity**: The enduring identity of a browser profile for rule assignment. Renaming the profile preserves it. A replacement profile with the same name has a distinct identity.
+
+**Sanitizer profile rule**: A rule that applies to observations associated with a particular browser profile. It supplements application rules by default. A **Sanitizer profile override** determines whether integration is enabled.
+
+**Retained observation**: Browser information kept for later access, including a screenshot, download, diagnostic record or job result. Each later delivery to an agent is a new observation.
 
 **Sanitizer profile override**: An operator setting for a browser profile that selects Inherit, Always enabled or Always disabled. The configured choice and effective runtime state are shown separately.
 

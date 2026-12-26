@@ -14,6 +14,10 @@ No runtime changes or production rollout are authorized by this plan.
 
 ## Current State
 
+Coordinate P319 across Agent Browser, Sanitizer and ASBA SDK. Preserve completed
+work and track remaining changes in their owning repositories with explicit
+dependencies. Use #1042 as the single integrated installed acceptance milestone.
+
 Local implementation and fixture validation are in progress. Installed
 acceptance remains open.
 
@@ -60,8 +64,26 @@ Codex and the CLI even when the service is unavailable.
 22. As an operator, I want content-free records of who authorized and executed a change and how it ended.
 23. As an operator, I want policy and rules preserved through restart, reboot, upgrade and rollback.
 24. As an operator, I want proof on the installed product before declaring the controls available.
+25. As a rule owner, I want profiles to keep their rules across renames so that a reused name cannot inherit another profile's access.
+26. As an operator, I want to see every consumer of a linked rule before activation so that I can choose a private copy when needed.
+27. As a job owner, I want each run and later retrieval checked against current policy so that a schedule cannot extend an exception.
+28. As an operator, I want a visible global suspension deadline that survives reboot so that I can safely troubleshoot upgrades.
+29. As a task owner, I want verified subagents to inherit only the intended exception so that I can delegate without exposing originals.
+30. As an operator, I want to find and revoke grants in activity history so that I can verify restoration without logging private content.
+31. As an operator, I want compatible upgrades and rollback across the three products so that I can keep working through a regression.
 
 ## Implementation Decisions
+
+- Coordinate local changes across Agent Browser, Sanitizer and ASBA SDK.
+  Extend the shared editor and engine with additive profile rules. Adapt the
+  ASBA consumer to the protected browser lifecycle and test existing workflows.
+  Discover the shared installation automatically and offer coordinated upgrades
+  without silently replacing a running service. Keep the shield available
+  before tab selection and throughout setup, disablement, outages and upgrades.
+- Require installed evidence across dashboard, Native Remote View, ASBA,
+  CLI, MCP, HTTP, JavaScript and background jobs. Include scheduled work and
+  retrieval of records created while disabled. Exercise recovery and confirm
+  that clients inherit the current policy without workflow changes.
 
 - Agent Browser owns integration policy and delivery enforcement. Sanitizer
   owns shared rules, mandatory protections, authorized processor outage policy
@@ -99,6 +121,19 @@ Codex and the CLI even when the service is unavailable.
   including evaluation with integration off and no service installed.
 
 ## Testing Decisions
+
+Default rule copying to a shared link. Show the affected profiles and offer an
+independent copy. Verify that later edits reach only linked profiles.
+Verify that renaming a profile preserves rule assignments, recreating its name
+starts fresh and explicit copying works. Test combined application and profile
+masks, the impact preview and immediate propagation to both consumers. Withhold
+ambiguous historical reads and exercise operator recovery. Change policy between
+scheduling, execution and delivery and verify exception expiry at each step.
+
+Exercise compatibility checks, configuration preservation and rollback across
+Agent Browser, Sanitizer and ASBA SDK. Verify the master switch during a failed
+upgrade. A clear trusted Codex instruction to disable protection for one task
+must take effect without another confirmation and restore on task completion.
 
 Test observable outcomes through three workflows with synthetic data.
 
@@ -185,6 +220,7 @@ Open the shared editor from the dashboard and compare the same original capture 
 
 - [ ] Verify list assignment by application, profile, site, URL pattern and title, rule editing, activation and rollback. Show matched rules and timings for DOM, accessibility and images.
 - [ ] Exercise actual owner and denied agent access. Keep original data out of ordinary responses, logs and issue evidence. Clear stale links on selection or access changes.
+- [ ] Before activating a linked change, show every affected application and profile, private comparisons, version history and one-step rollback. Honor explicit authorization without redundant confirmation.
 
 ### [#1036](https://github.com/CochranResearchGroup/agent-browser/issues/1036) Contextual Remote View shield
 
@@ -221,15 +257,18 @@ Delegate an exception for the current task and manage it from the dashboard.
 
 - [ ] Exercise default task scope and explicit session, profile and global scope. Display active overrides, actor, scope and expiry. Revoke immediately and prevent peer leakage.
 - [ ] Verify restoration after completion, cancellation, deadline and restart without overwriting newer decisions. Audit authorization and restoration outcomes without sensitive content.
+- [ ] Test explicit global disablement across agents and jobs, timed warning and countdown, and unaffected unrelated ASBA activity. Verify editable standing instructions and emergency CLI and Codex control with the dashboard, editor and service offline.
+- [ ] Exercise verified same-task descendants, unrelated peers, cascading revocation and filterable activity history. Confirm that a task exception cannot expand into global control.
+- [ ] Reboot during a timed suspension and retain its original deadline. Test uncertain time, early global re-enablement and a superseded timer firing after a newer decision.
 
 ### [#1040](https://github.com/CochranResearchGroup/agent-browser/issues/1040) Delegated access to specific originals
 
 Blocked by: #1035, #1039
 
-Allow the authorized operator to grant one agent access to specified original content for a specific task.
+Grant specified originals to one agent by default. Allow explicit inclusion of the verified task team.
 
 - [ ] Verify explicit grant, correct task and requested content. Deny configuration-only permission, a different task, stale targets, expired or revoked access and independent access restrictions.
-- [ ] Verify no access via ordinary preview URLs, shared history or other agents. Keep original data out of audit records. Exercise containment on synthetic unauthorized exposure.
+- [ ] Deny ungranted descendants and former team members. Test explicit team access and revocation. Prevent access through ordinary preview URLs, shared history or another agent's credentials. Keep original data out of audit records. Exercise containment on synthetic unauthorized exposure.
 
 ### [#1041](https://github.com/CochranResearchGroup/agent-browser/issues/1041) Outage handling and recovery
 
@@ -239,6 +278,7 @@ Warn the operator, withhold protected results and recover on the same tab withou
 
 - [ ] Distinguish service loss from optional transformations disabled and owner-authorized processor passthrough. Verify protected delivery resumes after recovery.
 - [ ] Exercise emergency disablement through Codex and CLI while offline. Confirm ordinary operation and re-enable protection with fresh observations.
+- [ ] Simulate failed restoration and verify withholding, a visible warning and recovery. During an incompatible upgrade verify that disabling integration restores ordinary browser features without uninstalling Sanitizer, losing settings or disrupting unrelated ASBA consumers.
 
 ### [#1042](https://github.com/CochranResearchGroup/agent-browser/issues/1042) Installed workflow acceptance
 
