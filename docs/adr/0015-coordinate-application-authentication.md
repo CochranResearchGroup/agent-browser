@@ -17,6 +17,11 @@ establish identity while Canva determines which workspace is open.
 Expose one discoverable agent-browser-auth trunk with specialized guides for
 Google, Microsoft, passwords, passkeys, MFA, recovery and provider development.
 
+Amended 2026-12-26 for CochranResearchGroup/auth-receipts#755: Auth Receipts now
+keeps the shared sign-in instructions. The agent-browser-auth skills keep their
+names, point to the matching Auth Receipts branch, and keep only the browser,
+desktop and handoff controls that Agent Browser owns.
+
 ## Concurrent requests and recovery
 
 Under ADR 0009, compatible requests on a shared profile join one journey.
