@@ -800,7 +800,12 @@ pub(crate) fn normalize_service_request(
         // presentation/owner path. Public callers cannot assert or relay use.
         if matches!(
             params.get("handoffOperation").and_then(Value::as_str),
-            Some("confirm_human_use" | "prepare_native_use" | "observe_native_use")
+            Some(
+                "confirm_human_use"
+                    | "prepare_native_use"
+                    | "observe_native_use"
+                    | "record_human_activity"
+            )
         ) || params.contains_key("humanUseEvidence")
         {
             return Err(ServiceRequestIssue::new(
@@ -3003,7 +3008,11 @@ mod tests {
 
     #[test]
     fn public_service_request_cannot_drive_private_native_use_operations() {
-        for operation in ["prepare_native_use", "observe_native_use"] {
+        for operation in [
+            "prepare_native_use",
+            "observe_native_use",
+            "record_human_activity",
+        ] {
             let request = json!({"action":"service_remote_view_handoff_resolve","params":{
                 "handoffId":"synthetic-handoff","handoffOperation":operation
             }});
