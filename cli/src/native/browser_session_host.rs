@@ -264,6 +264,7 @@ pub(crate) async fn execute_shared_remote_view_open(
             let addressed_tabs = current.tabs.values()
                 .filter(|tab| command["browserId"] == tab.browser_id && command["targetId"] == tab.target_id)
                 .map(|tab| tab.id.clone()).collect::<std::collections::BTreeSet<_>>();
+            host.refreshed_revision = None;
             let old_baseline = std::mem::replace(&mut host.persisted_state, current.clone());
             let old_state = std::mem::replace(&mut host.state, current);
             host.catalog = catalog;
@@ -975,6 +976,8 @@ pub(crate) struct BrowserSessionHost<P, E> {
     exact_url_history_maximum_bytes: u64,
     native_use_cursor: usize,
     selection_projection: bool,
+    /// Store revision whose session and catalog this host already holds.
+    refreshed_revision: OwnerRevision,
 }
 
 impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<P, E> {
@@ -1028,6 +1031,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             exact_url_history_maximum_bytes: config.exact_url_history_maximum_bytes,
             native_use_cursor: 0,
             selection_projection: false,
+            refreshed_revision: None,
         })
     }
 
@@ -1994,6 +1998,11 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(super) fn catalog(&self) -> &BrowserProfileCatalog {
+        &self.catalog
+    }
+
     pub(crate) fn state(&self) -> &BrowserSessionState {
         &self.state
     }
@@ -2828,10 +2837,17 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
     /// effect retry: keep the adapter and all of its original-operation journals.
     /// Reconcile unpublished state through atomic publication; never retry an
     /// original effect or discard its launch/retirement/operation evidence.
-    fn refresh_before_ordinary_command(&mut self) -> Result<(), String> {
+    pub(super) fn refresh_before_ordinary_command(&mut self) -> Result<(), String> {
+        // Sample before loading, so a commit during the read forces another one.
+        let revision = self.persistence.owner_revision();
+        if revision.is_some() && revision == self.refreshed_revision {
+            return Ok(());
+        }
+        self.refreshed_revision = None;
         let (current, catalog) = self.persistence.load_owner_snapshot()?;
         if current == self.persisted_state {
             self.catalog = catalog;
+            self.refreshed_revision = revision;
             return Ok(());
         }
         if self.state == self.persisted_state && self.effects.pending_launch_intent().is_some() {
@@ -2862,6 +2878,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         self.selection_projection = false;
         self.state = current.clone();
         self.persisted_state = current;
+        self.refreshed_revision = revision;
         Ok(())
     }
 
@@ -3161,6 +3178,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                     return Err("browser_session_profile_selector_conflict".into());
                 }
                 let original_catalog = self.catalog.clone();
+                self.refreshed_revision = None;
                 self.catalog.profiles.insert(
                     id.into(),
                     agent_browser_service_model::BrowserProfileCatalogEntry {
@@ -5161,6 +5179,7 @@ mod tests {
                     exact_url_history_maximum_bytes: host.exact_url_history_maximum_bytes,
                     native_use_cursor: host.native_use_cursor,
                     selection_projection: host.selection_projection,
+                    refreshed_revision: None,
                 },
                 Some(listener),
             )
@@ -5713,6 +5732,7 @@ mod tests {
             exact_url_history_maximum_bytes: 1024,
             native_use_cursor: 0,
             selection_projection: false,
+            refreshed_revision: None,
         };
         host.state.browsers.insert(
             launch.browser_id.clone(),
@@ -5900,6 +5920,7 @@ mod tests {
                 exact_url_history_maximum_bytes: 1024,
                 native_use_cursor: 0,
                 selection_projection: false,
+                refreshed_revision: None,
             };
             let binding = BrowserHostBinding {
                 version: 1,

@@ -63,15 +63,16 @@ fn project(value: &mut Value, limit: usize) {
 
 /// Read projection only. Older legacy document records stay durable until the
 /// next publication archives them and reduces the active document atomically.
-pub(super) fn project_json(json: &str) -> Result<String, String> {
+pub(super) fn project_json(json: &str) -> Result<Value, String> {
     let mut value: Value =
         serde_json::from_str(json).map_err(|_| "terminal_history_document_invalid")?;
     project(&mut value, active_limit()?);
-    serde_json::to_string(&value).map_err(|_| "terminal_history_document_serialize_failed".into())
+    Ok(value)
 }
 
 /// Caller owns the publication transaction; an archival failure must abort it.
-pub(super) fn prepare_json(connection: &Connection, json: &str) -> Result<String, String> {
+/// Only the previous document needs parsing; the next one is already a value.
+pub(super) fn archive_overflow(connection: &Connection, value: &mut Value) -> Result<(), String> {
     let limit = active_limit()?;
     let previous: Option<String> = connection
         .query_row(
@@ -81,8 +82,6 @@ pub(super) fn prepare_json(connection: &Connection, json: &str) -> Result<String
         )
         .optional()
         .map_err(|_| "terminal_history_previous_read_failed")?;
-    let mut value: Value =
-        serde_json::from_str(json).map_err(|_| "terminal_history_document_invalid")?;
     connection
         .execute_batch(
             "CREATE TABLE IF NOT EXISTS terminal_history_archive (
@@ -94,7 +93,7 @@ pub(super) fn prepare_json(connection: &Connection, json: &str) -> Result<String
         .map(|text| serde_json::from_str(&text))
         .transpose()
         .map_err(|_| "terminal_history_previous_invalid")?;
-    for source in old.iter().chain(std::iter::once(&value)) {
+    for source in old.iter().chain(std::iter::once(&*value)) {
         for kind in ["sessionHistory", "tabHistory"] {
             let retained = retained_indices(source, kind, limit);
             if let Some(records) = source.get(kind).and_then(Value::as_array) {
@@ -119,8 +118,8 @@ pub(super) fn prepare_json(connection: &Connection, json: &str) -> Result<String
             }
         }
     }
-    project(&mut value, limit);
-    serde_json::to_string(&value).map_err(|_| "terminal_history_document_serialize_failed".into())
+    project(value, limit);
+    Ok(())
 }
 
 fn archive_exists(connection: &Connection) -> Result<bool, String> {
