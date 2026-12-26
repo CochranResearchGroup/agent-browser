@@ -61,11 +61,20 @@ const BROWSER_RUNTIME_BACKUP_MANIFEST: &str = "manifest.json";
 pub(super) const SESSION_STATE_DOCUMENT: &str = "browser_session_state";
 thread_local! {
     static SESSION_SNAPSHOT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SESSION_SNAPSHOT_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Aggregate reads on the calling thread, including request-attributed debug diagnostics.
 pub(crate) fn session_snapshot_read_count() -> usize {
     SESSION_SNAPSHOT_READS.get()
+}
+
+/// Whole-session writes on the calling thread, including ones later rolled back.
+/// Each also re-reads and parses the previous document to archive old history;
+/// that second read is counted here, not in `session_snapshot_read_count`.
+#[cfg(test)]
+pub(crate) fn session_snapshot_write_count() -> usize {
+    SESSION_SNAPSHOT_WRITES.get()
 }
 const PROFILE_CATALOG_DOCUMENT: &str = "browser_profile_catalog";
 const BROWSER_RECOVERY_REGISTRY_DOCUMENT: &str = "browser_recovery_registry";
@@ -2029,6 +2038,7 @@ pub(super) fn save_document(
     // releasing this savepoint never commits an enclosing transaction.
     let session = kind == SESSION_STATE_DOCUMENT;
     if session {
+        SESSION_SNAPSHOT_WRITES.set(SESSION_SNAPSHOT_WRITES.get() + 1);
         connection
             .execute_batch("SAVEPOINT qualified_handoff_session_document")
             .map_err(|error| format!("browser_runtime_document_save_failed:{error}"))?;

@@ -1,6 +1,6 @@
 # P320 Store browser session records separately
 
-Status: PLANNED
+Status: OPEN
 
 Roadmap: P320
 
@@ -39,6 +39,8 @@ What the source shows on the click path:
 6. The runtime host loads the document before a command to detect changes made by other processes (`refresh_before_ordinary_command`).
 
 On browsers with a Remote View desktop, the host also rewrites the 4,096-entry activity log.
+
+Ticket 1 counted this work with a repeated click in test fixtures. The client reads the whole document eight times and writes it twice. The host reads it six times and writes it once. Two client reads address the task, one looks up the request, three confirm the browser process identity and two belong to the saves. The host refreshes four times before one action, then reads before and after its save. Ticket 2 should remove the repeated refreshes and identity reads as well as the reads listed above.
 
 ## Existing decisions to keep
 
