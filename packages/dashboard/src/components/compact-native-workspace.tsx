@@ -18,7 +18,7 @@ import { SubsystemHealthIndicator } from "@/components/subsystem-health";
 import { NativeHandoffDrawer } from "@/components/native-handoff-drawer";
 import { TeachDesktop } from "@/components/teach-desktop";
 import { BrowserModeButton } from "@/components/browser-mode-button";
-import { SanitizerSessionStatus } from "@/components/sanitizer-session-status";
+import { SanitizerShield } from "@/components/sanitizer-shield";
 import { NativeTabActions } from "@/components/native-tab-actions";
 import type { NativeBrowserWindow } from "@/lib/native-window-inventory";
 
@@ -107,6 +107,14 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
   const [expirySelection,setExpirySelection]=useState<string[]|null>(null);
   const liveTabs = useMemo(() => tabs.filter(tab => !tab.sessionId || !closedSessions.has(tab.sessionId)), [tabs, closedSessions]);
   const selectedTask = liveTabs.find(tab => railTabSelected(tab, selection) && tab.managedTask && tab.sessionId && !closedTabs.has(tab.id));
+  const sanitizerSelection = selectedTask?.presence?.state === "live" && selectedTask.browserId && selectedTask.id
+    ? {
+        browserId: selectedTask.browserId,
+        tabId: selectedTask.id,
+        title: tabDescription(selectedTask),
+        profileId: selectedTask.profileId ?? nodes.find(node => node.browserId === selectedTask.browserId)?.profileId ?? null,
+      }
+    : null;
   const teachingTab = liveTabs.find(tab => railTabSelected(tab, selection) && !closedTabs.has(tab.id) && tab.presence?.state !== "absent");
   const teachingWindow = nativeWindows.find(item => item.key === nativeSelection && !item.lastKnown);
   const teachingDesktop = teachingTab?.desktopId;
@@ -246,14 +254,20 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
             {collapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
           </button>
         </div>
-        <header className="native-workspace-toolbar"><button type="button" aria-label="SiteGuides" title="SiteGuides" onClick={() => {setLabSource(null);setLibrarySection("guides");setLibraryOpen(true)}}><BookOpen size={14} /></button><SubsystemHealthIndicator inventoryIssue={error} nativeIssue={nativeIssue} loading={loading} /><button type="button" aria-label="Open browser" title="Open browser" onClick={() => openPicker()}><Plus size={14} /></button><button type="button" aria-label="Profiles and SiteGuides" title="Profiles and SiteGuides" onClick={() => {setLabSource(null);setLibrarySection("profiles");setLibraryOpen(true)}}><Wrench size={14} /></button><button type="button" aria-label="Refresh browsers" title="Refresh browsers" onClick={() => void onRefresh()}><RefreshCw size={14} /></button>{canEndLocalSession && <button type="button" aria-label="End local session" title="End local session" onClick={onLogout}><LogOut size={14} /></button>}<button type="button" aria-label="Handoffs" title="Handoffs" onClick={event => { shareFocus.current = event.currentTarget; setHandoffsOpen(true); }}><Link2 size={15} /></button></header>
+        <header className="native-workspace-toolbar">
+          <button type="button" aria-label="SiteGuides" title="SiteGuides" onClick={() => {setLabSource(null);setLibrarySection("guides");setLibraryOpen(true)}}><BookOpen size={14} /></button>
+          <SanitizerShield selection={sanitizerSelection} />
+          <SubsystemHealthIndicator inventoryIssue={error} nativeIssue={nativeIssue} loading={loading} />
+          <button type="button" aria-label="Open browser" title="Open browser" onClick={() => openPicker()}><Plus size={14} /></button>
+          <button type="button" aria-label="Profiles and SiteGuides" title="Profiles and SiteGuides" onClick={() => {setLabSource(null);setLibrarySection("profiles");setLibraryOpen(true)}}><Wrench size={14} /></button>
+          <button type="button" aria-label="Refresh browsers" title="Refresh browsers" onClick={() => void onRefresh()}><RefreshCw size={14} /></button>
+          {canEndLocalSession && <button type="button" aria-label="End local session" title="End local session" onClick={onLogout}><LogOut size={14} /></button>}
+          <button type="button" aria-label="Handoffs" title="Handoffs" onClick={event => { shareFocus.current = event.currentTarget; setHandoffsOpen(true); }}><Link2 size={15} /></button>
+        </header>
         <div className="native-workspace-session-context" role="group" aria-label={teachingWindow?.title || selectedTask?.ownerSessionId || "Selected session"}>
           <TeachDesktop target={teachingSelection} findFrame={() => root.current?.querySelector<HTMLIFrameElement>("iframe[data-native-viewer-state]") ?? null} />
           {selectedTask && <BrowserModeButton selectedTabId={selectedTask.id} label={selectedTask.ownerSessionId || selectedTask.sessionId!} profileId={selectedTask.profileId} taskId={selectedTask.sessionId} sessionName={selectedTask.ownerSessionId} inspection={nodes.find(node => node.browserId === selectedTask.browserId)?.browserMode} onRefresh={onRefresh} />}
         </div>
-        {!collapsed && selectedTask?.presence?.state === "live" && selectedTask.browserId && selectedTask.id &&
-          <SanitizerSessionStatus key={JSON.stringify([selectedTask.browserId, selectedTask.id])}
-            browserId={selectedTask.browserId} tabId={selectedTask.id} />}
         {!collapsed && <>
           <label className="native-workspace-search"><Search size={13} /><input type="search" aria-label="Search browsers and tabs" placeholder="Find browser or tab" value={query} onChange={event => setQuery(event.target.value)} /></label>
           {liveTabs.some(t=>t.lifetime?.canUseNormalExpiry)&&<button type="button" title="Use normal expiry for selected tabs" aria-label="Use normal expiry for selected tabs" onClick={()=>setExpirySelection([])}><TimerReset size={14}/></button>}

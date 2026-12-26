@@ -435,6 +435,11 @@ pub(super) async fn handle_http_request(
         return;
     }
 
+    if path == crate::sanitizer::SETTINGS_ROUTE {
+        super::dashboard::handle_sanitizer_settings(&mut stream, peeked, method, query).await;
+        return;
+    }
+
     if method == "POST" {
         let full_body = read_full_body(&mut stream, peeked).await;
         if full_body.is_none()
@@ -4945,7 +4950,7 @@ pub(super) fn load_service_state() -> ServiceState {
     service_state
 }
 
-fn find_header_end(buf: &[u8]) -> Option<usize> {
+pub(super) fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4)
         .position(|w| w == b"\r\n\r\n")
         .map(|p| p + 4)

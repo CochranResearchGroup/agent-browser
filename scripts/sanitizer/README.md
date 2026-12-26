@@ -19,6 +19,16 @@ JSON reply per connection. Only a result or a refusal crosses this boundary.
 A refusal or timeout cannot establish whether a prior action took effect.
 Do not automatically repeat the action.
 
+Run `agent-browser mcp serve` with that socket and without routing flags
+to expose the bound browser-tool catalog. Resources and history stay withheld.
+For a private supervised dashboard backend, set `AGENT_BROWSER_DASHBOARD=1`,
+`AGENT_BROWSER_DASHBOARD_BACKEND_ONLY=1`, the absolute private Unix listener
+at `AGENT_BROWSER_SANITIZER_DASHBOARD_SOCKET`, and the authenticated ingress
+username at `AGENT_BROWSER_SANITIZER_DASHBOARD_AGENT`. The backend exposes
+the existing `POST /api/exec` on its private listener and uses the same
+admission and delivery checks. Node client evaluation is available through
+the gateway when integration is disabled.
+
 ## Running the trusted host
 
 Use a reviewed matching build of the Sanitizer service and restricted client.
@@ -48,6 +58,168 @@ shows it only for the authorized selection. The URL cannot carry credentials,
 a query or a fragment. Keep agent and dashboard credentials separate.
 Keep the original debugger endpoint private.
 
+To offer private comparisons, mount `handoff.mount` on the editor origin.
+Give `OperatorStatus` the canonical HTTPS `/sanitizer/diagnostics` URL as its
+optional `preview_url` argument. Supply it only when the editor and preview
+are bound to the same verified owner, browser and tab as `OperatorStatus`.
+The mount's principal must revalidate the authenticated human and exact tab
+on each request. Its capture callback must call `compare` on the owning page
+thread and refuse stale targets. The diagnostics page provides a same-origin
+link to fresh, no-store comparisons. Comparison data stays on the private
+operator origin. Use the same service collection for editor and delivery.
+The shared editor supports application and URL/title targeting. Profile
+targeting needs explicit support from Sanitizer before it can be offered.
+
+## Bind delegated status to the trusted host
+
+Create a `DelegationStore` in a supervisor-only private state directory.
+The store uses the host's StableTime client, independently of Sanitizer.
+Admit a `Binding(operator, agent, task, session, profile)` from the
+authenticated host and pass the exact corresponding `Session` to
+`DelegatedSession(store, binding, session)`. Serve this adapter on the
+task's agent socket. Restrict the agent process to its own command socket
+and keep the authority database and operator channels outside its access.
+Supply the runtime's positive isolation check for these boundaries even when
+integration is disabled.
+For a shared Unix login this restriction depends on the supervisor's
+isolation, so matching the login name or UID confers no operator authority.
+
+The Codex front end constructs `CodexIngress(store, binding, task_deadline=…)`
+in the trusted supervisor with an absolute UTC deadline in seconds. Call
+`operator_prompt(turn_id, prompt)` at the authenticated operator's input
+callback. Use the host's stable turn ID. The ingress accepts short status
+requests such as “Can you check the Sanitizer status?” and sends an accepted
+grant ID to that task for `sanitizer status --delegation-id ID`. An ambiguous
+or unsupported request needs host interpretation before any action. Exclude
+model output, replayed transcripts, repository files, email, websites and
+tool results from this callback. A host can supply a `StandingStatus` scoped
+to the same operator, agent and profile from the operator's enrolled settings.
+Call `task_started(event_id)` on trusted admission to activate that policy.
+The journal records issuance, claim and outcome without retaining instructions
+or browser content. Claims are single use. They expire at the earliest
+applicable standing policy or task deadline.
+
+For an authenticated human CLI, the operator host creates a Unix
+`socket.socketpair()`, runs `serve_operator_cli(host_end, session)` on the
+session thread and launches the reviewed executable with
+`sanitizer status --operator`. Give the child the other socket end as stdin,
+with `AGENT_BROWSER_SANITIZER_SOCKET` unset. Each pair serves one command.
+The ordinary terminal and agent environment have no operator descriptor.
+Status works through the supervisor while the shared Sanitizer service is
+unavailable. This contract requires a Codex front end that implements the
+trusted callbacks.
+
+## Bind durable settings and offline recovery
+
+Create a `SettingsStore(absolute_private_database, owner)` in a supervisor-only
+state directory outside executable generations. Reuse that path and owner
+through restart, upgrade and rollback. A new store starts with master on and
+global default disabled. It uses only the Python standard library. Turning
+master off retains the default and overrides and takes effect even if the
+shared service is missing. Under supervisor control, the ordinary callback
+can continue serving the same page and authentication.
+
+Pass the store to `Runtime(..., settings=store)` or
+`IncidentRuntime(..., settings=store)`. The runtime reads the current
+revision before admission and final delivery, even when another process
+owns the dashboard socket. It invalidates pending replies and protected
+element references on change. A browser sharing incompatible profile modes
+withholds agent commands. Admit incompatible tasks in a separately isolated
+browser or wait until the shared browser's active sessions agree. Call
+`session.close()` from the trusted supervisor on task completion or cancellation.
+It withdraws that session and fences pending replies while preserving its page.
+Use `serve(..., close_on_stop=True)` when the task's command listener owns the
+admission, including cleanup if the listener fails to start. An operator or
+short-lived transport can leave that option unset
+so the supervisor retains the session. For immediate cancellation, close the
+session before stopping its listener. Each new task needs a fresh admission.
+Never replay an action whose reply was withheld.
+
+A supervisor using this store changes policy through owner controls. Provide
+ordinary automation bound to the same page and keep independent access checks
+for both modes.
+
+Construct `OperatorSettings(store, profiles=…)` with profile IDs from the
+trusted host catalog. Mount it before any page exists or pass it to
+`OperatorStatus(..., settings=controls)` with the same owner. The dashboard
+uses `GET /api/operator/sanitizer/settings` and a same-origin JSON POST
+with the settings revision. A stale revision returns a conflict and prompts
+a refresh. The host can call `serve_operator_cli(connection, settings=controls)`
+before a session exists. On the same connected descriptor, use these commands.
+
+- `sanitizer settings --operator`
+- `sanitizer settings master off --operator`
+- `sanitizer settings global on --operator`
+- `sanitizer settings profile PROFILE inherit --operator`
+
+A profile can select `inherit`, `enabled` or `disabled`. Master and global
+accept `on` or `off`. Dashboard and CLI share the same private authority.
+For Codex, pass these controls to `DelegatedSession(..., settings=controls)`.
+Recognized direct instructions include “Turn off the Sanitizer master switch”,
+“Set the Sanitizer global default to enabled” and “Set Sanitizer for my
+profile to Always disabled”. Call `authorized_command(turn_id, prompt)` at
+the authenticated operator input callback. Pass the returned CLI argument
+array to the admitted task. It includes the exact change and a single-use
+`--delegation-id ID`. Profile changes are bound to the admitted
+profile. The grant checks the operator, agent, task, session, exact action
+and expiry.
+
+Pass the runtime's store to `CodexIngress(..., settings=store)`. Without it
+the ingress issues status grants only. Each change is pinned to the operator
+decision current when it was issued. A later dashboard or CLI change, a
+revocation or a newer direct instruction supersedes it, and redemption returns
+`delegation_superseded`. Temporary overrides for different agents stay
+independent. Expiry and task completion supersede nothing. Ask the operator
+again after a superseded grant. A question such as “Disable Sanitizer?” is
+not an instruction.
+
+## Bind temporary overrides to the same trusted admission
+
+At the authenticated operator input callback, `authorized_command` accepts
+“Temporarily disable Sanitizer” and explicit phrases such as “Temporarily
+enable Sanitizer for this session”, “Temporarily disable Sanitizer for my
+profile” and “Temporarily disable Sanitizer globally”. Pass the exact array
+returned by the host to the admitted agent. A pre-enrolled
+`StandingOverride(operator, agent, profile, expires_at, OverrideChange(...))`
+can be supplied to `CodexIngress` as `standing_override`. Call
+`task_started_override(event_id)` on trusted task admission. The host sets
+a UTC task deadline. Standing authority ends at the earlier of its enrolled
+expiry and the task deadline.
+
+A temporary change uses the same `SettingsStore` as the runtime. It applies
+to the executing agent, constrained to the admitted task, session or profile
+unless the operator explicitly chooses global scope for that agent. Existing
+owner preferences and mandatory access controls remain authoritative. If
+a temporary mode conflicts with peers on a shared browser, the task must
+move to a separately isolated runtime or wait for the conflict to clear.
+An active override does not grant original-preview access.
+
+The supervisor calls `DelegatedSession.task_finished("completed")` or
+`task_finished("cancelled")` on the trusted lifecycle event. An owned task
+listener also cancels the override on close. Restore on deadline using the
+same durable store and qualified StableTime bounds, including when a host
+reopens it after interruption. The bound command is withheld while the
+override deadline cannot be verified. Revocation and trusted task exit can
+still remove it. Each restoration clears the overlay, advances the shared
+revision and records the terminal outcome against the new revision. Subsequent
+owner settings continue to apply. Keep task identifiers stable during
+legitimate resume and distinct between independent tasks.
+
+In **Protection settings**, the owner sees the authorizing operator, assigned
+agent, scope, integration choice and deadline. The owner can revoke an
+override from that panel or over the private operator CLI connection with
+`sanitizer overrides revoke ID --operator`. Use
+`sanitizer overrides --operator` to obtain the current list and IDs.
+The separate grant and settings journals record authorization and
+restoration metadata without storing the instruction or browser content.
+
+When the Sanitizer service is unreachable, an owner-approved processor
+passthrough policy cannot keep protected observations flowing. The shield
+shows the outage and clears disconnected editor and preview links. Recovery
+uses a fresh observation on the same tab. The prior protected-delivery time
+is historical. Use the persistent master switch on the trusted operator CLI
+or in Codex to restore ordinary automation while offline.
+
 ## Local qualification
 
 Use an isolated home and a short private temporary directory. Provide a
@@ -74,3 +246,6 @@ with two workflows each per mode. Measurements include command startup and
 the intervening clock queries. The disabled comparison measures the trusted
 ordinary callback on the same page. Verify service-free operation separately
 with the development launcher and the Sanitizer socket unset.
+
+Set `P319_CLI` to the absolute branch binary to exercise delegated and
+operator CLI status alongside self-status through disposable Unix channels.

@@ -1,7 +1,10 @@
 """Exercise protected client bytes on one synthetic Chromium fixture."""
+import base64
 from contextlib import ExitStack, contextmanager
 from functools import partial
 import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -14,12 +17,16 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from gateway import Policy, serve
+from PIL import Image
+
+from gateway import Policy, Runtime, serve
+from settings import SettingsChange, SettingsStore
 from test_protected import fixture
 
 MODULE = Path(__file__).resolve().with_name("protected-client.mjs")
 REFUSAL = {"refused": True}
 MARKER = "MarkerABC"
+EXPRESSION = "document.querySelector('button').textContent"
 
 
 class UnixHTTP(http.client.HTTPConnection):
@@ -34,9 +41,9 @@ class UnixHTTP(http.client.HTTPConnection):
 
 
 @contextmanager
-def start_node(env, adapter):
+def start_process(env, *command):
     process = subprocess.Popen(
-        ["node", str(MODULE), adapter],
+        command,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
         text=True,
     )
@@ -49,10 +56,12 @@ def start_node(env, adapter):
 
 
 class ClientParity(unittest.TestCase):
-    def run_fixture(self, check, *, disabled=False, disconnected=False):
+    def run_fixture(self, check, *, disabled=False, disconnected=False, expected_clicks=5,
+                    settings=None, live_fixture=False):
         available = True
+        runtime = Runtime(isolated=lambda: True, settings=settings) if settings else None
         with (
-            fixture(processing_available=lambda: available) as (session, page, broker),
+            fixture(processing_available=lambda: available, runtime=runtime) as (session, page, broker),
             TemporaryDirectory() as directory,
             ExitStack() as cleanup,
         ):
@@ -65,13 +74,32 @@ class ClientParity(unittest.TestCase):
                 "AGENT_BROWSER_SANITIZER_SOCKET": str(gateway),
                 "AGENT_BROWSER_SANITIZER_HTTP_SOCKET": str(http),
             }
-            if disabled:
-                def ordinary(argv):
-                    if argv != ["snapshot"]:
-                        raise ValueError()
+            def ordinary(argv):
+                if argv == ["snapshot"]:
                     return page.locator("button").inner_text()
+                if argv == ["screenshot"]:
+                    return {"jpeg": base64.b64encode(page.screenshot(type="jpeg")).decode(),
+                            "metadata": {"url": page.url, "title": page.title()}}
+                if len(argv) == 2 and argv[0] == "eval":
+                    return page.evaluate(argv[1])
+                raise ValueError()
 
-                session.ordinary = ordinary
+            session.ordinary = ordinary
+            if live_fixture:
+                page.locator("button").evaluate("button => {"
+                    "button.style.font = 'bold 42px Arial';"
+                    "button.insertAdjacentHTML('afterend', '<p>Public control</p>"
+                    "<section aria-label=\"Safe DOM\"><p>MarkerABC</p></section>');"
+                    "}")
+                page.locator("body").evaluate("body => {"
+                    "body.insertAdjacentHTML('beforeend', '<div style=\"position:absolute;left:200px;"
+                    "top:160px;width:80px;height:40px;background:red\"></div>');"
+                    "}")
+                broker.activate("demo", [{"rules": [
+                    {"search": MARKER, "replace": "Customer"},
+                    {"region": [200, 160, 280, 200], "action": "mask"},
+                ]}])
+            if disabled:
                 session.configure(Policy(False))
             if disconnected:
                 self.assertIn("result", session.command(["snapshot"]))
@@ -106,7 +134,8 @@ class ClientParity(unittest.TestCase):
             self.assertFalse(worker.is_alive())
             if results:
                 raise results[0]
-            self.assertEqual(page.evaluate("window.calls"), None if disabled or disconnected else 5)
+            self.assertEqual(page.evaluate("window.calls"),
+                             None if disabled or disconnected else expected_clicks)
 
     def cli(self, env, command, params):
         args = {
@@ -115,8 +144,17 @@ class ClientParity(unittest.TestCase):
             "text": ["get", "text", params.get("ref", "")],
             "visible": ["is", "visible", params.get("ref", "")],
             "click": ["click", params.get("ref", "")],
-            "eval": ["eval", MARKER],
+            "eval": ["eval", params.get("expression", MARKER)],
+            "url": ["get", "url"],
+            "html": ["get", "html", params.get("ref", "")],
+            "screenshot": ["screenshot"],
             "status": ["sanitizer", "status"],
+            "console": ["console"],
+            "errors": ["errors"],
+            "network": ["network", "requests"],
+            "download": ["download", "@e1"],
+            "artifact": ["screenshot", "result.png"],
+            "history": ["history"],
         }[command]
         run = subprocess.run([os.environ["P318_CLI"], *args], env=env,
                              capture_output=True, text=True, timeout=40)
@@ -157,7 +195,154 @@ class ClientParity(unittest.TestCase):
         self.assertEqual(result.get("isError", False), reply == REFUSAL)
         return reply
 
+    def test_native_mcp_uses_supervised_gateway(self):
+        def native_call(process, name, arguments):
+            result = self.rpc(process, "tools/call", {"name": name, "arguments": arguments})
+            payload = json.loads(result["content"][0]["text"])
+            self.assertEqual(payload["tool"], name)
+            self.assertEqual(result["isError"], not payload["success"])
+            return payload
+
+        def check(env, _):
+            with start_process(env, os.environ["P319_CLI"], "mcp", "serve") as process:
+                self.assertEqual(self.rpc(process, "initialize", {})["serverInfo"]["name"],
+                                 "agent-browser")
+                names = {tool["name"] for tool in self.rpc(process, "tools/list", {})["tools"]}
+                self.assertIn("browser_snapshot", names)
+                self.assertNotIn("browser_console", names)
+                snapshot = native_call(process, "browser_snapshot", {})
+                self.assertNotIn(MARKER, json.dumps(snapshot))
+                rows = snapshot["data"]
+                ref, button = next((ref, row) for ref, row in rows["refs"].items() if row["role"] == "button")
+                self.assertIn(f'button "Customer" [ref={ref}]', rows["snapshot"])
+                self.assertEqual(button["name"], "Customer")
+                selector = {"selector": "@" + ref}
+                self.assertEqual(native_call(process, "browser_get_text", selector)["data"],
+                                 {"text": "Customer"})
+                for name, params in (("browser_console", {}),
+                                     ("browser_snapshot", {"taskId": "other-task"}),
+                                     ("browser_screenshot", {"path": "result.png"})):
+                    denied = native_call(process, name, params)
+                    self.assertIsNone(denied["data"])
+                    self.assertEqual(denied["code"], "sanitizer_withheld")
+                resources = self.rpc(process, "resources/list", {})
+                self.assertEqual(resources, {"resources": []})
+                archived = self.rpc_message(process, "resources/read", {"uri": "agent-browser://jobs"})
+                self.assertEqual(archived["error"], {"code": -32601, "message": "Method not found"})
+                self.assert_image({"result": native_call(process, "browser_screenshot", {})["data"]})
+                self.assertEqual(native_call(process, "browser_click", selector)["data"],
+                                 {"clicked": selector["selector"]})
+                settings.change(SettingsChange("master", "off"), source="cli")
+                self.assertEqual(native_call(process, "browser_snapshot", {})["data"]["snapshot"], MARKER)
+                self.assertFalse(native_call(process, "sanitizer_status", {})["data"]["enabled"])
+                settings.change(SettingsChange("master", "on"), source="cli")
+                retained = next(value for value, row in rows["refs"].items() if row.get("name") == "Safe DOM")
+                denied = native_call(process, "browser_get_html", {"selector": "@" + retained})
+                self.assertEqual(denied["code"], "sanitizer_withheld")
+
+        with TemporaryDirectory() as directory:
+            settings = SettingsStore(Path(directory) / "settings", "demo")
+            settings.change(SettingsChange("global", "on"), source="cli")
+            self.run_fixture(check, expected_clicks=1, settings=settings, live_fixture=True)
+
+    def test_dashboard_agent_exec_uses_bound_gateway(self):
+        class Verifier(BaseHTTPRequestHandler):
+            def do_GET(self):
+                peer = {"test=agent": "synthetic-agent", "test=peer": "synthetic-peer"}.get(
+                    self.headers.get("Cookie"))
+                self.send_response(200 if peer else 401)
+                if peer:
+                    self.send_header("Remote-User", peer)
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        def check(env, _):
+            with ThreadingHTTPServer(("127.0.0.1", 0), Verifier) as verifier:
+                worker = threading.Thread(target=verifier.serve_forever)
+                worker.start()
+                try:
+                    dashboard_socket = str(Path(env["AGENT_BROWSER_SANITIZER_SOCKET"]).with_name("dashboard"))
+                    dashboard = dict(env, AGENT_BROWSER_DASHBOARD="1",
+                                     AGENT_BROWSER_DASHBOARD_BACKEND_ONLY="1",
+                                     AGENT_BROWSER_SANITIZER_DASHBOARD_SOCKET=dashboard_socket,
+                                     AGENT_BROWSER_SANITIZER_DASHBOARD_AGENT="synthetic-agent",
+                                     AGENT_BROWSER_DASHBOARD_INGRESS_WORKSPACE_URL="https://fixture.invalid/",
+                                     AGENT_BROWSER_DASHBOARD_INGRESS_VERIFY_URL=(
+                                         f"http://127.0.0.1:{verifier.server_port}/api/authz/forward-auth"))
+                    with TemporaryDirectory() as peer_dir:
+                        wrong = dict(dashboard, AGENT_BROWSER_SANITIZER_DASHBOARD_SOCKET=f"{peer_dir}/dashboard")
+                        denied = subprocess.run([os.environ["P319_CLI"]], env=wrong,
+                                                capture_output=True, text=True, timeout=10)
+                        self.assertEqual((denied.returncode, denied.stdout), (1, ""))
+                        self.assertFalse(Path(peer_dir, "dashboard").exists())
+                    with start_process(dashboard, os.environ["P319_CLI"]) as process:
+                        self.assertTrue(select.select([process.stdout], [], [], 10)[0])
+                        self.assertEqual(process.stdout.readline().strip(), "ready")
+                        self.assertEqual(Path(dashboard_socket).stat().st_mode & 0o777, 0o600)
+
+                        def call(args, *, cookie="test=agent", path="/api/exec"):
+                            connection = UnixHTTP(dashboard_socket)
+                            try:
+                                connection.request("POST", path, json.dumps({"args": args}),
+                                                   {"Cookie": cookie, "Content-Type": "application/json"})
+                                response = connection.getresponse()
+                                self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                                return response.status, json.loads(response.read())
+                            finally:
+                                connection.close()
+
+                        for cookie in ("", "test=peer"):
+                            self.assertEqual(call(["snapshot"], cookie=cookie), (403, REFUSAL))
+                        self.assertEqual(call(["snapshot", "--session", "other-task"]), (403, REFUSAL))
+                        status, reply = call(["snapshot"])
+                        self.assertEqual(status, 200)
+                        self.assertTrue(reply["success"])
+                        self.assertNotIn(MARKER, json.dumps(reply))
+                        rows = json.loads(reply["stdout"])["result"]
+                        button = next(row for row in rows if row["role"] == "button")
+                        self.assertEqual(button["name"], "Customer")
+                        status, text_reply = call(["get", "text", button["ref"]])
+                        self.assertEqual(status, 200)
+                        self.assertEqual(json.loads(text_reply["stdout"]), {"result": "Customer"})
+                        self.assertEqual(call(["eval", EXPRESSION]), (403, REFUSAL))
+                        for path in ("/api/session-console", "/api/session-screenshot",
+                                     "/api/service/request", "/api/operator/sanitizer/status"):
+                            self.assertEqual(call(["snapshot"], path=path), (403, REFUSAL))
+                        _, shot = call(["screenshot"])
+                        self.assert_image(json.loads(shot["stdout"]))
+                        status, click_reply = call(["click", button["ref"]])
+                        self.assertEqual(status, 200)
+                        self.assertEqual(json.loads(click_reply["stdout"]), {"result": {"clicked": True}})
+                        settings.change(SettingsChange("master", "off"), source="cli")
+                        for argv in (["snapshot"], ["eval", EXPRESSION]):
+                            status, reply = call(argv)
+                            self.assertEqual(status, 200)
+                            self.assertEqual(json.loads(reply["stdout"]), {"result": MARKER})
+                        settings.change(SettingsChange("master", "on"), source="cli")
+                        self.assertEqual(call(["eval", EXPRESSION]), (403, REFUSAL))
+                finally:
+                    verifier.shutdown()
+                    worker.join(timeout=5)
+
+        with TemporaryDirectory() as directory:
+            settings = SettingsStore(Path(directory) / "settings", "demo")
+            settings.change(SettingsChange("global", "on"), source="cli")
+            self.run_fixture(check, expected_clicks=1, settings=settings, live_fixture=True)
+
+    def assert_image(self, reply):
+        self.assertNotIn(MARKER, json.dumps(reply))
+        image = reply["result"]
+        self.assertEqual(image["metadata"], {"url": "https://example.invalid/demo", "title": "Demo"})
+        with Image.open(BytesIO(base64.b64decode(image["jpeg"], validate=True))) as jpeg:
+            self.assertEqual(jpeg.format, "JPEG")
+            self.assertLess(jpeg.crop((215, 175, 265, 190)).convert("L").getextrema()[1], 30)
+
     def rpc(self, process, method, params):
+        return self.rpc_message(process, method, params)["result"]
+
+    def rpc_message(self, process, method, params):
         process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": method,
                                         "params": params}) + "\n")
         process.stdin.flush()
@@ -166,7 +351,7 @@ class ClientParity(unittest.TestCase):
         self.assertTrue(line, "MCP server closed without a response")
         reply = json.loads(line)
         self.assertEqual(reply["id"], 1)
-        return reply["result"]
+        return reply
 
     def http(self, path, command=None, params=None, *, route="/protected"):
         connection = UnixHTTP(path)
@@ -183,8 +368,9 @@ class ClientParity(unittest.TestCase):
             connection.close()
 
     @contextmanager
-    def channels(self, env, path):
-        with start_node(env, "mcp") as mcp, start_node(env, "http") as http:
+    def channels(self, env, path, *, enabled=True):
+        with (start_process(env, "node", str(MODULE), "mcp") as mcp,
+              start_process(env, "node", str(MODULE), "http") as http):
             init = self.rpc(mcp, "initialize", {"protocolVersion": "2024-11-05",
                                                 "capabilities": {}, "clientInfo": {"name": "fixture", "version": "1"}})
             self.assertEqual(init["protocolVersion"], "2024-11-05")
@@ -192,7 +378,7 @@ class ClientParity(unittest.TestCase):
             mcp.stdin.flush()
             tools = self.rpc(mcp, "tools/list", {})["tools"]
             self.assertIn("snapshot", {tool["name"] for tool in tools})
-            self.assertNotIn("eval", {tool["name"] for tool in tools})
+            self.assertEqual("eval" in {tool["name"] for tool in tools}, not enabled)
             self.assertTrue(select.select([http.stdout], [], [], 10)[0], "HTTP adapter startup timed out")
             self.assertEqual(http.stdout.readline().strip(), "ready")
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
@@ -239,7 +425,13 @@ class ClientParity(unittest.TestCase):
                         self.assertEqual(call("text", target), {"result": "Customer"})
                         self.assertEqual(call("visible", target), {"result": True})
                         self.assertEqual(call("title", {}), {"result": "Demo"})
+                        self.assertEqual(call("url", {}), {"result": "https://example.invalid/demo"})
+                        dom = next(row for row in snapshot["result"] if row.get("name") == "Safe DOM")
+                        self.assertEqual(call("html", {"ref": dom["ref"]}), {"result": "<p>Customer</p>"})
                         self.assertEqual(call("eval", {}), REFUSAL)
+                        for unsupported in ("console", "errors", "network", "download", "artifact", "history"):
+                            self.assertEqual(call(unsupported, {}), REFUSAL)
+                        self.assert_image(call("screenshot", {}))
                         if name != "CLI":
                             self.assertEqual(call("snapshot", {"target": MARKER}), REFUSAL)
                             self.assertEqual(call("click", {"ref": ["snapshot"]}), REFUSAL)
@@ -270,11 +462,11 @@ class ClientParity(unittest.TestCase):
                     with self.subTest(adapter_route=route):
                         self.assertEqual(self.http(path, route=route), REFUSAL)
 
-        self.run_fixture(check)
+        self.run_fixture(check, live_fixture=True)
 
     def test_explicit_disabled_uses_ordinary_dispatch(self):
         def check(env, path):
-            with self.channels(env, path) as clients:
+            with self.channels(env, path, enabled=False) as clients:
                 for name, call in clients.items():
                     with self.subTest(channel=name):
                         status = call("status", {})["result"]
@@ -289,6 +481,36 @@ class ClientParity(unittest.TestCase):
             self.assertIn("agent-browser", run.stdout)
 
         self.run_fixture(check, disabled=True)
+
+    def test_owner_switch_changes_all_adapters_without_restarting_clients(self):
+        arguments = {"expression": EXPRESSION}
+        with TemporaryDirectory() as directory:
+            settings = SettingsStore(Path(directory) / "settings", "demo")
+            settings.change(SettingsChange("profile", "enabled", "demo"), source="cli")
+
+            def check(env, path):
+                with self.channels(env, path) as clients:
+                    for enabled in (True, False, True):
+                        settings.change(SettingsChange("master", "on" if enabled else "off"),
+                                        source="dashboard")
+                        for name, call in clients.items():
+                            with self.subTest(enabled=enabled, channel=name):
+                                self.assertEqual(call("status", {})["result"]["enabled"], enabled)
+                                snapshot = call("snapshot", {})
+                                if enabled:
+                                    self.assertNotIn(MARKER, json.dumps(snapshot))
+                                    self.assertIn("Public control", json.dumps(snapshot))
+                                    self.assertEqual(call("eval", arguments), REFUSAL)
+                                else:
+                                    self.assertEqual(snapshot, {"result": MARKER})
+                                    self.assertEqual(call("eval", arguments), {"result": MARKER})
+                                    original = call("screenshot", {})["result"]["jpeg"]
+                                    with Image.open(BytesIO(base64.b64decode(original, validate=True))) as image:
+                                        red, green, blue = image.getpixel((240, 180))
+                                        self.assertGreater(red, 230)
+                                        self.assertLess(green + blue, 25)
+
+            self.run_fixture(check, settings=settings, expected_clicks=None, live_fixture=True)
 
     def test_disconnected_protection_withholds(self):
         def check(env, path):

@@ -14,20 +14,20 @@ from protected import BrowserHost
 
 
 @contextmanager
-def fixture(*, clock=lambda: (10, 11), runtime=None, **options):
+def fixture(*, clock=lambda: (10, 11), runtime=None, transport=serve, **options):
     with TemporaryDirectory() as directory, sync_playwright() as driver:
         root = Path(directory)
         broker = Broker(root / "broker", clock, **options)
         broker.activate("demo", [{"rules": [{"search": "MarkerABC", "replace": "Customer"}]}])
         browser = driver.chromium.launch(executable_path="/opt/google/chrome/chrome")
         try:
-            page = browser.new_page()
+            page = browser.new_context().new_page()
             page.route("https://example.invalid/**", lambda route: route.fulfill(
                 content_type="text/html", body="""<title>Demo</title>
                 <button onclick="window.calls=(window.calls||0)+1">MarkerABC</button>"""))
             page.goto("https://example.invalid/demo")
             endpoint = str(root / "redeem")
-            with serve(broker, endpoint):
+            with transport(broker, endpoint):
                 host = BrowserHost(broker, Identity("host", "demo", "agent-browser", "session"),
                                    page, endpoint, lambda url, title:
                                    url == "https://example.invalid/demo" and title == "Demo")
@@ -40,6 +40,15 @@ def fixture(*, clock=lambda: (10, 11), runtime=None, **options):
 
 
 class ProtectedTest(unittest.TestCase):
+    def test_reference_is_bound_to_the_admission_that_received_it(self):
+        runtime = Runtime(Policy(True), isolated=lambda: True)
+        with fixture(runtime=runtime) as (first, page, _):
+            peer = Session("demo", None, host=first.host, runtime=runtime)
+            rows = first.command(["snapshot"])["result"]
+            issued = next(row["ref"] for row in rows if row["role"] == "button")
+            self.assertEqual(peer.command(["click", issued]), {"refused": True})
+            self.assertIsNone(page.evaluate("window.calls"))
+
     def test_snapshot_click_and_fencing(self):
         with fixture() as (session, page, broker):
             self.assertIsNone(session.command(["sanitizer", "status"])["result"]["lastDelivery"])

@@ -136,11 +136,15 @@ function selectRecommendations(files, base) {
   }
 
   if (files.some(file => file === 'scripts/test-dashboard-sanitizer.cjs' ||
-    file.endsWith('/sanitizer-session-status.tsx') || file.endsWith('/compact-native-workspace.tsx'))) {
+    file.endsWith('/sanitizer-shield.tsx') || file.endsWith('/compact-native-workspace.tsx'))) {
     add('node scripts/test-dashboard-sanitizer.cjs', 'selected operator status and shared editor access');
   }
+  if (files.some(file => file === 'scripts/test-dashboard-sanitizer-shield.cjs' ||
+    file.endsWith('/sanitizer-shield.tsx') || file.endsWith('/sanitizer-settings.tsx'))) {
+    add('node scripts/test-dashboard-sanitizer-shield.cjs', 'persistent Sanitizer shield and settings');
+  }
   if (files.some(file => file.startsWith('scripts/sanitizer/'))) {
-    add('python3 -m unittest discover -s scripts/sanitizer', 'supervised session with Sanitizer, Chromium, Tesseract and P318_CLI');
+    add('python3 -m unittest discover -s scripts/sanitizer', 'supervised session with Sanitizer, Chromium, Tesseract, P318_CLI and P319_CLI; report skipped tests');
   }
 
   if (files.some(isRustWorkspaceSurface)) {

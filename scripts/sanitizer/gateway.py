@@ -1,7 +1,9 @@
 """Supervisor-owned session. Give the agent only its command socket."""
+from contextlib import ExitStack, contextmanager
 import json
 import os
 import socket
+import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import RLock
@@ -13,6 +15,9 @@ class Policy:
     """Only the authenticated operator supplies integration settings."""
     enabled: bool = False
     profiles: dict = field(default_factory=dict)
+
+    def effective(self, profile):
+        return self.profiles.get(profile, self.enabled)
 
     def __post_init__(self):
         if type(self.enabled) is not bool or type(self.profiles) is not dict:
@@ -40,13 +45,16 @@ class Runtime:
     Its isolation check must cover ordinary access outside this gateway.
     """
 
-    def __init__(self, policy=Policy(), *, isolated):
+    def __init__(self, policy=Policy(), *, isolated, settings=None):
         if type(policy) is not Policy or (isolated is not None and not callable(isolated)):
             raise ValueError("invalid runtime settings")
         self._lock = RLock()
         self._policy = policy
+        self._settings = settings
+        self._settings_snapshot = None
+        self._settings_key = None
         self._isolated = isolated
-        self._profiles = set()
+        self._sessions = set()
         self._generation = 0
         self._usable = True
         self._busy = False
@@ -59,27 +67,76 @@ class Runtime:
             self._generation += 1
         return self._usable
 
-    def _admit(self, profile, requested, authorize):
-        with self._lock:
-            enabled = self._policy.profiles.get(profile, self._policy.enabled)
+    @contextmanager
+    def _current_policy(self):
+        if self._settings is None:
+            yield True
+            return
+        with ExitStack() as stack:
+            try:
+                snapshot = stack.enter_context(self._settings.snapshot())
+            except (OSError, sqlite3.Error, ValueError):
+                yield False
+                return
+            key = snapshot.revision, snapshot.override_clock_qualified
+            if key != self._settings_key:
+                self._policy = Policy(snapshot.master and snapshot.default, {
+                    profile: snapshot.enabled(profile) for profile in snapshot.profiles
+                })
+                self._settings_snapshot = snapshot
+                self._settings_key = key
+                self._generation += 1
+            yield True
+
+    def _temporary(self, session):
+        snapshot = self._settings_snapshot
+        return snapshot.temporary(session._override_identity) if snapshot and snapshot.master else None
+
+    def _mode(self, session):
+        temporary = self._temporary(session)
+        return temporary.enabled if temporary is not None else self._policy.effective(session.profile)
+
+    def _mode_agrees(self, session, enabled):
+        members = self._sessions | {session}
+        if all(self._mode(member) == enabled for member in members):
+            return True
+        # A conflicting temporary override is withheld pending its own runtime.
+        # Peers at the common configured mode retain their existing access.
+        return all(self._policy.effective(member.profile) == enabled for member in members)
+
+    def _admit(self, session, requested):
+        with self._lock, self._current_policy() as current:
+            if not current:
+                raise ValueError("settings unavailable")
+            profile = session.profile
+            enabled = self._mode(session)
+            generation = self._generation
             if not self._available(require_isolation=enabled):
                 raise ValueError("fresh isolated session required")
-            if requested is not None and requested.profiles.get(profile, requested.enabled) != enabled:
+            if requested is not None and requested.effective(profile) != enabled:
                 raise ValueError("conflicting runtime mode")
-            if any(self._policy.profiles.get(member, self._policy.enabled) != enabled
-                   for member in self._profiles):
+            if not self._mode_agrees(session, enabled):
                 raise ValueError("conflicting runtime mode")
-            if not _allowed(authorize, enabled):
+            if not _allowed(session._authorize, enabled) or generation != self._generation:
                 raise ValueError("session admission refused")
-            self._profiles.add(profile)
+            self._sessions.add(session)
+
+    def _close(self, session):
+        with self._lock:
+            if session in self._sessions:
+                self._sessions.remove(session)
+                self._generation += 1
 
     def _configure(self, session, policy, host):
         with self._lock:
-            enabled = policy.profiles.get(session.profile, policy.enabled)
+            if session not in self._sessions:
+                raise ValueError("closed session")
+            if self._settings is not None:
+                raise ValueError("use the authenticated settings control")
+            enabled = policy.effective(session.profile)
             if not self._available(require_isolation=enabled):
                 raise ValueError("fresh isolated session required")
-            if any(policy.profiles.get(member, policy.enabled) != enabled
-                   for member in self._profiles):
+            if any(policy.effective(member.profile) != enabled for member in self._sessions):
                 raise ValueError("conflicting runtime mode")
             self._policy = policy
             session._host = host
@@ -101,34 +158,72 @@ class Session:
             # Ordinary sessions need no isolation attestation. Protected
             # admission requires an explicitly supplied supervisor runtime.
             runtime = Runtime(policy, isolated=None)
-        self.profile = profile
+        self._profile = profile
         self.ordinary = ordinary
         self._runtime = runtime
         self._authorize = authorize
         self._host = host
+        self._reference_scope = object()
+        self._override_identity = None
         requested = None if policy is _DEFAULT_POLICY else policy
-        runtime._admit(profile, requested, authorize)
+        runtime._admit(self, requested)
+
+    @property
+    def profile(self):
+        return self._profile
 
     @property
     def inherited(self):
         with self._runtime._lock:
-            return self.profile not in self._runtime._policy.profiles
+            return (self._runtime._temporary(self) is None
+                    and self.profile not in self._runtime._policy.profiles)
 
     @property
     def enabled(self):
         with self._runtime._lock:
-            policy = self._runtime._policy
-            return policy.profiles.get(self.profile, policy.enabled)
+            return self._runtime._mode(self)
 
     @property
     def host(self):
         with self._runtime._lock:
-            return self._host if self.enabled else None
+            return self._host if self in self._runtime._sessions and self.enabled else None
+
+    def close(self):
+        """Withdraw this admission and fence pending delivery, preserving the browser."""
+        self._runtime._close(self)
 
     def configure(self, policy, host=None):
         if type(policy) is not Policy:
             raise ValueError("invalid policy")
         self._runtime._configure(self, policy, host)
+
+    def uses_settings(self, settings):
+        return self._runtime._settings is settings
+
+    def bind_override_identity(self, binding):
+        """Attach the trusted host admission once and fence earlier observations."""
+        runtime = self._runtime
+        with runtime._lock:
+            if (self not in runtime._sessions or binding.profile != self.profile
+                    or runtime._settings is None or binding.operator != runtime._settings.owner):
+                raise ValueError("temporary override admission mismatch")
+            if self._override_identity is not None and self._override_identity != binding:
+                raise ValueError("temporary override admission is already bound")
+            if self._override_identity is None:
+                self._override_identity = binding
+                runtime._generation += 1
+
+    @contextmanager
+    def isolated_operation(self):
+        """Hold runtime admission while a trusted operator performs an isolated effect."""
+        runtime = self._runtime
+        with runtime._lock:
+            yield self in runtime._sessions and runtime._available(require_isolation=True)
+
+    def has_supervisor_isolation(self):
+        """Delegation requires the supervisor to contain ordinary access even when disabled."""
+        with self.isolated_operation() as isolated:
+            return isolated
 
     def command(self, argv):
         return self._command(argv, lambda response: response)
@@ -139,17 +234,25 @@ class Session:
             return deliver(refused)
 
         runtime = self._runtime
-        with runtime._lock:
-            if not runtime._available() or runtime._busy:
-                return deliver(refused)
+        with runtime._lock, runtime._current_policy() as current:
             enabled = self.enabled
+            requires_isolation = enabled or runtime._temporary(self) is not None
+            if (not current or self not in runtime._sessions
+                    or not runtime._available(require_isolation=requires_isolation)
+                    or runtime._busy):
+                return deliver(refused)
+            if runtime._temporary(self) is not None and not runtime._settings_snapshot.override_clock_qualified:
+                return deliver({"refused": "delegation_clock_unavailable"})
+            if not runtime._mode_agrees(self, enabled):
+                return deliver({"refused": "temporary_override_isolation_required"}
+                               if runtime._temporary(self) is not None else refused)
             generation = runtime._generation
             if not _allowed(self._authorize, enabled) or generation != runtime._generation:
                 return deliver(refused)
             inherited, host = self.inherited, self.host
             fence = getattr(host, "fence_references", None)
             if callable(fence):
-                fence(runtime, generation)
+                fence(self._reference_scope, generation)
             runtime._busy = True
 
         try:
@@ -157,10 +260,12 @@ class Session:
                 result = self._execute(argv, enabled, inherited, host)
             except Exception:
                 result = refused
-            with runtime._lock:
-                if (not runtime._available() or generation != runtime._generation
+            with runtime._lock, runtime._current_policy() as current:
+                if (not current or not runtime._available(require_isolation=requires_isolation)
+                        or generation != runtime._generation
                         or not _allowed(self._authorize, enabled)
-                        or generation != runtime._generation):
+                        or generation != runtime._generation
+                        or not runtime._mode_agrees(self, enabled)):
                     result = refused
                 # Serialize and write while the generation is still current.
                 if (enabled and "result" in result and argv != ["sanitizer", "status"]
@@ -188,6 +293,8 @@ class Session:
             if enabled and not result["connected"]:
                 result["protection"] = "Unavailable · Blocked"
             return {"result": result}
+        if argv[0] == "sanitizer":
+            return {"refused": True}
         if not enabled:
             return {"result": self.ordinary(argv)}
         if host is not None and host.connected() is True:
@@ -197,39 +304,46 @@ class Session:
         return {"refused": True}
 
 
-def serve(path, session, stop, *, ready=None):
-    """Run on the bound browser thread in a supervisor-owned private directory."""
-    path = Path(path)
-    parent = path.parent.stat()
-    if not path.is_absolute() or parent.st_uid != os.geteuid() or parent.st_mode & 0o077:
-        raise ValueError("private socket directory required")
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
-        server.bind(str(path))
-        try:
-            server.listen(8)
-            if ready is not None:
-                ready.set()
-            server.settimeout(0.2)
-            while not stop.is_set():
-                try:
-                    client, _ = server.accept()
-                except TimeoutError:
-                    continue
-                with client:
-                    client.settimeout(2)
-                    try:
-                        with client.makefile("rb") as source:
-                            line = source.readline(65536)
-                        if not line.endswith(b"\n"):
-                            continue
-                        def deliver(response):
-                            payload = json.dumps(response, allow_nan=False).encode()
-                            if len(payload) > 2_000_000:
-                                raise ValueError("delivery exceeds transport limit")
-                            client.sendall(payload + b"\n")
+def serve_command_connection(client, dispatch):
+    """Deliver a single framed request on an already-admitted connection."""
+    client.settimeout(2)
+    with client.makefile("rb") as source:
+        line = source.readline(65536)
+    if not line.endswith(b"\n"):
+        return
 
-                        session._command(json.loads(line), deliver)
-                    except Exception:
-                        continue
-        finally:
-            path.unlink(missing_ok=True)
+    def deliver(response):
+        payload = json.dumps(response, allow_nan=False).encode()
+        if len(payload) > 2_000_000:
+            raise ValueError("delivery exceeds transport limit")
+        client.sendall(payload + b"\n")
+
+    dispatch(json.loads(line), deliver)
+
+
+def serve(path, session, stop, *, ready=None, close_on_stop=False):
+    """Run on the browser thread. Opt in when this listener owns the admission."""
+    with ExitStack() as lifetime:
+        if close_on_stop:
+            lifetime.callback(session.close)
+        path = Path(path)
+        parent = path.parent.stat()
+        if not path.is_absolute() or parent.st_uid != os.geteuid() or parent.st_mode & 0o077:
+            raise ValueError("private socket directory required")
+        server = lifetime.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+        server.bind(str(path))
+        lifetime.callback(path.unlink, missing_ok=True)
+        server.listen(8)
+        if ready is not None:
+            ready.set()
+        server.settimeout(0.2)
+        while not stop.is_set():
+            try:
+                client, _ = server.accept()
+            except TimeoutError:
+                continue
+            with client:
+                try:
+                    serve_command_connection(client, session._command)
+                except Exception:
+                    continue

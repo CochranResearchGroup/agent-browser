@@ -1,3 +1,5 @@
+[P319 Sanitizer controls](docs/dev/plans/0319-2026-12-24-sanitizer-controls.md) tracks local fixture validation and the remaining installed acceptance under spec #1030.
+
 [P316 reusable automation families](docs/dev/plans/0316-2026-12-20-automation-families.md) tracks application discovery, shared profiles and installed workflow acceptance under spec #945. PL-RECIPES.
 
 [P314 responsive workspace and teaching](docs/dev/plans/0314-2026-12-11-workspace-teaching.md) tracks tab expiry, desktop health, browser launch and agent SiteGuide workflows.

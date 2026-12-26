@@ -559,6 +559,11 @@ pub(super) async fn handle_dashboard_connection(mut stream: tokio::net::TcpStrea
         return;
     }
 
+    if path == crate::sanitizer::SETTINGS_ROUTE {
+        handle_sanitizer_settings(&mut stream, &buf[..n], method, query).await;
+        return;
+    }
+
     let authenticated_dashboard_user = if path.starts_with("/api/") {
         match dashboard_auth::authenticate_headers(&headers) {
             Ok(Some(identity)) => Some(identity.username),
@@ -4343,6 +4348,119 @@ pub(super) async fn write_json_value_with_headers(
     );
     let _ = stream.write_all(response.as_bytes()).await;
     let _ = stream.write_all(body.as_bytes()).await;
+}
+
+pub(super) async fn handle_sanitizer_settings(
+    stream: &mut tokio::net::TcpStream,
+    initial: &[u8],
+    method: &str,
+    query: Option<&str>,
+) {
+    // Only the HTTP header section may supply authentication or fetch metadata.
+    let Some(offset) = super::http::find_header_end(initial) else {
+        write_sanitizer_settings_error(
+            stream,
+            "400 Bad Request",
+            "invalid_sanitizer_settings_request",
+        )
+        .await;
+        return;
+    };
+    let headers = dashboard_auth::parse_headers(&String::from_utf8_lossy(&initial[..offset]));
+    let secure_cookie = dashboard_auth::request_is_secure(&headers);
+    let identity = match dashboard_auth::require_superuser(&headers, secure_cookie) {
+        Ok(identity) => identity,
+        Err(response) => {
+            let _ = stream.write_all(&response.into_http_bytes()).await;
+            return;
+        }
+    };
+    if query.is_some() || !matches!(method, "GET" | "POST") {
+        write_sanitizer_settings_error(
+            stream,
+            "400 Bad Request",
+            "invalid_sanitizer_settings_request",
+        )
+        .await;
+        return;
+    }
+    let mutation = if method == "POST" {
+        let header = |key: &str| {
+            let mut values = headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case(key));
+            let (_, value) = values.next()?;
+            values.next().is_none().then_some(value.as_str())
+        };
+        // Fetch metadata is browser-controlled. The dedicated header also keeps
+        // this route outside the shared API's permissive preflight headers.
+        if header("sec-fetch-site") != Some("same-origin")
+            || header("x-agent-browser-sanitizer") != Some("settings")
+        {
+            write_sanitizer_settings_error(
+                stream,
+                "403 Forbidden",
+                "same_origin_dashboard_required",
+            )
+            .await;
+            return;
+        }
+        let prefetched = &initial[offset..];
+        let size = header("content-length")
+            .and_then(|length| length.parse::<usize>().ok())
+            .filter(|length| (1..=2048).contains(length) && prefetched.len() <= *length)
+            .filter(|_| header("content-type") == Some("application/json"))
+            .filter(|_| {
+                !headers
+                    .iter()
+                    .any(|(name, _)| name.eq_ignore_ascii_case("transfer-encoding"))
+            });
+        let Some(size) = size else {
+            write_sanitizer_settings_error(
+                stream,
+                "400 Bad Request",
+                "invalid_sanitizer_settings_request",
+            )
+            .await;
+            return;
+        };
+        let mut body = vec![0; size];
+        body[..prefetched.len()].copy_from_slice(prefetched);
+        let remainder = &mut body[prefetched.len()..];
+        let complete = remainder.is_empty()
+            || matches!(
+                timeout(Duration::from_secs(3), stream.read_exact(remainder)).await,
+                Ok(Ok(_))
+            );
+        let mutation = complete
+            .then(|| serde_json::from_slice::<crate::sanitizer::SettingsMutation>(&body).ok())
+            .flatten()
+            .filter(crate::sanitizer::SettingsMutation::valid);
+        let Some(mutation) = mutation else {
+            write_sanitizer_settings_error(
+                stream,
+                "400 Bad Request",
+                "invalid_sanitizer_settings_request",
+            )
+            .await;
+            return;
+        };
+        Some(mutation)
+    } else {
+        None
+    };
+    let response = crate::sanitizer::settings_response(identity.username, mutation).await;
+    let _ = stream.write_all(response.as_bytes()).await;
+}
+
+async fn write_sanitizer_settings_error(
+    stream: &mut tokio::net::TcpStream,
+    status: &str,
+    error: &str,
+) {
+    // A rejected request has no service operation or globally readable failure record.
+    let response = dashboard_auth::json_response(status, json!({"error": error}));
+    let _ = stream.write_all(&response.into_http_bytes()).await;
 }
 
 pub(super) async fn read_post_body(

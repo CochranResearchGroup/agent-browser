@@ -8551,11 +8551,23 @@ Environment:
                                  Force an unsafe launch when a runtime profile browserFamily does not match the resolved executable family
   AGENT_BROWSER_SANITIZER_SOCKET  Supervised Unix socket. Use sanitizer status,
                                   snapshot, click @e1 or screenshot (inline JSON).
+                                  Use sanitizer status --delegation-id ID for a host-issued grant.
+                                  The trusted operator host supplies a connected input descriptor
+                                  for sanitizer status, settings and overrides with --operator.
+                                  Settings commands: master on|off, global on|off,
+                                  profile PROFILE inherit|enabled|disabled.
+                                  Redeem a host-issued settings grant using the exact setting
+                                  command followed by --delegation-id ID.
                                   Protected mode requires supervisor isolation.
+                                  Conflicting modes on a shared browser withhold commands.
                                   Get fresh references after a mode change.
                                   Unsupported commands are withheld.
-  AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET  Private dashboard status socket.
-                                  A trusted operator binding can supply an HTTPS /editor URL.
+  AGENT_BROWSER_SANITIZER_DASHBOARD_SOCKET  Private Unix listener for a supervised dashboard backend.
+  AGENT_BROWSER_SANITIZER_DASHBOARD_AGENT   Verified ingress username for that backend.
+  AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET  Private dashboard status, settings and overrides socket.
+                                  A trusted operator binding can supply an HTTPS /editor URL
+                                  and a private /sanitizer/diagnostics URL on the editor origin.
+                                  Profile-specific rules depend on shared Sanitizer support.
   AGENT_BROWSER_PROFILE_LEASE_MODE
                                  Emergency service acquisition mode. fail_open_ephemeral redirects duplicate or exclusively leased requests to an isolated unauthenticated profile. unsafe_claim_any lets an attributable client reuse an explicitly named session/profile across principal-continuity and profile-lease conflicts. Upgrade, action-policy, owner-generation, viewer, and controller authority remain enforced.
   AGENT_BROWSER_EXTENSIONS       Comma-separated browser extension paths
@@ -8658,6 +8670,15 @@ Examples:
   agent-browser --auto-connect snapshot  # Auto-discover running Chrome
   agent-browser stream enable            # Start runtime streaming on an auto-selected port
   agent-browser stream status            # Inspect runtime streaming state
+  agent-browser sanitizer status         # Inspect your supervised session
+  agent-browser sanitizer status --delegation-id ID # Redeem the host's grant
+  agent-browser sanitizer status --operator # From the authenticated operator host
+  agent-browser sanitizer settings --operator # Read persistent settings
+  agent-browser sanitizer settings master off --operator # Restore ordinary automation
+  agent-browser sanitizer settings profile PROFILE inherit --operator # Use the global default
+  agent-browser sanitizer override off task --delegation-id ID # Redeem a temporary host grant
+  agent-browser sanitizer overrides --operator # List active temporary overrides
+  agent-browser sanitizer overrides revoke ID --operator # Restore current preferences
   agent-browser service status           # Inspect service control-plane state
   agent-browser service watch            # Watch service health until interrupted
   agent-browser service reconcile        # Refresh persisted browser health and retained route definitions

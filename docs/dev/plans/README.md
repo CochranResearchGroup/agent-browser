@@ -2,6 +2,8 @@
 
 # Active plan index
 
+[P319 Sanitizer controls](0319-2026-12-24-sanitizer-controls.md) tracks spec #1030 and 12 delivery tickets following P318. PL-PLATFORM.
+
 [P318 Sanitizer integration](0318-2026-12-23-sanitizer.md) records closed spec #1010, tickets #1011–1023 and the post-closure repair in PR #1026. PL-PLATFORM.
 
 [P317 installed Service State migration](0317-2026-12-21-installed-sqlite.md) tracks #977 and its six acceptance tickets.

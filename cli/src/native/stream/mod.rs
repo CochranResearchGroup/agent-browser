@@ -5,6 +5,7 @@ mod cdp_loop;
 pub(crate) mod chat;
 mod dashboard;
 mod dashboard_auth;
+mod dashboard_supervised;
 mod native_browser_mode;
 mod remote_view_presentation;
 pub(crate) use dashboard_auth::{
@@ -32,6 +33,7 @@ pub(crate) use dashboard::{
     dashboard_service_status_with_transports, service_status_dashboard_cli_fallback_fixture,
     service_status_handler_fixture, service_status_http_body_fixture,
 };
+pub(crate) use dashboard_supervised::run_supervised_dashboard;
 #[cfg(test)]
 pub(crate) use http::runtime_manifest_json_for_executable;
 pub(crate) use http::{runtime_manifest_json, service_profile_lookup_response_for_state};

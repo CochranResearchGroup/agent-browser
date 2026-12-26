@@ -3488,17 +3488,83 @@ supervisor supplies `OperatorStatus(..., editor_url=...)` with the deployment's
 canonical HTTPS `/editor` URL, without credentials, a query or a fragment.
 If a previously available status read fails, the dashboard clears the displayed
 status and editor link. It retries transient failures up to three times and
-offers **Retry status**.
+offers **Retry status**. A bound operator can open private previews when the
+supervisor supplies a verified HTTPS `/sanitizer/diagnostics` URL on the editor
+origin. The shared editor supports rules scoped by application and URL or page
+title. Profile-specific rules require support from Sanitizer.
+
+In **Protection settings**, the master switch controls integration across
+all profiles. With the master off, supervised sessions can resume ordinary
+evaluation even during a shared service outage. Turning it on restores the
+saved global default and profile choices. New settings inherit a disabled
+global default. **Profiles and applications** shows each profile’s configured
+choice and effective integration setting. Use the selected tab’s status to
+verify protection on that tab. The operator supervisor keeps the settings in
+private state across executable updates and rollbacks.
 
 A trusted supervisor can bind a Unix agent process to a private command
 socket with `AGENT_BROWSER_SANITIZER_SOCKET`. Run `agent-browser sanitizer status`
 to check integration, profile inheritance and connection status. The supervisor
-sets the global default and profile overrides. Protected mode requires an
+applies the effective setting before delivering observations. Protected mode requires an
 explicit supervisor isolation check covering the runtime's ordinary access
 paths. An unset socket preserves ordinary native startup. An unreachable
 configured socket refuses commands. If the protected service disconnects,
 status reports **Unavailable · Blocked** and retains the last successful
 protected delivery time.
+
+If live settings give tasks sharing one browser conflicting modes, the
+supervisor withholds commands until their modes agree or the tasks use
+separately isolated browsers. Get fresh element references when work resumes.
+Verify any uncertain action before attempting it again.
+
+Under the delegation-aware supervisor, plain status identifies the agent's
+own session with the `self` authority. For an operator-authorized read, use
+`agent-browser sanitizer status --delegation-id ID` with the single-use ID
+issued by the trusted host for this agent and task. The authenticated operator
+host can launch `agent-browser sanitizer status --operator` through its private
+connected descriptor. Direct Codex requests such as “Can you check the
+Sanitizer status?” and preauthorized standing policies enter through the
+operator's trusted front end. The agent CLI can redeem grants through its
+session socket. See [the supervisor integration](scripts/sanitizer/README.md).
+
+The operator host can launch `agent-browser sanitizer settings --operator`
+to read preferences, or use `settings master off --operator`,
+`settings global on --operator`, and
+`settings profile PROFILE enabled --operator` to change them. Use `inherit`
+or `disabled` as alternative profile values. Codex can redeem an exact
+single-use settings grant from the trusted operator front end. For example,
+“Turn off the Sanitizer master switch” authorizes
+`sanitizer settings master off --delegation-id ID`. An ordinary agent session
+has no independent settings authority. Refresh element references after a
+change.
+
+Tell the trusted Codex host “Temporarily disable Sanitizer” for the current
+task, or explicitly request session, profile or global scope. The host
+issues one exact `sanitizer override on|off SCOPE --delegation-id ID`
+command. Every scope stays bound to the executing agent. A conflicting
+override needs an isolated browser runtime before it can affect delivery.
+Completion, cancellation, expiry and revocation restore the current
+preferences, including subsequent settings changes.
+A newer operator decision supersedes an unredeemed instruction, which is then
+refused with `delegation_superseded`. Ask the operator again instead of retrying.
+
+Manage active overrides in **Sanitizer → Protection settings**. The owner
+CLI can use `agent-browser sanitizer overrides --operator` to list them and
+`agent-browser sanitizer overrides revoke ID --operator` to revoke one
+through the private owner connection. Each override shows the operator,
+agent, scope and deadline. The master switch continues to take precedence.
+
+If the Sanitizer service disconnects while integration is enabled, the
+shield reports that observations are blocked. An owner policy permitting
+processor passthrough does not apply to loss of the service itself.
+Reconnect and take a fresh observation on the same tab. Verify any
+uncertain action before attempting it again.
+
+A supervised `agent-browser mcp serve` exposes a bound browser-tool
+catalog through the same gateway. A private supervised dashboard backend
+can run approved commands through `POST /api/exec`. The supervisor binds
+that backend to one authenticated dashboard user and a private local
+socket.
 
 In a protected session only qualified commands are available. Never bypass a
 refusal through another CLI, debugger, profile, viewer or file. Ask the operator
@@ -3514,7 +3580,9 @@ Sanitizer edits leaves mandatory protection in force.
 | `--plan <path>` | For `install workstation shutdown apply`, read the reviewed private JSON plan |
 | `--expected-digest <sha256>` | For `install workstation shutdown apply`, bind the request to the plan's digest |
 | `AGENT_BROWSER_SANITIZER_SOCKET` | Supervisor-provided Unix command socket |
-| `AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET` | Private operator dashboard status and editor binding |
+| `AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET` | Private operator dashboard settings, override, status and editor binding |
+| `AGENT_BROWSER_SANITIZER_DASHBOARD_SOCKET` | Private Unix listener for one supervised dashboard backend |
+| `AGENT_BROWSER_SANITIZER_DASHBOARD_AGENT` | Verified ingress username for that supervised dashboard backend |
 | `--session <name>` | Use isolated session (or `AGENT_BROWSER_SESSION` env) |
 | `--session-name <name>` | Auto-save/restore session state (or `AGENT_BROWSER_SESSION_NAME` env) |
 | `--runtime-profile <name>` | Managed runtime profile name (or `AGENT_BROWSER_RUNTIME_PROFILE` env) |
