@@ -42,6 +42,11 @@ mod workspace_observation;
 pub(crate) use runtime_reset::{
     commit_reset, reset_backup, reset_backup_digest, reset_preview, reset_result,
 };
+#[cfg(target_os = "linux")]
+pub(crate) use runtime_reset::{
+    release_terminal_browser_sessions, terminal_browser_session_release_readback,
+    TerminalBrowserSessions,
+};
 
 const BROWSER_SESSION_STATE_FILENAME: &str = "browser-session-state.json";
 #[path = "browser_selection_index.rs"]

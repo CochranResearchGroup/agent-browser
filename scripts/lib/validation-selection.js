@@ -174,7 +174,7 @@ function isServiceClient(file) {
   return file.startsWith('packages/client/') || file.startsWith('examples/service-client/') || file.startsWith('scripts/generate-service-') || file.startsWith('scripts/test-service-') || file.startsWith('docs/dev/contracts/') || file === 'cli/src/native/service_contracts.rs' || file === 'cli/src/native/service_request.rs' || file === 'cli/src/native/service_model.rs' || file.startsWith('cli/src/native/mcp');
 }
 function isRepositoryTooling(file) {
-  if (['scripts/lib/development-runtime.js', 'scripts/test-development-runtime.js'].includes(file)) return true;
+  if (['scripts/lib/development-runtime.js', 'scripts/lib/stable-time-launcher.sh', 'scripts/test-development-runtime.js'].includes(file)) return true;
   if (['scripts/postinstall.js', 'scripts/test-route-confusion-gates.js',
     'scripts/ci/rust-tests.sh', 'scripts/test-cargo-safe-capacity.js'].includes(file)) return true;
   if (file === 'scripts/measure-command-latency.mjs') return true;
@@ -182,6 +182,7 @@ function isRepositoryTooling(file) {
   return file === 'scripts/dev/run-validation.js' || file === 'scripts/dev/validation-plan.mjs' || file === 'scripts/dev/assess-validation.mjs' || file === 'scripts/lib/local-validation.mjs' || file === 'scripts/test-local-validation.mjs' || file === 'scripts/test-validation-runner.js' || file === 'scripts/candidate-build.js' || file.startsWith('scripts/lib/candidate-build-') || file.startsWith('scripts/test-candidate-build-') || file === 'scripts/dev/worktree-closeout.js' || file.startsWith('scripts/lib/worktree-closeout') || file === 'scripts/test-worktree-closeout.js';
 }
 function isWorkstationOrRelease(file) {
+  if (['scripts/lib/terminal-shutdown-process.js', 'scripts/test-terminal-shutdown-process.js'].includes(file)) return true;
   return file.startsWith('cli/assets/workstation/') || file.startsWith('scripts/release/') || file.startsWith('scripts/vm/') || file.startsWith('scripts/test-workstation-') || file.startsWith('scripts/smoke-install-workstation-') || file === 'cli/src/install.rs' || file === 'cli/src/workstation_install.rs' || file.startsWith('cli/src/workstation_install/') || file === 'scripts/test-fresh-workstation-vm-harness.js' || file === 'scripts/test-guacamole-postgres-durability.js' || file === 'scripts/test-rdp-guac-postgres-hardening.js' || file === 'scripts/test-rdp-guac-route-specific-user-sync.js' || file === 'CHANGELOG.md' || file === '.github/workflows/release.yml';
 }
 export const nativeTabExpiryFixtures = new Set(['scripts/test-native-tab-expiry.sh', 'scripts/fixtures/native-tab-expiry-owner.py']);
@@ -205,7 +206,7 @@ function isRustSource(file) { return serviceSmokeFixtures.has(file) || nativeTab
 function isServiceSmokeSurface(file) {
   return serviceSmokeFixtures.has(file) || file.startsWith('cli/src/native/service_') || file.startsWith('cli/src/native/mcp') || file === 'cli/src/native/stream/http.rs' || file === 'cli/src/mcp.rs';
 }
-function isClassifierOrWorkflow(file) { return file === 'package.json' || file === 'scripts/lib/validation-selection.js' || file === 'scripts/test-validation-selection.js' || file === 'scripts/test-validation-selector-cli.js' || file === 'scripts/dev/select-validation.js' || file.startsWith('.github/workflows/'); }
+function isClassifierOrWorkflow(file) { return file === 'scripts/test-lease-authority-crate-architecture.js' || file === 'package.json' || file === 'scripts/lib/validation-selection.js' || file === 'scripts/test-validation-selection.js' || file === 'scripts/test-validation-selector-cli.js' || file === 'scripts/dev/select-validation.js' || file.startsWith('.github/workflows/'); }
 function isMaterialDependencyOrToolchain(file) {
   return new Set(['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'Cargo.lock', 'Cargo.toml', 'cli/Cargo.toml', 'rust-toolchain', 'rust-toolchain.toml']).has(file) || /^crates\/[^/]+\/Cargo\.toml$/.test(file) || file.startsWith('.cargo/') || file.startsWith('.github/actions/');
 }

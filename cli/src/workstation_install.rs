@@ -51,7 +51,33 @@ mod current_selection;
 pub(crate) mod mcp_clients;
 mod progress;
 mod retention_hold;
+#[cfg(target_os = "linux")]
+mod terminal_shutdown;
 mod writer;
+
+#[cfg(target_os = "linux")]
+pub(crate) use terminal_shutdown::terminal_host_deadline;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use terminal_shutdown::{terminal_host_fixture_writer, terminal_host_monotonic_nanos};
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn terminal_host_deadline(_: u32, _: Option<u64>) -> Result<std::time::Instant, String> {
+    Err("terminal_shutdown_requires_linux".into())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn authorize_terminal_host_preparation(
+    peer_pid: u32,
+    socket_dir: &Path,
+    digest: &str,
+) -> Result<(), String> {
+    terminal_shutdown::authorize_host_preparation(peer_pid, socket_dir, digest)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn authorize_terminal_host_preparation(_: u32, _: &Path, _: &str) -> Result<(), String> {
+    Err("terminal_shutdown_requires_linux".into())
+}
 pub(crate) use writer::workstation_transaction_is_foreign;
 use writer::WorkstationLock;
 
@@ -126,7 +152,12 @@ const SYNC_ROUTE_POOL_SCRIPT: &str =
 const GRANT_ROUTE_DISPLAY_ACCESS_SCRIPT: &str =
     include_str!("../../scripts/grant-rdp-route-display-access.sh");
 const CONTROLLER_PACKAGE_JSON: &str = "{\n  \"private\": true,\n  \"type\": \"module\"\n}\n";
-pub(crate) const CONTROLLER_ASSETS: [(&str, &str, bool); 22] = [
+pub(crate) const CONTROLLER_ASSETS: [(&str, &str, bool); 23] = [
+    (
+        crate::connection::stable_time::WORKSTATION_LAUNCHER,
+        include_str!("../../scripts/lib/stable-time-launcher.sh"),
+        true,
+    ),
     (
         "scripts/smoke-rdp-guac-route-pool-readiness.js",
         ROUTE_POOL_READINESS_SCRIPT,
@@ -313,15 +344,39 @@ struct HostPlan {
 
 pub fn run_workstation_command(args: &[String]) {
     let json = args.iter().any(|arg| arg == "--json");
-    let operation = args
+    let subcommand = args
         .iter()
         .position(|arg| arg == "workstation")
-        .and_then(|index| args.get(index + 1))
+        .map(|index| index + 1);
+    let operation = subcommand
+        .and_then(|index| args.get(index))
         .map(String::as_str);
     match operation {
         Some("reconcile") => run_workstation_reconcile(json),
         Some("backup") => run_workstation_backup(json),
         Some("status") => run_workstation_upgrade_status(json),
+        Some("shutdown") => {
+            #[cfg(target_os = "linux")]
+            let result = terminal_shutdown::run(
+                &args[subcommand.expect("matched a workstation operation") + 1..],
+            );
+            #[cfg(not(target_os = "linux"))]
+            let result: Result<Value, String> = Err("terminal_shutdown_requires_linux".into());
+            match result {
+                Ok(value) => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&value).expect("JSON value is serializable")
+                ),
+                Err(error) => {
+                    if json {
+                        println!("{}", serde_json::json!({"success":false,"error":error}));
+                    } else {
+                        eprintln!("{error}");
+                    }
+                    std::process::exit(1);
+                }
+            }
+        }
         Some("live") => run_workstation_live_observation(json),
         Some("recover") => run_workstation_upgrade_recover(args, json),
         Some("finalize") => run_workstation_upgrade_finalize(json),
@@ -12257,7 +12312,7 @@ fn parse_port(value: Option<&String>, flag: &str) -> Result<u16, String> {
 }
 
 fn workstation_usage() -> &'static str {
-    "Usage: agent-browser install workstation <--dry-run|--apply> [--json] [--progress-json] [--force-browserless-upgrade] [--runtime-replacement-policy <preserve|full-shutdown>] [--expected-runtime-replacement-plan-digest <sha256>] [--dashboard-port <port>] [--guacamole-port <port>]\n       agent-browser install workstation status [--json]\n       agent-browser install workstation live [--json]\n       agent-browser install workstation recover --transaction-id <id> [--json]\n       agent-browser install workstation finalize [--json]\n       agent-browser install workstation gc <--dry-run|--apply> [--json]\n       agent-browser install transactions list [--json]\n       agent-browser install transactions inspect --transaction-id <id> [--json]\n       agent-browser install transactions <resume|rollback|close> --transaction-id <id> --expected-revision <revision> --candidate-generation <generation> --census-digest <sha256|none> [--json]"
+    "Usage: agent-browser install workstation <--dry-run|--apply> [--json] [--progress-json] [--force-browserless-upgrade] [--runtime-replacement-policy <preserve|full-shutdown>] [--expected-runtime-replacement-plan-digest <sha256>] [--dashboard-port <port>] [--guacamole-port <port>]\n       agent-browser install workstation shutdown plan [--preserve <browser-id>] [--close <browser-id>] [--json]\n       agent-browser install workstation shutdown apply --plan <path> --expected-digest <sha256> [--json]\n       agent-browser install workstation status [--json]\n       agent-browser install workstation live [--json]\n       agent-browser install workstation recover --transaction-id <id> [--json]\n       agent-browser install workstation finalize [--json]\n       agent-browser install workstation gc <--dry-run|--apply> [--json]\n       agent-browser install transactions list [--json]\n       agent-browser install transactions inspect --transaction-id <id> [--json]\n       agent-browser install transactions <resume|rollback|close> --transaction-id <id> --expected-revision <revision> --candidate-generation <generation> --census-digest <sha256|none> [--json]"
 }
 
 #[derive(Debug)]
@@ -13986,6 +14041,16 @@ fn seed_legacy_upgrade_marker(
 mod tests {
     use super::*;
     use crate::test_utils::EnvGuard;
+
+    #[test]
+    fn terminal_shutdown_has_a_distinct_workstation_surface() {
+        let usage = workstation_usage();
+        assert!(
+            usage.contains("workstation shutdown plan")
+                && usage.contains("workstation shutdown apply"),
+            "workstation help must expose a distinct review-and-apply shutdown operation"
+        );
+    }
 
     #[test]
     fn candidate_handoff_commands_wait_through_maintenance_state_contention() {
@@ -15994,6 +16059,30 @@ mod tests {
             fs::read(prepared.staged.generation_path.join("bin/agent-browser")).unwrap(),
             b"reviewed candidate bytes"
         );
+
+        let support = prepared.staged.generation_path.join("support");
+        let launcher = support.join("scripts/agent-browser-stable-time");
+        assert_eq!(
+            fs::read_to_string(&launcher).unwrap(),
+            include_str!("../../scripts/lib/stable-time-launcher.sh"),
+        );
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(support.join("manifest.json")).unwrap()).unwrap();
+        let launcher_sha256 = workstation_file_sha256(&launcher).unwrap();
+        assert!(manifest["controllerAssets"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|asset| asset["path"] == "scripts/agent-browser-stable-time"
+                && asset["sha256"] == launcher_sha256));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_ne!(
+                fs::metadata(&launcher).unwrap().permissions().mode() & 0o100,
+                0
+            );
+        }
 
         fs::write(&source_path, b"changed candidate bytes").unwrap();
         let transaction_dir = root.join(".agent-browser/runtime-adoption/transactions");

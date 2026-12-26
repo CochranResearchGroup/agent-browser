@@ -610,6 +610,7 @@ struct Provider {
     lose_retirement_completion: bool,
     lose_retirement_preparation: bool,
     unavailable_idle_retirement_assignment: Option<String>,
+    after_idle_observation: Option<Box<dyn FnOnce(&str)>>,
     blocked_idle_retirement: Option<(
         String,
         std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
@@ -799,6 +800,9 @@ impl RemoteViewApplicationTransport for PoolTransport {
                         "fence":receipt["fence"],"completed":receipt["state"] == "completed"})
                     },
                 );
+                if let Some(after_observation) = provider.after_idle_observation.take() {
+                    after_observation(assignment_id);
+                }
                 Ok(
                     serde_json::json!({"schemaVersion":1,"target":target,"readinessScope":"native_admission","retirement":retirement}),
                 )
@@ -7875,6 +7879,263 @@ fn automatic_retirement_rechecks_current_authority_after_unlocked_provider_read(
         .idle_retirement_records()
         .unwrap()
         .is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn automatic_retirement_converges_across_independent_service_revisions() {
+    use super::super::service_store::{
+        JsonServiceStateStore, LockedServiceStateRepository, ServiceStateRepository,
+    };
+    use agent_browser_service_model::ViewerLease;
+
+    let fixture = Fixture::new();
+    let env = crate::test_utils::EnvGuard::new(&["HOME", "AGENT_BROWSER_TEST_ALLOW_LIVE_HOME"]);
+    env.set("HOME", fixture.root.to_str().unwrap());
+    env.set("AGENT_BROWSER_TEST_ALLOW_LIVE_HOME", "1");
+    assert!(JsonServiceStateStore::default_path()
+        .unwrap()
+        .starts_with(&fixture.root));
+    let repository = LockedServiceStateRepository::default_json().unwrap();
+    let provider = Rc::new(RefCell::new(Provider {
+        pool_maximum: Some(3),
+        ..Provider::default()
+    }));
+    let calls = Rc::new(Cell::new(0));
+    let mut owner = host_mode(
+        &fixture,
+        provider.clone(),
+        calls.clone(),
+        Mode::IdleRecovery,
+    );
+    let target = owner
+        .open(OpenBrowserSession::exact_profile("Alice", "profile-a", 100))
+        .unwrap();
+    let target_tab = owner.tab_for_navigation(&target.session_id, 100).unwrap();
+    let target_browser = owner.state().browsers[&target.browser_id].clone();
+    let target_desktop = target_browser.desktop.as_ref().unwrap().desktop_id.clone();
+    provider
+        .borrow_mut()
+        .occupied_desktops
+        .insert(target_desktop.clone());
+    let peer = owner
+        .open(OpenBrowserSession::exact_profile(
+            "Bob",
+            "profile-b",
+            300_000,
+        ))
+        .unwrap();
+    let peer_tab = owner.tab_for_navigation(&peer.session_id, 300_000).unwrap();
+    let before = fixture.store(false).load_session_state().unwrap();
+    assert_ne!(
+        before.browsers[&peer.browser_id]
+            .desktop
+            .as_ref()
+            .unwrap()
+            .desktop_id,
+        target_desktop
+    );
+    let assignment = provider
+        .borrow()
+        .assignments
+        .iter()
+        .find(|assignment| assignment.desktop_id == target_desktop)
+        .unwrap()
+        .assignment_id
+        .clone();
+    assert!(provider
+        .borrow_mut()
+        .occupied_desktops
+        .remove(&target_desktop));
+    std::fs::write(
+        fixture.root.join("check-retirement-read-exclusion"),
+        "check",
+    )
+    .unwrap();
+    std::fs::write(fixture.root.join("require-retirement-custody"), "check").unwrap();
+
+    // Publish a foreground Service State revision after collecting the idle
+    // observation and before the reaper acquires current local authority.
+    let interleave_service_writer = |protect_target, peer_viewer_name: String| {
+        let target_id = target.browser_id.clone();
+        let peer_id = peer.browser_id.clone();
+        let expected_assignment = assignment.clone();
+        provider.borrow_mut().after_idle_observation = Some(Box::new(move |assignment_id| {
+            assert_eq!(assignment_id, expected_assignment);
+            LockedServiceStateRepository::default_json()
+                .unwrap()
+                .with_lock_timeout(std::time::Duration::from_millis(30))
+                .mutate(|state| {
+                    state.viewer_leases.insert(
+                        "peer-viewer".into(),
+                        ViewerLease {
+                            id: "peer-viewer".into(),
+                            browser_id: Some(peer_id.clone()),
+                            viewer_name: Some(peer_viewer_name.clone()),
+                            state: "active".into(),
+                            ..ViewerLease::default()
+                        },
+                    );
+                    if protect_target {
+                        state.viewer_leases.insert(
+                            "target-controller".into(),
+                            ViewerLease {
+                                id: "target-controller".into(),
+                                browser_id: Some(target_id.clone()),
+                                viewer_role: "controller".into(),
+                                state: "active".into(),
+                                ..ViewerLease::default()
+                            },
+                        );
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }));
+    };
+
+    let original_revision = repository.load_snapshot().unwrap().state_revision();
+    for pass in 0..16 {
+        let before_revision = repository.load_snapshot().unwrap().state_revision();
+        interleave_service_writer(true, format!("peer revision {pass}"));
+        let deferred = owner.reap(300_100 + pass).unwrap();
+        assert!(deferred.closed_browser_ids.is_empty());
+        assert!(repository.load_snapshot().unwrap().state_revision() > before_revision);
+        assert!(deferred.retention_holds.iter().any(|hold| {
+            hold.browser_id == target.browser_id
+                && hold.reason_code == "browser_session_idle_authority_changed"
+        }));
+        assert!(fixture
+            .store(false)
+            .idle_retirement_records()
+            .unwrap()
+            .is_empty());
+        assert!(!fixture.root.join("retirement-close-count").exists());
+        let deferred_state = fixture.store(false).load_session_state().unwrap();
+        assert_eq!(
+            deferred_state.tabs[&target_tab.tab_id],
+            before.tabs[&target_tab.tab_id]
+        );
+    }
+    let after_deferral = repository.load_snapshot().unwrap();
+    assert!(after_deferral.state_revision() > original_revision);
+    assert_eq!(
+        after_deferral.viewer_leases["target-controller"]
+            .browser_id
+            .as_deref(),
+        Some(target.browser_id.as_str())
+    );
+
+    repository
+        .mutate(|state| {
+            state.viewer_leases.remove("target-controller");
+            Ok(())
+        })
+        .unwrap();
+    let allowed_revision = repository.load_snapshot().unwrap().state_revision();
+    interleave_service_writer(false, "final peer revision".to_string());
+    std::fs::write(fixture.root.join("lose-retirement-close-reply"), "lose").unwrap();
+    assert_eq!(
+        owner.reap(300_116).unwrap_err(),
+        "synthetic_close_reply_lost"
+    );
+    let pending = fixture.store(false).idle_retirement_records().unwrap();
+    assert_eq!(pending.len(), 1);
+    let original = &pending[0];
+    assert!(original.prepared.is_some());
+    assert!(original.published_state_digest.is_none());
+    assert!(original.completed.is_none());
+    assert_eq!(original.intent.scopes.len(), 1);
+    let scope = &original.intent.scopes[0];
+    assert_eq!(scope.browser, target_browser);
+    assert_eq!(
+        scope.tabs.as_slice(),
+        std::slice::from_ref(&before.tabs[&target_tab.tab_id])
+    );
+    assert_eq!(
+        scope.process_identity.as_ref().unwrap().start_token,
+        format!("synthetic-original:{}", target_browser.pid)
+    );
+    let after_close = repository.load_snapshot().unwrap();
+    assert!(after_close.state_revision() > allowed_revision);
+    let peer_viewer = &after_close.viewer_leases["peer-viewer"];
+    assert_eq!(
+        peer_viewer.viewer_name.as_deref(),
+        Some("final peer revision")
+    );
+    assert_eq!(
+        peer_viewer.browser_id.as_deref(),
+        Some(peer.browser_id.as_str())
+    );
+
+    drop(owner);
+    let mut restarted = host_mode(
+        &fixture,
+        provider.clone(),
+        calls.clone(),
+        Mode::IdleRecovery,
+    );
+    assert_eq!(
+        restarted.reap(300_117).unwrap().closed_browser_ids,
+        [target.browser_id.clone()]
+    );
+    assert!(restarted
+        .reap(300_118)
+        .unwrap()
+        .closed_browser_ids
+        .is_empty());
+    let mut store = fixture.store(false);
+    let completed = store.idle_retirement_records().unwrap();
+    assert_eq!(completed.len(), 1);
+    assert_eq!(completed[0].intent, original.intent);
+    assert!(completed[0].completed.is_some());
+    let retained = store.load_session_state().unwrap();
+    assert!(!retained.browsers.contains_key(&target.browser_id));
+    assert!(!retained.sessions.contains_key(&target.session_id));
+    assert!(!retained.tabs.contains_key(&target_tab.tab_id));
+    assert!(retained
+        .tab_history
+        .iter()
+        .any(|tab| tab.id == target_tab.tab_id && tab.target_id == target_tab.target_id));
+    assert_eq!(
+        retained.browsers[&peer.browser_id],
+        before.browsers[&peer.browser_id]
+    );
+    assert_eq!(
+        retained.sessions[&peer.session_id],
+        before.sessions[&peer.session_id]
+    );
+    assert_eq!(
+        retained.tabs[&peer_tab.tab_id],
+        before.tabs[&peer_tab.tab_id]
+    );
+    assert_eq!(
+        repository.load_snapshot().unwrap().viewer_leases,
+        after_close.viewer_leases
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join("retirement-close-count")).unwrap(),
+        "1"
+    );
+    let provider = provider.borrow();
+    let count = |operation| {
+        provider
+            .operations
+            .iter()
+            .filter(|entry| **entry == operation)
+            .count()
+    };
+    assert_eq!(count("prepare_idle_retirement"), 1);
+    assert_eq!(count("complete_idle_retirement"), 1);
+    assert!(
+        count("read_idle_retirement") <= 19,
+        "nineteen bounded maintenance passes"
+    );
+    assert_eq!(calls.get(), 2);
+    eprintln!(
+        "deferrals=16 close_effects=1 provider_reads={}",
+        count("read_idle_retirement")
+    );
 }
 
 #[test]

@@ -529,13 +529,22 @@ A terminal uncertain request can be reconciled on its exact owned task without
 creating another human return. Supply its original request ID, current epoch,
 actor and reason. The server freshly observes the retained target and checks
 original browser/process custody plus positive dispatcher absence or PID reuse.
-For a completed ordinary click or evaluate request, an owner-terminal flight and matching existing producer
-completion record can instead establish dispatch completion while a shared
-supervisor stays alive. Pending requests, missing provenance and native/private
-input do not receive that exception. Human control and changed identities remain
-refused; fresh target/process/epoch checks still apply.
-The original row becomes `observed_uncertain_no_replay`; its history remains and
-it never grants retry authority. Other standalone control changes remain unsupported.
+A terminal ordinary request such as `click`, `evaluate` or `check` can use a
+terminal owner flight and matching producer completion while a shared supervisor
+stays alive. Reconciliation verifies the current controller, epoch, process
+and target. Control records `observed_uncertain_no_replay` and the original task
+operation retains its historical outcome.
+
+Status and `task_briefing` report `control.pendingOutcomes` with each
+request's `dispatchScope` relative to the requested task. A terminal CDP
+`check` or `uncheck` qualifies as `other_target` only when the original
+completion and current process, epoch and distinct peer target all match.
+`terminal_checkbox_dispatch` binds that proof to the requested task's
+`tabId`, `targetId` and `processPid`. Uncertain Native or submission effects,
+unverified identity and missing completion remain browser-scoped. Consumers
+still verify current ownership and application-specific authority. Original
+receipts retain their uncertainty and remain available for exact-task
+reconciliation without replay.
 
 
 
@@ -610,6 +619,17 @@ pnpm smoke:development-dashboard-auth -- --dashboard-url https://agent-browser-d
 ```
 
 Generated development ingress units do not bootstrap a service backend or runtime host. The dedicated supervisor owns startup, including the interval before it publishes its socket. An older ingress unit can race startup and leave a dashboard-owned host holding the lane port while the host unit reports `port_conflict`; preserve that process and its browsers until explicit supervisor recovery.
+
+The development publisher installs `agent-browser-stable-time` beside the
+generation binary and pins that path in the generated units and wrapper.
+It uses the per-user StableTime client at
+`~/.local/share/stable-time/current/stable-time` even when the browser wrapper
+sets a development pseudo-home. Set `AGENT_BROWSER_STABLE_TIME_BINARY` to
+select a different supported client. The runtime host delegates only the default
+MCP configuration to the user's systemd manager when `/home` maps to the
+overflow UID. StableTime still validates the configuration. An alternate MCP
+configuration path remains in the host namespace and may fail its ownership
+checks there.
 
 Development runtime JSON status reports configured listener numbers under
 `ports`. Service process identities remain under `units.*.mainPid`. Doctor
@@ -1074,6 +1094,39 @@ updates only the protected password entry, keeps the file private, and leaves
 the database unchanged. It also reuses the retained Compose project label so
 the existing containers are reconciled in place. A retained container without
 a usable password or project label fails closed.
+
+#### Terminal workstation shutdown
+
+Use `agent-browser install workstation shutdown plan --json` to discover the
+exact browser IDs, runtime processes, and workstation units. Give each
+browser an explicit disposition with repeatable `--preserve <browser-id>`
+or `--close <browser-id>`, then review and save that plan as private JSON.
+
+```bash
+browser_id='reviewed-browser-id'
+plan_dir=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/agent-browser-shutdown.XXXXXXXX")
+plan="$plan_dir/shutdown-plan.json"
+(umask 077; agent-browser install workstation shutdown plan --preserve "$browser_id" --json > "$plan")
+
+# Review the saved plan and substitute its digest.
+digest='reviewed-plan-digest'
+agent-browser install workstation shutdown apply --plan "$plan" --expected-digest "$digest" --json
+```
+
+Apply requires the saved plan's `digest` and has one 30-second attempt budget.
+Preserve ends Agent Browser task control while verifying the original process,
+CDP endpoint, and occupied profile. Close requires exact managed browser
+ownership. The receipt records browser, profile, authority, machinery,
+listener, and legacy coordination observations. Retry with the original plan
+and digest to reconcile a partial operation. An unconfirmed browser close
+must be resolved by fresh physical observation before the operation can finish.
+
+Native Remote View remains independently owned. Missing or ambiguous physical
+identity, unsupported runtime-host coordination, or a protected claim that
+must be released by its holder appears as a blocking plan finding. Active user
+units also block apply because a stop request cannot be bound to the reviewed
+systemd invocation. Workstations without active managed user units can retire
+eligible, exactly identified local processes.
 
 `agent-browser install workstation status --json` reports the selected and
 candidate generations, migration dispositions, blockers, admission state, and
@@ -3351,7 +3404,7 @@ On macOS, `AGENT_BROWSER_KEYCHAIN_PASSWORD` unlocks the login keychain before Ch
 | `AGENT_BROWSER_CONFIRM_INTERACTIVE` | Enable interactive confirmation prompts  |
 | `AGENT_BROWSER_RUNTIME_HOST`        | Enable guarded single-host admission for named runtime lanes |
 | `AGENT_BROWSER_STABLE_TIME_CLIENT` | Absolute supported Native freshness client config; default ~/.local/share/stable-time/client.json |
-| `AGENT_BROWSER_STABLE_TIME_BINARY` | Supported Native freshness client executable, default stable-time |
+| `AGENT_BROWSER_STABLE_TIME_BINARY` | Supported Native freshness executable. Workstation and generated development installations use their generation launcher by default. Standalone callers default to `stable-time`. |
 | `AGENT_BROWSER_LATENCY_PHASE` | Opt-in StableTime sampling: routing, state_read, readiness, startup_lock, cdp, persistence or queue; unset means no sampling |
 | `AGENT_BROWSER_LATENCY_STABLE_TIME_CLIENT` | Absolute supported StableTime MCP client configuration path for selected sampling |
 | `AGENT_BROWSER_LATENCY_STABLE_TIME_BINARY` | Optional supported StableTime executable, default stable-time |
@@ -3520,6 +3573,10 @@ Sanitizer edits leaves mandatory protection in force.
 
 | Option | Description |
 |--------|-------------|
+| `--preserve <browser-id>` | For `install workstation shutdown plan`, preserve the exact browser and end Agent Browser control (repeatable) |
+| `--close <browser-id>` | For `install workstation shutdown plan`, close an exactly owned browser (repeatable) |
+| `--plan <path>` | For `install workstation shutdown apply`, read the reviewed private JSON plan |
+| `--expected-digest <sha256>` | For `install workstation shutdown apply`, bind the request to the plan's digest |
 | `AGENT_BROWSER_SANITIZER_SOCKET` | Supervisor-provided Unix command socket |
 | `AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET` | Private operator dashboard settings, override, status and editor binding |
 | `AGENT_BROWSER_SANITIZER_DASHBOARD_SOCKET` | Private Unix listener for one supervised dashboard backend |
@@ -7704,7 +7761,9 @@ An interrupted acquisition retains its original request across restart. The next
 placement request reconciles that same provider idempotency key and requires the
 assignment in current inventory before launch. Failed reconciliation returns
 `remote_view_pool_acquisition_readback_required`; it does not allocate using a new key.
-A terminal `remote_view_pool_provisioning_failed` means both provider reservations failed. After Remote View provisioning is available, submit a fresh browser open for the same task. If supplying a request ID, use a new one. A new open may acquire a fresh desktop while background maintenance preserves the failed request.
+For Native target or focus failures, check `failure.providerCause`. `viewer_mapping_pending` means Remote View has not confirmed the desktop connection. `verification_overdue` means its readiness proof expired. Check the original desktop before retrying. Focus may already have changed.
+
+A terminal `remote_view_pool_provisioning_failed` means provisioning failed and no replacement succeeded. After Remote View provisioning is available, submit a fresh browser open for the same task. If supplying a request ID, use a new one. A new open may acquire a fresh desktop while background maintenance preserves the failed request.
 
 If the open fails before creating a task, call `browser_command` with action `failure_log` and the returned `failure.occurrenceId` in `params.occurrenceId`. The matching record contains `details.providerCause` and `details.executableNextAction`.
 If the same-key replay returns a released assignment, reconciliation records that
@@ -8459,7 +8518,7 @@ Artifact reference admission uses optional `maximumArtifactReferences` in the sa
 
 Native checkbox, login and image input uses owner-minted StableTime `serviceTime` evidence with service measurement bounds, epoch and counter continuity. Guest wall/boot clocks do not establish freshness. Existing age budgets remain 10 seconds for checkbox/login and 60 seconds for image input. Expired evidence, excessive uncertainty, changed time domain and helper/service failures have distinct recourse. Legacy unqualified evidence requires a fresh supported `native_capture`; original uncertain input is never replayed. A timing failure remains visible in `timeQualificationFailure` on a capture, while freshness-dependent input pauses. Ordinary CDP and read-only task inspection continue.
 
-`AGENT_BROWSER_STABLE_TIME_CLIENT` selects an absolute supported client configuration (default `~/.local/share/stable-time/client.json`); `AGENT_BROWSER_STABLE_TIME_BINARY` selects its executable (default `stable-time`). Credentials remain inside that private supported client. Each helper exchange is bounded to five seconds. Helper/configuration failure is not proof that the StableTime service is down. No local host-counter bridge or guest-clock extrapolation is used.
+`AGENT_BROWSER_STABLE_TIME_CLIENT` selects an absolute supported client configuration (default `~/.local/share/stable-time/client.json`); `AGENT_BROWSER_STABLE_TIME_BINARY` selects its executable. Workstation and generated development installations use their generation launcher by default. Standalone callers default to `stable-time`. Credentials remain inside that private supported client. Each helper exchange is bounded to five seconds. Helper/configuration failure is not proof that the StableTime service is down. No local host-counter bridge or guest-clock extrapolation is used.
 
 ### Running job deadline evidence
 

@@ -161,7 +161,11 @@ impl ControlRequest {
 
 enum WorkerMessage {
     Request(Box<ControlRequest>),
-    Shutdown(oneshot::Sender<()>),
+    Shutdown {
+        preserve_browsers: bool,
+        deadline: Option<Instant>,
+        done: oneshot::Sender<()>,
+    },
 }
 
 pub struct ControlPlaneWorker;
@@ -558,8 +562,8 @@ impl ControlPlaneHandle {
                     ServiceTerminalPhase::QueueAdmission,
                 );
             }
-            Err(mpsc::error::TrySendError::Full(WorkerMessage::Shutdown(_)))
-            | Err(mpsc::error::TrySendError::Closed(WorkerMessage::Shutdown(_))) => {
+            Err(mpsc::error::TrySendError::Full(WorkerMessage::Shutdown { .. }))
+            | Err(mpsc::error::TrySendError::Closed(WorkerMessage::Shutdown { .. })) => {
                 self.status.queue_depth.fetch_sub(1, Ordering::Relaxed);
                 return json!({
                     "id": id,
@@ -629,10 +633,57 @@ impl ControlPlaneHandle {
     }
 
     pub async fn shutdown(&self) {
-        let (tx, rx) = oneshot::channel();
-        if self.tx.send(WorkerMessage::Shutdown(tx)).await.is_ok() {
-            let _ = rx.await;
+        let _ = self.shutdown_with_browser_disposition(false, None).await;
+    }
+
+    pub(crate) async fn shutdown_preserving_browsers(&self, deadline: Option<Instant>) -> bool {
+        self.shutdown_with_browser_disposition(true, deadline).await
+    }
+
+    async fn shutdown_with_browser_disposition(
+        &self,
+        preserve_browsers: bool,
+        deadline: Option<Instant>,
+    ) -> bool {
+        let (done, rx) = oneshot::channel();
+        if self
+            .tx
+            .send(WorkerMessage::Shutdown {
+                preserve_browsers,
+                deadline,
+                done,
+            })
+            .await
+            .is_ok()
+        {
+            rx.await.is_ok()
+        } else {
+            false
         }
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn defer_worker_for_terminal_fixture(
+        &mut self,
+        resume: oneshot::Receiver<()>,
+    ) -> impl Fn() -> bool + use<> {
+        let (tx, rx) = mpsc::channel(DEFAULT_QUEUE_CAPACITY);
+        self.tx = tx.clone();
+        self.status = Arc::new(ControlPlaneStatus::new());
+        let status = self.status.clone();
+        let options = WorkerRuntimeOptions {
+            service_reconcile_interval_ms: None,
+            service_job_timeout_ms: None,
+            service_monitor_interval_ms: None,
+            running_cancellations: self.running_cancellations.clone(),
+        };
+        let worker_tx = tx.clone();
+        tokio::spawn(async move {
+            if resume.await.is_ok() {
+                run_worker(DaemonState::new(), worker_tx, rx, status, options).await;
+            }
+        });
+        move || tx.capacity() == tx.max_capacity()
     }
 
     #[cfg(test)]
@@ -1617,8 +1668,8 @@ fn enqueue_due_monitor_run(
                 ServiceTerminalPhase::QueueAdmission,
             );
         }
-        Err(mpsc::error::TrySendError::Full(WorkerMessage::Shutdown(_)))
-        | Err(mpsc::error::TrySendError::Closed(WorkerMessage::Shutdown(_))) => {
+        Err(mpsc::error::TrySendError::Full(WorkerMessage::Shutdown { .. }))
+        | Err(mpsc::error::TrySendError::Closed(WorkerMessage::Shutdown { .. })) => {
             status.queue_depth.fetch_sub(1, Ordering::Relaxed);
         }
     }
@@ -2215,10 +2266,23 @@ async fn run_worker(
                         .await;
                         status.set_state(WorkerState::Ready);
                     }
-                    WorkerMessage::Shutdown(done_tx) => {
+                    WorkerMessage::Shutdown { preserve_browsers, deadline, done } => {
+                        // An abandoned terminal request must not detach later when a busy
+                        // worker finally reaches the queued message.
+                        if deadline.is_some_and(|deadline| {
+                            done.is_closed() || Instant::now() >= deadline
+                        }) {
+                            continue;
+                        }
                         status.set_state(WorkerState::Closing);
-                        close_browser(&mut state).await;
-                        let _ = done_tx.send(());
+                        if preserve_browsers {
+                            if let Some(mut manager) = state.browser.take() {
+                                manager.relinquish_browser_for_handoff();
+                            }
+                        } else {
+                            close_browser(&mut state).await;
+                        }
+                        let _ = done.send(());
                         break;
                     }
                 }

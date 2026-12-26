@@ -372,6 +372,13 @@ impl<T: Clone> RuntimeLaneRegistry<T> {
             .unwrap_or_default()
     }
 
+    pub(crate) fn lanes_for_shutdown(&self) -> Result<Vec<T>, String> {
+        self.lanes
+            .read()
+            .map(|lanes| lanes.values().cloned().collect())
+            .map_err(|_| "runtime_host_lane_registry_poisoned".into())
+    }
+
     pub(crate) fn take_all(&self) -> Vec<T> {
         self.lanes
             .write()

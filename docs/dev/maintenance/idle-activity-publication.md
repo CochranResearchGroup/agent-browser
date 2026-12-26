@@ -1,10 +1,11 @@
 # Idle activity publication after dispatched work
 
 Product lane: PL-BUGFIX
-Work item: 562
+Source work item: 562 (PR 564)
+Historical investigation and workflow acceptance: 1043
 Branch: fix/idle-activity-publication
 Base: 3d7a8141f1f6dbe55a74e6c9a5760d989b21f2e8
-State: OPEN
+State: Source complete. Historical investigation and workflow acceptance open.
 
 ## Bounded outcome
 
@@ -87,8 +88,10 @@ repair's tested Rust files are byte-identical across integration; integrated
 format and strict workspace Clippy also passed. The docs build and 11 policy cases passed.
 
 The generic live error does not establish the historical trigger. Pre-receipt
-missing IDs have no completion proof retroactively. Keep issue 562 open for the
-affected workflow gate; this source change is not installed acceptance. Do not
+missing IDs have no completion proof retroactively. The operator split the source repair
+from the historical investigation on 2026-12-24. Issue #1043 now owns the
+original trigger and the affected workflow gate, including both browser tasks.
+The source repair alone does not establish installed acceptance. Do not
 clear those IDs, replay the uncertain action, or deploy diagnostics speculatively.
 The shared installed skill is unchanged until a separately coordinated publication.
 P300 human verification and final broad review/TDD remain unchanged.

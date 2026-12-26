@@ -302,7 +302,11 @@ function selectRecommendations(files, base) {
     add('pnpm test:service-client', 'service client package, examples, or generated helpers changed');
   }
 
-  if (files.some(file => ['scripts/lib/development-runtime.js', 'scripts/test-development-runtime.js'].includes(file))) {
+  if (files.some(file => ['scripts/lib/terminal-shutdown-process.js', 'scripts/test-terminal-shutdown-process.js'].includes(file))) {
+    add('node --test scripts/test-terminal-shutdown-process.js', 'terminal shutdown host exit verification changed');
+  }
+
+  if (files.some(file => ['scripts/lib/development-runtime.js', 'scripts/lib/stable-time-launcher.sh', 'scripts/test-development-runtime.js'].includes(file))) {
     add('pnpm test:development-runtime', 'development service installation or its fixture changed');
   }
 

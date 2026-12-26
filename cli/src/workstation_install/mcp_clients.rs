@@ -171,15 +171,28 @@ fn installed_generation(generations: &Path, executable: &Path) -> Option<String>
 
 #[cfg(target_os = "linux")]
 fn is_mcp_command(command: &[u8]) -> bool {
+    mcp_serve_arguments(command).is_some_and(|args| args.is_empty())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn mcp_serve_arguments(command: &[u8]) -> Option<Vec<String>> {
     // Reuse the CLI's pure flag normalization, including flags after `serve`.
     // A command argument containing MCP-looking text is not an MCP process.
     let args = command
+        .strip_suffix(b"\0")
+        .unwrap_or(command)
         .split(|b| *b == 0)
-        .filter(|arg| !arg.is_empty())
         .skip(1)
         .map(|arg| std::str::from_utf8(arg).map(str::to_owned))
-        .collect::<Result<Vec<_>, _>>();
-    args.is_ok_and(|args| crate::flags::clean_args(&args) == ["mcp", "serve"])
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let mut args = crate::flags::clean_args(&args);
+    match args.as_slice() {
+        [command, subcommand, ..] if command == "mcp" && subcommand == "serve" => {
+            Some(args.split_off(2))
+        }
+        _ => None,
+    }
 }
 
 #[cfg(target_os = "linux")]

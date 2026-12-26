@@ -17,6 +17,52 @@ lanes:
     reconciled_overlaps: ["P319 owns Sanitizer management and integration. Preserve P316 discovery and P318 supervised delivery."]
     validation_status: "Approved scope and GitHub blockers verified. Local implementation in progress. Installed acceptance pending."
     updated_at: 2026-12-24
+  - id: AUTH-NATIVE-RECONNECT-720
+    product_lane: PL-BUGFIX
+    objective: Qualify same-task Native reconnect and exact control reconciliation after helper loss
+    plan: docs/dev/maintenance/auth-native-reconnect720.md
+    branch: fix/auth-native-reconnect-720
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/auth-receipts#720]
+    plan_state: IN_PROGRESS
+    custody_state: ACTIVE_WORKTREE
+    dependencies: [AUTH-RECEIPT-715]
+    overlaps: [AUTH-RECEIPT-715]
+    reconciled_overlaps: ["720 owns hosted Native reconnect qualification and its evidence. 715 owns existing browser-wide and task-scoped receipt and reconciliation behavior."]
+    validation_status: "Focused Rust source pass at 0c939994a. All 12 reconnect tests passed, including the public hosted Native journey."
+    limitations: ["Installed browser and authorized provider acceptance remain open.", "Standalone CDP-free reconciliation needs a qualified exact task target observation."]
+    updated_at: 2026-12-25
+  - id: AUTH-RECEIPT-715
+    product_lane: PL-BUGFIX
+    objective: Scope missing Browser receipts and recover the original task without replay
+    plan: docs/dev/maintenance/auth-receipt715.md
+    branch: fix/auth-receipt-715
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/auth-receipts#715]
+    plan_state: IN_PROGRESS
+    custody_state: ACTIVE_WORKTREE
+    dependencies: [TERMINAL-REQUEST-619]
+    overlaps: [TERMINAL-REQUEST-619, P318]
+    reconciled_overlaps: ["AUTH-RECEIPT-715 owns the Browser task briefing dispatch scope and exact-original reconciliation. Preserve existing terminal dispatcher and protected observation contracts."]
+    validation_status: "Combined af193b66 on main 9176beac passes 25 relevant #715 and #720 Rust cases, strict Rust quality, client and docs checks. The same four standalone return fixtures fail on main and the candidate. Installed and provider qualification remain open."
+    updated_at: 2026-12-24
+  - id: TERMINAL183
+    product_lane: PL-BUGFIX
+    objective: Retire exact Agent Browser machinery while preserving explicitly selected browsers
+    plan: docs/dev/maintenance/terminal-shutdown183.md
+    branch: fix/terminal-shutdown-183
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#183]
+    plan_state: CLOSED
+    custody_state: INTEGRATED
+    dependencies: []
+    overlaps: [P239]
+    reconciled_overlaps: ["TERMINAL183 owns terminal shutdown execution and receipts. P239 remains historical graceful-exit evidence."]
+    validation_status: "Isolated Chrome preservation, release, replay and exact cleanup passed. See terminal-shutdown183.md for bounds."
+    updated_at: 2026-12-24
   - id: P318
     product_lane: PL-PLATFORM
     objective: Protect browser observations using shared Sanitizer
@@ -995,15 +1041,15 @@ lanes:
     branch: fix/idle-activity-publication
     target: main
     accountable_owner: ecochran76
-    work_items: [CochranResearchGroup/agent-browser#562]
+    work_items: [CochranResearchGroup/agent-browser#562, CochranResearchGroup/agent-browser#1043]
     plan_state: ACTIVE
     custody_state: ACTIVE_WORKTREE
     dependencies: [P300]
     overlaps: [P300-RECOVERY, P300-OPERATOR-DIAGNOSIS]
     reconciled_overlaps: ["Reuse canonical checkout; primary owns source/tests/docs after delegated worker stopped on a network-permission error. Completed source-provider checkout and sealed artifacts remain untouched. Calendar owner keeps live provider work; no competing install or replay."]
-    validation_status: Real SQLite changed-state lost-reply RED repaired; 41 distinct regressions, typed-cause and receipt rollback/window controls pass. Integrated format and strict Clippy pass; docs build and policy checks pass. Source only; live workflow remains open.
+    validation_status: Real SQLite changed-state lost-reply RED repaired; 41 distinct regressions, typed-cause and receipt rollback/window controls pass. Integrated format and strict Clippy pass; docs build and policy checks pass. Source repair complete in PR 564. Issue 1043 retains attribution and live workflow acceptance.
     limitations: ["No source diagnosis inferred from generic error label", "No browser/form/body reads, state clear, provider action replay or runtime effect", "P300 donor human-verification gate and final review/TDD remain unchanged"]
-    updated_at: 2026-11-07
+    updated_at: 2026-12-24
   - id: P300-OPERATOR-DIAGNOSIS
     product_lane: PL-BUGFIX
     objective: Reconcile publication differences internally while preserving valid work and uncertain operations

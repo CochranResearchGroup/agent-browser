@@ -5819,6 +5819,8 @@ agent-browser install - Install browser binaries
 
 Usage: agent-browser install [--with-deps] [--with-remote-view-privileges]
        agent-browser install workstation <--dry-run|--apply> [--json] [--progress-json] [--force-browserless-upgrade] [--runtime-replacement-policy <preserve|full-shutdown>] [--expected-runtime-replacement-plan-digest <sha256>] [--dashboard-port <port>] [--guacamole-port <port>]
+       agent-browser install workstation shutdown plan [--preserve <browser-id>] [--close <browser-id>] [--json]
+       agent-browser install workstation shutdown apply --plan <path> --expected-digest <sha256> [--json]
        agent-browser install workstation status [--json]
        agent-browser install workstation recover --transaction-id <id> [--json]
        agent-browser install workstation finalize [--json]
@@ -6170,6 +6172,12 @@ Options:
                        Preserve live runtime continuity by default, or explicitly close owned runtime sessions
   --expected-runtime-replacement-plan-digest <sha256>
                        Optional full-shutdown target pin; if supplied, must equal the current observed plan digest
+  --preserve <browser-id>
+                       Keep the exact browser externally occupied during workstation shutdown (repeatable)
+  --close <browser-id> End and close a positively owned browser during workstation shutdown (repeatable)
+  --plan <path>        Read the reviewed workstation shutdown JSON plan
+  --expected-digest <sha256>
+                       Bind shutdown apply to the reviewed plan digest
   --dashboard-port <port>
                        Set the workstation dashboard port (default: 4848)
   --guacamole-port <port>
@@ -6184,6 +6192,9 @@ Options:
                        Exact runtimeCensusDigest from transaction inspect, or none when null
   --json               Output install or doctor results as JSON
 
+Workstation shutdown apply requires exact retirement targets. Active managed
+systemd user units block apply until their invocation can be addressed safely.
+
 Examples:
   agent-browser install
   agent-browser install chromiumQ
@@ -6195,6 +6206,8 @@ Examples:
   agent-browser install workstation --apply --json
   agent-browser install workstation --apply --json --progress-json 2>install-progress.jsonl
   agent-browser install workstation --apply --force-browserless-upgrade --json
+  agent-browser install workstation shutdown plan --preserve <browser-id> --json
+  agent-browser install workstation shutdown apply --plan <private-absolute-path> --expected-digest <sha256> --json
   agent-browser install workstation --dry-run --runtime-replacement-policy full-shutdown --json
   agent-browser install workstation --apply --runtime-replacement-policy full-shutdown --expected-runtime-replacement-plan-digest <sha256> --json
   agent-browser install workstation live --json  # Advisory live-work observation
@@ -6505,6 +6518,8 @@ Usage: agent-browser remote-view open [url] [options]
 
 Compatible Remote View gateways open administrator handoffs on the verified desktop generation without waiting for browser focus.
 When existing assignments have no observable viewing target, a fresh browser open requests another desktop until it finds a usable one or reaches the pool limit, provided the previous acquisition is confirmed. A confirmed replacement remains eligible if another desktop leaves the pool. Before reporting that no target is usable, a fresh open rechecks transient observation failures once. At the limit, restore a viewing target or make capacity available before opening again.
+For Native target or focus failures, check failure.providerCause. viewer_mapping_pending means Remote View has not confirmed the desktop connection. verification_overdue means its readiness proof expired. Check the original desktop before retrying. Focus may already have changed.
+
 On remote_view_pool_provisioning_failed, submit a fresh browser open once Remote View provisioning is available (use a new request ID if supplied). Read the failure_log by occurrenceId for the provider cause and executable inspection.
 Resolve addresses an existing logical handoff and refuses explicitly closed tasks.
 A valid link recreates an automatically expired task tab from retained intent.
@@ -7500,6 +7515,7 @@ Commands:
   host-task TASK    Read app metadata
   task-briefing TASK Read retained task context without browser effects
   host-control TASK status|view reads any retained managed task; standalone return verifies the original process and freshly observes the same target before release; reconcile checks exact owned task and terminal dispatcher; takeover/override require hosted app binding.
+  Status and task briefing include pending Browser dispatch scope. An exact terminal peer checkbox can qualify as other_target.
   Task briefing processPid is retained metadata; authentication verifies current physical ownership separately.
   Task briefing reports the effective tab inactivity window, qualified deadline, and current retention holds when available.
   task-operation TASK REQUEST [reconcile] Inspect original outcome, action and time. Reconcile checks new evidence without repeating input.
@@ -8562,7 +8578,8 @@ Environment:
   AGENT_BROWSER_STABLE_TIME_CLIENT
                                  Absolute supported Native freshness client config (default: ~/.local/share/stable-time/client.json)
   AGENT_BROWSER_STABLE_TIME_BINARY
-                                 Supported Native freshness executable (default: stable-time); no guest-clock fallback
+                                 Supported Native freshness executable (standalone default: stable-time)
+                                 Workstation and generated development installations use their generation launcher.
   AGENT_BROWSER_LATENCY_PHASE    Optional StableTime phase: routing, state_read, readiness, startup_lock, cdp, persistence, queue
   AGENT_BROWSER_LATENCY_STABLE_TIME_CLIENT
                                  Absolute supported StableTime MCP client config; selected samples only, no guest-time fallback

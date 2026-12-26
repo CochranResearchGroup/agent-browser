@@ -54,6 +54,19 @@ Compact host snapshots/events include current controller ownership, epoch,
 pending-outcome count, a bounded outcome sample and the latest attributable change.
 The private durable journal retains full request outcomes and change history.
 
+Status, view and task briefing project the same browser-wide pending count.
+Each returned request carries `dispatchScope` for the requested task.
+`{"kind":"other_target","proof":"terminal_checkbox_dispatch","tabId":"…","targetId":"…","processPid":123}`
+requires matching producer completion and a terminal dispatcher flight for
+an original CDP checkbox action on a distinct retained target of the same
+live process and control epoch. The proof names the requested task's tab,
+not the peer's tab. Other flights carry `{"kind":"browser"}`. The controller
+owner, epoch, exact target and untruncated pending set must be rechecked before
+a consumer relies on this projection. Browser dispatch scope carries no claim
+about the website effect, account identity or credential admission. An active
+task-operation receipt still binds reconciliation to its exact original task
+after the dispatcher exits.
+
 This is a cooperative control contract. Agent Browser coordinates its supported
 routes and gives direct controllers current status. It cannot intercept arbitrary
 OS input or unmanaged CDP clients. Such controllers must stop dispatch when human

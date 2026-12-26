@@ -11,7 +11,10 @@ use std::io::Read;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use agent_browser_service_model::BrowserSessionState;
+use agent_browser_service_model::{
+    BrowserSessionState, BrowserTaskOperation, BrowserTaskOperationState, ManagedBrowserSession,
+    ManagedBrowserTab,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -206,7 +209,10 @@ pub(crate) fn read(browser_id: &str) -> Result<Control, String> {
 }
 
 pub(crate) fn metadata(browser_id: &str) -> Result<Value, String> {
-    let control = read(browser_id)?;
+    Ok(control_metadata(&read(browser_id)?))
+}
+
+fn control_metadata(control: &Control) -> Value {
     let pending = control
         .flights
         .iter()
@@ -217,27 +223,109 @@ pub(crate) fn metadata(browser_id: &str) -> Result<Value, String> {
             )
         })
         .collect::<Vec<_>>();
-    Ok(
-        json!({"epoch":control.epoch,"owner":if control.human {"human"} else if control.awaiting_observation {"awaiting_observation"} else {"agent"},
+    json!({"epoch":control.epoch,"owner":if control.human {"human"} else if control.awaiting_observation {"awaiting_observation"} else {"agent"},
         "pauseReads":control.pause_reads,"cooperativeOnly":true,"actor":control.actor,
         "agentInteractionActive":!control.human && control.flights.values().any(|state| state == "dispatched"),
-        "humanCoordination":human_handoff::coordination_metadata(&control),
-        "pendingOutcomeCount":pending.len(),"pendingOutcomes":pending.iter().take(32).map(|(id,state)|json!({"requestId":id,"state":state})).collect::<Vec<_>>(),"outcomesTruncated":pending.len()>32,"lastChange":control.audit.last()}),
+        "humanCoordination":human_handoff::coordination_metadata(control),
+        "pendingOutcomeCount":pending.len(),"pendingOutcomes":pending.iter().take(32).map(|(id,state)|json!({"requestId":id,"state":state})).collect::<Vec<_>>(),"outcomesTruncated":pending.len()>32,"lastChange":control.audit.last()})
+}
+
+/// Qualify dispatch scope relative to the requested task. The browser-wide
+/// journal remains intact. A distinct tab alone cannot establish independence.
+pub(crate) fn task_metadata(
+    control: &Control,
+    store: &BrowserSessionSqliteStore,
+    state: &BrowserSessionState,
+    task: &ManagedBrowserSession,
+) -> Value {
+    let mut metadata = control_metadata(control);
+    if let Some(rows) = metadata["pendingOutcomes"].as_array_mut() {
+        for row in rows {
+            row["dispatchScope"] = peer_checkbox_dispatch(store, state, task, control, row)
+                .unwrap_or_else(|| json!({"kind":"browser"}));
+        }
+    }
+    metadata
+}
+
+/// A completed CDP checkbox dispatch can be disjoint at the Browser input
+/// boundary. The page can still run arbitrary event handlers. Consumers need
+/// their own policy, account and site evidence before a receiving effect.
+fn peer_checkbox_dispatch(
+    store: &BrowserSessionSqliteStore,
+    state: &BrowserSessionState,
+    task: &ManagedBrowserSession,
+    control: &Control,
+    flight: &Value,
+) -> Option<Value> {
+    if control.human || control.awaiting_observation || flight["state"] != "uncertain_no_replay" {
+        return None;
+    }
+    let request_id = flight["requestId"].as_str()?;
+    control
+        .owners
+        .get(request_id)
+        .filter(|(pid, start)| *pid > 0 && !start.is_empty())?;
+    let original = unique_original(state, request_id).ok().flatten()?;
+    if !matches!(original.action.as_str(), "check" | "uncheck")
+        || !terminal_dispatch_record(original)
+        || original.control_epoch != control.epoch
+        || original.task_id == task.id
+        || !original_matches_target(store, state, &task.browser_id, original)
+    {
+        return None;
+    }
+    let browser = state.browsers.get(&task.browser_id)?;
+    let tab = current_task_tab(state, task)?;
+    if task.profile_id != browser.profile_id
+        || !browser.active_session_ids.contains(&task.id)
+        || !browser.active_session_ids.contains(&original.task_id)
+        || tab.id == original.tab_id
+        || tab.target_id == original.target_id
+        || state.tabs.iter().any(|(id, candidate)| {
+            candidate.browser_id == browser.id
+                && ((candidate.target_id == tab.target_id && id != &tab.id)
+                    || (candidate.target_id == original.target_id && id != &original.tab_id))
+        })
+        || !crate::process_identity::assess_process_ownership(
+            original.process_identity.as_ref(),
+            crate::process_identity::observe_process(browser.pid),
+            crate::process_identity::LegacyProfileProof::Unproven,
+        )
+        .authorizes_adoption()
+    {
+        return None;
+    }
+    Some(
+        json!({"kind":"other_target","proof":"terminal_checkbox_dispatch",
+        "tabId":tab.id,"targetId":tab.target_id,"processPid":browser.pid}),
     )
+}
+
+fn current_task_tab<'a>(
+    state: &'a BrowserSessionState,
+    task: &ManagedBrowserSession,
+) -> Option<&'a ManagedBrowserTab> {
+    let tab_id = task.current_tab_id.as_ref()?;
+    state.tabs.get(tab_id).filter(|tab| {
+        &tab.id == tab_id
+            && tab.browser_id == task.browser_id
+            && tab.session_id == task.id
+            && !tab.target_id.is_empty()
+    })
 }
 
 /// Original unresolved or explicitly uncertain requests remain useful after
 /// reconciliation. These are browser-scoped references, never retry authority.
-pub(crate) fn uncertain_operation_references(browser_id: &str) -> Result<Value, String> {
-    let control = read(browser_id)?;
+pub(crate) fn uncertain_operation_references(control: &Control) -> Value {
     let rows = control
         .flights
         .iter()
         .filter(|(_, state)| state.as_str() != "observed_completed");
     let count = rows.clone().count();
-    Ok(json!({"truncated":count > 32,"operations":rows.take(32)
+    json!({"truncated":count > 32,"operations":rows.take(32)
         .map(|(id, state)| json!({"source":"cooperative_control","scope":"browser",
-            "operationId":id,"state":state,"retryAllowed":false})).collect::<Vec<_>>()}))
+            "operationId":id,"state":state,"retryAllowed":false})).collect::<Vec<_>>()})
 }
 
 pub(crate) fn observation(action: &str) -> bool {
@@ -624,63 +712,58 @@ pub(crate) fn observed(browser_id: &str, expected: u64) -> Result<(), String> {
     })
 }
 
-/// Read existing producer provenance; never create a completion or accept caller
-/// supplied evidence. Restrict the live-supervisor exception to terminal ordinary
-/// journal-eligible requests. Native input and unjournaled uncertainty retain
-/// positive-dispatcher-exit rules.
-/// Completion presence is producer bookkeeping, not trusted guest elapsed time;
-/// the terminal dispatcher flight, exact original and fresh observation remain required.
-fn completed_ordinary_request(
-    browser_id: &str,
-    caller_task_id: &str,
-    expected: u64,
+fn unique_original<'a>(
+    state: &'a BrowserSessionState,
     request_id: &str,
-) -> bool {
-    let Ok(path) = BrowserSessionSqliteStore::default_sqlite_path() else {
-        return false;
-    };
-    let Ok(store) = BrowserSessionSqliteStore::open_read_only(&path) else {
-        return false;
-    };
-    let Ok(state) = store.load_session_state() else {
-        return false;
-    };
-    let originals: Vec<_> = state
+) -> Result<Option<&'a BrowserTaskOperation>, String> {
+    let mut candidates = state
         .task_operations
-        .values()
-        .filter_map(|rows| rows.get(request_id))
-        .collect();
-    let [original] = originals.as_slice() else {
-        return false;
+        .iter()
+        .filter_map(|(task_id, rows)| rows.get(request_id).map(|original| (task_id, original)));
+    let Some((task_id, original)) = candidates.next() else {
+        return Ok(None);
     };
+    if &original.task_id != task_id
+        || original.request_id != request_id
+        || candidates.next().is_some()
+    {
+        return Err("browser_control_original_operation_ambiguous".into());
+    }
+    Ok(Some(original))
+}
+
+fn original_matches_target(
+    store: &BrowserSessionSqliteStore,
+    state: &BrowserSessionState,
+    browser_id: &str,
+    original: &BrowserTaskOperation,
+) -> bool {
     let Some(task) = state.sessions.get(&original.task_id) else {
         return false;
     };
     let Some(browser) = state.browsers.get(browser_id) else {
         return false;
     };
-    let Some(tab) = state.tabs.get(&original.tab_id) else {
+    let Some(tab) = current_task_tab(state, task) else {
         return false;
     };
-    original.task_id == caller_task_id
-        && super::browser_task_operations::eligible_action(&original.action)
-        && original.state == agent_browser_service_model::BrowserTaskOperationState::Uncertain
-        && original.completed_at_ms.is_some()
-        // Current expected epoch is already matched to the current control
-        // generation by reconcile_ready. Historical completed originals keep
-        // their immutable earlier epoch across actual human takeover/return.
-        && original.control_epoch <= expected
-        && original.browser_id == browser_id
-        && original.request_id == request_id
-        && original.profile_id == task.profile_id
+    original.browser_id == browser_id
+        && browser.id == browser_id
+        && browser.profile_id == task.profile_id
+        && task.id == original.task_id
         && task.browser_id == browser_id
-        && task.current_tab_id.as_ref() == Some(&original.tab_id)
-        && tab.browser_id == browser_id
-        && tab.session_id == task.id
+        && original.profile_id == task.profile_id
+        && tab.id == original.tab_id
         && tab.target_id == original.target_id
         && original.process_pid == browser.pid
         && original.process_identity.is_some()
-        && store.original_browser_identity(&state, browser) == original.process_identity
+        && store.original_browser_identity(state, browser) == original.process_identity
+}
+
+/// The owner completion marker is diagnostic bookkeeping. Only the independent
+/// control flight transition can establish that the dispatcher returned.
+fn terminal_dispatch_record(original: &BrowserTaskOperation) -> bool {
+    original.state == BrowserTaskOperationState::Uncertain && original.completed_at_ms.is_some()
 }
 
 /// Read-first admission: terminal ordinary requests may use existing completion proof;
@@ -713,25 +796,43 @@ fn reconcile_ready(
         .get(request_id)
         .filter(|(pid, start)| *pid > 0 && !start.is_empty())
         .ok_or("browser_control_dispatch_owner_unknown")?;
-    // Only the dispatch owner writes this terminal flight state after its run
-    // returns. A task completion timestamp alone can also follow a lost reply.
+    let path = BrowserSessionSqliteStore::default_sqlite_path()?;
+    let store = BrowserSessionSqliteStore::open_read_only(&path)?;
+    let state = store.load_session_state()?;
+    let original = unique_original(&state, request_id)?;
+    let caller_matches = original.is_none_or(|original| {
+        original.task_id == caller_task_id
+            && original.control_epoch <= expected
+            && original_matches_target(&store, &state, browser_id, original)
+    });
+    // Historical originals keep their earlier epoch across human takeover and
+    // return. A private input still needs positive dispatcher absence.
     if outcome == "uncertain_no_replay"
-        && completed_ordinary_request(browser_id, caller_task_id, expected, request_id)
+        && caller_matches
+        && original.is_some_and(|original| {
+            super::browser_task_operations::eligible_action(&original.action)
+                && terminal_dispatch_record(original)
+        })
     {
         return Ok(());
     }
-    match crate::process_identity::observe_process(*pid) {
-        crate::process_identity::ProcessObservation::Missing => Ok(()),
-        crate::process_identity::ProcessObservation::Observed(process)
-            if process
-                .start_token
-                .as_ref()
-                .is_some_and(|actual| actual != start) =>
-        {
-            Ok(())
-        }
-        _ => Err("browser_control_dispatch_still_in_flight".into()),
+    let dispatcher_absent = match crate::process_identity::observe_process(*pid) {
+        crate::process_identity::ProcessObservation::Missing => true,
+        crate::process_identity::ProcessObservation::Observed(process) => process
+            .start_token
+            .as_ref()
+            .is_some_and(|actual| actual != start),
+        _ => false,
+    };
+    if !dispatcher_absent {
+        return Err("browser_control_dispatch_still_in_flight".into());
     }
+    // Process exit proves quiescence, even for legacy control-only records.
+    // When the original is available, it still binds reconciliation to its task.
+    if !caller_matches {
+        return Err("browser_control_original_operation_scope_changed".into());
+    }
+    Ok(())
 }
 
 /// Check the retained original before a fresh existing-target observation.

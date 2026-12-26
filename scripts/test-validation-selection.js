@@ -11,6 +11,9 @@ function selection(files, options) {
 }
 
 for (const [file, job] of [
+  ['scripts/lib/stable-time-launcher.sh', 'repositoryTooling'],
+  ['scripts/lib/terminal-shutdown-process.js', 'workstation'],
+  ['scripts/test-terminal-shutdown-process.js', 'workstation'],
   ['scripts/test-native-checkbox-assistance.js', 'serviceClient'],
   ['scripts/test-native-saved-login.js', 'serviceClient'],
   ['scripts/test-authentication-skills.mjs', 'serviceClient'],
@@ -252,3 +255,8 @@ for (const file of ['scripts/test-dashboard-sanitizer.cjs', 'scripts/test-dashbo
   assert.deepEqual(selection([file]).unknownFiles, []);
   assert.equal(selection([file]).jobs.dashboard, true);
 }
+
+const leaseArchitecture = selection(['scripts/test-lease-authority-crate-architecture.js']);
+assert.deepEqual(leaseArchitecture.unknownFiles, []);
+assert.equal(leaseArchitecture.tier, 'broad');
+assert(leaseArchitecture.rustCompartments.includes('lease-authority'));
