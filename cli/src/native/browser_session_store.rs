@@ -160,6 +160,8 @@ impl BrowserSessionSqliteStore {
 
     /// Read the original, its retention fence and its task state from one
     /// snapshot. A concurrent archival or expiry cannot split this join.
+    /// The state holds live records and this task's operations. Other retained
+    /// history is left out, so never save it or infer absence from it.
     pub(crate) fn task_operation_snapshot(
         &self,
         task: &str,
@@ -175,11 +177,24 @@ impl BrowserSessionSqliteStore {
             .connection
             .unchecked_transaction()
             .map_err(|_| "browser_task_operation_read_begin_failed")?;
-        let state: BrowserSessionState = load_document(
-            &transaction,
-            SESSION_STATE_DOCUMENT,
-            BROWSER_SESSION_STATE_SCHEMA_V1,
-        )?;
+        let mut state = self.load_mode_state()?;
+        let active: Option<String> = transaction
+            .query_row(
+                "SELECT task.value FROM state_documents s,
+                    json_each(s.json,'$.taskOperations') task
+                    WHERE s.kind=?1 AND task.key=?2",
+                params![SESSION_STATE_DOCUMENT, task],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| "browser_task_operation_read_failed")?;
+        if let Some(rows) = active {
+            state.task_operations.insert(
+                task.into(),
+                serde_json::from_str(&rows)
+                    .map_err(|_| "browser_task_operation_document_invalid")?,
+            );
+        }
         let original = match state
             .task_operations
             .get(task)
@@ -829,7 +844,7 @@ impl BrowserSessionSqliteStore {
     /// Fresh ownership projection for mode inspection. History is retained in
     /// storage but is not an input to physical process or owner comparisons.
     /// Keep every other field so new live ownership metadata is not dropped.
-    pub(super) fn load_mode_state(&self) -> Result<BrowserSessionState, String> {
+    pub(crate) fn load_mode_state(&self) -> Result<BrowserSessionState, String> {
         let (schema, json): (String, String) = self
             .connection
             .query_row(
@@ -2031,8 +2046,7 @@ pub(super) fn save_document(
     schema_version: &str,
     value: &impl Serialize,
 ) -> Result<(), String> {
-    let json = serde_json::to_string(value)
-        .map_err(|error| format!("browser_runtime_document_serialize_failed:{error}"))?;
+    let invalid = |error| format!("browser_runtime_document_serialize_failed:{error}");
     // SAVEPOINT is valid in autocommit and inside an owner's existing writer
     // transaction. Archives, schema promotion and publication roll back together;
     // releasing this savepoint never commits an enclosing transaction.
@@ -2045,13 +2059,14 @@ pub(super) fn save_document(
     }
     let result: Result<(), String> = (|| {
         let json = if session {
-            task_operation_archive::strip_archived_json(
-                connection,
-                terminal_history::prepare_json(connection, &json)?,
-            )?
+            let mut value = serde_json::to_value(value).map_err(invalid)?;
+            terminal_history::archive_overflow(connection, &mut value)?;
+            task_operation_archive::strip_archived(connection, &mut value)?;
+            serde_json::to_string(&value)
         } else {
-            json
-        };
+            serde_json::to_string(value)
+        }
+        .map_err(invalid)?;
         // Most writes contain no retained origin, and an already guarded store
         // needs no new document walk. Avoid a second whole-session Rust parse.
         if session && json.contains("\"retentionTime\"") {
@@ -2109,13 +2124,12 @@ fn load_document<T: DeserializeOwned>(
             "browser_runtime_document_schema_unsupported:{kind}:{schema}"
         ));
     }
-    let json = if kind == SESSION_STATE_DOCUMENT {
-        terminal_history::project_json(&json)?
+    if kind == SESSION_STATE_DOCUMENT {
+        serde_json::from_value(terminal_history::project_json(&json)?)
     } else {
-        json
-    };
-    serde_json::from_str(&json)
-        .map_err(|error| format!("browser_runtime_document_invalid:{kind}:{error}"))
+        serde_json::from_str(&json)
+    }
+    .map_err(|error| format!("browser_runtime_document_invalid:{kind}:{error}"))
 }
 
 pub(super) fn load_optional_document<T: DeserializeOwned + Default>(
@@ -2142,13 +2156,12 @@ pub(super) fn load_optional_document<T: DeserializeOwned + Default>(
             "browser_runtime_document_schema_unsupported:{kind}:{schema}"
         ));
     }
-    let json = if kind == SESSION_STATE_DOCUMENT {
-        terminal_history::project_json(&json)?
+    if kind == SESSION_STATE_DOCUMENT {
+        serde_json::from_value(terminal_history::project_json(&json)?)
     } else {
-        json
-    };
-    serde_json::from_str(&json)
-        .map_err(|error| format!("browser_runtime_document_invalid:{kind}:{error}"))
+        serde_json::from_str(&json)
+    }
+    .map_err(|error| format!("browser_runtime_document_invalid:{kind}:{error}"))
 }
 
 fn migration_digest(sources: &[(&Path, Vec<u8>)]) -> String {

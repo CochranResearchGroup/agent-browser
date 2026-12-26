@@ -778,7 +778,11 @@ fn published_headless_process(
     connection: &Connection,
     browser: &agent_browser_service_model::ManagedBrowserInstance,
 ) -> Result<Option<agent_browser_service_model::RecordedProcessIdentity>, LaunchCustodyStoreError> {
-    if current(connection)?.browsers.get(&browser.id) != Some(browser) {
+    if selected_launch_browser(connection, browser)?
+        .browsers
+        .get(&browser.id)
+        != Some(browser)
+    {
         return Err(LaunchCustodyStoreError::Conflict);
     }
     let record: Option<HeadlessLaunchProcess> = load_optional_document(

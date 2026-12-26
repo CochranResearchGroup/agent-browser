@@ -456,14 +456,10 @@ fn address_task_command_impl(
         .map(|_| crate::connection::latency::PhaseCapture::start("state_read"));
     let state = (|| {
         let path = BrowserSessionSqliteStore::default_sqlite_path()?;
-        BrowserSessionSqliteStore::open_read_only(&path)?.load_session_state()
+        BrowserSessionSqliteStore::open_read_only(&path)?.load_mode_state()
     })();
     if let (Some(capture), Some(samples)) = (capture, samples) {
-        crate::connection::latency::finish(
-            capture,
-            "addressed task session snapshot read",
-            samples,
-        );
+        crate::connection::latency::finish(capture, "addressed task live state read", samples);
     }
     let state = state?;
     let task = state

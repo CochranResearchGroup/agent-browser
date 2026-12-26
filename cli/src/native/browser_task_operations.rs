@@ -588,8 +588,8 @@ fn begin_inner(
         .ok_or("browser_task_operation_action_invalid")?
         .to_owned();
     let (state, original) = reader.task_operation_snapshot(task_id, &request_id)?;
-    let has_history = state.task_operations.values().any(|rows| !rows.is_empty())
-        || reader.has_archived_task_operations()?;
+    // Only a missing key consults history: retained originals forbid a new one.
+    let has_history = key_path()?.exists() || reader.has_task_operations()?;
     if let Some(original) = original {
         if original.task_id != task_id || original.request_id != request_id {
             return Err("browser_task_operation_identity_conflict".into());
