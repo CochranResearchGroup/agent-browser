@@ -19,7 +19,7 @@ fn bounded_process(deadline: &str, program: &str) -> Command {
     command
 }
 pub(crate) fn lines(image: &RgbaImage) -> Result<Vec<Value>, String> {
-    if image.width() > 960 || image.height() > 360 {
+    if image.width() > 960 || image.height() > 840 {
         return Err(UNAVAILABLE.into());
     }
     let model_path = "/usr/share/tesseract-ocr/5/tessdata/eng.traineddata";

@@ -890,3 +890,67 @@ fn native_login_perception_dark_submit_refinement596_preserves_tiles_and_refusal
     }
     assert_eq!(outputs[0], outputs[1]);
 }
+
+#[test]
+fn native_login_perception_copies_of_the_intended_account_offer_the_first_row() {
+    let c = corpus_capture(
+        &[(100, 100, 350, 250)],
+        json!([
+            line("Passwords", 110, 115, 100),
+            line("other@example.invalid", 120, 170, 190),
+            line("saved@example.invalid", 120, 220, 190),
+            line("saved@example.invalid", 120, 270, 190)
+        ]),
+    );
+    let r = detect(&c, Some("saved@example.invalid"));
+    assert_eq!(r["status"], "observed", "{r}");
+    let matched = r["controls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["configuredAccountMatch"] == true)
+        .collect::<Vec<_>>();
+    assert_eq!(matched.len(), 1);
+    assert_eq!(matched[0]["bounds"]["y"], 220);
+    // Without an intended account there is still nothing to choose by.
+    assert_eq!(detect(&c, None)["status"], "ambiguous");
+}
+
+#[test]
+fn native_login_perception_compact_popup_offers_the_intended_account_among_others() {
+    let mut c = corpus_capture(
+        &[(100, 100, 240, 117), (100, 218, 240, 38)],
+        json!([
+            line("other@example.invalid", 140, 115, 150),
+            line("saved@example.invalid", 140, 167, 150),
+            line("Manage passwords...", 145, 232, 150)
+        ]),
+    );
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(c["image"]["data"].as_str().unwrap())
+        .unwrap();
+    let mut image = image::load_from_memory(&bytes).unwrap().to_rgba8();
+    for y in [150, 202] {
+        for x in [145, 155, 165, 175] {
+            for dx in 0..4 {
+                for dy in 0..4 {
+                    image.put_pixel(x + dx, y + dy, Rgba([20, 20, 20, 255]));
+                }
+            }
+        }
+    }
+    let mut png = Cursor::new(vec![]);
+    image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    c["capture"]["sha256"] = json!(hex(png.get_ref()));
+    c["image"]["data"] = json!(base64::engine::general_purpose::STANDARD.encode(png.get_ref()));
+    let r = detect(&c, Some("saved@example.invalid"));
+    assert_eq!(r["status"], "observed", "{r}");
+    let matched = r["controls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["configuredAccountMatch"] == true)
+        .collect::<Vec<_>>();
+    assert_eq!(matched.len(), 1);
+    assert_eq!(matched[0]["bounds"]["y"], 167);
+}
