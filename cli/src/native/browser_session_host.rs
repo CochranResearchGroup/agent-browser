@@ -457,30 +457,58 @@ pub(crate) async fn execute_shared_managed_command(
         && optional_string(&command, "browserBuild").is_some()
         && super::browser_session_remote_view::remote_view_settings_present()
     {
-        return execute_shared_remote_view_open(shared, name, command).await;
+        let original = command.clone();
+        let result = execute_shared_remote_view_open(shared, name, command).await;
+        record_managed_outcome(&original, &result);
+        return result;
     }
     tokio::task::spawn_blocking(move || {
-        let mut host = shared
-            .requests
-            .lock()
-            .map_err(|_| "browser_session_host_lock_poisoned")?;
-        if host.is_none() {
-            if !super::browser_session_remote_view::remote_view_settings_present()
-                && !matching_ordinary_session(
-                    &BrowserSessionSqliteStore::default_sqlite()?.load_focus_ownership()?,
-                    &name,
-                    &command,
-                )
-            {
-                return Ok(None);
-            }
-            *host = Some(load_default_browser_session_host()?);
-        }
-        let host = host.as_mut().ok_or("browser_session_host_missing")?;
-        host.execute_managed_command(&name, &command)
+        // Record on this thread: the awaiting caller may already be gone.
+        let result = run_shared_managed_command(&shared, &name, &command);
+        record_managed_outcome(&command, &result);
+        result
     })
     .await
     .map_err(|_| "browser_session_host_join_failed")?
+}
+
+/// `Ok(None)` means another owner handles the command and records its outcome.
+fn record_managed_outcome(
+    command: &serde_json::Value,
+    result: &Result<Option<serde_json::Value>, String>,
+) {
+    let refused = serde_json::json!({"success":false});
+    let response = match result {
+        Ok(Some(response)) => response,
+        Ok(None) => return,
+        Err(_) => &refused,
+    };
+    super::browser_task_operations::record_owner_outcome(command, response);
+}
+
+fn run_shared_managed_command(
+    shared: &SharedBrowserSessionHost,
+    name: &str,
+    command: &serde_json::Value,
+) -> Result<Option<serde_json::Value>, String> {
+    let mut host = shared
+        .requests
+        .lock()
+        .map_err(|_| "browser_session_host_lock_poisoned")?;
+    if host.is_none() {
+        if !super::browser_session_remote_view::remote_view_settings_present()
+            && !matching_ordinary_session(
+                &BrowserSessionSqliteStore::default_sqlite()?.load_focus_ownership()?,
+                name,
+                command,
+            )
+        {
+            return Ok(None);
+        }
+        *host = Some(load_default_browser_session_host()?);
+    }
+    let host = host.as_mut().ok_or("browser_session_host_missing")?;
+    host.execute_managed_command(name, command)
 }
 
 /// Explicit managed closure never falls back to a different daemon or launches
