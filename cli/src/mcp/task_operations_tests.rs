@@ -1895,3 +1895,251 @@ fn exhausted_task_investigations_stop_and_operator_can_recheck_without_input() {
     drop(store);
     crate::test_utils::remove_owned_fixture_dir(&directory).unwrap();
 }
+
+/// Dispatch one click and lose the client before it can record the reply.
+/// Returns the sealed command that the runtime owner received.
+#[cfg(target_os = "linux")]
+fn dispatch_click_and_lose_client(request_id: &str) -> Value {
+    let params = json!({"name":"browser_click","arguments":{"taskId":"task","selector":"#submit","requestId":request_id}});
+    let mut dispatched = None;
+    let lost = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        task_operations::with_context(Some(&params), || {
+            let _ =
+                task_operations::transport(json!({"action":"click","selector":"#submit"}), |c| {
+                    dispatched = Some(c);
+                    std::panic::resume_unwind(Box::new("client exited"))
+                });
+            Ok(Value::Null)
+        })
+    }));
+    assert!(lost.is_err(), "The client must exit before completion");
+    dispatched.expect("The click must reach the owner")
+}
+
+#[cfg(target_os = "linux")]
+fn assert_click_never_replays(request_id: &str) {
+    let params = json!({"name":"browser_click","arguments":{"taskId":"task","selector":"#submit","requestId":request_id}});
+    task_operations::with_context(Some(&params), || {
+        let replay =
+            task_operations::transport(json!({"action":"click","selector":"#submit"}), |_| {
+                panic!("The original click must never be sent again")
+            })
+            .unwrap();
+        assert_eq!(replay.data.unwrap()["dispatchAttempted"], false);
+        Ok(Value::Null)
+    })
+    .unwrap();
+}
+
+#[cfg(target_os = "linux")]
+fn reconcile_click(request_id: &str) -> Value {
+    let public = task_operations::call(
+        &json!({"taskId":"task","params":{"operation":"reconcile","requestId":request_id}}),
+        "fixture",
+    )
+    .unwrap();
+    serde_json::from_str::<Value>(public["content"][0]["text"].as_str().unwrap()).unwrap()["data"]
+        .clone()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn owner_completion_settles_a_click_whose_client_exited() {
+    use crate::native::browser_task_operations::finish_from_owner;
+    with_task_transport_fixture(|| {
+        let command = dispatch_click_and_lose_client("lost-client");
+        let read = || task_operations::lookup("task", "lost-client").unwrap();
+        assert_eq!(read()["operation"]["state"], "pending");
+        assert_eq!(
+            read()["nextAction"],
+            "inspect_current_task_do_not_replay_original"
+        );
+
+        let mut forged = command.clone();
+        forged["taskOperationExpected"]["dispatchSeal"] = json!("00");
+        assert_eq!(
+            finish_from_owner(&forged, &json!({"success":true})).unwrap_err(),
+            "browser_task_operation_seal_invalid"
+        );
+        assert_eq!(read()["operation"]["state"], "pending");
+
+        finish_from_owner(
+            &command,
+            &json!({"success":true,"data":{"private":"canary"}}),
+        )
+        .unwrap();
+        let settled = read();
+        assert_eq!(settled["operation"]["state"], "owner_acknowledged");
+        assert_eq!(settled["operation"]["targetId"], "target");
+        assert!(settled["operation"]["completedAtMs"].is_u64());
+        assert!(!settled.to_string().contains("canary"));
+        // A repeated or contradictory owner report cannot change the outcome.
+        finish_from_owner(&command, &json!({"success":false})).unwrap();
+        assert_eq!(read(), settled);
+        assert_click_never_replays("lost-client");
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn owner_completion_after_a_lost_reply_replaces_the_unknown_outcome() {
+    use crate::native::browser_task_operations::finish_from_owner;
+    with_task_transport_fixture(|| {
+        let params = json!({"name":"browser_click","arguments":{"taskId":"task","selector":"#submit","requestId":"late-reply"}});
+        let mut dispatched = None;
+        task_operations::with_context(Some(&params), || {
+            assert!(task_operations::transport(
+                json!({"action":"click","selector":"#submit"}),
+                |command| {
+                    dispatched = Some(command);
+                    Err("Failed to read: timed out".into())
+                }
+            )
+            .is_err());
+            Ok(Value::Null)
+        })
+        .unwrap();
+        let command = dispatched.unwrap();
+        assert_eq!(
+            reconcile_click("late-reply")["operation"]["investigation"]["status"],
+            "exhausted"
+        );
+        finish_from_owner(&command, &json!({"success":false})).unwrap();
+        assert_eq!(
+            task_operations::lookup("task", "late-reply").unwrap()["operation"]["state"],
+            "uncertain"
+        );
+        finish_from_owner(&command, &json!({"success":true})).unwrap();
+        let settled = task_operations::lookup("task", "late-reply").unwrap();
+        assert_eq!(settled["operation"]["state"], "owner_acknowledged");
+        assert!(settled["operation"]["investigation"].is_null());
+        assert_click_never_replays("late-reply");
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn lost_owner_and_client_become_an_unknown_outcome_only_after_the_reply_allowance() {
+    use crate::native::browser_session_store::BrowserSessionSqliteStore;
+    with_task_transport_fixture(|| {
+        dispatch_click_and_lose_client("lost-both");
+        assert_eq!(
+            reconcile_click("lost-both")["operation"]["state"],
+            "pending"
+        );
+        BrowserSessionSqliteStore::default_sqlite()
+            .unwrap()
+            .mutate_session_state(|state| {
+                let row = state
+                    .task_operations
+                    .get_mut("task")
+                    .unwrap()
+                    .get_mut("lost-both")
+                    .unwrap();
+                row.created_at_ms -= 301_000;
+                Ok(())
+            })
+            .unwrap();
+        let waiting = task_operations::lookup("task", "lost-both").unwrap();
+        assert_eq!(waiting["operation"]["state"], "pending");
+        assert_eq!(waiting["nextAction"], "reconcile_original_outcome");
+        let unknown = reconcile_click("lost-both");
+        assert_eq!(unknown["operation"]["state"], "uncertain");
+        assert_eq!(unknown["operation"]["retryAllowed"], false);
+        assert_eq!(
+            unknown["operation"]["investigation"]["label"],
+            "Outcome unknown"
+        );
+        assert_click_never_replays("lost-both");
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn control_plane_records_the_outcome_when_the_caller_disconnects() {
+    use crate::native::{
+        action_runtime::DaemonState,
+        control_plane::ControlPlaneWorker,
+        service_store::{LockedServiceStateRepository, ServiceStateRepository},
+    };
+    with_task_transport_fixture(|| {
+        let mut command = dispatch_click_and_lose_client("worker-click");
+        // The fixture has no reachable browser, so this click must fail safely.
+        command["executablePath"] = json!("/nonexistent/owned-fixture-browser");
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let worker = ControlPlaneWorker::start(DaemonState::new());
+            let caller = {
+                let worker = worker.clone();
+                tokio::spawn(async move { worker.submit(command).await })
+            };
+            // Cancelling earlier could mean the owner never received the click.
+            let accepted = || {
+                LockedServiceStateRepository::default_json()
+                    .unwrap()
+                    .load_snapshot()
+                    // The worker can hold the state lock past this read's limit.
+                    .is_ok_and(|state| state.jobs.contains_key("worker-click"))
+            };
+            // Generous limits: this checks the recorded result, not host speed.
+            for _ in 0..2400 {
+                if accepted() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            assert!(accepted(), "The owner must accept the click first");
+            caller.abort();
+            for _ in 0..2400 {
+                if task_operations::lookup("task", "worker-click").unwrap()["operation"]["state"]
+                    != "pending"
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            worker.shutdown().await;
+            let services = LockedServiceStateRepository::default_json()
+                .unwrap()
+                .load_snapshot()
+                .unwrap();
+            assert!(
+                services.jobs["worker-click"].terminal_outcome.is_some(),
+                "The owner must finish the click"
+            );
+            // Shutdown drains the worker, so this read cannot race its write.
+            assert_eq!(
+                task_operations::lookup("task", "worker-click").unwrap()["operation"]["state"],
+                "uncertain"
+            );
+        });
+        assert_click_never_replays("worker-click");
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn managed_owner_records_the_outcome_when_the_caller_disconnects() {
+    use crate::native::browser_session_host::execute_shared_managed_command;
+    with_task_transport_fixture(|| {
+        // This route answers retained tasks without a control-plane job.
+        let command = dispatch_click_and_lose_client("managed-click");
+        let handled =
+            tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(execute_shared_managed_command(
+                    Default::default(),
+                    "capture-lane".into(),
+                    command,
+                ));
+        // The fixture browser has no page connection, so the owner must refuse.
+        assert!(
+            !matches!(handled, Ok(None)),
+            "The managed owner must answer"
+        );
+        assert_eq!(
+            task_operations::lookup("task", "managed-click").unwrap()["operation"]["state"],
+            "uncertain"
+        );
+        assert_click_never_replays("managed-click");
+    });
+}

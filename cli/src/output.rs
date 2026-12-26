@@ -7519,6 +7519,7 @@ Commands:
   Task briefing processPid is retained metadata; authentication verifies current physical ownership separately.
   Task briefing reports the effective tab inactivity window, qualified deadline, and current retention holds when available.
   task-operation TASK REQUEST [reconcile] Inspect original outcome, action and time. Reconcile checks new evidence without repeating input.
+                                   The owner records its result even if the client exits first. If the owner also stopped, reconcile records an unknown outcome.
   failure-recovery JSON Inspect/packet/history/run/reconcile; live configure maxAttempts/maxNoProgress with actor/reason
   Retention/popup limits: live maximumRetentionClaims=4096, maximumPopupAdmissions=64; released history retained
   Popup overflow: bounded admission plus deferredEligibleTargetCount; increase policy and refresh same task
