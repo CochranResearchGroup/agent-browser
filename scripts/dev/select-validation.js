@@ -136,7 +136,7 @@ function selectRecommendations(files, base) {
   }
 
   if (files.some(file => file === 'scripts/test-dashboard-sanitizer.cjs' ||
-    file.endsWith('/sanitizer-session-status.tsx') || file.endsWith('/compact-native-workspace.tsx'))) {
+    file.endsWith('/sanitizer-shield.tsx') || file.endsWith('/compact-native-workspace.tsx'))) {
     add('node scripts/test-dashboard-sanitizer.cjs', 'selected operator status and shared editor access');
   }
   if (files.some(file => file === 'scripts/test-dashboard-sanitizer-shield.cjs' ||

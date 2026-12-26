@@ -4826,6 +4826,7 @@ verifies authenticated intended-account access. Semantic workers are exceptional
 fallbacks outside this deterministic routine. Current source/image proofs do not
 replace separately authorized installed saved-password acceptance.
 
+Nested login outlines require same-frame boundary or bounded connected-field proof; conflicting mask/value evidence stays unverified. Distinct controls retain ambiguity.
 
 ## Build readiness
 
@@ -5071,6 +5072,11 @@ Native checkbox, login and image input uses owner-minted StableTime `serviceTime
 
 `AGENT_BROWSER_STABLE_TIME_CLIENT` selects an absolute supported client configuration (default `~/.local/share/stable-time/client.json`); `AGENT_BROWSER_STABLE_TIME_BINARY` selects its executable. Workstation and generated development installations use the launcher bundled with their generation. Standalone callers default to `stable-time`. Credentials remain inside that private supported client. Each helper exchange is bounded to five seconds. Helper/configuration failure is not proof that the StableTime service is down. No local host-counter bridge or guest-clock extrapolation is used.
 
+Workstation and generated development installations use their generation's
+StableTime launcher. If freshness reports a client failure,
+check the launcher and the user's StableTime `current` client before treating
+it as a service outage.
+
 ## Running job deadline evidence
 
 Running job readback may include `deadlineEvidence.state: "unqualified_legacy_start"` and `automaticTerminalization: false`. Legacy guest-clock timestamps cannot prove elapsed execution time and no longer cause automatic terminalization. Inspect the exact original job with `agent-browser --json service jobs --id JOB`. Active-owner cancellation and positive process-exit reconciliation keep their existing proof requirements; inspection does not authorize replay. Persisted qualified deadline auto-finalization is not implemented by this change.
@@ -5313,6 +5319,12 @@ The green arrow controls fresh agent input. Read it with `browser_control` opera
 
 If browser_open is absent, report missing MCP integration and use installed CLI help while configuring the client. Preserve task IDs, profiles, peers and uncertain originals. Read [CLI fallback](cli-and-service.md#cli-fallback) before maintenance, closed-task recovery or fallback commands.
 
+Inspect pending `dispatchScope` in the briefing or `browser_control` status. `other_target` with `terminal_checkbox_dispatch` proves disjoint Browser dispatch on the bound task. Application and private-input authority still require their own evidence.
+
+For `service_job_lookup_interrupted`, the service recorded a stopped read-only lookup without replay. Inspect the exact job with `agent-browser --json service jobs --id JOB`. Submit a new query only with current authorization.
+
+After a reattached browser closes, the service retries exit observations for up to five seconds. If the result is uncertain, use the recovery action returned with the error.
+
 ## Supervised Sanitizer sessions
 
 Use `snapshot` to get protected accessibility rows and fresh element references.
@@ -5357,6 +5369,30 @@ carry no operator authority. The authenticated operator host can launch
 `agent-browser sanitizer status --operator` through its private connected
 descriptor.
 
+The operator host keeps master, global default and profile choices in private
+state. It launches `sanitizer settings --operator` to read them or
+`sanitizer settings master off --operator` to restore ordinary automation
+during an outage. An authenticated operator can direct Codex to change a
+persistent setting. Redeem only the exact `sanitizer settings … --delegation-id ID`
+command authorized by the trusted host. Refresh references after the change.
+Redeem `sanitizer override on|off SCOPE --delegation-id ID` only when the
+trusted host supplies that exact command. Temporary overrides default to the
+current task and restore current preferences on task completion, cancellation,
+deadline or revocation. The authenticated operator can list and revoke them
+in Protection settings or through `sanitizer overrides --operator` and
+`sanitizer overrides revoke ID --operator` on the private owner connection.
+If the shared service disconnects, protected observations are withheld. On
+recovery, take a fresh observation on the same tab without replaying an
+uncertain interaction.
+
+Supervised `agent-browser mcp serve` uses the session's limited browser
+catalog. A separately bound supervised dashboard backend serves approved
+commands over its private `POST /api/exec` route. Dashboard private previews
+require a verified operator and selected tab.
+Conflicting modes in a shared browser can withhold commands. Use fresh
+references when the supervisor resumes the task. Verify uncertain actions
+before attempting them again.
+
 In a protected session only qualified commands are available. Never bypass a
 refusal through another CLI, debugger, profile, viewer or file. Ask the operator
 to check the integration. Only the operator can disable it. Changing optional
@@ -5377,6 +5413,8 @@ transaction before continuing.
 using the requested account and service. Follow the account-only branch if a
 service search misses. Use the selector conflict checks if opening fails.
 
+A symlink and its target share a physical directory. Keep the same profile ID. Linux skips version probes for Windows `.exe` files.
+
 ## Shared authentication run roles
 
 For service authentication runs, check `journeyRole` on the original run’s
@@ -5392,3 +5430,33 @@ New Chromium launches retain normal popup blocking. Trigger expected popup
 workflows through an ordinary user-activation click. A workflow that explicitly
 needs unsolicited popups may opt out with the existing browser launch args;
 changing launch args does not reconfigure a retained browser.
+
+## Terminal workstation shutdown
+
+Use `agent-browser install workstation shutdown plan --json` only for a local
+operator-directed retirement. Read the browser IDs from the plan, then review a
+fresh plan with one `--preserve <browser-id>` or `--close <browser-id>` per
+browser. Save the plan in a private runtime directory with owner-only
+permissions. Apply it with `shutdown apply --plan <path>
+--expected-digest <sha256> --json`. The value comes from the plan's `digest`.
+
+Preservation ends Agent Browser task authority while keeping the exact original
+browser, CDP endpoint, and profile occupied by the external browser. Keep the
+same plan for an interrupted apply. Require a complete receipt with independent
+postconditions before reporting shutdown. An active managed systemd unit blocks
+apply until an invocation-bound stop is available. Native Remote View has its
+own owner.
+
+## Native failure causes
+
+For Native target or focus failures, check `failure.providerCause`. `viewer_mapping_pending` means Remote View has not confirmed the desktop connection. `verification_overdue` means its readiness proof expired. Check the original desktop before retrying. Focus may already have changed.
+
+Remote View inventory 401 asks for Remote View sign-in. For 403, check account access. Refresh after signing in.
+
+## Native paste target
+
+For a configured CDP-free Auth Receipts route, `browser_command` with
+`action: "native_paste_target"` returns the current native window binding to
+the Auth owner. This is a read-only metadata action. Auth and Remote View
+deliver the approved password privately. Use native input for focus and
+submit only after acknowledged paste delivery.

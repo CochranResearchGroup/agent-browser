@@ -65,7 +65,7 @@ async function main() {
       return route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<h1>Shared editor fixture</h1>' });
     });
 
-    const status = page.getByRole('group', { name: 'Sanitizer status' });
+    const status = page.getByRole('dialog', { name: 'Sanitizer' });
     const editor = status.getByRole('link', { name: 'Open Sanitizer editor' });
     const switchSelection = tab => page.evaluate(tabId => {
       const next = new URL(location.href);
@@ -76,10 +76,12 @@ async function main() {
       dispatchEvent(new CustomEvent('agent-browser-dashboard-workspace-selection-change'));
     }, tab);
     await page.goto(`${origin}/?browser=alice-browser&tab=alice&session=alice-session`);
-    await status.getByText('Protected', { exact: true }).waitFor({ timeout: 4500 });
+    // The status now lives in the panel opened from the persistent toolbar shield.
+    await page.getByRole('button', { name: 'Sanitizer: Protected', exact: true }).click();
+    await status.getByText('Protected', { exact: true }).waitFor();
     await status.getByText('Connected', { exact: true }).waitFor();
     assert.equal(await status.locator('time').getAttribute('datetime'), '1970-01-01T00:00:10.500Z');
-    assert.deepEqual(requests[0], ['GET', origin, [['browserId', 'alice-browser'], ['tabId', 'alice']]]);
+    assert.deepEqual(requests.find(([, , query]) => query.some(([key]) => key === 'tabId')), ['GET', origin, [['browserId', 'alice-browser'], ['tabId', 'alice']]]);
     assert.equal(await editor.getAttribute('href'), editorUrl);
     assert.equal(await editor.getAttribute('rel'), 'noopener noreferrer');
     const popupPromise = page.waitForEvent('popup');
@@ -94,7 +96,7 @@ async function main() {
     aliceFailures = 2;
     statuses.alice.lastDelivery = 11.5;
     await page.evaluate(() => dispatchEvent(new Event('focus')));
-    await status.getByText('Sanitizer status unavailable', { exact: true }).waitFor();
+    await status.getByText('Status unavailable', { exact: true }).waitFor();
     assert.equal(await editor.count(), 0);
     assert.equal(await status.locator('time').count(), 0);
     await status.getByRole('button', { name: 'Retry status' }).waitFor();
@@ -136,11 +138,13 @@ async function main() {
     }
     statuses.bob = { enabled: true, connected: false, protection: 'On', lastDelivery: null };
     await page.evaluate(() => dispatchEvent(new Event('focus')));
-    await editor.waitFor({ state: 'hidden' });
+    await status.getByText('Status unavailable', { exact: true }).waitFor();
+    assert.equal(await editor.count(), 0);
     delete statuses.bob;
-    const denied = page.waitForResponse(response => response.url().includes('/api/operator/sanitizer/status') && response.status() === 403);
+    const denied = page.waitForResponse(response => response.url().includes('tabId=bob') && response.status() === 403);
     await page.evaluate(() => dispatchEvent(new Event('focus')));
     await denied;
+    await status.getByText('Unknown or unconfigured', { exact: true }).waitFor();
     assert.equal(await editor.count(), 0);
     assert.equal(await page.getByText(/SYNTHETIC-PRIVATE/).count(), 0);
     console.log('Dashboard shows five protection states, separate connection and delivery, trusted editor link, and closed absent or stale status.');
