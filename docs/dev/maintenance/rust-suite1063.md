@@ -80,4 +80,7 @@ The follow-up includes PR #1077 from main at `1b7e7b4ca`.
 - The job timeout fixture allowed only 100 ms for follow-up work. Keep the
   10 ms timeout and require follow-up well before the simulated job ends.
 - The workspace launcher HTTP test timed out twice and passed unchanged on
-  retry. The cause of the timing variation remains unconfirmed.
+  retry. The combined run reproduced the timeout. On Linux the isolated
+  HTTP child now inventories its own compiled Chromium fixture, verifies its
+  build ID and retains the 60 second deadline. This separates the catalog
+  assertions from the size and number of browsers installed on the host.

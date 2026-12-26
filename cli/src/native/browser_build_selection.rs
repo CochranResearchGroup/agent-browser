@@ -947,7 +947,18 @@ pub(crate) fn custom_build_path(path: &str, browse: bool) -> Result<Value, Strin
 /// never be executed to populate this list.
 pub(crate) fn workspace_builds() -> Result<Vec<Value>, String> {
     let chromium_q = launch_build_executable("chromiumQ").ok();
-    Ok(candidate_paths(&json!({}), &[])?
+    // The isolated launcher HTTP child inventories its compiled fixture.
+    // Keep the real executable inspection, version probe and digest checks.
+    #[cfg(all(test, target_os = "linux"))]
+    let request = if std::env::var_os("P300_LAUNCH_HTTP_CHILD").is_some() {
+        let root = std::env::var_os("HOME").ok_or("launcher_fixture_home_missing")?;
+        json!({"executablePath": PathBuf::from(root).join("custom-chromium")})
+    } else {
+        json!({})
+    };
+    #[cfg(not(all(test, target_os = "linux")))]
+    let request = json!({});
+    Ok(candidate_paths(&request, &[])?
         .into_iter()
         .filter(|path| native_binary(path) != Some(false))
         .map(|path| inventory_executable(&path))
