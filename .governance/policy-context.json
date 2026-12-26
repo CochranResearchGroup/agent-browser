@@ -54,7 +54,7 @@
   "governance_inventory": [
     {
       "path": "AGENTS.md",
-      "sha256": "99df744a107ddbdaac43782ef7b7ff64b9aad97efbdcd021443baf3b02c68efa"
+      "sha256": "d5ff99af0df461dbb9844d710787efa35171311c08ffcf7b4e6c6b45e82fce9a"
     },
     {
       "path": "docs/dev/policies/0001-policy-management.md",
@@ -186,7 +186,7 @@
     },
     {
       "path": "docs/dev/policies/0037-active-lane-coordination.md",
-      "sha256": "e8f6982eb3af998382b3d0ee278ca13dd43931e5bc5567c6249404b82dd857b2"
+      "sha256": "19518ce9142f5c2915a0ed377022f5deb45ffe2f711e642e6b2eb83af01c8b6e"
     },
     {
       "path": "docs/dev/policies/0038-multi-agent-reconciliation.md",
@@ -214,11 +214,11 @@
     },
     {
       "path": "docs/dev/policies/0046-work-item-traceability.md",
-      "sha256": "b2adb8ec67916fa3752cdbc63c836fc105d1767790aaae18ddc515f5bda5f5b5"
+      "sha256": "3f8001ba6997166de57e9d9b75caaa4e8059e4fa71eaab475a1599ab5a5fc1e8"
     },
     {
       "path": "docs/dev/policies/0047-multi-session-development-operating-model.md",
-      "sha256": "6f401a58f3f35040478b754d83e1f7f2ce40d5dad05104b327a968e6a7ad639a"
+      "sha256": "a06642aec2408862b62d10b0fbef13ffdbc0f69bc1c851218bc31f375a530134"
     },
     {
       "path": "docs/dev/policies/0048-forge-issue-reporting.md",
@@ -230,7 +230,7 @@
     },
     {
       "path": "docs/dev/policies/0050-collaborative-development-workflow.md",
-      "sha256": "28386a566bd0a5cdcd1c1ab6181ed9968eebf898794058310e007e99820cf697"
+      "sha256": "bcfcfdda80e54f8737764dcde7772a171b789913f97f336cd687fb484ab64558"
     },
     {
       "path": "docs/dev/policies/0051-shared-runtime-effect-custody.md",
@@ -238,7 +238,7 @@
     },
     {
       "path": "docs/dev/policies/0052-session-and-worktree-admission.md",
-      "sha256": "c7ff18f8898fd6b3b13746bd6255ba9bcc440ac08b31dc7c91fb86aa06077947"
+      "sha256": "1415416dc0f5cf01f2dec3232e3a660a517810a138abb1c5d7b9c56754c91f3a"
     },
     {
       "path": "docs/dev/policies/0053-policy-context-pilot.md",
@@ -325,7 +325,7 @@
         },
         {
           "path": "AGENTS.md",
-          "sha256": "99df744a107ddbdaac43782ef7b7ff64b9aad97efbdcd021443baf3b02c68efa",
+          "sha256": "d5ff99af0df461dbb9844d710787efa35171311c08ffcf7b4e6c6b45e82fce9a",
           "sections": [
             {
               "heading_path": [
@@ -371,7 +371,7 @@
         },
         {
           "path": "docs/dev/policies/0050-collaborative-development-workflow.md",
-          "sha256": "28386a566bd0a5cdcd1c1ab6181ed9968eebf898794058310e007e99820cf697",
+          "sha256": "bcfcfdda80e54f8737764dcde7772a171b789913f97f336cd687fb484ab64558",
           "sections": [
             {
               "heading_path": [
@@ -382,7 +382,7 @@
         },
         {
           "path": "docs/dev/policies/0052-session-and-worktree-admission.md",
-          "sha256": "c7ff18f8898fd6b3b13746bd6255ba9bcc440ac08b31dc7c91fb86aa06077947",
+          "sha256": "1415416dc0f5cf01f2dec3232e3a660a517810a138abb1c5d7b9c56754c91f3a",
           "sections": [
             {
               "heading_path": [
@@ -662,7 +662,7 @@
         },
         {
           "path": "AGENTS.md",
-          "sha256": "99df744a107ddbdaac43782ef7b7ff64b9aad97efbdcd021443baf3b02c68efa",
+          "sha256": "d5ff99af0df461dbb9844d710787efa35171311c08ffcf7b4e6c6b45e82fce9a",
           "sections": [
             {
               "heading_path": [
@@ -720,7 +720,7 @@
         },
         {
           "path": "docs/dev/policies/0050-collaborative-development-workflow.md",
-          "sha256": "28386a566bd0a5cdcd1c1ab6181ed9968eebf898794058310e007e99820cf697",
+          "sha256": "bcfcfdda80e54f8737764dcde7772a171b789913f97f336cd687fb484ab64558",
           "sections": [
             {
               "heading_path": [
@@ -731,7 +731,7 @@
         },
         {
           "path": "docs/dev/policies/0052-session-and-worktree-admission.md",
-          "sha256": "c7ff18f8898fd6b3b13746bd6255ba9bcc440ac08b31dc7c91fb86aa06077947",
+          "sha256": "1415416dc0f5cf01f2dec3232e3a660a517810a138abb1c5d7b9c56754c91f3a",
           "sections": [
             {
               "heading_path": [
@@ -1031,7 +1031,7 @@
         },
         {
           "path": "AGENTS.md",
-          "sha256": "99df744a107ddbdaac43782ef7b7ff64b9aad97efbdcd021443baf3b02c68efa",
+          "sha256": "d5ff99af0df461dbb9844d710787efa35171311c08ffcf7b4e6c6b45e82fce9a",
           "sections": [
             {
               "heading_path": [
@@ -1077,7 +1077,7 @@
         },
         {
           "path": "docs/dev/policies/0050-collaborative-development-workflow.md",
-          "sha256": "28386a566bd0a5cdcd1c1ab6181ed9968eebf898794058310e007e99820cf697",
+          "sha256": "bcfcfdda80e54f8737764dcde7772a171b789913f97f336cd687fb484ab64558",
           "sections": [
             {
               "heading_path": [
@@ -1088,7 +1088,7 @@
         },
         {
           "path": "docs/dev/policies/0052-session-and-worktree-admission.md",
-          "sha256": "c7ff18f8898fd6b3b13746bd6255ba9bcc440ac08b31dc7c91fb86aa06077947",
+          "sha256": "1415416dc0f5cf01f2dec3232e3a660a517810a138abb1c5d7b9c56754c91f3a",
           "sections": [
             {
               "heading_path": [
@@ -1367,7 +1367,7 @@
         },
         {
           "path": "AGENTS.md",
-          "sha256": "99df744a107ddbdaac43782ef7b7ff64b9aad97efbdcd021443baf3b02c68efa",
+          "sha256": "d5ff99af0df461dbb9844d710787efa35171311c08ffcf7b4e6c6b45e82fce9a",
           "sections": [
             {
               "heading_path": [
@@ -1425,7 +1425,7 @@
         },
         {
           "path": "docs/dev/policies/0050-collaborative-development-workflow.md",
-          "sha256": "28386a566bd0a5cdcd1c1ab6181ed9968eebf898794058310e007e99820cf697",
+          "sha256": "bcfcfdda80e54f8737764dcde7772a171b789913f97f336cd687fb484ab64558",
           "sections": [
             {
               "heading_path": [
@@ -1436,7 +1436,7 @@
         },
         {
           "path": "docs/dev/policies/0052-session-and-worktree-admission.md",
-          "sha256": "c7ff18f8898fd6b3b13746bd6255ba9bcc440ac08b31dc7c91fb86aa06077947",
+          "sha256": "1415416dc0f5cf01f2dec3232e3a660a517810a138abb1c5d7b9c56754c91f3a",
           "sections": [
             {
               "heading_path": [

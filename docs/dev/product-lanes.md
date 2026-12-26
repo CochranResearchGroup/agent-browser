@@ -7,7 +7,7 @@ development. Product lanes group outcomes and long-lived source responsibility.
 They do not replace numbered plans, active execution lanes, work items, or Git
 receipts.
 
-Every new substantive plan and active-lane catalog entry declares one primary
+Every new substantive plan and in-progress work item declares one primary
 product lane. A plan may name related lanes, but one lane owns integration and
 the final acceptance decision.
 
@@ -130,8 +130,7 @@ but the integration order must preserve that dependency.
 ## Multi-Agent Execution Contract
 
 1. Select one primary product lane before creating a plan, branch, or worktree.
-2. Record `Product lane: <ID>` in the plan and `product_lane: <ID>` in the
-   active-lane catalog.
+2. Record `Product lane: <ID>` in the plan and on the work item.
 3. Give each explicitly admitted top-level development session one primary
    implementation worktree. The bugfix lane may hold two sessions only when
    their source and runtime surfaces are demonstrably disjoint.
@@ -147,7 +146,7 @@ but the integration order must preserve that dependency.
 7. Merge dependency providers before consumers. Rebase or merge current
    `main`, rerun changed-surface validation, then integrate the dependent lane.
 8. A note, agent session, or passing local test does not establish branch
-   custody or completion. Use the active-lane catalog, Git refs, CI, installed
+   custody or completion. Use the work item, Git refs, CI, installed
    identity, and receipts for those boundaries.
 
 ## Shared-Surface Arbitration

@@ -69,7 +69,7 @@ In the `docs/src/app/` MDX files, always use HTML `<table>` syntax for tables (n
 
 ## Checkout And Worktrees
 
-Before creating, assigning, or closing a checkout, reconcile `git worktree list --porcelain` against `docs/dev/active-lanes.yaml` and follow [session and worktree admission](docs/dev/policies/0052-session-and-worktree-admission.md). Catalog contradiction suspends automatic worktree creation. Preserve unrelated dirty work.
+Before creating, assigning, or closing a checkout, inventory `git worktree list --porcelain`, dirty state, refs, pull requests, and the in-progress work item, then follow [session and worktree admission](docs/dev/policies/0052-session-and-worktree-admission.md). Live Git is checkout custody. Report a stale `docs/dev/active-lanes.yaml` claim or a stale work-item join as drift. Preserve unrelated dirty work.
 
 The local pre-push hook runs `scripts/dev/check-login-workflow.mjs`. Login checks fail with `login_gate_source_not_clean_current_head` unless the checkout is clean and HEAD equals the commit being pushed.
 
@@ -120,7 +120,7 @@ Follow the [RDP remote-view handoff guide](docs/src/app/remote-view/page.mdx) fo
 ## Product Lane Routing
 
 - Before creating a substantive plan, branch, or worktree, select one primary product lane from `docs/dev/product-lanes.md`.
-- Record `Product lane: <ID>` in the plan and `product_lane: <ID>` in the active lane catalog. Product lanes own long-lived boundaries; numbered plans own one bounded delivery outcome.
+- Record `Product lane: <ID>` in the plan and on the work item. Product lanes own long-lived boundaries; numbered plans own one bounded delivery outcome.
 - Use the lane's branch prefix and default worktree limit. Keep a bugfix from becoming a shadow architecture or feature lane.
 - When two lanes need a shared source or documentation surface, record one primary writer and an explicit dependency or overlap before either agent edits it. Merge the provider contract before dependent consumers.
 - Route field notes through `docs/dev/notes/README.md`. Notes preserve evidence; they are not branch custody, execution authority, or a second backlog.
