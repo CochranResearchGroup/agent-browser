@@ -4596,6 +4596,98 @@ fn public_human_use_request_preserves_pending_hold() {
 }
 
 #[test]
+fn human_input_renews_only_its_tab_until_a_full_quiet_window_passes() {
+    let fixture = Fixture::new();
+    let provider = Rc::new(RefCell::new(Provider::default()));
+    let mut consumer = host(&fixture, provider, Rc::new(Cell::new(0)));
+    let open = |consumer: &mut BrowserSessionHost<_, _>, name: &str| {
+        consumer
+            .execute_managed_command(
+                name,
+                &serde_json::json!({"action":"navigate", "profileId":"profile-a",
+                    "url":format!("https://synthetic.example/{name}"), "activityAtMs":100}),
+            )
+            .unwrap()
+            .unwrap()["browserSession"]
+            .clone()
+    };
+    let alice = open(&mut consumer, "Alice");
+    let bob = open(&mut consumer, "Bob");
+    let id = alice["handoffId"].as_str().unwrap();
+    let tab = alice["tabId"].as_str().unwrap();
+    let task = alice["sessionId"].as_str().unwrap();
+    let handoff = |consumer: &mut BrowserSessionHost<_, _>, fields: serde_json::Value| {
+        let mut command = serde_json::json!({
+            "action":"service_remote_view_handoff_resolve", "handoffId":id});
+        command
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        consumer.handle_command(&command)
+    };
+    let configured = handoff(
+        &mut consumer,
+        serde_json::json!({"handoffOperation":"set_tab_lifetime", "tabInactivityMs":30, "activityAtMs":100}),
+    );
+    assert_eq!(configured["success"], true, "{configured}");
+    let digest = agent_browser_service_model::remote_view_native_target_digest(
+        id,
+        &agent_browser_service_model::resolve_remote_view_tab_handoff(consumer.state(), id)
+            .unwrap(),
+    )
+    .unwrap();
+    let before = consumer.state().clone();
+
+    // Looking at the link, or input for a page that has changed, is not activity.
+    let inspected = handoff(
+        &mut consumer,
+        serde_json::json!({"handoffOperation":"inspect", "activityAtMs":120}),
+    );
+    assert_eq!(inspected["success"], true, "{inspected}");
+    for expected in [serde_json::json!("f".repeat(64)), serde_json::Value::Null] {
+        let rejected = handoff(
+            &mut consumer,
+            serde_json::json!({"handoffOperation":"record_human_activity",
+                "expectedTargetDigest":expected, "activityAtMs":120}),
+        );
+        assert_eq!(rejected["success"], false, "{rejected}");
+    }
+    assert_eq!(consumer.state(), &before);
+
+    let record = |consumer: &mut BrowserSessionHost<_, _>, at: u64| {
+        let recorded = handoff(
+            consumer,
+            serde_json::json!({"handoffOperation":"record_human_activity",
+                "expectedTargetDigest":digest, "activityAtMs":at}),
+        );
+        assert_eq!(recorded["success"], true, "{recorded}");
+    };
+    record(&mut consumer, 125);
+    assert_eq!(consumer.state().tabs[tab].last_activity_at_ms, 125);
+    assert_eq!(consumer.state().sessions[task].last_activity_at_ms, 125);
+    // A clock that steps back still renews, and never moves activity backwards.
+    record(&mut consumer, 90);
+    assert_eq!(consumer.state().tabs[tab].last_activity_at_ms, 126);
+    assert_eq!(consumer.state().sessions[task].last_activity_at_ms, 126);
+    let after = consumer.state().clone();
+    assert!(after.sessions[task].expires_at_ms >= before.sessions[task].expires_at_ms);
+    assert_eq!(
+        after.sessions[task].current_tab_id,
+        before.sessions[task].current_tab_id
+    );
+    let peer = bob["tabId"].as_str().unwrap();
+    assert_eq!(after.tabs[peer], before.tabs[peer]);
+    let peer = bob["sessionId"].as_str().unwrap();
+    assert_eq!(after.sessions[peer], before.sessions[peer]);
+
+    // The original deadline was 130. Only a full quiet window ends the tab.
+    for now in [130, 155] {
+        assert!(consumer.reap(now).unwrap().expired_tab_ids.is_empty());
+    }
+    assert_eq!(consumer.reap(156).unwrap().expired_tab_ids, [tab]);
+}
+
+#[test]
 fn human_use_releases_pending_hold_but_agent_preparation_does_not() {
     let fixture = Fixture::new();
     let provider = Rc::new(RefCell::new(Provider {

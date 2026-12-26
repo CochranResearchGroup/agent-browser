@@ -80,12 +80,19 @@ async fn native_mode_callback_relays_only_the_retained_task_and_never_acquires_a
     let commands = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
     let observed = commands.clone();
     let mut tasks = Tasks(vec![tokio::spawn(async move {
+        let mut unanswered = Vec::new();
         loop {
             let (socket, _) = listener.accept().await.unwrap();
             let mut reader = tokio::io::BufReader::new(socket);
             let mut line = String::new();
             reader.read_line(&mut line).await.unwrap();
             let command: Value = serde_json::from_str(&line).unwrap();
+            if command["handoffOperation"] == "record_human_activity" {
+                // An owner that never answers must not hold up human input.
+                observed.lock().unwrap().push(command);
+                unanswered.push(reader);
+                continue;
+            }
             assert_eq!(command["sessionId"], "retained-session");
             assert_eq!(command["sessionName"], "retained-owner");
             assert_eq!(command["browserId"], "retained-browser");
@@ -321,6 +328,48 @@ async fn native_mode_callback_relays_only_the_retained_task_and_never_acquires_a
             control::metadata("retained-browser").unwrap()["epoch"],
             active["epoch"]
         );
+        let recorded = || {
+            commands
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|command| command["handoffOperation"] == "record_human_activity")
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let input = |slot, generation| {
+            json!({"slot":slot,"generation":generation,"choice":"activity_handoff",
+                "operationId":"viewer:activity-1"})
+        };
+        for (slot, generation) in [(2, 4), (1, 5)] {
+            let (status, _) = exchange(input(slot, generation)).await;
+            assert_eq!(status, 503);
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            recorded().is_empty(),
+            "viewing, taking control and rejected input are not activity"
+        );
+        for _ in 0..3 {
+            let (status, accepted) = exchange(input(1, 4)).await;
+            assert_eq!(status, 200, "{accepted}");
+        }
+        timeout(Duration::from_secs(5), async {
+            while recorded().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("human input must reach the tab's owner");
+        let recorded = recorded();
+        assert_eq!(
+            recorded.len(),
+            1,
+            "repeated input writes once: {recorded:?}"
+        );
+        assert_eq!(recorded[0]["action"], "service_remote_view_handoff_resolve");
+        assert_eq!(recorded[0]["handoffId"], "retained-task");
+        assert_eq!(recorded[0]["expectedTargetDigest"], digest);
     }
     let (status, prepared) = exchange(json!({"slot":1,"generation":1,"choice":"prepare","mode":"cdp_free","operationId":"original:operation/v1","ownerConfirmed":false})).await;
     assert_eq!(status, 200);
