@@ -18,6 +18,22 @@ lanes:
     validation_status: "The 24 human control tests are repaired and pass locally. The other 18 failures and the full suite remain open."
     limitations: ["No installed runtime qualification."]
     updated_at: 2026-12-26
+  - id: HUMAN-ACTIVITY-1065
+    product_lane: PL-BUGFIX
+    objective: Renew a tab's inactivity timer when a person works in it
+    plan: docs/dev/maintenance/human-activity1065.md
+    branch: fix/human-activity-1065
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#1065]
+    plan_state: IN_PROGRESS
+    custody_state: ACTIVE_WORKTREE
+    dependencies: [RUST-SUITE-1063]
+    overlaps: []
+    reconciled_overlaps: []
+    validation_status: "Local checks are recorded in the pull request."
+    limitations: ["Input during an explicit takeover needs CochranResearchGroup/remote-view#1149.", "No installed runtime qualification."]
+    updated_at: 2026-12-26
   - id: P319
     product_lane: PL-PLATFORM
     objective: Manage Sanitizer across Agent Browser with operator-directed delegation

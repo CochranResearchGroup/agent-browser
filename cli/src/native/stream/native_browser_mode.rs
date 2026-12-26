@@ -175,7 +175,7 @@ async fn mode_reply(id: &str, request: ModeRequest, trace: Option<Trace>) -> Res
     let returning = (request.choice == "return_handoff")
         .then(|| request.operation_id.clone())
         .flatten();
-    let (target, mode, control_target) = tokio::task::spawn_blocking(move || {
+    let (target, mode, control_target, worked) = tokio::task::spawn_blocking(move || {
         let store = BrowserSessionSqliteStore::open_read_only(
             &BrowserSessionSqliteStore::default_sqlite_path()?,
         )?;
@@ -300,10 +300,17 @@ async fn mode_reply(id: &str, request: ModeRequest, trace: Option<Trace>) -> Res
         {
             return Err("browser_handoff_target_unconfirmed".into());
         }
-        Ok::<_, String>((target, mode, control_target))
+        let worked = activity
+            .is_some()
+            .then(|| super::human_activity::Work::new(&handoff, digest, &after, &after_target));
+        Ok::<_, String>((target, mode, control_target, worked))
     })
     .await
     .map_err(|_| "remote_view_native_mode_read_unavailable")??;
+    // Validated input must not wait for, or fail with, the browser owner.
+    if let Some(worked) = worked {
+        worked.record();
+    }
     // The snapshot above retains the provider assignment and fresh process checks.
     // Control input does not consume operation history or wait on its daemon queue.
     finish_current_inspection(
