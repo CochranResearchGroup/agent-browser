@@ -3,66 +3,51 @@ name: agent-browser-auth
 description: Sign in to a website with Agent Browser. Route Google and Microsoft SSO, saved passwords, LastPass, local credentials, Auth Receipts and MFA. Resume interrupted logins.
 ---
 
-# Sign in and verify the destination
+# Sign in to a site
 
-Success means the requested application opens with the intended account,
-workspace and necessary access. A password receipt or successful SSO page
-alone cannot establish that. Read the installed `agent-browser` skill for
-task controls and the service's own sign-in instructions for account policy.
+Auth Receipts keeps the sign-in instructions for every client. Run
+`auth-receipts skill`, or read `auth-receipts://skills/auth-receipts` through MCP,
+and follow **Sign in to a site**. The guides for browser methods also work when the
+Auth service is down.
 
-## Start or resume
+That section picks a branch from the screen you see. If you already know the
+screen, run `auth-receipts guide NAME` or read `auth-receipts://guides/NAME`.
 
-1. Identify the requested application, purpose, account and tenant. Use the
-   designated profile. Check existing access with a harmless authorized read
-   before initiating a login. A matching email may span multiple workspaces.
-2. Prefer an existing application-owned operation. If an ASBA owns it, use
-   that deployment's client and original operation ID. Check its readiness,
-   current step and input owner. Never attach a second driver. For an ordinary
-   browser task use `browser_continue` on its task ID, or `browser_open` once
-   when no original exists. Preserve peer tabs and avoid shared account switches.
-3. Observe the actual screen and origin. Match the task, browser, profile,
-   tab or owned popup, account and relying party to the operation. Choose
-   the first authorized, configured method that is both offered and ready.
-   If the binding changes, observe again before input. An unexpected redirect
-   requires verification through the application's trusted sign-in flow.
-4. Keep routine checks quiet. When approval is required, explain the
-   application, purpose, initiating task and limits before acting. Preserve
-   the original attempt and request ID
-   privately. Never expose secrets, seeds, one-time codes, callback URLs or cookies in
-   prompts, logs, screenshots or command arguments.
-
-## Microsoft Authenticator number matching
-
-For every fresh prompt, verify the Microsoft origin, intended account and
-operator-requested sign-in in the same task. Immediately send the displayed
-number and the sign-in purpose to the operator in the same private chat.
-Do this without waiting for a request. Ask the operator to approve only that
-sign-in on their device. Never relay one-time codes from an app, email or SMS.
-
-## Choose by the current screen
-
-- Google chooser, returning app or CLI reconnect — `~/.local/share/agent-skills/store/agent-browser-auth-google/current/SKILL.md`
-- Microsoft account choice, federation or Iowa State — `~/.local/share/agent-skills/store/agent-browser-auth-microsoft/current/SKILL.md`
-- Browser passwords, LastPass, local ASBA credentials or Auth Receipts — `~/.local/share/agent-skills/store/agent-browser-auth-credentials/current/SKILL.md`
-- Authenticator, TOTP, email or SMS challenge — `~/.local/share/agent-skills/store/agent-browser-auth-mfa/current/SKILL.md`
-
-In a checkout read the matching sibling skill under `skills/`. Follow the
-provider guide into the credential or factor guide when that screen appears.
-Keep the same request throughout. A federated redirect can change the provider.
-
-## Decide what comes next
-
-| Observation | Action |
+| What you see | NAME |
 | --- | --- |
-| Existing signed-in session | Confirm the target account and workspace. Resume only the requested work. |
-| Method unavailable before dispatch | Check configuration and provider readiness. Use an eligible alternative only when no effect occurred and policy permits it. |
-| A decision or challenge is pending | Follow the original request. For enrolled Auth approval events use the Auth Receipts approval-wakes guide. |
-| Input or submission uncertain | Inspect and reconcile the original attempt. Do not switch methods or replay. |
-| Credential rejected, permission denied or wrong account | Stop that attempt. Distinguish these outcomes and preserve the browser. |
-| Login returns to the app | Verify via a fresh account indicator and an authorized read in the intended workspace. Record application success separately from receiver settlement. |
+| Google sign-in or account chooser | `sign-in/google` |
+| Microsoft, work or school, or an institution's page | `sign-in/microsoft` |
+| A password this browser profile has saved | `sign-in/saved-password` |
+| A LastPass password or passkey | `sign-in/lastpass` |
+| A password, and you do not know where it is stored | `sign-in/auth-password` |
+| Any other passkey or security key | `sign-in/passkey` |
+| A code, number, phone approval or email link | `sign-in/second-factor` |
+| An interruption, unclear result or wrong account | `sign-in/recover` |
 
-Ask only for a remaining human action, such as hardware presence, an ambiguous
-identity or a required approval. Use the original ready native handoff when
-needed. On return, verify control and the same target again. Report the last
-verified stage, elapsed time from the original request, outstanding effects
-and the next safe action. Keep private references out of shared reports.
+## If the guide is missing
+
+If `auth-receipts` is not found, prints its usage text instead of a guide, or has
+no **Sign in to a site** section, Auth Receipts is missing or out of date on this
+machine. Say so in your report. The repair is to install the current Auth Receipts
+release with its agent skill. Until then, read the same file in an up-to-date Auth
+Receipts checkout, under `skills/auth-receipts/`. If you have no checkout, continue
+with Agent Browser's own controls. Do not use an older copy of this skill.
+
+## Browser controls for a sign-in
+
+These stay with Agent Browser. The installed `agent-browser` skill has the details.
+
+- **Task:** continue the existing task with `browser_continue`. Use `browser_open`
+  once only when no task exists. Keep the other tabs and the profile's current
+  account as they are.
+- **Desktop input:** a saved-login list, LastPass window or security-key prompt is
+  outside the page. Before using one, follow the `native_ready` procedure in
+  `references/authentication.md` and check `browser_control`. Seeing the desktop
+  does not mean you control it.
+- **Handing over to a person:** send the link from `browser_handoff` once it is
+  ready. When they finish, check that you have control again and that the page is
+  still the right one.
+- **Application steps:** `references/authentication.md` has the Iowa State Outlook
+  sequence. `references/isu-institutional-access.md` covers ILLiad and Scrapaper.
+- **Google command-line tools:** see
+  `~/.local/share/agent-skills/store/agent-browser-auth-google/current/SKILL.md`.
