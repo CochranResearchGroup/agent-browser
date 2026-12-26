@@ -1694,6 +1694,46 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         )
     }
 
+    /// Renew the exact tab and task a person worked in. The caller has already
+    /// validated the authenticated input; the owner rechecks its target here.
+    /// This changes no focus, current tab, hold or first-use evidence.
+    fn record_human_activity(
+        &mut self,
+        id: &str,
+        expected_digest: &str,
+        now_ms: u64,
+    ) -> Result<serde_json::Value, String> {
+        self.refresh_before_ordinary_command()?;
+        let (target, digest) = self.native_handoff_target(id, now_ms)?;
+        if digest != expected_digest {
+            return Err("remote_view_human_use_target_changed".into());
+        }
+        self.effects
+            .begin_browser_operation(&self.persisted_state, &target.browser)?;
+        // Expiry restarts when the owner observes a new activity value, so a
+        // clock that stepped back must still advance it.
+        let next = |previous: u64| now_ms.max(previous.saturating_add(1));
+        let activity_at_ms = next(target.tab.last_activity_at_ms);
+        let session_at_ms = next(target.session.last_activity_at_ms);
+        let session_expires_at_ms = session_at_ms
+            .checked_add(self.manager_config.session_idle_timeout_ms)
+            .ok_or("browser_session_expiry_exhausted")?;
+        if let Some(tab) = self.state.tabs.get_mut(&target.tab.id) {
+            tab.last_activity_at_ms = activity_at_ms;
+        }
+        if let Some(session) = self.state.sessions.get_mut(&target.session.id) {
+            session.last_activity_at_ms = session_at_ms;
+            session.expires_at_ms = session.expires_at_ms.max(session_expires_at_ms);
+        }
+        if let Err(error) = self.commit_state() {
+            // The next command reloads the published state before it runs.
+            self.state = self.persisted_state.clone();
+            return Err(error);
+        }
+        Ok(serde_json::json!({"handoffId":id,"tabId":target.tab.id,
+            "status":"human_activity_recorded","activityAtMs":activity_at_ms}))
+    }
+
     fn reap_exact_phase(
         &mut self,
         revision: &mut OwnerRevision,
@@ -2349,6 +2389,10 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
                         return Err("remote_view_human_use_evidence_invalid".into());
                     }
                     return self.consume_native_handoff_use(handoff_id, now_ms);
+                }
+                if command["handoffOperation"] == "record_human_activity" {
+                    let digest = required_string(command, "expectedTargetDigest")?;
+                    return self.record_human_activity(handoff_id, digest, now_ms);
                 }
                 if command["handoffOperation"] == "set_tab_lifetime" {
                     let ttl = command["tabInactivityMs"]

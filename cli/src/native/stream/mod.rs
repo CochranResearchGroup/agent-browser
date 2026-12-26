@@ -6,6 +6,7 @@ pub(crate) mod chat;
 mod dashboard;
 mod dashboard_auth;
 mod dashboard_supervised;
+mod human_activity;
 mod native_browser_mode;
 mod remote_view_presentation;
 pub(crate) use dashboard_auth::{
