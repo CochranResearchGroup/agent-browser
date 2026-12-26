@@ -57,6 +57,7 @@ fn qualify_operator_close(window_stays_live: bool) {
         b"authenticated-profile-fixture",
     )
     .unwrap();
+    crate::native::browser_host_control::takeover_fixture(&original.browser_id);
     crate::native::browser_host_control::begin_handoff(
         &original.browser_id,
         "manual-signin",

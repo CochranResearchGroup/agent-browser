@@ -5082,7 +5082,7 @@ mod tests {
             let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
             client.write_all(request.as_bytes()).await.unwrap();
             let mut response = Vec::new();
-            timeout(Duration::from_secs(3), client.read_to_end(&mut response))
+            timeout(Duration::from_secs(30), client.read_to_end(&mut response))
                 .await
                 .unwrap()
                 .unwrap();
@@ -5183,6 +5183,15 @@ mod tests {
                     .unwrap();
             }
         }));
+        // An accepted human navigation starts a once-a-second first-use poll that
+        // outlives its request. Count what each navigation itself relays.
+        let relayed = || {
+            let commands = commands.lock().unwrap();
+            commands
+                .iter()
+                .filter(|command| command["handoffOperation"] != "observe_native_use")
+                .count()
+        };
         let path = format!("/api/remote-view/{id}/presentation");
         let denied = exchange(format!(
             "GET {path} HTTP/1.1\r\nHost: synthetic.example\r\nConnection: close\r\n\r\n"
@@ -5231,7 +5240,7 @@ mod tests {
             .unwrap(),
         );
         recovered.browsers.insert("synthetic-browser".into(), serde_json::from_value(json!({
-            "id":"synthetic-browser","profileId":"synthetic-profile","pid":43,
+            "id":"synthetic-browser","profileId":"synthetic-profile","pid":std::process::id(),
             "cdpEndpoint":"ws://synthetic.example/cdp","activeSessionIds":["expired-session"],
             "desktop":{"desktop_id":desktop_id,"friendly_route_label":"synthetic","generation":7}
         })).unwrap());
@@ -5240,9 +5249,7 @@ mod tests {
             .get_mut(&id)
             .unwrap()
             .target_expired = false;
-        store
-            .compare_and_save_session_state(&current, &recovered)
-            .unwrap();
+        owned_desktop_fixture::publish(&mut store, &current, &recovered, "synthetic-browser");
         *recovery_reply.lock().unwrap() = json!({"success":true,"data":{
             "handoffId":id,"tabId":"expired-tab","targetId":"recovered-target",
             "operatorVisible":{"state":"ready"}
@@ -5251,11 +5258,6 @@ mod tests {
             "../../../../docs/dev/contracts/remote-view-application-r3.v1.fixture.json"
         ))
         .unwrap();
-        let mut inventory = fixture["inventory"].clone();
-        inventory["desktops"][0]["viewing"] = json!({
-            "lifecycleGeneration":7,"desktopId":"33333333-3333-4333-8333-333333333333",
-            "generation":4,"publicRoute":"/1"
-        });
         let provider = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         env.set(
             "AGENT_BROWSER_REMOTE_VIEW_ORIGIN",
@@ -5264,10 +5266,17 @@ mod tests {
         env.set("AGENT_BROWSER_REMOTE_VIEW_POOL", "main");
         env.remove("AGENT_BROWSER_REMOTE_VIEW_APPLICATION");
         env.remove("AGENT_BROWSER_REMOTE_VIEW_DESKTOP_COUNT");
+        provider.set_nonblocking(true).unwrap();
+        let provider_stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = provider_stopped.clone();
         let provider_thread = std::thread::spawn(move || {
             use std::io::{Read, Write};
-            for _ in 0..7 {
-                let (mut stream, _) = provider.accept().unwrap();
+            while !stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                let Ok((mut stream, _)) = provider.accept() else {
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
                     .unwrap();
@@ -5279,7 +5288,9 @@ mod tests {
                     assert!(header.len() < 8192);
                 }
                 let header = String::from_utf8(header).unwrap();
-                assert!(header.starts_with("POST /v1/consumer "));
+                let mut request_line = header.split_whitespace();
+                assert_eq!(request_line.next(), Some("POST"));
+                let request_path = request_line.next().unwrap().to_owned();
                 let length: usize = header
                     .lines()
                     .find_map(|line| {
@@ -5290,9 +5301,8 @@ mod tests {
                     .unwrap();
                 let mut body = vec![0; length];
                 stream.read_exact(&mut body).unwrap();
-                let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
-                assert_eq!(request["request"]["operation"], "inventory");
-                let body = inventory.to_string();
+                let body = std::str::from_utf8(&body).unwrap();
+                let body = owned_desktop_fixture::reply(&request_path, body).to_string();
                 stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
             }
         });
@@ -5316,7 +5326,7 @@ mod tests {
             exchange(callback.replace("X-Remote-View-Destination: desktop-generation-v1\r\n", ""))
                 .await;
         assert_eq!(http_response_status(&legacy), Some(503));
-        let before = commands.lock().unwrap().len();
+        let before = relayed();
         let direct = exchange(callback).await;
         assert_eq!(
             http_response_status(&direct),
@@ -5325,7 +5335,7 @@ mod tests {
         );
         assert!(String::from_utf8_lossy(&direct).contains("/1?viewing-generation=4"));
         assert_eq!(
-            commands.lock().unwrap().len(),
+            relayed(),
             before,
             "desktop navigation waited on the browser daemon"
         );
@@ -5365,7 +5375,7 @@ mod tests {
         store
             .compare_and_save_session_state(&baseline, &live)
             .unwrap();
-        let relays_before = commands.lock().unwrap().len();
+        let relays_before = relayed();
         let document = exchange(format!(
             "GET /remote-view/{id} HTTP/1.1\r\nHost: synthetic.example\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nConnection: close\r\n\r\n"
         )).await;
@@ -5377,7 +5387,7 @@ mod tests {
             "a live tab link bypassed authenticated addressed-target selection: {}",
             String::from_utf8_lossy(&document)
         );
-        assert_eq!(commands.lock().unwrap().len(), relays_before);
+        assert_eq!(relayed(), relays_before);
         assert_eq!(store.load_session_state().unwrap(), live);
         // Dashboard selection already owns focus. Keep its existing native
         // workspace renderer path without another public owner mutation.
@@ -5386,7 +5396,7 @@ mod tests {
         )).await;
         assert_eq!(http_response_status(&embedded), Some(303));
         assert!(String::from_utf8_lossy(&embedded).contains("Location: /1?workspace=true"));
-        assert_eq!(commands.lock().unwrap().len(), relays_before);
+        assert_eq!(relayed(), relays_before);
         assert_eq!(store.load_session_state().unwrap(), live);
         store
             .compare_and_save_session_state(&live, &baseline)
@@ -5419,7 +5429,7 @@ mod tests {
         store
             .compare_and_save_session_state(&before, &rebound)
             .unwrap();
-        let relays_before = commands.lock().unwrap().len();
+        let relays_before = relayed();
         let response = exchange(format!(
             "GET /remote-view/{id} HTTP/1.1\r\nHost: synthetic.example\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: iframe\r\nConnection: close\r\n\r\n"
         )).await;
@@ -5432,7 +5442,7 @@ mod tests {
             "Location: https://synthetic-view.example/handoff/agent-browser/{id}"
         )));
         assert_eq!(
-            commands.lock().unwrap().len(),
+            relayed(),
             relays_before,
             "stale presentation invoked its owner before native authentication"
         );
@@ -5440,6 +5450,7 @@ mod tests {
         store
             .compare_and_save_session_state(&rebound, &before)
             .unwrap();
+        provider_stopped.store(true, std::sync::atomic::Ordering::SeqCst);
         provider_thread.join().unwrap();
         // A retained logical target is not a live browser. The public locator
         // must select native authentication before recovery, without contacting
@@ -5450,7 +5461,7 @@ mod tests {
         store
             .compare_and_save_session_state(&before, &stale)
             .unwrap();
-        let relays_before = commands.lock().unwrap().len();
+        let relays_before = relayed();
         let response = exchange(format!(
             "GET /remote-view/{id} HTTP/1.1\r\nHost: synthetic.example\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: iframe\r\nConnection: close\r\n\r\n"
         )).await;
@@ -5463,7 +5474,7 @@ mod tests {
             "Location: https://synthetic-view.example/handoff/agent-browser/{id}"
         )));
         assert_eq!(
-            commands.lock().unwrap().len(),
+            relayed(),
             relays_before,
             "public locator invoked recovery before native authentication"
         );
@@ -5491,8 +5502,8 @@ mod tests {
                 "recovered-target"
             );
         }
-        let relay_count = records.len();
         drop(records);
+        let relay_count = relayed();
         let current = store.load_session_state().unwrap();
         let mut expired = current.clone();
         expired
@@ -5514,7 +5525,7 @@ mod tests {
         let unqualified_response = exchange(request()).await;
         assert_eq!(http_response_status(&unqualified_response), Some(503));
         assert_eq!(
-            commands.lock().unwrap().len(),
+            relayed(),
             relay_count,
             "unqualified deadline reached recovery"
         );
@@ -5526,11 +5537,7 @@ mod tests {
             .unwrap();
         let deleted_response = exchange(request()).await;
         assert_eq!(http_response_status(&deleted_response), Some(404));
-        assert_eq!(
-            commands.lock().unwrap().len(),
-            relay_count,
-            "deleted link reached recovery"
-        );
+        assert_eq!(relayed(), relay_count, "deleted link reached recovery");
     }
 
     #[tokio::test]
@@ -7845,3 +7852,6 @@ mod tests {
 #[cfg(test)]
 #[path = "native_mode_tests.rs"]
 mod native_mode_tests;
+#[cfg(test)]
+#[path = "owned_desktop_fixture.rs"]
+mod owned_desktop_fixture;

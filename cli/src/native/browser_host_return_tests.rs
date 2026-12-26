@@ -266,6 +266,8 @@ fn host_control_return_unresolved_flights_and_legacy_awaiting_keep_existing_reco
             assert!(observed(&browser, epoch).is_err());
             assert_eq!(metadata(&browser).unwrap()["owner"], "awaiting_observation");
         }
+        // Reconciliation reads retained originals from the owner database.
+        drop(BrowserSessionSqliteStore::default_sqlite().unwrap());
         change("legacy", "takeover", 0, "human", "Assist", true).unwrap();
         transaction(&path("legacy").unwrap(), |control| {
             control.flights.insert("uncertain".into(), "uncertain_no_replay".into());

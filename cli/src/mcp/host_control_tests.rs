@@ -35,7 +35,8 @@ fn fixture() -> Fixture {
     let executable = root.join("chrome");
     std::fs::copy("/bin/sleep", &executable).unwrap();
     let child = std::process::Command::new(&executable)
-        .arg("120")
+        // Outlives a slow run. The fixture ends it on drop.
+        .arg("3600")
         .spawn()
         .unwrap();
     let crate::process_identity::ProcessObservation::Observed(process) =
@@ -819,9 +820,7 @@ fn receipt715_public_unknown_submission_holds_peers_and_recovers_exact_original_
 
 #[test]
 fn standalone_handoff_public_return_observes_same_target_before_resuming() {
-    let f = fixture();
-    std::fs::write(control::path("browser").unwrap(), json!({"epoch":0,"human":false,"pauseReads":false,"awaitingObservation":false,"actor":"fixture","reason":"initial","flights":{},"owners":{},"audit":[]}).to_string()).unwrap();
-    control::begin_handoff("browser", "invitation", &"a".repeat(64)).unwrap();
+    let f = held_standalone_fixture();
     let result = call(
         json!({"jsonrpc":"2.0","id":631,"method":"tools/call","params":{"name":"browser_control","arguments":{"taskId":"task","operation":"return","expectedEpoch":1,"actor":"fixture-owner","reason":"Owner requests view-only and continued automation"}}}),
     );
@@ -841,6 +840,15 @@ fn standalone_handoff_public_return_observes_same_target_before_resuming() {
 fn held_standalone_fixture() -> Fixture {
     let f = fixture();
     std::fs::write(control::path("browser").unwrap(), json!({"epoch":0,"human":false,"pauseReads":false,"awaitingObservation":false,"actor":"fixture","reason":"initial","flights":{},"owners":{},"audit":[]}).to_string()).unwrap();
+    control::takeover_fixture("browser");
+    // Standalone return must prepare provenance that takeover could not retain.
+    #[cfg(unix)]
+    std::fs::remove_file(
+        control::path("browser")
+            .unwrap()
+            .with_extension("return-key"),
+    )
+    .unwrap();
     control::begin_handoff("browser", "invitation", &"a".repeat(64)).unwrap();
     f
 }

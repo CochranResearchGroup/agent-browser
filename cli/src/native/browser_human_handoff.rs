@@ -720,15 +720,24 @@ mod tests {
             "interactive"
         );
         assert_eq!(intent(&state, "same-link", "closed-target"), "view");
-        let before = serde_json::to_value(&state).unwrap();
-        assert!(begin_reopen(
+        // Reopen admission refuses another link while this hold is current.
+        assert!(permits_reopen(&state, "same-link"));
+        assert!(!permits_reopen(&state, "another-link"));
+        // Even a late invitation record cannot take or release the hold.
+        let held = (state.epoch, state.human, state.pause_reads);
+        begin_reopen(
             &mut state,
             "another-link",
             "another-target",
-            "another-request"
+            "another-request",
         )
-        .is_err());
-        assert_eq!(serde_json::to_value(&state).unwrap(), before);
+        .unwrap();
+        assert_eq!((state.epoch, state.human, state.pause_reads), held);
+        assert!(permits(&state, "click").is_err());
+        assert_eq!(
+            intent(&state, "same-link", "reopened-target"),
+            "interactive"
+        );
     }
 
     #[test]

@@ -861,6 +861,15 @@ impl BrowserSessionEffects for RuntimeSessionEffects {
             Self::Remote(effects) => effects.dispatch_graceful_browser_close(browser),
         }
     }
+    fn close_browser_for_operator(
+        &mut self,
+        browser: &ManagedBrowserInstance,
+    ) -> Result<(), String> {
+        match self {
+            Self::Local(effects) => effects.close_browser_for_operator(browser),
+            Self::Remote(effects) => effects.close_browser_for_operator(browser),
+        }
+    }
     fn close_browser(&mut self, browser: &ManagedBrowserInstance) -> Result<(), String> {
         match self {
             Self::Local(effects) => effects.close_browser(browser),

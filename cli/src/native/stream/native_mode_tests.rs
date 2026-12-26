@@ -104,12 +104,6 @@ async fn native_mode_callback_relays_only_the_retained_task_and_never_acquires_a
                 .unwrap();
         }
     })]);
-    let fixture: Value = serde_json::from_str(include_str!(
-        "../../../../docs/dev/contracts/remote-view-application-r3.v1.fixture.json"
-    ))
-    .unwrap();
-    let mut inventory = fixture["inventory"].clone();
-    inventory["desktops"][0]["viewing"] = json!({"lifecycleGeneration":7,"desktopId":"33333333-3333-4333-8333-333333333333","generation":4,"publicRoute":"/1"});
     let provider = TcpListener::bind("127.0.0.1:0").await.unwrap();
     env.set(
         "AGENT_BROWSER_REMOTE_VIEW_ORIGIN",
@@ -128,13 +122,22 @@ async fn native_mode_callback_relays_only_the_retained_task_and_never_acquires_a
             let (mut stream, _) = provider.accept().await.unwrap();
             let mut buf = vec![0; 8192];
             let n = stream.read(&mut buf).await.unwrap();
+            let path = std::str::from_utf8(&buf[..n])
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .to_owned();
             let body = read_post_body(&mut stream, &buf, n).await;
-            let request: Value = serde_json::from_str(&body).unwrap();
-            assert_eq!(request["request"]["operation"], "inventory");
-            write_json_value(&mut stream, "200 OK", inventory.clone()).await;
+            write_json_value(
+                &mut stream,
+                "200 OK",
+                owned_desktop_fixture::reply(&path, &body),
+            )
+            .await;
         }
     }));
-    let store = BrowserSessionSqliteStore::default_sqlite().unwrap();
+    let mut store = BrowserSessionSqliteStore::default_sqlite().unwrap();
     let original = store.load_session_state().unwrap();
     struct Restore(agent_browser_service_model::BrowserSessionState);
     impl Drop for Restore {
@@ -146,12 +149,29 @@ async fn native_mode_callback_relays_only_the_retained_task_and_never_acquires_a
         }
     }
     let _restore = Restore(original.clone());
-    let mut state = original;
+    // Synthetic root executable with a real kernel process identity. This
+    // qualifies the HTTP owner seam without starting a browser or provider.
+    let executable = root.join("chrome");
+    std::fs::copy("/bin/sleep", &executable).unwrap();
+    struct OwnedChild(std::process::Child);
+    impl Drop for OwnedChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let child = OwnedChild(
+        std::process::Command::new(&executable)
+            .arg("60")
+            .spawn()
+            .unwrap(),
+    );
+    let mut state = original.clone();
     state.sessions.insert("retained-session".into(), serde_json::from_value(json!({"id":"retained-session","name":owner,"profileId":"retained-profile","browserId":"retained-browser","createdAtMs":1,"lastActivityAtMs":1,"expiresAtMs":u64::MAX,"currentTabId":"retained-tab"})).unwrap());
     state.tabs.insert("retained-tab".into(), serde_json::from_value(json!({"id":"retained-tab","targetId":"retained-target","browserId":"retained-browser","sessionId":"retained-session","createdAtMs":1,"lastActivityAtMs":1})).unwrap());
-    state.browsers.insert("retained-browser".into(), serde_json::from_value(json!({"id":"retained-browser","profileId":"retained-profile","pid":42,"cdpEndpoint":"","activeSessionIds":["retained-session"],"desktop":{"desktop_id":"22222222-2222-4222-8222-222222222222","friendly_route_label":"Synthetic","generation":7}})).unwrap());
+    state.browsers.insert("retained-browser".into(), serde_json::from_value(json!({"id":"retained-browser","profileId":"retained-profile","pid":child.0.id(),"cdpEndpoint":"","activeSessionIds":["retained-session"],"desktop":{"desktop_id":"22222222-2222-4222-8222-222222222222","friendly_route_label":"Synthetic","generation":7}})).unwrap());
     state.remote_view_tab_handoffs.insert("retained-task".into(), serde_json::from_value(json!({"id":"retained-task","sessionId":"retained-session","tabId":"retained-tab","createdAtMs":1})).unwrap());
-    store.save_session_state(&state).unwrap();
+    owned_desktop_fixture::publish(&mut store, &original, &state, "retained-browser");
     async fn exchange(body: Value) -> (u16, Value) {
         let (status, body, _) = exchange_with_diagnostics(body, "").await;
         (status, body)
@@ -215,23 +235,6 @@ async fn native_mode_callback_relays_only_the_retained_task_and_never_acquires_a
 
     #[cfg(target_os = "linux")]
     {
-        // Synthetic root executable with a real kernel process identity. This
-        // qualifies the HTTP owner seam without starting a browser or provider.
-        let executable = root.join("chrome");
-        std::fs::copy("/bin/sleep", &executable).unwrap();
-        struct OwnedChild(std::process::Child);
-        impl Drop for OwnedChild {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
-        let child = OwnedChild(
-            std::process::Command::new(&executable)
-                .arg("60")
-                .spawn()
-                .unwrap(),
-        );
         let crate::process_identity::ProcessObservation::Observed(process) =
             crate::process_identity::observe_process(child.0.id())
         else {
@@ -244,7 +247,6 @@ async fn native_mode_callback_relays_only_the_retained_task_and_never_acquires_a
             executable_path: process.executable_path,
             browser_family: process.browser_family,
         };
-        state.browsers.get_mut("retained-browser").unwrap().pid = original.pid;
         state.shared_browser_ids.insert("retained-browser".into());
         state.adopted_browser_process_identities.insert(
             "retained-browser".into(),
@@ -309,8 +311,10 @@ async fn native_mode_callback_relays_only_the_retained_task_and_never_acquires_a
         );
         let expected = format!("x-remote-view-takeover-diagnostics: {correlation}.accepted");
         assert!(headers.lines().any(|line| line == expected));
+        // An interactive viewer owns its own input. This compatibility callback
+        // confirms the exact target without pausing the agent (#834).
         let active = control::metadata("retained-browser").unwrap();
-        assert_eq!(active["owner"], "human");
+        assert_eq!(active["owner"], "agent");
         let (status, _) = exchange(command).await;
         assert_eq!(status, 200);
         assert_eq!(

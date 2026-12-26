@@ -535,6 +535,7 @@ fn human_handoff_keeps_inert_mode_operation_lookup_available() {
         .open(OpenBrowserSession::exact_profile("Alice", "profile-a", 100))
         .unwrap();
     let browser = opened.browser_id.clone();
+    crate::native::browser_host_control::takeover_fixture(&browser);
     crate::native::browser_host_control::begin_handoff(&browser, "manual-signin", "exact-target")
         .unwrap();
     let before = host.state().clone();

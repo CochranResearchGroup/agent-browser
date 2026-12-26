@@ -326,6 +326,16 @@ pub trait BrowserSessionEffects {
         Err("browser_session_idle_effect_readback_unavailable".into())
     }
 
+    /// End the exact original process for an attributed operator close. Automatic
+    /// expiry never uses this: it cannot see what a CDP-free window still holds.
+    /// Ok requires conclusive exit of the recorded kernel instance.
+    fn terminate_original_browser(
+        &mut self,
+        _scope: &crate::BrowserIdleRetirementScope,
+    ) -> Result<(), String> {
+        Err("browser_lifecycle_original_termination_unsupported".into())
+    }
+
     /// Positive exit evidence for settling an interrupted activity during startup of an operation.
     fn activity_original_ended(&mut self, scope: &crate::BrowserIdleRetirementScope) -> bool {
         self.observe_idle_retirement_effect(scope, None) == Ok(true)
@@ -2378,13 +2388,6 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
         if self.reconcile_existing_browser_with_placement(&browser, &profile, placement)? {
             return Ok(());
         }
-        if !browser
-            .active_session_ids
-            .iter()
-            .any(|id| self.protected_session_ids.contains(id))
-        {
-            return Err("browser_session_recovery_not_retained".into());
-        }
         let tabs = self
             .state
             .tabs
@@ -2392,6 +2395,21 @@ impl<'a, E: BrowserSessionEffects> BrowserSessionManager<'a, E> {
             .filter(|tab| tab.browser_id == browser.id)
             .cloned()
             .collect::<Vec<_>>();
+        // A tab can expire on its own while its task stays active. With no tab
+        // left there is no page to retain, and the task still needs a browser.
+        let tabless_task = tabs.is_empty()
+            && browser
+                .active_session_ids
+                .iter()
+                .any(|id| self.state.sessions.contains_key(id));
+        if !tabless_task
+            && !browser
+                .active_session_ids
+                .iter()
+                .any(|id| self.protected_session_ids.contains(id))
+        {
+            return Err("browser_session_recovery_not_retained".into());
+        }
         if let Some(path) = self.state.profile_executables.get(&browser.profile_id) {
             self.effects
                 .select_profile_browser_executable(profile.id.clone(), path.clone())?;

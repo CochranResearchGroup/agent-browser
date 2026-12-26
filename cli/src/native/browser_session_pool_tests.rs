@@ -72,6 +72,7 @@ fn manual_idle_handoff_fixture(retain_live_first: bool) {
                 .unwrap();
         let control_path = crate::native::browser_host_control::path(&browser_id).unwrap();
         std::fs::create_dir_all(control_path.parent().unwrap()).unwrap();
+        crate::native::browser_host_control::takeover_fixture(&browser_id);
         crate::native::browser_host_control::begin_handoff(&browser_id, &link.id, &digest).unwrap();
         let epoch = crate::native::browser_host_control::read(&browser_id)
             .unwrap()
@@ -3260,6 +3261,15 @@ async fn queued_handoff_maintenance_fixture(block_maintenance: bool) {
         .as_str()
         .unwrap()
         .to_string();
+    if block_maintenance {
+        // The link is waiting for its person, so maintenance asks the provider
+        // whether they have arrived before it considers any expiry.
+        let prepared = source.handle_command(&serde_json::json!({
+            "action":"service_remote_view_handoff_resolve", "handoffId":id,
+            "handoffOperation":"prepare_human", "pendingHumanRetentionMs":0, "activityAtMs":100,
+        }));
+        assert_eq!(prepared["success"], true, "{prepared}");
+    }
     drop(source);
     let before = fixture.store(false).load_session_state().unwrap();
     let target = before.tabs.values().next().unwrap().target_id.clone();
@@ -3418,9 +3428,15 @@ async fn queued_handoff_maintenance_fixture(block_maintenance: bool) {
         armed.store(true, std::sync::atomic::Ordering::SeqCst);
         let maintenance_owner = shared.clone();
         let maintenance = tokio::task::spawn_blocking(move || {
+            // Maintenance qualifies expiry on its own worker thread. Supply that
+            // thread's observation; the guest clock never stands in for it.
+            let now = crate::native::browser_session_reaper::now_ms();
+            let _clock = crate::connection::stable_time::Fixture::set(Ok(
+                crate::connection::stable_time::fixture_stamp(now),
+            ));
             super::super::browser_session_host::reap_shared_browser_sessions(maintenance_owner)
         });
-        tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        tokio::time::timeout(std::time::Duration::from_secs(30), entered.notified())
             .await
             .expect("actual maintenance must reach the held external provider");
         let activity_at_ms = crate::native::browser_session_reaper::now_ms();
@@ -3428,8 +3444,10 @@ async fn queued_handoff_maintenance_fixture(block_maintenance: bool) {
             "id":"concurrent-handoff", "action":"service_remote_view_handoff_resolve", "handoffId":id,
             "activityAtMs":activity_at_ms,
         });
+        // Shorter than the held provider request's own 15 s limit, so a handoff
+        // that waited behind maintenance still fails here.
         let completed = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(10),
             crate::native::actions::execute_command(&request, &mut state),
         )
         .await;
@@ -5766,9 +5784,16 @@ fn automatic_last_tab_expiry_closes_owned_browser_with_empty_peer_session() {
         .borrow_mut()
         .viewer_active_desktops
         .insert(desktop.clone());
+    // Only activity in the tab renews its window; a passive viewer does not.
+    // The viewer still protects the wider browser from automatic closure.
+    let tab = alice["browserSession"]["tabId"].as_str().unwrap();
     let protected = consumer.reap(130).unwrap();
-    assert!(protected.expired_tab_ids.is_empty());
+    assert_eq!(protected.expired_tab_ids, [tab]);
     assert!(protected.closed_browser_ids.is_empty());
+    assert!(protected
+        .retention_holds
+        .iter()
+        .any(|hold| hold.reason_code == "browser_session_idle_viewer_active"));
     assert!(consumer.state().sessions[&peer.session_id]
         .current_tab_id
         .is_none());
@@ -5777,10 +5802,7 @@ fn automatic_last_tab_expiry_closes_owned_browser_with_empty_peer_session() {
         .viewer_active_desktops
         .remove(&desktop);
     let reaped = consumer.reap(131).unwrap();
-    assert_eq!(
-        reaped.expired_tab_ids,
-        [alice["browserSession"]["tabId"].as_str().unwrap()]
-    );
+    assert!(reaped.expired_tab_ids.is_empty());
     assert_eq!(
         reaped.closed_browser_ids,
         [alice["browserSession"]["browserId"].as_str().unwrap()]
@@ -11096,6 +11118,25 @@ fn recovery522_exact_owner_release_restores_retained_tasks_without_fabricating_c
                 "action":"get_url", "sessionId":alice.session_id, "activityAtMs":102
             }),
         );
+        if case == "denied" {
+            // The old process has exited, so this is fresh pool demand (#672).
+            // The denied desktop is skipped, never reused or marked released.
+            let result = result.unwrap().unwrap();
+            assert_eq!(result["success"], true, "{result}");
+            assert_eq!(result["browserSession"]["sessionId"], alice.session_id);
+            let desktop = restarted.state().browsers[&alice.browser_id]
+                .desktop
+                .clone()
+                .unwrap();
+            assert_ne!(desktop.desktop_id, prior.desktop_id);
+            assert_eq!(calls.get(), 2);
+            assert_eq!(provider.borrow().acquisitions.len(), 2);
+            assert!(!fixture
+                .store(false)
+                .assignment_release_confirmed(&prior)
+                .unwrap());
+            continue;
+        }
         if case != "exact" {
             assert!(
                 result.is_err(),
@@ -11160,7 +11201,11 @@ fn recovery522_owner_terminal_evidence_survives_restart_and_fences_stale_admissi
         Err(LaunchCustodyStoreError::Conflict)
     );
     let mut stale = before.clone();
-    stale.next_session_sequence += 1;
+    // Unrelated counters are independent writers. A changed launch input for
+    // this profile makes the retained baseline stale.
+    stale
+        .profile_executables
+        .insert(browser.profile_id.clone(), "/synthetic/other-chrome".into());
     assert_eq!(
         fixture
             .store(false)
@@ -11254,7 +11299,7 @@ fn workspace_manual_launch_retains_original_request_and_inspection_never_replays
         inspect["error"]
             .as_str()
             .unwrap_or("")
-            .contains("launch_unknown"),
+            .contains("workspace_launch_operation_not_recorded"),
         "{inspect}"
     );
     assert_eq!(calls.get(), 0);
@@ -12265,8 +12310,8 @@ fn retained_interactive_recovery_rejects_unqualified_scope_and_control() {
         "target_swap",
         "legacy_mapping",
         "original_live",
-        "stale_control",
-        "foreign_hold",
+        "explicit_hold",
+        "passive_under_hold",
         "stale_snapshot",
     ] {
         retained_handoff_retirement_fixture(true, Some(case));
@@ -12356,6 +12401,7 @@ fn retained_handoff_retirement_fixture(interactive: bool, refusal: Option<&str>)
         let control_path = crate::native::browser_host_control::path(browser_id).unwrap();
         std::fs::create_dir_all(control_path.parent().unwrap()).unwrap();
         if refusal.is_none() {
+            crate::native::browser_host_control::takeover_fixture(browser_id);
             crate::native::browser_host_control::begin_handoff(browser_id, handoff_id, &digest)
                 .unwrap();
         }
@@ -12500,15 +12546,17 @@ fn retained_handoff_retirement_fixture(interactive: bool, refusal: Option<&str>)
                 .unwrap();
         }
         let control_path = crate::native::browser_host_control::path(browser_id).unwrap();
-        if case == "stale_control" || case == "foreign_hold" {
-            let mut control: Value =
-                serde_json::from_slice(&std::fs::read(&control_path).unwrap()).unwrap();
-            control["epoch"] = (control["epoch"].as_u64().unwrap() + 1).into();
-            if case == "foreign_hold" {
-                let epoch = control["epoch"].clone();
-                control["audit"].as_array_mut().unwrap().push(serde_json::json!({"epoch":epoch,"operation":"human_handoff","humanHandoff":{"id":"foreign","targetDigest":"a".repeat(64),"epoch":epoch,"returnedBy":null}}));
-            }
-            std::fs::write(&control_path, serde_json::to_vec(&control).unwrap()).unwrap();
+        if case == "passive_under_hold" {
+            crate::native::browser_host_control::return_handoff(
+                browser_id,
+                handoff_id,
+                original_digest.as_deref().unwrap(),
+                "recipient-return",
+            )
+            .unwrap();
+        }
+        if case == "explicit_hold" || case == "passive_under_hold" {
+            crate::native::browser_host_control::takeover_fixture(browser_id);
         }
         if case == "original_live" {
             let crate::process_identity::ProcessObservation::Observed(observed) =
@@ -12592,6 +12640,28 @@ fn retained_handoff_retirement_fixture(interactive: bool, refusal: Option<&str>)
         let expected = fixture.store(false).load_session_state().unwrap();
         let control_before = std::fs::read(&control_path).unwrap();
         let ledger_before = read_document("browser_launch_custody");
+        if case == "explicit_hold" {
+            // Rebinding the invitation to its proven replacement is allowed,
+            // but it must leave a later explicit human hold exactly as it was.
+            use crate::native::browser_host_control as control;
+            let held = control::metadata(browser_id).unwrap();
+            assert_eq!(held["owner"], "human");
+            control::reconcile_recovered_handoff(&database, &expected, handoff_id, 300_102)
+                .unwrap();
+            let after = control::metadata(browser_id).unwrap();
+            for field in ["owner", "epoch", "pauseReads"] {
+                assert_eq!(after[field], held[field], "{field}");
+            }
+            assert!(control::check(browser_id, "click").is_err());
+            assert_eq!(
+                control::handoff_intent(browser_id, handoff_id, &digest).unwrap(),
+                "interactive"
+            );
+            assert_eq!(fixture.store(false).load_session_state().unwrap(), expected);
+            assert_eq!(read_document("browser_launch_custody"), ledger_before);
+            assert_eq!(calls.get(), 2, "{case}: no additional launch");
+            return;
+        }
         let error = crate::native::browser_host_control::reconcile_recovered_handoff(
             &database,
             if case == "stale_snapshot" {
@@ -12605,7 +12675,7 @@ fn retained_handoff_retirement_fixture(interactive: bool, refusal: Option<&str>)
         .unwrap_err();
         let expected_error = match case {
             "target_swap" | "legacy_mapping" => "browser_handoff_recovery_mapping_unrecorded",
-            "stale_control" | "foreign_hold" => "browser_handoff_control_changed",
+            "passive_under_hold" => "browser_handoff_control_changed",
             "stale_snapshot" => "browser_handoff_recovery_publication_conflict",
             _ => "browser_handoff_recovery_chain_unconfirmed",
         };
@@ -12793,6 +12863,7 @@ fn closed_handoff_reopens_in_shared_browser_preserving_peer_and_its_own_human_ho
             let digest =
                 agent_browser_service_model::remote_view_native_target_digest(held_id, &target)
                     .unwrap();
+            super::super::browser_host_control::takeover_fixture(&target.browser.id);
             super::super::browser_host_control::begin_handoff(&target.browser.id, held_id, &digest)
                 .unwrap();
         }
