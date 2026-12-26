@@ -1838,7 +1838,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             &BTreeSet::new(),
             ReapBrowserSessionsResult::default(),
         )?;
-        let deferred_sessions = self
+        let mut deferred_sessions: BTreeSet<String> = self
             .state
             .sessions
             .values()
@@ -1849,6 +1849,15 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             })
             .map(|session| session.id.clone())
             .collect();
+        // Borrowed tab expiry reports uncertain closes as exact holds.
+        // Do not dispatch them again during the general expiry pass.
+        deferred_sessions.extend(result.retention_holds.iter().filter_map(|hold| {
+            self.state
+                .tabs
+                .get(&hold.target_id)
+                .filter(|tab| hold.scope == "tab" && tab.browser_id == hold.browser_id)
+                .map(|tab| tab.session_id.clone())
+        }));
         // One handoff per pass bounds private transport work under the host
         // mutex. Refresh pending context through the owner, so a perpetual
         // public link does not depend on dashboard navigation for registration.
