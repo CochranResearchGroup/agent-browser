@@ -83,6 +83,9 @@ fn ordinary_handoff_fixture(reconstruct_legacy: bool, manual: bool, passive: boo
     fixture.store(false).save_session_state(&before).unwrap();
     let target = resolve_remote_view_tab_handoff(&before, &link.id).unwrap();
     let digest = remote_view_native_target_digest(&link.id, &target).unwrap();
+    if !passive {
+        crate::native::browser_host_control::takeover_fixture(&browser_id);
+    }
     crate::native::browser_host_control::begin_handoff(&browser_id, &link.id, &digest).unwrap();
     if passive {
         crate::native::browser_host_control::return_handoff(
@@ -154,7 +157,7 @@ fn ordinary_handoff_fixture(reconstruct_legacy: bool, manual: bool, passive: boo
             "shared",
             "other_profile_operation",
             "duplicate_profile",
-            "expired",
+            "unqualified_deadline",
             "profile_path",
         ] {
             let mut refused = before.clone();
@@ -176,7 +179,7 @@ fn ordinary_handoff_fixture(reconstruct_legacy: bool, manual: bool, passive: boo
                     other.id = "duplicate".into();
                     refused.browsers.insert(other.id.clone(), other);
                 }
-                "expired" => {
+                "unqualified_deadline" => {
                     refused
                         .remote_view_tab_handoffs
                         .get_mut(&link.id)
@@ -191,13 +194,17 @@ fn ordinary_handoff_fixture(reconstruct_legacy: bool, manual: bool, passive: boo
             }
             fixture.store(false).save_session_state(&refused).unwrap();
             let tabs = refused.tabs.values().cloned().collect::<Vec<_>>();
-            assert!(
-                runtime
-                    .reconcile_profile_browser(&requested, Some(&target.browser), &tabs, &[])
-                    .unwrap_err()
-                    .contains("manual_login_ended"),
-                "{case}"
-            );
+            let error = runtime
+                .reconcile_profile_browser(&requested, Some(&target.browser), &tabs, &[])
+                .unwrap_err();
+            // A deadline without qualified time evidence is refused with its
+            // own cause; it is not proof that the link has expired.
+            let expected = if case == "unqualified_deadline" {
+                "remote_view_handoff_legacy_time_unqualified"
+            } else {
+                "manual_login_ended"
+            };
+            assert!(error.contains(expected), "{case}: {error}");
             assert_eq!(calls.get(), 1, "refused recovery cannot launch: {case}");
         }
         fixture.store(false).save_session_state(&before).unwrap();

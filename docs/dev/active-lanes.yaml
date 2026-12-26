@@ -2,6 +2,22 @@
 schema_version: 1
 work_item_tracking: required
 lanes:
+  - id: RUST-SUITE-1063
+    product_lane: PL-BUGFIX
+    objective: Repair the Rust suite failures on main, human control tests first
+    plan: docs/dev/maintenance/rust-suite1063.md
+    branch: fix/rust-suite-1063
+    target: main
+    accountable_owner: ecochran76
+    work_items: [CochranResearchGroup/agent-browser#1063]
+    plan_state: IN_PROGRESS
+    custody_state: ACTIVE_WORKTREE
+    dependencies: []
+    overlaps: []
+    reconciled_overlaps: []
+    validation_status: "The 24 human control tests are repaired and pass locally. The other 18 failures and the full suite remain open."
+    limitations: ["No installed runtime qualification."]
+    updated_at: 2026-12-26
   - id: P319
     product_lane: PL-PLATFORM
     objective: Manage Sanitizer across Agent Browser with operator-directed delegation

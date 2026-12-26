@@ -180,6 +180,12 @@ pub(crate) trait BrowserRuntimeDriver {
     ) -> Result<(), String> {
         Err("browser_session_idle_original_effect_unavailable".into())
     }
+    fn terminate_original_browser(
+        &mut self,
+        _scope: &agent_browser_service_model::BrowserIdleRetirementScope,
+    ) -> Result<(), String> {
+        Err("browser_lifecycle_original_termination_unsupported".into())
+    }
     fn observe_idle_retirement_effect(
         &mut self,
         _scope: &agent_browser_service_model::BrowserIdleRetirementScope,
@@ -498,6 +504,12 @@ impl<D: BrowserRuntimeDriver> BrowserSessionEffects for BrowserSessionEffectAdap
         tab: Option<&ManagedBrowserTab>,
     ) -> Result<(), String> {
         self.runtime.apply_idle_retirement_effect(scope, tab)
+    }
+    fn terminate_original_browser(
+        &mut self,
+        scope: &agent_browser_service_model::BrowserIdleRetirementScope,
+    ) -> Result<(), String> {
+        self.runtime.terminate_original_browser(scope)
     }
     fn observe_idle_retirement_effect(
         &mut self,
@@ -854,6 +866,10 @@ enum BrowserRuntimeCommand {
         tab: Option<ManagedBrowserTab>,
         apply: bool,
         reply: mpsc::Sender<Result<bool, String>>,
+    },
+    TerminateOriginal {
+        scope: agent_browser_service_model::BrowserIdleRetirementScope,
+        reply: mpsc::Sender<Result<(), String>>,
     },
     Shutdown,
 }
@@ -1398,6 +1414,19 @@ impl BrowserRuntimeDriver for BrowserManagerRuntime {
         settled
             .then_some(())
             .ok_or_else(|| "browser_session_idle_effect_readback_unavailable".into())
+    }
+    fn terminate_original_browser(
+        &mut self,
+        scope: &agent_browser_service_model::BrowserIdleRetirementScope,
+    ) -> Result<(), String> {
+        let (reply, receiver) = mpsc::channel();
+        self.request(
+            receiver,
+            BrowserRuntimeCommand::TerminateOriginal {
+                scope: scope.clone(),
+                reply,
+            },
+        )
     }
     fn observe_idle_retirement_effect(
         &mut self,
@@ -2615,6 +2644,22 @@ fn run_browser_worker(
                 }
                 let _ = reply.send(result);
             }
+            BrowserRuntimeCommand::TerminateOriginal { scope, reply } => {
+                // An attached browser belongs to its app, whoever asks.
+                if shared_browser_tabs.contains_key(&scope.browser.id)
+                    || borrowed_app_browsers.contains_key(&scope.browser.id)
+                {
+                    let _ = reply.send(Err(
+                        "browser_attachment_retirement_requires_app_authority".into()
+                    ));
+                    continue;
+                }
+                let result = runtime.block_on(terminate_original_process(&scope));
+                if manual::is_manual(&scope.browser) && result.is_ok() {
+                    manual.acknowledge_idle_exit(&scope);
+                }
+                let _ = reply.send(result);
+            }
             BrowserRuntimeCommand::Shutdown => break,
         }
     }
@@ -3397,6 +3442,46 @@ async fn original_retirement_effect(
     Ok(false)
 }
 
+/// End a CDP-free original for an attributed operator close. The retained
+/// kernel handle cannot signal a replacement process after PID reuse, and exit
+/// is read from the OS rather than from desktop or window messages.
+async fn terminate_original_process(
+    scope: &agent_browser_service_model::BrowserIdleRetirementScope,
+) -> Result<(), String> {
+    if !scope.browser.cdp_endpoint.is_empty() {
+        return Err("browser_lifecycle_original_termination_requires_cdp_free_browser".into());
+    }
+    if original_retirement_process(
+        scope,
+        crate::process_identity::observe_process(scope.browser.pid),
+    )?
+    .is_none()
+    {
+        return Ok(());
+    }
+    let original = scope
+        .process_identity
+        .as_ref()
+        .ok_or("browser_session_idle_original_identity_missing")?;
+    let unavailable = |_| "browser_session_idle_effect_readback_unavailable";
+    let Some(process) =
+        crate::process_identity::VerifiedProcessTermination::open(original).map_err(unavailable)?
+    else {
+        return Ok(());
+    };
+    process
+        .signal(crate::process_identity::VerifiedProcessSignal::Terminate)
+        .map_err(unavailable)?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while process.is_running().map_err(unavailable)? {
+        if Instant::now() >= deadline {
+            return Err("browser_session_idle_effect_readback_unavailable".into());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Ok(())
+}
+
 async fn wait_for_original_retirement_exit(
     scope: &agent_browser_service_model::BrowserIdleRetirementScope,
 ) -> Result<bool, String> {
@@ -3897,7 +3982,11 @@ mod tests {
             "browser_session_idle_inventory_unavailable"
         );
         assert!(child.0.try_wait().unwrap().is_none());
-        child.0.kill().unwrap();
+        // Only an operator's explicit close may end a window nobody can inspect,
+        // and it never signals a process that merely reused the recorded PID.
+        driver.terminate_original_browser(&replaced).unwrap();
+        assert!(child.0.try_wait().unwrap().is_none());
+        driver.terminate_original_browser(&scope).unwrap();
         child.0.wait().unwrap();
         assert_eq!(
             driver.observe_idle_retirement_effect(&scope, None),
