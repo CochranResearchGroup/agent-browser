@@ -1,4 +1,4 @@
-[P320 session records](docs/dev/plans/0320-2026-12-26-session-records.md) stores browser history as separate records so clicks stay fast as it grows, under #1062. PL-PLATFORM.
+[P320 session records](docs/dev/plans/0320-2026-12-26-session-records.md) makes a click read and write only its own small records, whatever the store size, under #1062. PL-PLATFORM.
 
 [P319 Sanitizer controls](docs/dev/plans/0319-2026-12-24-sanitizer-controls.md) tracks Sanitizer setup, operator controls and trusted delegation under spec #1030. PL-PLATFORM.
 
