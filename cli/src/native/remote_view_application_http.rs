@@ -1403,7 +1403,16 @@ mod tests {
         for (index, code, expected) in [
             (7, "consumer_grant_unavailable", Error::ViewGrantTerminal),
             (7, "provider_unavailable", Error::OutcomeUnknown),
-            (2, "consumer_grant_unavailable", Error::OutcomeUnknown),
+            // A private assignment read reports its owner failure. It still
+            // cannot end a viewing grant.
+            (
+                2,
+                "consumer_grant_unavailable",
+                Error::OwnerFailure {
+                    status: 400,
+                    cause: "unrecognized_owner_failure",
+                },
+            ),
         ] {
             let body = serde_json::json!({"schema_version":1,"code":code,"message":"grant is terminal","retryable":false}).to_string();
             let (origin, handle) = server(format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body));

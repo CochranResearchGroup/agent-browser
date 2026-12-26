@@ -3442,7 +3442,7 @@ mod tests {
         let canonical_names = sorted_names(properties.keys().cloned());
         let spec_names = spec_role_names(|_| true);
 
-        assert_eq!(canonical_names.len(), 102);
+        assert_eq!(canonical_names.len(), 103);
         assert_eq!(canonical_names, spec_names);
         assert_eq!(
             role_contract["canonicalPropertyCount"].as_u64(),
@@ -4715,7 +4715,8 @@ mod tests {
     fn command_and_trace_projection_exactly_match_the_role_ledger() {
         let mut request = Map::new();
         for spec in SERVICE_REQUEST_FIELDS {
-            if spec.name == "params" {
+            // openRequestId addresses only a browser-launching remote_view_open.
+            if matches!(spec.name, "params" | "openRequestId") {
                 continue;
             }
             let value = if spec.name == "serviceTabHandle" {
@@ -4730,7 +4731,15 @@ mod tests {
 
         let normalized = normalize(Value::Object(request)).unwrap();
         assert_eq!(
-            sorted_names(normalized.command.as_object().unwrap().keys().cloned()),
+            sorted_names(
+                normalized
+                    .command
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .cloned()
+                    .chain(["openRequestId".to_string()])
+            ),
             ledger_role_names("command")
         );
         assert_eq!(
