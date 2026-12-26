@@ -177,7 +177,7 @@ function isRepositoryTooling(file) {
   if (['scripts/lib/development-runtime.js', 'scripts/lib/stable-time-launcher.sh', 'scripts/test-development-runtime.js'].includes(file)) return true;
   if (['scripts/postinstall.js', 'scripts/test-route-confusion-gates.js',
     'scripts/ci/rust-tests.sh', 'scripts/test-cargo-safe-capacity.js'].includes(file)) return true;
-  if (file === 'scripts/measure-command-latency.mjs') return true;
+  if (['scripts/measure-command-latency.mjs', 'scripts/measure-click-history-cost.mjs', 'scripts/lib/synthetic-session-history.mjs'].includes(file)) return true;
   if (['scripts/dev/check-login-workflow.mjs', 'scripts/test-login-validation.mjs', '.husky/pre-push'].includes(file)) return true;
   return file === 'scripts/dev/run-validation.js' || file === 'scripts/dev/validation-plan.mjs' || file === 'scripts/dev/assess-validation.mjs' || file === 'scripts/lib/local-validation.mjs' || file === 'scripts/test-local-validation.mjs' || file === 'scripts/test-validation-runner.js' || file === 'scripts/candidate-build.js' || file.startsWith('scripts/lib/candidate-build-') || file.startsWith('scripts/test-candidate-build-') || file === 'scripts/dev/worktree-closeout.js' || file.startsWith('scripts/lib/worktree-closeout') || file === 'scripts/test-worktree-closeout.js';
 }

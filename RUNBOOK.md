@@ -1,4 +1,4 @@
-[P320 session records](docs/dev/plans/0320-2026-12-26-session-records.md) is planned under #1062. Implementation has not started. Ticket #1067 is first, and #1068 follows PR #1064.
+[P320 session records](docs/dev/plans/0320-2026-12-26-session-records.md) is active under #1062. Ticket #1067 adds the benchmark and guard. #1068 follows PR #1064.
 
 [P319 Sanitizer controls](docs/dev/plans/0319-2026-12-24-sanitizer-controls.md) tracks local fixture validation and the remaining installed acceptance under spec #1030.
 

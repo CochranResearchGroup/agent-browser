@@ -52,6 +52,18 @@ or `AGENT_BROWSER_CARGO_FAST_LINKER=off` for a deterministic opt-out. Run
 benchmark uses disposable target directories and never cleans the shared
 target directory.
 
+## Click cost and retained history
+
+`node scripts/measure-click-history-cost.mjs` compares clicks on fresh and
+history-heavy stores, in rotation, and reports elapsed time, CPU, bytes read,
+bytes written and host load. It uses disposable homes, headless browsers and
+synthetic history. Pin the binary, browser and StableTime client through the
+environment variables listed at the top of the script. The default run takes
+one to two minutes; use `AGENT_BROWSER_CLICK_COST_SAMPLES=20` for acceptance.
+
+The `session_history_cost` Rust tests set the ceiling on whole-session reads and
+writes for one click. Lower a ceiling when the count falls. Never raise it.
+
 ## End-to-end tests
 
 ```bash
