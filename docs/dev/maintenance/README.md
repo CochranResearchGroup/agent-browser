@@ -24,3 +24,5 @@ This bounded index does not reclassify unrelated retained maintenance records.
 - [Terminal request619](terminal-request619.md): reconcile completed DOM clicks from existing producer provenance without replay.
 
 - [Native login outline repair621](native-login-outlines621.md) — source-only same-widget perception qualification; runtime acceptance remains separate.
+
+- [Task completion664](task-completion664.md): record page operation results after the requesting client exits.

@@ -1351,6 +1351,8 @@ fn finalize_service_request(
         state
     };
     attach_service_failure_recourse_for_action(&mut response, &request.action);
+    // Record before replying: a client that timed out never reads this reply.
+    super::browser_task_operations::record_owner_outcome(&request.command, &response);
     let existing_job = load_service_job(&service_job_id(request));
     if let Some(existing) = existing_job
         .as_ref()

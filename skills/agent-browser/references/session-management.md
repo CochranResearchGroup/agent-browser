@@ -247,6 +247,12 @@ ID conflict. Do not refill, repeat a submission, regenerate factors or relaunch
 to discover an uncertain outcome. `pending` and `uncertain` are inspection states;
 `owner_acknowledged` records an owner reply, not site completion.
 
+The browser owner records an operation's result before it replies. If the client
+times out or exits, read the original operation later to see that result. If the
+owner also stopped, the lookup reports `nextAction: "reconcile_original_outcome"`.
+Then call `task_operation` with `{"operation":"reconcile","requestId":"ID"}` to
+record the outcome as unknown. Neither step sends the action again.
+
 Use `task_briefing` for original operation references and recorded screenshot
 references, whose availability is not revalidated. `browser_continue` observes
 only the retained current target; lost transient state requires intervention and

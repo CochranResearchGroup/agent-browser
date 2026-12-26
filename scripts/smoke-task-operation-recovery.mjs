@@ -81,7 +81,7 @@ async function prepareExistingProfile(name) {
   '--remote-debugging-port=0',`--user-data-dir=${profile}`,'--ignore-certificate-errors','about:blank'],
   {env,stdio:'ignore'});
  browserRoots.push(child);
- const deadline=Date.now()+10000;
+ const deadline=Date.now()+30000;
  while(!existsSync(join(profile,'DevToolsActivePort')) && child.exitCode===null && Date.now()<deadline)await pause(25);
  assert(existsSync(join(profile,'DevToolsActivePort')),'Exact fixture browser must be ready before existing-profile acquisition');
 }
@@ -114,7 +114,7 @@ async function expectOneLostEffect(task,{action,name,args,kind,requestId}) {
  assert.equal(failed,true,'Lost reply must remain an uncertain original operation');
  assert.equal(proxy.lastDroppedSuccess,true,'Drop must occur after a successful owner response, not before physical effect');
  const record=await call('browser_command',{taskId:task.taskId,action:'task_operation',params:{requestId}});
- assert.equal(record.operation.requestId,requestId);assert.equal(record.operation.state,'uncertain');
+ assert.equal(record.operation.requestId,requestId);assert.equal(record.operation.state,'owner_acknowledged','The owner records its result before the reply is lost');
  assert.equal(record.operation.retryAllowed,false);
  const sent=proxy.requests;
  if(kind==='fill') {
@@ -156,14 +156,14 @@ try {
  assert(readFileSync(lostCapturePath).subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])));
  const lostCaptureSha256=await sha256(lostCapturePath), lostCaptureMtime=statSync(lostCapturePath).mtimeMs;
  const captureRecord=await call('browser_command',{taskId:alice.taskId,action:'task_operation',params:{requestId:'lost-capture'}});
- assert.equal(captureRecord.operation.state,'uncertain');
- assert.equal(captureRecord.operation.evidenceReferences.artifactId,undefined,'Lost acknowledgement does not fabricate successful artifact metadata');
+ assert.equal(captureRecord.operation.state,'owner_acknowledged');
+ assert.equal(captureRecord.operation.evidenceReferences.artifactId,'lost-capture','The owner records the capture it verified');
  const captureRequests=proxy.requests;
  try {await raw('browser_screenshot',{taskId:alice.taskId,path:lostCapturePath,requestId:'lost-capture'});}catch{}
  assert.equal(proxy.requests,captureRequests,'Lost screenshot reply must never recapture');
  assert.equal(await sha256(lostCapturePath),lostCaptureSha256);
  assert.equal(statSync(lostCapturePath).mtimeMs,lostCaptureMtime);
- receipt.checks.push({kind:'screenshot',originalState:'uncertain',fileProduced:true,recapture:false});
+ receipt.checks.push({kind:'screenshot',originalState:'owner_acknowledged',fileProduced:true,recapture:false});
  await expectOneLostEffect(alice,{action:'fill',name:'browser_fill',args:{selector:'#draft',value:'retained alice draft'},kind:'fill',requestId:'lost-fill'});
  await expectOneLostEffect(alice,{action:'click',name:'browser_click',args:{selector:'#action'},kind:'action',requestId:'lost-action'});
  await expectOneLostEffect(alice,{action:'click',name:'browser_click',args:{selector:'#submit'},kind:'submit',requestId:'lost-submit'});
@@ -171,6 +171,17 @@ try {
  assert.equal(beforeRestart.operation.evidenceReferences.artifactId,'report-capture');
  assert.equal(proxy.drops,4);receipt.droppedSuccessfulReplies=proxy.drops;
  await proxy.restore();proxy=null;
+ receipt.phase='client_exit';console.log('Recovery fixture: end the client during a slow evaluate');
+ raw('browser_command',{taskId:alice.taskId,action:'evaluate',requestId:'client-exit',params:{script:"new Promise(done=>setTimeout(()=>{event('evaluate');done(1)},2500))"}}).catch(()=>{});
+ await pause(1000);client.close();client=await newClient();
+ const readExit=()=>call('browser_command',{taskId:alice.taskId,action:'task_operation',params:{requestId:'client-exit'}});
+ const abandoned=await readExit();assert.equal(abandoned.operation.state,'pending','The client must exit before the owner finishes');
+ let settled=abandoned;
+ for(let i=0;i<60 && settled.operation.state==='pending';i++){await pause(100);settled=await readExit();}
+ assert.equal(settled.operation.state,'owner_acknowledged','The owner must settle work whose client exited');
+ assert.equal(settled.operation.targetId,abandoned.operation.targetId);assert.equal(settled.operation.retryAllowed,false);
+ assert.equal((await readCounts())['alice:evaluate'],1);
+ receipt.checks.push({kind:'client_exit',originalState:settled.operation.state,count:1});
  receipt.phase='owner_restart';
  client.close();client=null;
  const stopped=exactOwnedPid(runtimePid());process.kill(stopped,'SIGKILL');
@@ -178,10 +189,10 @@ try {
  assert(!ownedProcesses().includes(stopped),'Exact old host must be absent');
  client=await newClient();
  const original=await call('browser_command',{taskId:alice.taskId,action:'task_operation',params:{requestId:'lost-submit'}});
- assert.equal(original.operation.state,'uncertain');
+ assert.equal(original.operation.state,'owner_acknowledged');
  assert(!ownedProcesses().includes(stopped));
  const restartedReplay=await raw('browser_click',{taskId:alice.taskId,selector:'#submit',requestId:'lost-submit'});
- assert.equal(restartedReplay.isError,true,'Original uncertain request must remain uncertain after restart');
+ assert.notEqual(restartedReplay.isError,true,'The original receipt must survive restart');
  assert.equal(runtimePid(),stopped,'Original effect readback must not create a replacement runtime host');
  assert.equal((await readCounts())['alice:submit'],1);
  const continued=await call('browser_continue',{taskId:alice.taskId});
@@ -194,8 +205,7 @@ try {
  assert.equal(await sha256(screenshot),screenshotSha256);
  const briefing=await call('browser_command',{taskId:alice.taskId,action:'task_briefing'});
  assert(briefing.artifacts.references.some(ref=>ref.source==='task_operation' && ref.operationId==='report-capture'));
- assert(briefing.uncertainOperations.some(ref=>ref.operationId==='lost-submit'));
- assert(briefing.uncertainOperations.some(ref=>ref.operationId==='lost-capture'));
+ assert(!briefing.uncertainOperations.some(ref=>['lost-submit','lost-capture','client-exit'].includes(ref.operationId)));
  receipt.checks.push({kind:'owner_restart',sameTask:true,sameTarget:true,peerDraftPreserved:true,artifactPreserved:true});
  receipt.phase='physical_loss';
  await prepareExistingProfile('lost-process-fixture');

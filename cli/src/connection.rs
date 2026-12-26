@@ -23,6 +23,8 @@ use std::os::unix::net::UnixStream;
 const DAEMON_AUTH_TOKEN_ENV: &str = "AGENT_BROWSER_DAEMON_AUTH_TOKEN";
 const DAEMON_AUTH_FIELD: &str = "_agentBrowserAuthToken";
 const DAEMON_START_TIMEOUT: Duration = Duration::from_secs(60);
+/// Longest a client waits for one owner reply.
+pub(crate) const REPLY_TIMEOUT: Duration = Duration::from_secs(300);
 const DAEMON_START_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// Read-only recovery entry when a stale runtime has no browser to transfer.
 /// The preserve transaction, not local browser absence, decides later effects.
@@ -1527,7 +1529,7 @@ fn send_connected_command(
     session: &str,
     mut stream: Connection,
 ) -> Result<Response, String> {
-    stream.set_read_timeout(Some(Duration::from_secs(300))).ok();
+    stream.set_read_timeout(Some(REPLY_TIMEOUT)).ok();
     stream.set_write_timeout(Some(Duration::from_secs(5))).ok();
 
     let authenticated_cmd = attach_daemon_auth_token(cmd, session)?;
