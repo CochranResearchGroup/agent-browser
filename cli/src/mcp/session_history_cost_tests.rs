@@ -8,9 +8,8 @@ use agent_browser_service_model::BrowserSessionState;
 // Current cost, not a target. Lower these with each P320 cutover; the last
 // ticket sets both to zero. Never raise them.
 //
-// Reads: two to address the task, one to look up the original request, three to
-// confirm the browser process identity, and one for each of the two saves.
-const CLIENT_READS_PER_CLICK: usize = 8;
+// One read for each of the two saves.
+const CLIENT_READS_PER_CLICK: usize = 2;
 const CLIENT_WRITES_PER_CLICK: usize = 2;
 
 struct OwnedProcess(std::process::Child);
@@ -82,7 +81,15 @@ fn click_does_not_add_whole_session_reads_or_writes_in_the_client() {
             session_snapshot_write_count() - before.1,
         )
     };
+    assert!(!store.has_task_operations().unwrap());
     click(); // The first action also creates the operation key.
+    assert!(
+        store.has_task_operations().unwrap(),
+        "any task's original must stop a missing key from being replaced"
+    );
+    let (peer, original) = store.task_operation_snapshot("peer", "absent").unwrap();
+    assert!(original.is_none() && peer.task_operations.is_empty());
+    assert!(peer.sessions.contains_key("task"));
     assert_eq!(
         click(),
         (CLIENT_READS_PER_CLICK, CLIENT_WRITES_PER_CLICK),

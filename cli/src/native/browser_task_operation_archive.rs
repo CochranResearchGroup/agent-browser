@@ -253,15 +253,24 @@ pub(crate) fn make_room(
     save_document(connection, POLICY_DOCUMENT, POLICY_SCHEMA, &config)
 }
 /// Prevent an older resident host snapshot from reintroducing archived originals.
-pub(super) fn strip_archived_json(
-    connection: &Connection,
-    encoded: String,
-) -> Result<String, String> {
+pub(super) fn strip_archived(connection: &Connection, value: &mut Value) -> Result<(), String> {
     let archived = has_archive(connection)?;
     let retired = crate::native::browser_task_operation_retention::publication_fence(connection)?;
     if !archived && !retired {
-        return Ok(encoded);
+        return Ok(());
     }
+    // Pass only the identities, so SQLite does not parse the whole document.
+    let identities: serde_json::Map<String, Value> = value
+        .get("taskOperations")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(task, rows)| {
+            let ids = rows.as_object()?.keys().map(|id| (id.clone(), Value::Null));
+            Some((task.clone(), Value::Object(ids.collect())))
+        })
+        .collect();
+    let identities = Value::Object(identities).to_string();
     let mut predicates = Vec::new();
     if archived {
         predicates.push("EXISTS(SELECT 1 FROM task_operation_archive a WHERE a.task_id=task.key AND a.request_id=op.key)");
@@ -269,22 +278,20 @@ pub(super) fn strip_archived_json(
     if retired {
         predicates.push(crate::native::browser_task_operation_retention::FORGOTTEN_ORIGINAL);
     }
-    let sql=format!("SELECT task.key,op.key FROM json_each(?1,'$.taskOperations') task,json_each(task.value) op WHERE {}",predicates.join(" OR "));
+    let sql = format!(
+        "SELECT task.key,op.key FROM json_each(?1) task,json_each(task.value) op WHERE {}",
+        predicates.join(" OR ")
+    );
     let mut statement = connection
         .prepare(&sql)
         .map_err(|_| "browser_task_operation_archive_read_failed")?;
     let stale = statement
-        .query_map([&encoded], |r| {
+        .query_map([&identities], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })
         .map_err(|_| "browser_task_operation_archive_read_failed")?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| "browser_task_operation_archive_read_failed")?;
-    if stale.is_empty() {
-        return Ok(encoded);
-    }
-    let mut value: Value =
-        serde_json::from_str(&encoded).map_err(|_| "browser_task_operation_document_invalid")?;
     if let Some(tasks) = value
         .get_mut("taskOperations")
         .and_then(Value::as_object_mut)
@@ -298,7 +305,7 @@ pub(super) fn strip_archived_json(
             }
         }
     }
-    serde_json::to_string(&value).map_err(|_| "browser_task_operation_document_invalid".into())
+    Ok(())
 }
 impl BrowserSessionSqliteStore {
     pub(crate) fn runtime_lane_capacity_policy(&self) -> Result<(usize, &'static str), String> {
@@ -352,8 +359,20 @@ impl BrowserSessionSqliteStore {
     ) -> Result<BTreeMap<String, BrowserTaskOperation>, String> {
         history(&self.connection, task)
     }
-    pub(crate) fn has_archived_task_operations(&self) -> Result<bool, String> {
-        has_history(&self.connection)
+    /// Any task's active or archived original, not only the addressed task's.
+    pub(crate) fn has_task_operations(&self) -> Result<bool, String> {
+        if has_history(&self.connection)? {
+            return Ok(true);
+        }
+        self.connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM state_documents s,
+                    json_each(s.json,'$.taskOperations') task, json_each(task.value) op
+                    WHERE s.kind=?1)",
+                [SESSION_STATE_DOCUMENT],
+                |row| row.get(0),
+            )
+            .map_err(|_| "browser_task_operation_read_failed".into())
     }
     /// Inert inspection and live policy update; no daemon, browser or request replay.
     pub(crate) fn task_operation_capacity(
