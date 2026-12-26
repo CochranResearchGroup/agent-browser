@@ -37,7 +37,7 @@ pub(super) fn tools() -> Vec<Value> {
                     "mode":{"type":"string","enum":["automation","manual_login"],"description":"Omit to retain mode (new: automation). manual_login: native_capture/native_input, no CDP. DOM requires automation."},
                     "buildSelectionOperationId":{"type":"string","description":"Retained build selection."},
                     "taskKey":{"type":"string","description":"Reuse to continue; distinct keys get separate tabs."},
-                    "requestId":{"type":"string","minLength":1,"maxLength":128,"description":"Optional Open request identity for launch outcome readback without redispatch. Reuse the same arguments. Separate from taskKey."},
+                    "requestId":{"type":"string","minLength":1,"maxLength":128,"description":"Read back launch without redispatch. Reuse identical arguments. Distinct from taskKey."},
                 "url":{"type":"string","description":"Initial URL; replay preserves the current page."},
                     "serviceName":{"type":"string"},"agentName":{"type":"string"},"taskName":{"type":"string"},
                     "taskPolicy":{"type":"object","additionalProperties":false,"properties":{"version":{"const":1},"deniedActions":{"type":"array","items":{"type":"string"}},"artifactDestinations":{"type":"object","additionalProperties":{"type":"string"}}},"required":["version"]},
@@ -65,7 +65,7 @@ pub(super) fn tools() -> Vec<Value> {
         }),
         json!({
             "name":"browser_handoff", "title":"Hand a browser task to a person",
-            "description":"Hand the current task to a person for interactive assistance. The viewer eye controls human input and the green arrow controls agent input. Use interaction=view for passive viewing. Preserve task/profile/page.",
+            "description":"Hand off this task. Eye controls human input, green arrow controls agent input. Use interaction=view for passive viewing.",
             "inputSchema":{"type":"object","additionalProperties":false,
                 "properties":{"taskId":{"type":"string"},"interaction":{"enum":["interactive","view"],"default":"interactive"}},"required":["taskId"]}
         }),
