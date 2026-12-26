@@ -107,7 +107,46 @@ pub(super) fn with_original<T>(
     Ok(result)
 }
 
+/// The owner keeps a job for each dispatch. A finished job, or one whose worker
+/// provably exited, will never settle a pending original. A missing job proves
+/// that only after the transport's own reply allowance has passed.
+pub(crate) fn owner_ended(row: &BrowserTaskOperation) -> Result<bool, String> {
+    use crate::native::service_store::{LockedServiceStateRepository, ServiceStateRepository};
+    if row.state != BrowserTaskOperationState::Pending {
+        return Ok(false);
+    }
+    let mut services = LockedServiceStateRepository::default_json()?.load_snapshot()?;
+    let current = services.jobs.get(&row.request_id).is_some_and(|job| {
+        job.action == row.action
+            && job
+                .submitted_at
+                .as_deref()
+                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                // Request IDs are scoped to a task, while job IDs are not.
+                .is_some_and(|at| at.timestamp_millis() >= row.created_at_ms as i64)
+    });
+    if !current {
+        return Ok(now_ms()?.saturating_sub(row.created_at_ms)
+            > crate::connection::REPLY_TIMEOUT.as_millis() as u64);
+    }
+    let now = chrono::Utc::now().to_rfc3339();
+    crate::native::service_jobs::reconcile_stale_running_service_jobs(&mut services, &now);
+    Ok(services
+        .jobs
+        .get(&row.request_id)
+        .is_some_and(|job| job.terminal_outcome.is_some()))
+}
+
 pub(crate) fn requested(task: &str, request: &str) -> Result<(), String> {
+    let (_, original) = BrowserSessionSqliteStore::open_read_only(
+        &BrowserSessionSqliteStore::default_sqlite_path()?,
+    )?
+    .task_operation_snapshot(task, request)?;
+    if let Some(original) = original {
+        if !original.evidence_references.contains_key(NO_EFFECT_PROOF) && owner_ended(&original)? {
+            finish(&original, None)?;
+        }
+    }
     BrowserSessionSqliteStore::default_sqlite()?.mutate_session_state_with_connection(
         |state, conn| with_original(state, conn, task, request, check),
     )

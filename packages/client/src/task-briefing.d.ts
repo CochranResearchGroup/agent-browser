@@ -97,6 +97,6 @@ export interface TaskOperationResponse {
   operation: TaskOperation;
   currentContext: 'retained_matches' | 'changed_or_missing';
   liveObservation: 'not_performed';
-  nextAction: 'inspect_current_task_do_not_replay_original' | 'recover_or_retry_download';
+  nextAction: 'inspect_current_task_do_not_replay_original' | 'reconcile_original_outcome' | 'recover_or_retry_download';
 }
 export function getTaskOperation(options: {baseUrl: string; taskId: string; requestId: string; headers?: Record<string,string>; signal?: AbortSignal; fetch?: typeof globalThis.fetch}): Promise<TaskOperationResponse>;

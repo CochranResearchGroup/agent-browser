@@ -53,6 +53,12 @@ the migrated store. Cleanup conservatively uses
 the first qualified time bound after settlement. The retained result remains
 available while that bound or the cleanup worker is delayed.
 
+The browser owner records an operation's result before it replies. If the client
+times out or exits, read the original operation later to see that result. If the
+owner also stopped, the lookup reports `nextAction: "reconcile_original_outcome"`.
+Then call `task_operation` with `{"operation":"reconcile","requestId":"ID"}` to
+record the outcome as unknown. Neither step sends the action again.
+
 If unsettled operations fill the configured maximum, inspect and reconcile the
 originals or increase the appropriate configured capacity through this interface.
 Changing a request ID does not make an uncertain effect safe to repeat.

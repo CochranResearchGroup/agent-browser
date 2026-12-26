@@ -686,6 +686,12 @@ After a timeout, lost reply or owner restart, read the original operation:
 agent-browser --json mcp task-operation session:report report-draft-1
 ```
 
+The browser owner records an operation's result before it replies. If the client
+times out or exits, read the original operation later to see that result. If the
+owner also stopped, the lookup reports `nextAction: "reconcile_original_outcome"`.
+Then call `task_operation` with `{"operation":"reconcile","requestId":"ID"}` to
+record the outcome as unknown. Neither step sends the action again.
+
 The lookup does not start a daemon, relaunch a browser, regenerate an auth factor,
 or repeat an action. `pending` and `uncertain` require inspection; they never
 permit an automatic retry. `owner_acknowledged` records the owner's successful

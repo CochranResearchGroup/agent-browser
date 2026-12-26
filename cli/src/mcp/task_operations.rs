@@ -74,6 +74,9 @@ pub(super) fn lookup(task_id: &str, request_id: &str) -> Result<Value, String> {
             "operation":projection(&operation),"currentContext":"not_requested",
             "liveObservation":"not_performed","nextAction":if can_retry_download(&operation) {"recover_or_retry_download"} else {"await_new_evidence_or_fresh_instruction"}}));
     }
+    let owner_ended =
+        crate::native::browser_task_operations::investigation::owner_ended(&operation)
+            .unwrap_or(false);
     let current = state.sessions.get(task_id);
     let unchanged = current.is_some_and(|task| {
         task.browser_id == operation.browser_id
@@ -96,7 +99,7 @@ pub(super) fn lookup(task_id: &str, request_id: &str) -> Result<Value, String> {
     Ok(
         json!({"schemaVersion":"agent-browser.task-operation.v1","operation":projection(&operation),
         "currentContext":if unchanged {"retained_matches"} else {"changed_or_missing"},
-        "liveObservation":"not_performed","nextAction":if can_retry_download(&operation) {"recover_or_retry_download"} else {"inspect_current_task_do_not_replay_original"}}),
+        "liveObservation":"not_performed","nextAction":if can_retry_download(&operation) {"recover_or_retry_download"} else if owner_ended {"reconcile_original_outcome"} else {"inspect_current_task_do_not_replay_original"}}),
     )
 }
 

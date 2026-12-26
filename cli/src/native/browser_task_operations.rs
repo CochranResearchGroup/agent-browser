@@ -1451,7 +1451,120 @@ fn settled_before_completion(
         validate_no_effect_outcome(row)?;
         return Ok(true);
     }
-    Ok(false)
+    // The runtime owner records its result before replying, so the client that
+    // receives the reply finds its own operation already settled.
+    Ok(row.fingerprint == original.fingerprint
+        && row.state != BrowserTaskOperationState::Pending
+        && row
+            .evidence_references
+            .get(COMPLETION_SOURCE)
+            .is_some_and(|source| source == OWNER_COMPLETION))
+}
+
+const COMPLETION_SOURCE: &str = "completionSource";
+const OWNER_COMPLETION: &str = "runtime_owner";
+
+/// Record the owner's own result for the exact sealed dispatch. The requesting
+/// client may already have exited, so its later completion cannot be relied on.
+/// Commands without a task operation return without reading the store.
+pub(crate) fn finish_from_owner(command: &Value, response: &Value) -> Result<(), String> {
+    let Some(expected) = command.get("taskOperationExpected") else {
+        return Ok(());
+    };
+    let scope: RetainedContext = serde_json::from_value(expected["context"].clone())
+        .map_err(|_| "browser_task_operation_context_invalid")?;
+    let request = expected["requestId"]
+        .as_str()
+        .ok_or("browser_task_operation_context_invalid")?;
+    let (_, original) = BrowserSessionSqliteStore::open_read_only(
+        &BrowserSessionSqliteStore::default_sqlite_path()?,
+    )?
+    .task_operation_snapshot(&scope.task_id, request)?;
+    let original = original.ok_or("browser_task_operation_original_missing")?;
+    let seal = expected["dispatchSeal"]
+        .as_str()
+        .and_then(|seal| hex::decode(seal).ok())
+        .ok_or("browser_task_operation_seal_invalid")?;
+    mac(&key(true)?, &dispatch_scope(&original))?
+        .verify_slice(&seal)
+        .map_err(|_| "browser_task_operation_seal_invalid")?;
+    if RetainedContext::from_operation(&original) != scope || command["action"] != original.action {
+        return Err("browser_task_operation_context_changed".into());
+    }
+    // Page results can be large and private. Completion reads data only for these.
+    let needs_data = matches!(
+        original.action.as_str(),
+        "screenshot" | "native_capture" | "native_input"
+    );
+    let result = crate::connection::Response {
+        success: response["success"] == true,
+        data: needs_data.then(|| response["data"].clone()),
+        ..Default::default()
+    };
+    match original.state {
+        BrowserTaskOperationState::Pending => {
+            complete(&original, Some(&result), true)?;
+        }
+        // A client that lost its reply records an unknown outcome first. The
+        // owner's later success is new evidence. Native attempts keep their
+        // conservative budget accounting and are never upgraded here.
+        BrowserTaskOperationState::Uncertain
+            if result.success && eligible_action(&original.action) =>
+        {
+            acknowledge_late(&original, &result)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The reply still goes out when recording fails; the client can then record it.
+/// A detached owner may have no error stream, so a failed write is ignored.
+pub(crate) fn record_owner_outcome(command: &Value, response: &Value) {
+    if let Err(error) = finish_from_owner(command, response) {
+        let _ = writeln!(
+            std::io::stderr(),
+            "Could not record the task operation outcome: {}",
+            error.split(':').next().unwrap_or("unknown")
+        );
+    }
+}
+
+fn acknowledge_late(
+    original: &BrowserTaskOperation,
+    response: &crate::connection::Response,
+) -> Result<(), String> {
+    let screenshot = original.action == "screenshot" && screenshot_produced(response);
+    let completed = now_ms()?;
+    BrowserSessionSqliteStore::default_sqlite()?.mutate_session_state_with_connection(
+        |state, connection| {
+            investigation::with_original(
+                state,
+                connection,
+                &original.task_id,
+                &original.request_id,
+                |row, connection| {
+                    if row.fingerprint != original.fingerprint
+                        || row.state != BrowserTaskOperationState::Uncertain
+                    {
+                        return Err("browser_task_operation_completion_conflict".into());
+                    }
+                    investigation::new_evidence(row);
+                    row.state = BrowserTaskOperationState::OwnerAcknowledged;
+                    row.completed_at_ms = Some(completed);
+                    row.evidence_references
+                        .insert(COMPLETION_SOURCE.into(), OWNER_COMPLETION.into());
+                    if screenshot {
+                        row.evidence_references
+                            .insert("artifactId".into(), original.request_id.clone());
+                        row.evidence_references
+                            .insert("artifactKind".into(), "screenshot".into());
+                    }
+                    super::browser_task_operation_retention::record(connection, row)
+                },
+            )
+        },
+    )
 }
 
 /// Merge completion into the current owner document, tolerating unrelated task
@@ -1459,6 +1572,24 @@ fn settled_before_completion(
 pub(crate) fn finish(
     original: &BrowserTaskOperation,
     response: Option<&crate::connection::Response>,
+) -> Result<BrowserTaskOperation, String> {
+    // Usually the owner has settled this already. Avoid a second write.
+    let (_, row) = BrowserSessionSqliteStore::open_read_only(
+        &BrowserSessionSqliteStore::default_sqlite_path()?,
+    )?
+    .task_operation_snapshot(&original.task_id, &original.request_id)?;
+    if let Some(row) = row {
+        if settled_before_completion(&row, original)? {
+            return Ok(row);
+        }
+    }
+    complete(original, response, false)
+}
+
+fn complete(
+    original: &BrowserTaskOperation,
+    response: Option<&crate::connection::Response>,
+    from_owner: bool,
 ) -> Result<BrowserTaskOperation, String> {
     let mut acknowledged = response.is_some_and(|response| {
         response.success
@@ -1689,6 +1820,11 @@ pub(crate) fn finish(
             // Runtime admission can add an owner policy binding after the pending
             // marker was returned to MCP. Preserve that evidence on completion.
             current.evidence_references.extend(references);
+            if from_owner {
+                current
+                    .evidence_references
+                    .insert(COMPLETION_SOURCE.into(), OWNER_COMPLETION.into());
+            }
             super::browser_task_operation_retention::record(connection, current)?;
             Ok(current.clone())
         },
