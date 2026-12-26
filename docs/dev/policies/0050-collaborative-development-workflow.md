@@ -24,8 +24,9 @@
   population. This coordination step is not a permission decision.
 - Keep the work-item projection concise. It must identify the objective,
   accountable owner, current status, affected surface, risk or live effect,
-  branch, durable plan locator when one exists, known overlaps or dependencies,
-  and pull request when opened. Update material scope or ownership changes;
+  product lane, branch, durable plan locator when one exists, known overlaps or dependencies,
+  and pull request when opened. An in-progress item records the branch as a
+  `Branch:` line. Update material scope or ownership changes;
   do not mirror the full implementation plan into tracker prose.
 - Use one scoped branch per independently mergeable intent. Put simultaneous
   work in separate physical checkouts or worktrees, and never let two people or

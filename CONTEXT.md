@@ -4,6 +4,12 @@ Agent Browser coordinates browser automation and operator-visible remote control
 
 ## Language
 
+**Development lane**: One independently mergeable development intent with a work item, product lane, branch, and terminal disposition. It is distinct from a runtime lane.
+
+**Checkout custody**: The live Git state of a development checkout, including registered worktrees, dirty state, local and remote refs, and open pull requests. A paused branch without a checkout remains a ref.
+
+**Work-item intent**: The declared development intent on a GitHub Issue, including objective, owner, product lane, and branch. It does not prove checkout custody.
+
 **Agent observation**: Information about a browser or page delivered to an agent, including screenshots, snapshots and results derived from the document object model (DOM).
 
 **Protected browser session**: A session in which agents receive only **agent observations** approved for delivery by Sanitizer. An authenticated human may still see the original desktop.

@@ -78,10 +78,10 @@ ownership and evidence.
 
 - Keep `main` releasable and use short-lived lane branches. Use one session and
   one branch per worktree; do not share mutable worktree custody across sessions.
-- Register substantive lanes in `docs/dev/active-lanes.yaml` before parallel
-  execution and publish a recoverable remote checkpoint at the earliest safe
-  boundary.
-- `ROADMAP.md`, `RUNBOOK.md`, `docs/dev/active-lanes.yaml`, issue taxonomy,
+- Register substantive lanes on the issue under policy 0037. Follow policy
+  0052 for checkout admission. Publish the first recoverable remote checkpoint
+  after admission at the earliest safe boundary.
+- `ROADMAP.md`, `RUNBOOK.md`, issue taxonomy,
   shared schemas, and other declared integration surfaces have one active
   writer per transition. The user may assign that work to any session; no
   session owns those authorities permanently.

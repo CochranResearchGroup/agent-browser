@@ -7,9 +7,9 @@
   authority for detailed execution, Git custody, review, or completion proof.
 - Keep authority roles explicit:
   - roadmap or portfolio view: initiative priority and sequencing;
-  - work item: problem or outcome, owner, state, priority, and dependencies;
+  - work item: problem or outcome, owner, state, priority, product lane, branch, and dependencies;
   - bounded plan: execution scope, non-goals, acceptance criteria, and next action;
-  - active-lane catalog: concurrent branch and custody projection;
+  - checkout custody: live Git worktrees, dirty state, refs, and pull requests;
   - review system: review state and findings;
   - Git, tests, deployment readback, and receipts: implementation and completion evidence.
 - Give every actionable work item a stable locator, one bounded outcome,
@@ -23,7 +23,8 @@
 - Keep unrefined ideas in `TRIAGE`. Move an item to `READY` only when its
   outcome and acceptance signal are understandable. Move it to `IN_PROGRESS`
   only when an owner has accepted it and any substantive implementation lane is
-  discoverable.
+  discoverable. An in-progress work item names its product lane and a
+  `Branch:` line so admission can join intent to Git.
 - Set and periodically review an explicit work-in-process limit for substantive
   `IN_PROGRESS` items or active lanes. When the limit is reached, finish,
   unblock, split, cancel, or pause existing work before starting another lane;
@@ -51,5 +52,4 @@ another governed tracker, or a repo-local backlog may supply the work-item
 locator.
 
 When `active-lane-coordination` is also adopted, record one or more work-item
-locators in each substantive lane and enable required work-item validation in
-the lane catalog after existing entries are migrated.
+locators with each substantive lane. Live checkout custody comes from Git.
