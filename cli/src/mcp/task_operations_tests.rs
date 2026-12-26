@@ -2081,7 +2081,8 @@ fn control_plane_records_the_outcome_when_the_caller_disconnects() {
                     .jobs
                     .contains_key("worker-click")
             };
-            for _ in 0..600 {
+            // Generous limits: this checks the recorded result, not host speed.
+            for _ in 0..2400 {
                 if accepted() {
                     break;
                 }
@@ -2089,12 +2090,10 @@ fn control_plane_records_the_outcome_when_the_caller_disconnects() {
             }
             assert!(accepted(), "The owner must accept the click first");
             caller.abort();
-            let mut state = Value::Null;
-            for _ in 0..600 {
-                state = task_operations::lookup("task", "worker-click").unwrap()["operation"]
-                    ["state"]
-                    .clone();
-                if state != "pending" {
+            for _ in 0..2400 {
+                if task_operations::lookup("task", "worker-click").unwrap()["operation"]["state"]
+                    != "pending"
+                {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -2108,7 +2107,11 @@ fn control_plane_records_the_outcome_when_the_caller_disconnects() {
                 services.jobs["worker-click"].terminal_outcome.is_some(),
                 "The owner must finish the click"
             );
-            assert_eq!(state, "uncertain");
+            // Shutdown drains the worker, so this read cannot race its write.
+            assert_eq!(
+                task_operations::lookup("task", "worker-click").unwrap()["operation"]["state"],
+                "uncertain"
+            );
         });
         assert_click_never_replays("worker-click");
     });
