@@ -483,7 +483,7 @@ int main(int argc, char **argv) {
             desktop: launch.desktop.clone(),
             active_session_ids: vec![],
         };
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             match runtime.browser_is_live(&probe) {
                 Ok(false) => break,
@@ -493,6 +493,12 @@ int main(int argc, char **argv) {
                     // its independent OS read. Accept only that exact zombie
                     // (or confirmed absence), then ask the owner to reap it.
                     assert_eq!(reason, "manual_login_original_process_changed");
+                    let original = &launch.process_identity.as_ref().unwrap().start_token;
+                    // An exiting original loses its executable link before it
+                    // becomes a zombie. Keep polling that exact kernel instance.
+                    let still_exiting =
+                        crate::process_identity::linux_live_process_start_token(probe.pid).as_ref()
+                            == Some(original);
                     let current = crate::process_identity::observe_process(probe.pid);
                     let observed = match &current {
                         crate::process_identity::ProcessObservation::Missing => Ok(None),
@@ -501,12 +507,11 @@ int main(int argc, char **argv) {
                         }
                         _ => Err(()),
                     };
-                    let ended = argv_probe::original_has_ended(
-                        probe.pid,
-                        &launch.process_identity.as_ref().unwrap().start_token,
-                        observed,
+                    let ended = argv_probe::original_has_ended(probe.pid, original, observed);
+                    assert!(
+                        still_exiting || ended,
+                        "argv probe must not ignore a changed live process"
                     );
-                    assert!(ended, "argv probe must not ignore a changed live process");
                 }
             }
             assert!(
@@ -740,10 +745,23 @@ impl BrowserSessionEffects for Process {
         scope: &BrowserIdleRetirementScope,
         tab: Option<&ManagedBrowserTab>,
     ) -> Result<(), String> {
+        if self.root.join("replacement-kernel-observed").exists() {
+            assert!(scope.process_identity.is_some());
+            return Ok(()); // Scripted positive proof that the original ended.
+        }
+        match tab {
+            Some(tab) => self.close_tab(&scope.browser, tab),
+            None => self.close_browser(&scope.browser),
+        }
+    }
+    fn terminate_original_browser(
+        &mut self,
+        scope: &BrowserIdleRetirementScope,
+    ) -> Result<(), String> {
         if self.root.join("manual-window-close-stays-live").exists() {
             use super::browser_session_runtime::{BrowserManagerRuntime, BrowserRuntimeDriver};
             let mut runtime = BrowserManagerRuntime::start(Default::default())?;
-            runtime.apply_idle_retirement_effect(scope, tab)?;
+            runtime.terminate_original_browser(scope)?;
             #[cfg(target_os = "linux")]
             COPY_PROCESS_CHILDREN.with(|children| {
                 if let Some(child) = children
@@ -755,14 +773,7 @@ impl BrowserSessionEffects for Process {
             });
             return Ok(());
         }
-        if self.root.join("replacement-kernel-observed").exists() {
-            assert!(scope.process_identity.is_some());
-            return Ok(()); // Scripted positive proof that the original ended.
-        }
-        match tab {
-            Some(tab) => self.close_tab(&scope.browser, tab),
-            None => self.close_browser(&scope.browser),
-        }
+        self.close_browser(&scope.browser)
     }
     fn observe_idle_retirement_effect(
         &mut self,

@@ -695,6 +695,22 @@ pub(crate) fn change(
     })
 }
 
+/// Hold a fixture browser through the explicit public takeover operation.
+/// Opening or issuing a handoff is only an invitation and never does this.
+#[cfg(test)]
+pub(crate) fn takeover_fixture(browser_id: &str) -> u64 {
+    let epoch = read(browser_id).unwrap().epoch;
+    change(
+        browser_id,
+        "takeover",
+        epoch,
+        "fixture-human",
+        "Explicit takeover before assistance",
+        true,
+    )
+    .unwrap()
+}
+
 pub(crate) fn observed(browser_id: &str, expected: u64) -> Result<(), String> {
     transaction(&path(browser_id)?, |control| {
         if control.epoch != expected || control.human || !control.awaiting_observation {
@@ -1293,7 +1309,16 @@ mod integration_tests {
                 std::fs::set_permissions(archived.path(), permissions).unwrap();
             }
         }
-        std::fs::remove_dir_all(directory).unwrap();
+        // An asynchronous failure record can land while the tree is removed.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while let Err(error) = std::fs::remove_dir_all(&directory) {
+            assert!(
+                error.kind() == std::io::ErrorKind::DirectoryNotEmpty
+                    && std::time::Instant::now() < until,
+                "{error}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
     #[test]
     fn known_focus_dispatch_policy_and_control_do_not_read_the_session_document() {

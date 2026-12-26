@@ -4716,9 +4716,13 @@ mod tests {
             ..ServiceState::default()
         };
         store.save(&state).unwrap();
+        // Only the contending callers are bounded. Taking the fence writes its
+        // holder record to disk, which can outlast 20 ms on a busy machine.
+        let guarded = LockedServiceStateRepository::new(JsonServiceStateStore::new(&path))
+            .hold_snapshot_for_effect()
+            .unwrap();
         let repository =
             LockedServiceStateRepository::new(store).with_lock_timeout(Duration::from_millis(20));
-        let guarded = repository.hold_snapshot_for_effect().unwrap();
         let owner = runtime_owner("a");
         let request = crate::runtime_owner_transfer::OwnerTransferRequest {
             mode: crate::runtime_adoption::BrowserAdoptionMode::CooperativeTransfer,

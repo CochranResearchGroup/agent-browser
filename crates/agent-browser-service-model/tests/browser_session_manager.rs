@@ -2768,6 +2768,52 @@ fn profile_executables_survive_restart_and_recovery_after_another_profile_select
 }
 
 #[test]
+fn active_task_recovers_a_dead_browser_after_its_only_tab_expired() {
+    let catalog = catalog_with_named_profile();
+    let config = BrowserSessionManagerConfig {
+        session_idle_timeout_ms: 300_000,
+        remote_view_desktops: vec![],
+    };
+    let mut state = BrowserSessionState::default();
+    let mut effects = FixtureEffects {
+        browser_live: true,
+        initial_tab: Some(BrowserTabAcquisition {
+            tab_id: "tab-alice".into(),
+            target_id: "target-alice".into(),
+            source: BrowserTabSource::SessionInitial,
+        }),
+        ..Default::default()
+    };
+    let opened = BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone())
+        .open(OpenBrowserSession::exact_profile("alice", "profile-a", 100))
+        .unwrap();
+    BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone())
+        .tab_for_navigation(&opened.session_id, 100)
+        .unwrap();
+    effects.browser_live = false;
+    // A page nobody retained is not silently reconstructed.
+    assert_eq!(
+        BrowserSessionManager::new(&mut state, &catalog, &mut effects, config.clone())
+            .recover_retained_browser(&opened.browser_id)
+            .unwrap_err(),
+        "browser_session_recovery_not_retained"
+    );
+    state.tabs.clear();
+    state
+        .sessions
+        .get_mut(&opened.session_id)
+        .unwrap()
+        .current_tab_id = None;
+    let session = state.sessions[&opened.session_id].clone();
+    BrowserSessionManager::new(&mut state, &catalog, &mut effects, config)
+        .recover_retained_browser(&opened.browser_id)
+        .unwrap();
+    assert_eq!(effects.launches, ["profile-a", "profile-a"]);
+    assert_eq!(state.sessions[&opened.session_id], session);
+    assert_eq!(state.browsers[&opened.browser_id].pid, 5252);
+}
+
+#[test]
 fn pressure_policy_preserves_active_peer_after_link_deletion() {
     let mut catalog = catalog_with_disposable_policy();
     catalog
