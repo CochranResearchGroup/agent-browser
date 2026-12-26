@@ -30,12 +30,15 @@ fn native_policy_cases(image: bool) {
     let epoch = super::super::browser_host_control::read("browser")
         .unwrap()
         .epoch;
+    let now = now_ms().unwrap();
+    let captured = crate::connection::stable_time::fixture_stamp(now);
+    let _clock = crate::connection::stable_time::Fixture::set(Ok(captured.clone()));
     let mut observation = json!({"desktopId":"desktop","generation":9,"windowId":7,"window":{"x":0,"y":0,"width":320,"height":200},
         "displayWidth":320,"displayHeight":200,"region":{"x":0,"y":0,"width":320,"height":200},"frameSha256":"a".repeat(64),
-        "nativeControlEpoch":4,"observedAtMs":now_ms().unwrap(),"registeredActionId":"hcaptcha-checkbox-p181-v2","family":"hcaptcha","candidateSha256":"b".repeat(64),"x":50,"y":50});
+        "nativeControlEpoch":4,"observedAtMs":now,"serviceTime":captured,"registeredActionId":"hcaptcha-checkbox-p181-v2","family":"hcaptcha","candidateSha256":"b".repeat(64),"x":50,"y":50});
     if image {
         let candidates=(0..9).map(|index|json!({"candidateId":format!("tile:{}:{}",index+1,"a".repeat(16)),"bounds":{"x":100+(index%3)*66,"y":200+(index/3)*66,"width":64,"height":64}})).collect::<Vec<_>>();
-        observation = json!({"desktopId":"desktop","generation":9,"windowId":7,"processDigest":"b".repeat(64),"window":{"x":0,"y":0,"width":640,"height":480},"displayWidth":640,"displayHeight":480,"region":{"x":0,"y":0,"width":640,"height":480},"frameSha256":"a".repeat(64),"nativeControlEpoch":4,"observedAtMs":now_ms().unwrap(),"registeredActionId":super::super::browser_native_image::PROFILE_ID,"puzzleSha256":"","candidates":candidates,"verify":{"x":100,"y":414,"width":80,"height":30}});
+        observation = json!({"desktopId":"desktop","generation":9,"windowId":7,"processDigest":"b".repeat(64),"window":{"x":0,"y":0,"width":640,"height":480},"displayWidth":640,"displayHeight":480,"region":{"x":0,"y":0,"width":640,"height":480},"frameSha256":"a".repeat(64),"nativeControlEpoch":4,"observedAtMs":now,"serviceTime":captured,"registeredActionId":super::super::browser_native_image::PROFILE_ID,"puzzleSha256":"","candidates":candidates,"verify":{"x":100,"y":414,"width":80,"height":30}});
         observation["puzzleSha256"] = json!(super::super::browser_native_image::digest(&(
             &observation["frameSha256"],
             &observation["candidates"],
@@ -193,7 +196,7 @@ fn native_policy_cases(image: bool) {
     for state_name in ["pending", "uncertain", "owner_acknowledged"] {
         let mut state = value.clone();
         state["taskOperations"]["task"]["attempt"]["state"] = json!(state_name);
-        let mut fresh = json!({"desktopId":"desktop","generation":9,"windowId":7,"window":{"x":0,"y":0,"width":320,"height":200},"displayWidth":320,"displayHeight":200,"region":{"x":0,"y":0,"width":320,"height":200},"frameSha256":"a".repeat(64),"nativeControlEpoch":4,"observedAtMs":now_ms().unwrap(),"registeredActionId":"hcaptcha-checkbox-p181-v2","family":"hcaptcha","candidateSha256":"b".repeat(64),"x":50,"y":50});
+        let mut fresh = json!({"desktopId":"desktop","generation":9,"windowId":7,"window":{"x":0,"y":0,"width":320,"height":200},"displayWidth":320,"displayHeight":200,"region":{"x":0,"y":0,"width":320,"height":200},"frameSha256":"a".repeat(64),"nativeControlEpoch":4,"observedAtMs":now,"serviceTime":captured,"registeredActionId":"hcaptcha-checkbox-p181-v2","family":"hcaptcha","candidateSha256":"b".repeat(64),"x":50,"y":50});
         fresh["registeredActionId"] = json!("turnstile-checkbox-p169-v1");
         fresh["family"] = json!("turnstile");
         fresh["observedAtMs"] = json!(now_ms().unwrap());

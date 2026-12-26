@@ -713,7 +713,17 @@ impl BrowserSessionEffects for Process {
     }
     fn begin_operation(&mut self, _expected: &BrowserSessionState) -> Result<(), String> {
         if matches!(self.mode, Mode::StaleBaseline) {
-            competing_write(&self.root);
+            // Launch custody checks inputs for this profile. An unrelated
+            // session sequence advance no longer invalidates admission.
+            let mut store = open_store(&self.root, false);
+            let state = store.load_session_state().unwrap();
+            let mut changed = state.clone();
+            changed
+                .profile_operation_ids
+                .insert("profile-a".into(), "competing-selection".into());
+            store
+                .compare_and_save_session_state(&state, &changed)
+                .unwrap();
         }
         Ok(())
     }

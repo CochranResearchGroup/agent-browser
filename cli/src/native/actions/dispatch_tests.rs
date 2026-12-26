@@ -153,6 +153,9 @@ async fn challenge_control_evaluate_dispatches_without_browser_or_confirmation()
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn challenge_task_start_dispatches_without_browser_and_replays_durably() {
+    let _clock = crate::connection::stable_time::Fixture::set(Ok(
+        crate::connection::stable_time::fixture_stamp(1_000),
+    ));
     let env_guard = EnvGuard::new(&[
         "HOME",
         "AGENT_BROWSER_HOME",

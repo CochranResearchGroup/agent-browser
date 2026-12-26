@@ -185,7 +185,7 @@ fn native_host_readiness_stops_disabled_input_before_owner_dispatch() {
     let (result, inputs) = disabled_owner("native_input");
     assert_eq!(
         result.unwrap_err(),
-        "browser_native_input_disabled:configure_consumer_selective_input"
+        "browser_native_input_disabled:configure_consumer_selective_input;ownerNoEffectEvidence=unavailable"
     );
     assert_eq!(inputs, 0, "disabled consumer must receive no input request");
 }
