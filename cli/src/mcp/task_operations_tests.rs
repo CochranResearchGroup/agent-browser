@@ -2077,9 +2077,8 @@ fn control_plane_records_the_outcome_when_the_caller_disconnects() {
                 LockedServiceStateRepository::default_json()
                     .unwrap()
                     .load_snapshot()
-                    .unwrap()
-                    .jobs
-                    .contains_key("worker-click")
+                    // The worker can hold the state lock past this read's limit.
+                    .is_ok_and(|state| state.jobs.contains_key("worker-click"))
             };
             // Generous limits: this checks the recorded result, not host speed.
             for _ in 0..2400 {
