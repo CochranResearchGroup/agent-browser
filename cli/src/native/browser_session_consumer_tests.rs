@@ -1116,7 +1116,7 @@ impl ManagedBrowserCommandEffects for Process {
         }
         assert!(matches!(
             command["action"].as_str(),
-            Some("get_url" | "url")
+            Some("get_url" | "url" | "click")
         ));
         Ok(serde_json::json!({"id":command["id"], "success":true,
             "data":{"targetId":tab.target_id, "url":"https://synthetic.example/"},
@@ -1441,6 +1441,9 @@ fn consumer_host_stale_baseline_rejects_before_provider_read_or_process() {
         .unwrap()
         .is_empty());
 }
+
+#[path = "session_history_cost_tests.rs"]
+mod session_history_cost_tests;
 
 #[path = "browser_session_pool_tests.rs"]
 mod pool_tests;

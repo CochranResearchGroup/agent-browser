@@ -25,6 +25,8 @@ mod playbooks;
 mod profile_duplicate;
 mod supervised;
 pub(crate) use supervised::run_supervised_stdio;
+#[cfg(all(test, target_os = "linux"))]
+mod session_history_cost_tests;
 mod task_operations;
 #[cfg(test)]
 mod task_operations_tests;

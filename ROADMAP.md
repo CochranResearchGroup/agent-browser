@@ -1,3 +1,5 @@
+[P320 session records](docs/dev/plans/0320-2026-12-26-session-records.md) stores browser history as separate records so clicks stay fast as it grows, under #1062. PL-PLATFORM.
+
 [P319 Sanitizer controls](docs/dev/plans/0319-2026-12-24-sanitizer-controls.md) tracks Sanitizer setup, operator controls and trusted delegation under spec #1030. PL-PLATFORM.
 
 [P316 reusable automation families](docs/dev/plans/0316-2026-12-20-automation-families.md) tracks application discovery, shared profiles and installed workflow acceptance under spec #945. PL-RECIPES.
