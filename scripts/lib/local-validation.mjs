@@ -13,6 +13,32 @@ const stable=value=>JSON.stringify(value);
 const fail=code=>{throw Object.assign(Error(code),{code});};
 const gitEnvironment=()=>({...Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith('GIT_'))),GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1',GIT_OPTIONAL_LOCKS:'0'});
 function git(args){return execFileSync('git',['-c','core.fsmonitor=false',...args],{encoding:'utf8',stdio:['ignore','pipe','pipe'],env:gitEnvironment()}).trim();}
+// Only the writable roots must be checkout-local. pnpm's package links and
+// content-addressable store are intentionally allowed to be shared.
+export function assertLocalDependencies() {
+ const root = realpathSync(git(['rev-parse', '--show-toplevel']));
+ const manifests = git(['ls-files', '--full-name', '--cached', '--others', '--exclude-standard', '-z', '--', ':(top)package.json', ':(top,glob)**/package.json']);
+ const directories = new Set([root, ...manifests.split('\0').filter(Boolean).map(file => dirname(join(root, file)))]);
+ for (const directory of directories) {
+  const modules = join(directory, 'node_modules');
+  const stat = lstatSync(modules, {throwIfNoEntry:false});
+  if (stat && (!stat.isDirectory() || realpathSync(modules) !== modules)) {
+   dependencyError('validation_dependency_tree_unsafe', 'Use a checkout-local node_modules directory. Leave shared targets intact.');
+  }
+ }
+ if (!existsSync(join(root,'node_modules')) && existsSync(join(root,'package.json'))) {
+  const pkg = JSON.parse(readFileSync(join(root,'package.json'),'utf8'));
+  if (Object.keys({...pkg.dependencies,...pkg.devDependencies}).length) {
+   dependencyError('validation_dependencies_missing', 'Missing checkout dependencies.');
+  }
+ }
+}
+
+function dependencyError(code, reason) {
+ const guidance = reason + ' Run pnpm install --frozen-lockfile in the isolated checkout.';
+ throw Object.assign(new Error(code + ': ' + guidance), {code, problems:[guidance]});
+}
+
 export function parseOptions(args,allowed,required){
  const options={};
  for(let i=0;i<args.length;i+=2){if(!allowed.includes(args[i])||!args[i+1]||Object.hasOwn(options,args[i]))fail('validation_arguments_invalid');options[args[i]]=args[i+1];}
@@ -118,6 +144,7 @@ function selectedCheck(recommendation){
 /** Build public required checks from the owner selector, never from a caller's subset. */
 export async function createValidationPlan({base,head='HEAD',timeoutMs}){
  if(realpathSync(process.cwd())!==realpathSync(git(['rev-parse','--show-toplevel'])))fail('validation_repo_root_required');
+ assertLocalDependencies();
  if(git(['rev-parse',head])!==git(['rev-parse','HEAD']))fail('validation_head_not_current');
  if(timeoutMs!==undefined&&(!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>2147483647))fail('validation_timeout_invalid');
  const selection=JSON.parse(execFileSync(process.execPath,[selector,'--base',base,'--head',head,'--json'],{encoding:'utf8',stdio:['ignore','pipe','pipe'],env:gitEnvironment()}));
@@ -160,6 +187,7 @@ export async function runBoundValidation(plan,output,{reuseReceiptText}={}){
    Object.assign(check,{state:'success',outcome:'reused',startedAt:now,finishedAt:now,durationMs:0,exitCode:0,signal:null,errorCode:null,reusedFrom:{receiptDigest:previousDigest,source:previous.source,planDigest:previous.planDigest,checkId:candidate.id,inputDigest:candidate.inputDigest,finishedAt:candidate.finishedAt}});
    writeFileSync(join(output,check.log),`${JSON.stringify({outcome:'reused',provenance:check.reusedFrom})}\n`,{flag:'wx',mode:0o600});save();console.log(`${check.id}: reused`);continue;
   }
+  if (['pnpm','pnpm.cmd'].includes(basename(check.command))) assertLocalDependencies();
   check.outcome='executed';check.state='running';check.startedAt=new Date().toISOString();save();const log=openSync(join(output,check.log),'wx',0o600),started=performance.now();let result;
   try{result=spawnSync(check.command,check.args,{shell:false,stdio:['ignore',log,log],timeout:check.timeoutMs,env:checkEnvironment()});}finally{closeSync(log);}
   check.durationMs=Math.round(performance.now()-started);check.finishedAt=new Date().toISOString();check.exitCode=result.status;check.signal=result.signal;check.errorCode=result.error?.code??null;check.state=result.status===0&&!result.signal&&!result.error?'success':'failure';save();console.log(`${check.id}: ${check.state}`);
