@@ -7570,6 +7570,7 @@ Commands:
   Native field outlines: pixel-proven duplicates only; conflicting mask/value stays unverified.
   Native saved login: capture loginControls english-chrome-v1; select opaque loginTarget
   Compact saved entries/dark submit: pinned bounded OCR; exact account/mask/ambiguity required
+  Several saved accounts: only expectedAccount is selectable; its topmost copy is used
   Native params: ownerTimeoutMs100..300000; optional ownerDeadlineAtMs; no freshness/retry extension
   Native login episode: same task/episode; at most3 ordered inputs; unknown input never replays
   Login continuation: inspect the original request when the verification failure changes

@@ -150,6 +150,8 @@ fn compact_footer(text: &str) -> bool {
         "manage passwords." | "manage passwords..." | "manage passwords…"
     )
 }
+/// Chrome lists several saved accounts in one compact popup, about 52 pixels each.
+const COMPACT_MAX_HEIGHT: u32 = 420;
 fn compact_panel(
     image: &RgbaImage,
     rects: &[Bounds],
@@ -175,7 +177,7 @@ fn compact_panel(
             r.width >= 150
                 && r.width <= 480
                 && r.height >= 80
-                && r.height <= 180
+                && r.height <= COMPACT_MAX_HEIGHT
                 && r.contains(local)
                 && local.y >= r.y + r.height / 2
                 && local.y + local.height + 3 < r.y + r.height
@@ -192,10 +194,12 @@ fn compact_panel(
     for foot in rects.iter().filter(|r| {
         r.width >= 150 && r.width <= 480 && r.height >= 25 && r.height <= 65 && r.contains(local)
     }) {
-        for entry in rects
-            .iter()
-            .filter(|r| r.width >= 150 && r.width <= 480 && r.height >= 40 && r.height <= 100)
-        {
+        for entry in rects.iter().filter(|r| {
+            r.width >= 150
+                && r.width <= 480
+                && r.height >= 40
+                && r.height <= COMPACT_MAX_HEIGHT - 65
+        }) {
             if entry.y + entry.height > foot.y
                 || foot.y - (entry.y + entry.height) > 3
                 || (entry.x + entry.width / 2).abs_diff(foot.x + foot.width / 2) > 2
@@ -714,8 +718,8 @@ pub(crate) fn observe(capture: &Value, region: &Value, request: &Value) -> Resul
         };
         let compact = lines.iter().any(|footer| {
             compact_panel(&image, &rects, crop, footer).is_some_and(|panel| {
-                compact_row_count(lines, crop, panel) == 1
-                    && compact_account(&image, panel, crop, local, footer)
+                // Each row needs its own mask below it, so other accounts do not matter.
+                compact_account(&image, panel, crop, local, footer)
             })
         });
         let corroborated = compact
@@ -756,6 +760,13 @@ pub(crate) fn observe(capture: &Value, region: &Value, request: &Value) -> Resul
             c["bounds"]["x"].as_u64(),
             c["kind"].as_str().unwrap_or("").to_owned(),
         )
+    });
+    // Two rows for the intended account are copies of one login. Offer the first.
+    let mut offered = false;
+    controls.retain(|c| {
+        c["kind"] != "credential_entry"
+            || c["configuredAccountMatch"] != true
+            || !std::mem::replace(&mut offered, true)
     });
     let ambiguous = ["username", "password", "submit"]
         .iter()
@@ -862,10 +873,13 @@ pub(crate) fn observe_refined(
     mut refine: impl FnMut(&RgbaImage) -> Result<Vec<Value>, String>,
 ) -> Result<Value, String> {
     let original = observe(capture, region, request)?;
-    if original["controls"]
-        .as_array()
-        .is_some_and(|cs| cs.iter().any(|c| c["kind"] == "credential_entry"))
-    {
+    // Reading another account's row does not show that the intended one is absent.
+    let any_account = request.get("expectedAccount").is_none();
+    if original["controls"].as_array().is_some_and(|cs| {
+        cs.iter().any(|c| {
+            c["kind"] == "credential_entry" && (any_account || c["configuredAccountMatch"] == true)
+        })
+    }) {
         return Ok(original);
     }
     use base64::Engine;
@@ -961,9 +975,7 @@ pub(crate) fn observe_refined(
         line["bounds"] = json!({"x":crop.x+panel.x+x,"y":crop.y+panel.y+y,"width":(b.x+b.width).div_ceil(2)-x,"height":(b.y+b.height).div_ceil(2)-y});
         mapped.push(line);
     }
-    if compact_row_count(&mapped, crop, panel) != 1 {
-        return Ok(original);
-    }
+    let rows = compact_row_count(&mapped, crop, panel);
     let qualified = mapped
         .iter()
         .filter(|l| {
@@ -971,15 +983,22 @@ pub(crate) fn observe_refined(
                 && l["text"].as_str().is_some_and(|t| t.contains('@'))
         })
         .collect::<Vec<_>>();
-    if qualified.len() != 1 {
+    // One unreadable row could be the intended account, so every row must qualify.
+    if qualified.is_empty() || qualified.len() != rows {
         return Ok(original);
     }
-    let expected = qualified[0]["text"].as_str().unwrap_or("").trim();
+    let known = |text: &str| {
+        qualified.iter().any(|q| {
+            q["text"]
+                .as_str()
+                .is_some_and(|k| k.trim().eq_ignore_ascii_case(text.trim()))
+        })
+    };
     if lines.iter().any(|l| {
         l["confidence"].as_f64().is_some_and(|n| n >= 80.0)
             && l["text"]
                 .as_str()
-                .is_some_and(|t| t.contains('@') && !t.trim().eq_ignore_ascii_case(expected))
+                .is_some_and(|t| t.contains('@') && !known(t))
             && bounds(&l["bounds"]).ok().is_some_and(|b| {
                 panel.contains(Bounds {
                     x: b.x.saturating_sub(crop.x),
