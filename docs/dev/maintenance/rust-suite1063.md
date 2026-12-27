@@ -84,3 +84,16 @@ The follow-up includes PR #1077 from main at `1b7e7b4ca`.
   HTTP child now inventories its own compiled Chromium fixture, verifies its
   build ID and retains the 60 second deadline. This separates the catalog
   assertions from the size and number of browsers installed on the host.
+
+## Two additional failures during comprehensive validation
+
+- A connection with no request bytes reproduced the owner callback test
+  failure while a trace showed no proxy connection to fallback. The original
+  connection remains unattributed. The tests now observe backend attempts
+  within the proxy task. A safe GET must try both destinations in order.
+  A mutation must try only the selected backend.
+- The SQLite commit held the lock for 825 ms in the combined run. With a
+  10,543,104-byte fixture, an isolated run measured 265 ms and another with
+  test-profile SHA-256 optimization measured 55 ms. A traced run under load
+  still measured 612 ms. Run both stores' timing checks serially after both
+  lanes finish. Keep the 500 ms limit and the original fixture.

@@ -1787,11 +1787,19 @@ async fn read_initial_http_request(client: &mut TcpStream) -> Result<Vec<u8>, St
     }
 }
 
+// A loopback listener can also accept unrelated connections from other processes.
+#[cfg(test)]
+tokio::task_local! {
+    static BACKEND_ATTEMPTS: std::cell::RefCell<Vec<u16>>;
+}
+
 async fn attempt_dashboard_backend(
     backend: &DashboardBackend,
     request: &[u8],
     first_response_timeout: Duration,
 ) -> Result<(TcpStream, Vec<u8>), DashboardBackendAttemptError> {
+    #[cfg(test)]
+    let _ = BACKEND_ATTEMPTS.try_with(|ports| ports.borrow_mut().push(backend.port));
     let mut connection = timeout(
         Duration::from_secs(2),
         TcpStream::connect(("127.0.0.1", backend.port)),
@@ -3175,6 +3183,19 @@ mod tests {
         let _ = fs::remove_file(path);
     }
 
+    async fn assert_backend_attempts(
+        client: &mut TcpStream,
+        registry: &DashboardIngressRegistry,
+        expected: &[u16],
+    ) {
+        BACKEND_ATTEMPTS
+            .scope(std::cell::RefCell::default(), async {
+                proxy_ingress_request(client, registry).await;
+                BACKEND_ATTEMPTS.with(|ports| assert_eq!(ports.borrow().as_slice(), expected));
+            })
+            .await;
+    }
+
     #[tokio::test]
     async fn selected_backend_failure_serves_a_safe_request_from_the_committed_fallback() {
         let fallback_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -3206,7 +3227,12 @@ mod tests {
         let ingress_port = ingress_listener.local_addr().unwrap().port();
         let ingress = tokio::spawn(async move {
             let (mut connection, _) = ingress_listener.accept().await.unwrap();
-            proxy_ingress_request(&mut connection, &registry).await;
+            assert_backend_attempts(
+                &mut connection,
+                &registry,
+                &[unavailable_port, fallback_port],
+            )
+            .await;
         });
         let mut client = TcpStream::connect(("127.0.0.1", ingress_port))
             .await
@@ -3244,7 +3270,7 @@ mod tests {
         let ingress_port = ingress_listener.local_addr().unwrap().port();
         let ingress = tokio::spawn(async move {
             let (mut connection, _) = ingress_listener.accept().await.unwrap();
-            proxy_ingress_request(&mut connection, &registry).await;
+            assert_backend_attempts(&mut connection, &registry, &[unavailable_port]).await;
         });
         let mut client = TcpStream::connect(("127.0.0.1", ingress_port))
             .await
@@ -3261,11 +3287,6 @@ mod tests {
 
         ingress.await.unwrap();
         assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 503"));
-        assert!(
-            timeout(Duration::from_millis(50), fallback_listener.accept())
-                .await
-                .is_err()
-        );
     }
 
     #[tokio::test]
@@ -3456,6 +3477,7 @@ mod tests {
 
     async fn assert_owner_reply_without_fallback(path: &'static str) {
         let selected_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let selected_port = selected_listener.local_addr().unwrap().port();
         let fallback_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let mut registry = DashboardIngressRegistry::new(DashboardBackend::new(
             "generation-old",
@@ -3465,7 +3487,7 @@ mod tests {
         registry
             .stage_candidate(DashboardBackend::new(
                 "generation-new",
-                selected_listener.local_addr().unwrap().port(),
+                selected_port,
                 "new-manifest",
             ))
             .unwrap();
@@ -3488,7 +3510,7 @@ mod tests {
         let ingress_port = ingress_listener.local_addr().unwrap().port();
         let ingress = tokio::spawn(async move {
             let (mut connection, _) = ingress_listener.accept().await.unwrap();
-            proxy_ingress_request(&mut connection, &registry).await;
+            assert_backend_attempts(&mut connection, &registry, &[selected_port]).await;
         });
         let mut client = TcpStream::connect(("127.0.0.1", ingress_port))
             .await
@@ -3508,12 +3530,6 @@ mod tests {
             .unwrap();
         backend.await.unwrap();
         ingress.await.unwrap();
-        assert!(
-            timeout(Duration::from_millis(50), fallback_listener.accept())
-                .await
-                .is_err(),
-            "a delivered owner command was replayed to fallback"
-        );
         assert!(
             response.starts_with(b"HTTP/1.1 200"),
             "owner command was cut off before owner acknowledgement: {}",
@@ -3569,7 +3585,7 @@ mod tests {
             let port = listener.local_addr().unwrap().port();
             let ingress = tokio::spawn(async move {
                 let (mut connection, _) = listener.accept().await.unwrap();
-                proxy_ingress_request(&mut connection, &registry).await;
+                assert_backend_attempts(&mut connection, &registry, &[backend_port]).await;
             });
             let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
             client.write_all(format!(
@@ -3595,12 +3611,6 @@ mod tests {
                 assert!(text.contains("mutation_outcome_unknown"));
                 assert!(text.contains("\"retrySafe\":false"));
             }
-            assert!(
-                timeout(Duration::from_millis(50), fallback_listener.accept())
-                    .await
-                    .is_err(),
-                "a delivered native POST was replayed to fallback"
-            );
         }
     }
 

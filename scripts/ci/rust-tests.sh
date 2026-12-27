@@ -108,14 +108,16 @@ run_cli_native_service_without_performance_oracle() {
   echo "Running Rust compartment: cli-native-service"
   run_cli_isolated --bin agent-browser native::service -- \
     --skip native::service_store::tests::production_scale_independent_mutations_do_not_timeout_behind_slow_preparation \
+    --skip native::service_store::tests::sqlite_production_scale_independent_mutations_do_not_timeout_behind_slow_preparation \
     --test-threads=1
 }
 
 run_cli_native_service_performance_oracle() {
   echo "Running Rust compartment: cli-native-service-performance"
   run_cli_isolated --bin agent-browser \
-    native::service_store::tests::production_scale_independent_mutations_do_not_timeout_behind_slow_preparation -- \
-    --exact \
+    -- --exact \
+    native::service_store::tests::production_scale_independent_mutations_do_not_timeout_behind_slow_preparation \
+    native::service_store::tests::sqlite_production_scale_independent_mutations_do_not_timeout_behind_slow_preparation \
     --test-threads=1
 }
 

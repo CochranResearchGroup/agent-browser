@@ -4740,16 +4740,11 @@ mod tests {
 
         let normalized = normalize(Value::Object(request)).unwrap();
         assert_eq!(
-            sorted_names(
-                normalized
-                    .command
-                    .as_object()
-                    .unwrap()
-                    .keys()
-                    .cloned()
-                    .chain(["openRequestId".to_string()])
-            ),
+            sorted_names(normalized.command.as_object().unwrap().keys().cloned()),
             ledger_role_names("command")
+                .into_iter()
+                .filter(|name| name != "openRequestId")
+                .collect::<Vec<_>>()
         );
         assert_eq!(
             sorted_names(normalized.trace.as_object().unwrap().keys().cloned()),
