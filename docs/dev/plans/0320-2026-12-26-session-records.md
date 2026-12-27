@@ -1,4 +1,4 @@
-# P320 Store browser session records separately
+# P320 Make a click touch only its own records
 
 Status: OPEN
 
@@ -12,135 +12,151 @@ Branch: platform/p320
 
 [Issue #1062](https://github.com/CochranResearchGroup/agent-browser/issues/1062) tracks delivery. GitHub owns current blocker and assignment state. This plan does not authorize installation or changes to a running service.
 
-Source read: `origin/main` at `e84d2b2cd`.
+Revised on 2026-12-26. The first version trimmed the existing work and moved history out of the session document. This version starts from what a click needs and removes everything else from its path.
 
 ## Outcome
 
-A click costs the same after months of use as it does on a new installation. No history is lost, and no completed action can run twice.
+A click reads and writes a few small records. Its cost does not depend on how much is stored, live or old. No history is lost, and no completed action can run twice.
 
-## Problem
+## What a click needs
 
-Measured on 2026-12-26 with the installed binary, synthetic history and headless Chrome:
+| Step | Records | Size in one inspected store |
+| --- | --- | --- |
+| Find the target | One session, one tab, one browser | About 1.5 KB together |
+| Check it is allowed | The task's host binding and policy; the browser's control state and automation switch | Small; confirm in ticket 3 |
+| Check it has not run | One lookup by task and request | One row or none |
+| Record that it is starting | One action row with its receipt lifetime, and an in-flight mark for the browser | One action averages about 7 KB today, which ticket 3 should reduce |
+| Record the outcome | The same action row, the session and tab activity times, and the in-flight mark | The same rows |
 
-| Session document | Click p50 | Click p90 | Read per click | Written per click |
-| --- | --- | --- | --- | --- |
-| 6 KB | 334 ms | 723 ms | 0.7 MB | 0.1 MB |
-| 3.6 MB | 3,418 ms | 5,064 ms | 108 MB | 14.6 MB |
+That is a few reads by key and two small commits. The first commit must happen before input, so that a crash cannot lead to a repeat. A browser with a Remote View desktop also adds one activity receipt.
 
-The click itself adds under 1 KB. The rest comes from keeping live state and history in one JSON document, `browser_session_state`.
+## The limit
 
-What the source shows on the click path:
+**One click reads at most 64 KB and writes at most 64 KB of stored data, in the client and host together, at any store size.**
 
-1. The MCP client loads the full document to find the task's transport (`address_task_command_impl`).
-2. It loads it again to look for an earlier copy of the request (`task_operation_snapshot`).
-3. It loads, clones and saves the full document to record the pending action (`begin_inner`), then again to record the result (`finish`).
-4. Each save also reads the previous document and parses both versions to move old history into the archive (`browser_terminal_history::prepare_json`).
-5. Each save fires triggers that rebuild the live projection and compare all handoff links (`browser_selection_index.rs`).
-6. The runtime host loads the document before a command to detect changes made by other processes (`refresh_before_ordinary_command`).
+- The count covers every thread, reads made inside SQLite, WAL pages and the control file. Checkpoint copying and periodic cleanup are reported separately.
+- A test clicks through a real client, host and browser on a small store and a large one, and enforces the limit on both. Test stand-ins cannot satisfy it.
+- No whole-session load or save may run during a click, even if it fits the limit on a small store.
 
-On browsers with a Remote View desktop, the host also rewrites the 4,096-entry activity log.
+## What happens today
 
-Ticket 1 counted this work with a repeated click in test fixtures. The client reads the whole document eight times and writes it twice. The host reads it six times and writes it once. Two client reads address the task, one looks up the request, three confirm the browser process identity and two belong to the saves. The host refreshes four times before one action, then reads before and after its save. Ticket 2 should remove the repeated refreshes and identity reads as well as the reads listed above.
+The inspected store holds 3.95 MB of session state. About 98% is old links, past actions, closed tabs, ended sessions and navigation. With 3.6 MB of synthetic session state, after ticket 2, one click reads 69 MB and writes 14.6 MB.
 
-## Existing decisions to keep
+A trace of one click on that store found nine full session reads in the host:
 
-- [ADR 0005](../../adr/0005-bound-browser-record-retention.md) already sets retention: seven days for navigation events and completed operations, thirty days for tab and session summaries, a 64 MiB diagnostic budget, and indefinite validity for existing perpetual handoffs. This plan does not change those limits.
-- [ADR 0007](../../adr/0007-use-transactional-records-for-service-state.md) requires one owner per fact and updates limited to affected records. It was written for Service State. Ticket 1 records that the same rule now covers Browser Runtime.
-- The database and its single writer stay. Changes that commit together today must still commit together.
+| Where | Full reads |
+| --- | --- |
+| Refresh before the click | 1 |
+| Check before saving the activity time | 1 |
+| Archive check during that save | 1 |
+| The save itself, inside SQLite | 2 |
+| Reload after the save | 1 |
+| Policy and control checks on the browser worker thread | 3 |
+
+The guard test from ticket 1 counts three of them. Its counter is per thread, its fixture replaces the browser worker, and it cannot see reads inside SQLite.
+
+A click also touches records outside the session document:
+
+| Record | Size in the inspected store | Use during a click |
+| --- | --- | --- |
+| Browser activity log, 4,096 entries | 4.1 MB | Rewritten for browsers with a Remote View desktop |
+| Idle retirement ledger | 1.0 MB | Read during each session save |
+| Control file, one per browser | 861 bytes at the median, 105 KB at most | Read and rewritten before and after input |
+
+The launch custody ledger is 1.2 MB. The traced headless click read only a small record for its own browser. Ticket 5 must confirm the same for a Remote View browser.
 
 ## Design
 
-### Where each record lives
+### One row per record
 
-| Record | Today | After |
-| --- | --- | --- |
-| Live browsers, sessions, tabs, claims, policies | Session document, copied to `selection_live` | Session document, which now holds live state only |
-| Past and pending actions | Session document, with overflow in `task_operation_archive` | One row per action, keyed by task and request |
-| Handoff links | Session document, copied to `selection_links` | One row per link; the row is the authority |
-| Closed tabs, ended sessions | Session document, with overflow in `terminal_history_archive` | One row per record |
-| Navigation events, daily summaries, compaction events | Session document | One row per record |
-| Task artifact references | Session document | One row per reference |
-| Browser activity receipts | One 4,096-entry JSON array | One row per receipt, with the same limit |
-| Idle retirement and launch custody ledgers | Separate documents | Unchanged in this plan |
+Each session, tab, browser, host binding, policy and action becomes its own row with a stable key. The row is the only authority. The `selection_live` and `selection_links` copies and their triggers are removed once their readers use rows.
 
-The live document was about 0.2 MB in the inspected store. Splitting it further is deferred unless acceptance shows that it still matters.
+About 30 source files load or save the whole session. They do not all need to change:
 
-### How a click works afterwards
+- A full snapshot is still available, assembled from rows in one read transaction.
+- Saving a full snapshot writes only the rows that differ, and fails if a changed row was also changed by someone else.
+- Live state, a task's records and a full snapshot are separate types. The compiler then shows where a click could ask for too much, and missing history cannot be mistaken for empty history.
 
-1. Read the live document and this task's rows.
-2. Insert the pending action row and its receipt lifetime in one short transaction.
-3. The host performs the click. It reloads live state only if a stored revision number changed.
-4. Update the same row with the result.
+### The click path
+
+1. The client looks up its task's route by key.
+2. The host reads the target, policy and control rows. In one transaction it checks for an earlier copy of the request, then records the pending action and the in-flight mark.
+3. Just before input, the browser worker reads the control, policy and automation switch rows again. This keeps protection against a person taking control or a policy change in between.
+4. The browser performs the click.
+5. The host commits the outcome, activity times, activity receipt and cleared in-flight mark in one transaction.
+
+The host does both writes, so the client only reads. If the client loses its connection, it asks for the outcome by request ID. No record means the click was never started. Ticket 4 must first prove this against the recovery cases from #664. If a case needs the client to record the pending action, keep that write in the client as a third small commit within the same limit.
+
+The host keeps its in-memory state current by reading only the rows changed since its last revision, including removals. It does not reload the session.
 
 ### Rules that must hold
 
-- **No repeated actions.** The primary key on task and request makes a second insert fail. The existing fingerprint, expiry and archived-result checks run in the same transaction. Pending and uncertain actions are never evicted to make room.
-- **Same transaction boundaries.** Action records commit with their receipt lifetimes. Session, activity and retirement publication remain atomic.
-- **History-aware code stays correct.** Runtime reset, lost-task retirement, reconciliation and dashboard history read rows explicitly. A full snapshot stays available for those callers, assembled in one read transaction.
-- **Hot paths cannot regress quietly.** A full snapshot during a click fails a test, using the existing `SESSION_SNAPSHOT_READS` counter.
+- **No repeated actions.** The key on task and request makes a second insert fail. Fingerprint, expiry, capacity and archived-result checks run in the same transaction. Pending and uncertain actions are never evicted to make room.
+- **Human control wins.** The control check and in-flight mark must be atomic, as the control file's lock makes them today.
+- **Changes that commit together today still commit together.** This includes session, activity and retirement publication.
+- **A lost update is refused.** Two writers changing the same row cannot both succeed.
+- **Retention does not change.** The limits in [ADR 0005](../../adr/0005-bound-browser-record-retention.md) stay as they are, and perpetual handoff links stay valid.
 
 ## Migration
 
-- Raise the runtime database schema from 9 to 10 once, covering every record type in the table.
-- Before migrating, take a verified database backup.
-- Migrate in one transaction: copy the rows, compare counts and content digests by record type, remove the history from the document, then raise the version. A failure or crash leaves schema 9 untouched. A second run does nothing.
-- Every record must be accounted for as preserved, or as expired under ADR 0005. Any unexplained difference stops the migration.
-- Older binaries already refuse a newer schema, so they cannot write the old layout afterwards. Running MCP clients from the old version will get an error and need reconnecting. That error must say so plainly.
+- Raise the runtime database schema from 9 to 10 once, covering every record this plan moves.
+- Before migrating, take a verified backup of the database and control files.
+- Migrate in one transaction: copy the rows, compare counts and content digests by record type, remove the old documents, then raise the version. A failure or crash leaves schema 9 usable. A second run does nothing.
+- Account for every record as preserved, or as expired under ADR 0005. Any unexplained difference stops the migration.
 - Migrate when the new runtime host starts, after the old host has stopped. An ordinary client must not trigger it.
-- After new actions are recorded, do not restore the older backup. That would forget completed actions and could allow a repeat. Repair forward instead.
+- Older binaries already refuse a newer schema. Running MCP clients from the old version get an error that tells them to reconnect.
+- Once new actions are recorded, do not restore the older backup. That could forget a completed action and allow a repeat. Repair forward instead.
 
 ## Delivery
 
 | Ticket | Result | Depends on |
 | --- | --- | --- |
-| 1. [#1067](https://github.com/CochranResearchGroup/agent-browser/issues/1067) Baseline and guard | Benchmark script in the repository, with fresh and large stores; full-read and bytes-written counters; ADR note | None |
-| 2. [#1068](https://github.com/CochranResearchGroup/agent-browser/issues/1068) Quick relief, no schema change | Narrow the reads in steps 1, 2 and 6, and parse history once per save | 1, PR #1064 |
-| 3. [#1069](https://github.com/CochranResearchGroup/agent-browser/issues/1069) Action rows | Pending and finished actions stored as rows | 2 |
-| 4. [#1070](https://github.com/CochranResearchGroup/agent-browser/issues/1070) History and handoff rows | Closed tabs, sessions, navigation, artifacts and links stored as rows | 3 |
-| 5. [#1071](https://github.com/CochranResearchGroup/agent-browser/issues/1071) Activity receipt rows | Desktop browser activity stored as rows | 2 |
-| 6. [#1072](https://github.com/CochranResearchGroup/agent-browser/issues/1072) Migration | Schema 10, backup, digests, interrupted-run and old-client tests | 3, 4, 5 |
+| 1. [#1067](https://github.com/CochranResearchGroup/agent-browser/issues/1067) Baseline and guard | Merged in PR #1075 | None |
+| 2. [#1068](https://github.com/CochranResearchGroup/agent-browser/issues/1068) Stopgap | Merged in PR #1078. Clicks on a large store are about 11% faster; writes are unchanged | 1 |
+| 3. [#1069](https://github.com/CochranResearchGroup/agent-browser/issues/1069) Live records and actions as rows | Row store, snapshot from rows, changed-rows-only saves, and the real-host limit test | 2 |
+| 4. [#1070](https://github.com/CochranResearchGroup/agent-browser/issues/1070) Click path on rows | A headless click meets the 64 KB limit | 3 |
+| 5. [#1071](https://github.com/CochranResearchGroup/agent-browser/issues/1071) Activity, control and custody rows | A Remote View click meets the 64 KB limit | 4 |
+| 6. [#1072](https://github.com/CochranResearchGroup/agent-browser/issues/1072) History rows and migration | History moves out of the session document; schema 10 | 5 |
 | 7. [#1073](https://github.com/CochranResearchGroup/agent-browser/issues/1073) Acceptance | Isolated comparison, then separately authorized installed checks | 6 |
 
-Ticket 2 can ship alone. It reduces reads, but every save still rewrites the document, so clicks will still slow down as history grows.
-
-Tickets 3 to 6 share one integration branch and reach `main` together, so no release contains a half-migrated store.
-
-## Overlaps
-
-- PR #1064 (#664) is open and changes `mcp/task_operations.rs`, `browser_task_operations.rs`, `browser_task_investigation.rs` and `browser_session_host.rs`. Land it first. It lets the browser owner record results, so ticket 3 must support both writers.
-- PRs #868, #733 and #620 also touch these files and appear older. Decide whether each is still wanted before ticket 3.
-- P319 (#1030) does not touch the session store files.
+Tickets 3 to 6 share the `platform/p320` branch and reach `main` together, so no release contains a half-migrated store. The limit test starts in ticket 3 as a recorded measurement and becomes a required pass in ticket 4.
 
 ## Acceptance
 
-Run fresh and large stores in rotation on the same host, with at least 20 clicks each.
+Run small and large stores in rotation on the same host, with at least 20 clicks each.
 
-- [ ] Large-store click p50 is no more than 100 ms above the fresh store's p50. This threshold is proposed.
-- [ ] Doubling retained history does not measurably change bytes read or written per click.
-- [ ] A click performs no full-history read and writes under 256 KB. This threshold is proposed.
-- [ ] The same holds for a browser with a Remote View desktop.
+- [ ] A click stays within 64 KB read and 64 KB written on both stores, for headless and Remote View browsers.
+- [ ] Doubling live tabs, retained history or activity receipts does not measurably change bytes per click.
+- [ ] The large store's median click is within 100 ms of the small store's. This threshold is proposed.
+- [ ] Fill and evaluate meet the same limit, apart from their own input and result.
 - [ ] Replaying a finished, pending, uncertain, archived or expired request never repeats the action. A fresh identical instruction still works.
-- [ ] Killing the process at each migration step leaves a usable store with every record accounted for.
-- [ ] Concurrent clients on different tasks lose no records.
-- [ ] Existing handoff links open, and history views and exports match their pre-migration content.
-- [ ] A migration rehearsal passes on a private copy of the real store, which stays outside the repository.
+- [ ] Stopping the client or host at each step of a click leaves a correct finished, refused or uncertain result.
+- [ ] A person taking control, or a policy change, after the first check still stops the click.
+- [ ] Concurrent clients lose no records.
+- [ ] Existing handoff links open, and history views and exports match their earlier content.
+- [ ] Stopping migration at each step leaves a usable store with every record accounted for.
+- [ ] A migration rehearsal passes on a private copy of a real store, kept outside the repository.
 
 ## Risks
 
 | Risk | Response |
 | --- | --- |
-| A caller silently sees empty history | Use separate types for live state and full snapshots, so the compiler finds each caller |
-| Concurrent edits are lost when the host merges changes | Keep the existing reconciliation; add two-writer tests before changing it |
-| Full snapshots become slower | Measure dashboard history and reset; page large reads |
-| Upgrade interrupts running clients | Clear reconnect message, tested with an old client |
+| Changing every whole-session user at once | Keep the snapshot adapter, and move only the click path off it first |
+| A caller silently sees partial state | Separate types for live state, one task's records and a full snapshot |
+| Moving the control file weakens human takeover | Keep one atomic check and mark; test takeover at each step before removing the file |
+| Recording the pending action in the host weakens crash recovery | Prove the #664 cases first; otherwise keep the client write |
+| Full snapshots become slower | Measure dashboard history and runtime reset |
 
 ## Not included
 
 - Changing retention limits or deleting history.
-- Splitting the live document or custody ledgers further.
-- Explaining the 12 to 35 second `stream status` wait. Track it separately if it remains after ticket 2.
+- Resolving old in-flight marks. One inspected control file holds 534.
+- Explaining the 12 to 35 second `stream status` wait. Check it again in ticket 7 and open a separate issue if it remains.
 - Installing anything. Installed migration needs its own approval.
 
-## Baseline evidence
+## Evidence
 
-Results, method and limits are in the [timing comment on #1062](https://github.com/CochranResearchGroup/agent-browser/issues/1062#issuecomment-8096113223). The history was synthetic. Ticket 1 adds the benchmark to the repository.
+- The [timing comment on #1062](https://github.com/CochranResearchGroup/agent-browser/issues/1062#issuecomment-8096113223) has the first measurements and their limits.
+- [PR #1078](https://github.com/CochranResearchGroup/agent-browser/pull/1078) has the comparison after ticket 2.
+- The nine reads come from a debug build of `445246608` on an isolated host with 3.6 MB of synthetic history. SQLite queries were traced for one click.
+- Record sizes come from a read-only look at one real store. No private records were copied into the repository.

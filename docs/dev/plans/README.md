@@ -2,7 +2,7 @@
 
 # Active plan index
 
-[P320 session records](0320-2026-12-26-session-records.md) tracks #1062 and seven delivery tickets that keep clicks fast as history grows. PL-PLATFORM.
+[P320 session records](0320-2026-12-26-session-records.md) tracks #1062 and seven delivery tickets that limit each click to 64 KB read and 64 KB written. PL-PLATFORM.
 
 [P319 Sanitizer controls](0319-2026-12-24-sanitizer-controls.md) tracks spec #1030 and 12 delivery tickets following P318. PL-PLATFORM.
 
