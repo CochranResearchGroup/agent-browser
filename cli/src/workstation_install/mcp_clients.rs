@@ -5,9 +5,16 @@
 use crate::process_identity::{
     RecordedProcessIdentity, VerifiedProcessSignal, VerifiedProcessTermination,
 };
+use crate::runtime_adoption::UpgradeTransaction;
 use serde::Serialize;
+use serde_json::{json, Value};
 use std::path::Path;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+pub(super) const POPULATION_FIELD: &str = "mcpClientPopulation";
+const POPULATION_EVIDENCE_FIELD: &str = "mcpClientPopulationEvidence";
+const POPULATION_SCAN_BUDGET: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,6 +34,10 @@ pub(crate) struct Inventory {
 }
 
 pub(crate) fn inventory(root: &Path) -> Result<Inventory, String> {
+    inventory_until(root, None)
+}
+
+fn inventory_until(root: &Path, deadline: Option<Instant>) -> Result<Inventory, String> {
     if !cfg!(target_os = "linux") {
         return Ok(report("unsupported_platform", Vec::new()));
     }
@@ -53,7 +64,7 @@ pub(crate) fn inventory(root: &Path) -> Result<Inventory, String> {
     }
     // After a failed first install removes selection, every installed client is
     // stale. Never hide candidate clients merely because rollback has no selector.
-    let clients = scan(root, selected.as_deref().unwrap_or(Path::new("")))?;
+    let clients = scan(root, selected.as_deref().unwrap_or(Path::new("")), deadline)?;
     let state = if clients.iter().any(|c| c.stale) {
         "stale"
     } else if selected.is_some() {
@@ -74,7 +85,7 @@ fn report(state: &'static str, clients: Vec<Client>) -> Inventory {
 }
 
 #[cfg(target_os = "linux")]
-fn scan(root: &Path, selected: &Path) -> Result<Vec<Client>, String> {
+fn scan(root: &Path, selected: &Path, deadline: Option<Instant>) -> Result<Vec<Client>, String> {
     use std::os::unix::fs::MetadataExt;
     let generations = std::fs::canonicalize(root.join(".local/lib/agent-browser/generations"))
         .map_err(|e| format!("mcp_generations_unproven:{e}"))?;
@@ -82,6 +93,9 @@ fn scan(root: &Path, selected: &Path) -> Result<Vec<Client>, String> {
     for entry in
         std::fs::read_dir("/proc").map_err(|e| format!("mcp_process_inventory_unavailable:{e}"))?
     {
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err("mcp_population_scan_deadline_elapsed".to_string());
+        }
         let entry = entry.map_err(|e| format!("mcp_process_inventory_unavailable:{e}"))?;
         let Some(pid) = entry
             .file_name()
@@ -107,6 +121,9 @@ fn scan(root: &Path, selected: &Path) -> Result<Vec<Client>, String> {
         let Some(generation) = generation else {
             continue;
         };
+        // Keep the role and runtime-home reads tied to the observed process birth.
+        let birth_before_scope_check =
+            deadline.map(|_| crate::process_identity::linux_live_process_start_token(pid));
         let cmd = match std::fs::read(proc.join("cmdline")) {
             Ok(cmd) => cmd,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -134,6 +151,11 @@ fn scan(root: &Path, selected: &Path) -> Result<Vec<Client>, String> {
             }
             return Err(format!("mcp_process_identity_unproven:{pid}"));
         };
+        if birth_before_scope_check
+            .is_some_and(|birth| birth.as_deref() != Some(identity.start_token.as_str()))
+        {
+            return Err("mcp_population_process_birth_changed".to_string());
+        }
         clients.push(Client {
             identity,
             generation_id: generation,
@@ -145,8 +167,109 @@ fn scan(root: &Path, selected: &Path) -> Result<Vec<Client>, String> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn scan(_root: &Path, _selected: &Path) -> Result<Vec<Client>, String> {
+fn scan(_root: &Path, _selected: &Path, _deadline: Option<Instant>) -> Result<Vec<Client>, String> {
     Err("installed_mcp_inventory_unsupported_platform".to_string())
+}
+
+/// Capture once before the first retirement. A resumed transaction from an older
+/// installer may already have retired clients without keeping a baseline.
+pub(super) fn record_population_before(root: &Path, transaction: &mut UpgradeTransaction) {
+    if transaction.successor_fields.contains_key(POPULATION_FIELD) {
+        return;
+    }
+    let observation = if transaction
+        .successor_fields
+        .contains_key("mcpClientRetirement")
+    {
+        Err("baseline_not_recorded")
+    } else {
+        observe_population(root, POPULATION_SCAN_BUDGET)
+    };
+    let (before, evidence) = population_receipts(observation);
+    transaction.successor_fields.insert(
+        POPULATION_FIELD.to_string(),
+        json!({
+            "schemaVersion": "agent-browser.mcp-client-population.v1",
+            "before": before,
+            "after": null,
+        }),
+    );
+    transaction.successor_fields.insert(
+        POPULATION_EVIDENCE_FIELD.to_string(),
+        json!({"before": evidence, "after": null}),
+    );
+}
+
+pub(super) fn record_population_after(root: &Path, transaction: &mut UpgradeTransaction) {
+    let Some(population) = transaction
+        .successor_fields
+        .get_mut(POPULATION_FIELD)
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    let (after, evidence) = population_receipts(observe_population(root, POPULATION_SCAN_BUDGET));
+    population.insert("after".to_string(), after);
+    if let Some(private_receipt) = transaction
+        .successor_fields
+        .get_mut(POPULATION_EVIDENCE_FIELD)
+        .and_then(Value::as_object_mut)
+    {
+        private_receipt.insert("after".to_string(), evidence);
+    }
+}
+
+/// Run one read-only scan. An unresponsive filesystem cannot delay the outcome
+/// beyond the observation budget. The worker checks its deadline between entries.
+fn observe_population(root: &Path, budget: Duration) -> Result<Inventory, &'static str> {
+    let deadline = Instant::now() + budget;
+    if budget.is_zero() {
+        return Err("deadline_elapsed");
+    }
+    let (send, receive) = mpsc::sync_channel(1);
+    let root = root.to_path_buf();
+    let _worker = std::thread::Builder::new()
+        .name("mcp-population".into())
+        .spawn(move || {
+            let _ = send.send(inventory_until(&root, Some(deadline)));
+        })
+        .map_err(|_| "inventory_unavailable")?;
+    let inventory = receive
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|error| match error {
+            mpsc::RecvTimeoutError::Timeout => "deadline_elapsed",
+            mpsc::RecvTimeoutError::Disconnected => "inventory_unavailable",
+        })?;
+    if Instant::now() >= deadline {
+        return Err("deadline_elapsed");
+    }
+    let inventory = inventory.map_err(|_| "inventory_unavailable")?;
+    if inventory.state == "unsupported_platform" {
+        return Err("unsupported_platform");
+    }
+    Ok(inventory)
+}
+
+/// Publish aggregate observations and fixed reasons. Retain only PID and birth
+/// token in the private transaction for later exact process-instance comparison.
+fn population_receipts(observation: Result<Inventory, &'static str>) -> (Value, Value) {
+    match observation {
+        Ok(inventory) => (
+            json!({"state": "observed", "processCount": inventory.clients.len()}),
+            json!(inventory
+                .clients
+                .iter()
+                .map(|client| json!({
+                    "pid": client.identity.pid,
+                    "startToken": client.identity.start_token,
+                }))
+                .collect::<Vec<_>>()),
+        ),
+        Err(reason) => (
+            json!({"state": "unavailable", "processCount": null, "reason": reason}),
+            Value::Null,
+        ),
+    }
 }
 
 fn without_deleted_suffix(executable: &Path) -> &Path {
@@ -451,12 +574,24 @@ mod tests {
         assert!(fixture.children[0].try_wait().unwrap().is_some());
     }
 
+    fn process_birth_fixture(pid: u32) -> Value {
+        json!({
+            "pid": pid,
+            "startToken": crate::process_identity::linux_live_process_start_token(pid).unwrap(),
+        })
+    }
+
     #[test]
     fn installer_records_retirement_before_validation_and_replays_acceptance() {
         use super::super::*;
         let mut fixture = Fixture::new();
-        fixture.spawn("old", false, false);
-        fixture.spawn("current", false, false);
+        let mut old = [
+            fixture.spawn("old", false, false),
+            fixture.spawn("old", false, false),
+        ];
+        old.sort_unstable();
+        let expected_births = old.map(process_birth_fixture);
+        fixture.spawn("current", true, false);
         let paths = install_paths(&fixture.root);
         let mut transaction =
             new_upgrade_transaction(&paths, "current".into(), "a".repeat(64), "b".repeat(64));
@@ -477,7 +612,9 @@ mod tests {
             dashboard_candidate: None,
         };
         begin_post_commit_validation(&paths, &mut prepared).unwrap();
-        assert!(fixture.children[0].try_wait().unwrap().is_some());
+        for child in &mut fixture.children[..2] {
+            assert!(child.try_wait().unwrap().is_some());
+        }
         let persisted: serde_json::Value =
             serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(persisted["mcpClientRetirement"]["state"], "retired");
@@ -486,8 +623,17 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            1
+            2
         );
+        assert_eq!(
+            persisted["mcpClientPopulation"]["before"],
+            serde_json::json!({"state": "observed", "processCount": 2})
+        );
+        assert_eq!(
+            persisted[POPULATION_EVIDENCE_FIELD]["before"],
+            json!(expected_births),
+        );
+        let arrival = fixture.spawn("current", false, false);
         accept_prepared_payload_transaction(
             &paths,
             &mut prepared,
@@ -514,7 +660,25 @@ mod tests {
             prepared.transaction.successor_fields["mcpClientRetirementHistory"][0]["state"],
             "retired"
         );
-        assert!(fixture.children[1].try_wait().unwrap().is_none());
+        assert_eq!(
+            prepared.transaction.successor_fields[POPULATION_EVIDENCE_FIELD]["after"],
+            json!([process_birth_fixture(arrival)]),
+        );
+        let status = workstation_upgrade_status_for_root(&fixture.root).unwrap();
+        assert!(status["latestTransaction"]
+            .get(POPULATION_EVIDENCE_FIELD)
+            .is_none());
+        assert_eq!(
+            status["latestTransaction"]["mcpClientPopulation"],
+            serde_json::json!({
+                "schemaVersion": "agent-browser.mcp-client-population.v1",
+                "before": {"state": "observed", "processCount": 2},
+                "after": {"state": "observed", "processCount": 1}
+            })
+        );
+        for child in &mut fixture.children[2..] {
+            assert!(child.try_wait().unwrap().is_none());
+        }
     }
 
     #[test]
@@ -553,6 +717,119 @@ mod tests {
             "retired"
         );
         assert_eq!(inventory(&fixture.root).unwrap().stale_count, 0);
+        assert_eq!(
+            prepared.transaction.successor_fields[POPULATION_FIELD]["after"],
+            json!({"state": "observed", "processCount": 1}),
+        );
+    }
+
+    #[test]
+    fn population_observation_distinguishes_empty_unavailable_and_timed_out_inventory() {
+        let fixture = Fixture::new();
+        assert_eq!(
+            population_receipts(observe_population(&fixture.root, POPULATION_SCAN_BUDGET)),
+            (json!({"state": "observed", "processCount": 0}), json!([])),
+        );
+        assert_eq!(
+            population_receipts(observe_population(&fixture.root, Duration::ZERO)),
+            (
+                json!({"state": "unavailable", "processCount": null, "reason": "deadline_elapsed"}),
+                Value::Null
+            ),
+        );
+        fs::remove_file(fixture.root.join(".local/lib/agent-browser/current")).unwrap();
+        std::os::unix::fs::symlink(
+            "generations/missing",
+            fixture.root.join(".local/lib/agent-browser/current"),
+        )
+        .unwrap();
+        assert_eq!(
+            population_receipts(observe_population(&fixture.root, POPULATION_SCAN_BUDGET)),
+            (
+                json!({"state": "unavailable", "processCount": null, "reason": "inventory_unavailable"}),
+                Value::Null
+            ),
+        );
+    }
+
+    #[test]
+    fn resume_does_not_invent_a_missing_pre_retirement_population() {
+        use super::super::*;
+        let mut fixture = Fixture::new();
+        let paths = install_paths(&fixture.root);
+        let mut transaction =
+            new_upgrade_transaction(&paths, "current".into(), "a".repeat(64), "b".repeat(64));
+        transaction.successor_fields.insert(
+            "mcpClientRetirement".to_string(),
+            json!({"state": "retired", "reconnectRequired": true}),
+        );
+        fixture.spawn("current", false, false);
+
+        record_population_before(&fixture.root, &mut transaction);
+        record_population_after(&fixture.root, &mut transaction);
+
+        assert_eq!(
+            transaction.successor_fields[POPULATION_FIELD],
+            json!({
+                "schemaVersion": "agent-browser.mcp-client-population.v1",
+                "before": {
+                    "state": "unavailable",
+                    "processCount": null,
+                    "reason": "baseline_not_recorded",
+                },
+                "after": {"state": "observed", "processCount": 1}
+            }),
+        );
+        assert_eq!(
+            transaction.successor_fields[POPULATION_EVIDENCE_FIELD]["before"],
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn rollback_keeps_original_outcome_when_population_inventory_is_unavailable() {
+        use super::super::*;
+        let fixture = Fixture::new();
+        let paths = install_paths(&fixture.root);
+        let mut transaction =
+            new_upgrade_transaction(&paths, "current".into(), "a".repeat(64), "b".repeat(64));
+        transaction.state = crate::runtime_adoption::UpgradeTransactionState::CandidateReady;
+        record_population_before(&fixture.root, &mut transaction);
+        let mut prepared = PreparedPayloadTransaction {
+            staged: StagedWorkstationGeneration {
+                generation_id: "current".into(),
+                generation_path: paths.generations_dir.join("current"),
+                binary_sha256: "a".repeat(64),
+                support_manifest_sha256: "b".repeat(64),
+                rendered_units: Vec::new(),
+            },
+            transaction_path: transaction_path(&fixture.root, &transaction.transaction_id),
+            transaction,
+            previous_selector: None,
+            runtime_handoffs: Vec::new(),
+            dashboard_candidate: None,
+        };
+        fs::remove_file(&paths.current_selector).unwrap();
+        std::os::unix::fs::symlink("generations/missing", &paths.current_selector).unwrap();
+
+        let error = rollback_resumed_transaction(
+            &paths,
+            &mut prepared,
+            false,
+            None,
+            "fixture_rollback_reason",
+            "fixture_original_failure".to_string(),
+        );
+
+        assert_eq!(error, "fixture_original_failure");
+        let latest =
+            &workstation_upgrade_status_for_root(&fixture.root).unwrap()["latestTransaction"];
+        assert_eq!(latest["terminalResult"], "old_generation_preserved");
+        assert_eq!(latest["stopReason"], "fixture_rollback_reason");
+        assert_eq!(
+            latest[POPULATION_FIELD]["after"],
+            json!({"state": "unavailable", "processCount": null, "reason": "inventory_unavailable"}),
+        );
     }
 
     #[test]

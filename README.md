@@ -922,6 +922,10 @@ isolated development and foreign processes are preserved. Install doctor exposes
 `installedMcpClients` and fails when old clients remain or inventory is unproven.
 Retirement targets and outcomes are retained in the private install transaction.
 Forward recovery also reconciles MCP clients against the selected candidate.
+Inspect latestTransaction.mcpClientPopulation for installed MCP process counts
+before retirement and after acceptance or rollback. An observed zero means no
+processes were found. Unavailable counts are null. A null after sample means
+no final observation was recorded. Counts alone cannot prove reconnection.
 
 Only an executing workstation writer delays a conflicting change. Renaming or
 unlinking its executable does not release that custody. Stale PID diagnostics

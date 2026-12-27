@@ -5885,6 +5885,10 @@ MCP hosts must reconnect to start the selected generation. Install doctor report
 installedMcpClients and fails on stale or unproven client inventory. Current,
 isolated development and foreign clients are preserved. Private install
 transactions retain the targets and retirement outcome.
+Inspect latestTransaction.mcpClientPopulation for installed MCP process counts
+before retirement and after acceptance or rollback. An observed zero means no
+processes were found. Unavailable counts are null. A null after sample means
+no final observation was recorded. Counts alone cannot prove reconnection.
 
 Fresh install and upgrade use one durable transaction engine. Before candidate
 staging, real-host apply joins two read-only runtime census rounds across

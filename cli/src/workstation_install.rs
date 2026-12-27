@@ -2319,6 +2319,7 @@ fn workstation_upgrade_status_for_root(root: &Path) -> Result<Value, String> {
             "dashboardValidationSummary": transaction.dashboard_validation_summary,
             "presentationValidationSummary": transaction.presentation_validation_summary,
             "mcpClientRetirement": transaction.successor_fields.get("mcpClientRetirement"),
+            "mcpClientPopulation": transaction.successor_fields.get(mcp_clients::POPULATION_FIELD),
             "terminalResult": transaction.terminal_result,
             "stopReason": transaction.stop_reason,
             "serviceStateMigration": transaction.service_state_migration,
@@ -10705,6 +10706,7 @@ fn commit_prepared_payload_transaction(
     args: &WorkstationInstallArgs,
     prepared: &mut PreparedPayloadTransaction,
 ) -> Result<(), String> {
+    mcp_clients::record_population_before(&paths.root, &mut prepared.transaction);
     with_candidate_install_custody(paths, prepared, |prepared| {
         commit_prepared_payload_transaction_unfenced(paths, args, prepared)
     })
@@ -10928,6 +10930,7 @@ fn begin_post_commit_validation(
     paths: &InstallPaths,
     prepared: &mut PreparedPayloadTransaction,
 ) -> Result<(), String> {
+    mcp_clients::record_population_before(&paths.root, &mut prepared.transaction);
     with_candidate_install_custody(paths, prepared, |prepared| {
         persist_upgrade_transition(
             &prepared.transaction_path,
@@ -10955,7 +10958,19 @@ fn converge_installed_mcp_clients(
     {
         return Err("mcp_retirement_selected_generation_changed".to_string());
     }
+    mcp_clients::record_population_before(&paths.root, &mut prepared.transaction);
     mcp_clients::retire(&paths.root, |receipt| {
+        // Forward-only recovery already recorded its terminal outcome. Attach
+        // the observation to the final retirement write that follows it.
+        if prepared.transaction.state
+            == crate::runtime_adoption::UpgradeTransactionState::OperatorRecoveryRequired
+            && matches!(
+                receipt["state"].as_str(),
+                Some("ready" | "retired" | "stale_clients_remain" | "exit_unproven")
+            )
+        {
+            mcp_clients::record_population_after(&paths.root, &mut prepared.transaction);
+        }
         with_candidate_install_custody(paths, prepared, |prepared| {
             record_mcp_client_retirement(
                 &mut prepared.transaction,
@@ -11430,6 +11445,7 @@ fn accept_prepared_payload_transaction(
         }
     }
     converge_installed_mcp_clients(paths, prepared)?;
+    mcp_clients::record_population_after(&paths.root, &mut prepared.transaction);
     complete_candidate_install_custody(paths, prepared, |prepared| {
         prepared.transaction.dashboard_validation_summary = Some(validation.dashboard_summary);
         prepared.transaction.presentation_validation_summary =
@@ -11908,6 +11924,7 @@ fn rollback_prepared_payload_transaction(
     } else {
         Ok(())
     };
+    mcp_clients::record_population_after(&paths.root, &mut prepared.transaction);
     if selector_result.is_ok()
         && dashboard_result.is_ok()
         && dashboard_process_result.is_ok()
