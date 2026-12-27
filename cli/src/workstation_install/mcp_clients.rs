@@ -6,13 +6,15 @@ use crate::process_identity::{
     RecordedProcessIdentity, VerifiedProcessSignal, VerifiedProcessTermination,
 };
 use crate::runtime_adoption::UpgradeTransaction;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 pub(super) const POPULATION_FIELD: &str = "mcpClientPopulation";
+pub(super) const RECOVERY_FIELD: &str = "mcpClientRecovery";
 const POPULATION_EVIDENCE_FIELD: &str = "mcpClientPopulationEvidence";
 const POPULATION_SCAN_BUDGET: Duration = Duration::from_secs(2);
 
@@ -203,13 +205,36 @@ pub(super) fn record_population_before(root: &Path, transaction: &mut UpgradeTra
 pub(super) fn record_population_after(root: &Path, transaction: &mut UpgradeTransaction) {
     let Some(population) = transaction
         .successor_fields
-        .get_mut(POPULATION_FIELD)
-        .and_then(Value::as_object_mut)
+        .get(POPULATION_FIELD)
+        .and_then(Value::as_object)
     else {
         return;
     };
-    let (after, evidence) = population_receipts(observe_population(root, POPULATION_SCAN_BUDGET));
-    population.insert("after".to_string(), after);
+    let before_evidence = transaction.successor_fields.get(POPULATION_EVIDENCE_FIELD);
+    let before = population
+        .get("before")
+        .zip(before_evidence.and_then(|evidence| evidence.get("before")))
+        .and_then(|(observation, evidence)| comparable_births(observation, evidence));
+    let observation = observe_population_with(root, POPULATION_SCAN_BUDGET, move |inventory| {
+        let recovery = before
+            .as_ref()
+            .map(|before| compare_births(before, &inventory.clients));
+        (inventory, recovery)
+    });
+    let recovery = recovery_receipt(
+        observation
+            .as_ref()
+            .ok()
+            .and_then(|(_, recovery)| recovery.as_ref()),
+    );
+    let (after, evidence) = population_receipts(observation.map(|(inventory, _)| inventory));
+    if let Some(population) = transaction
+        .successor_fields
+        .get_mut(POPULATION_FIELD)
+        .and_then(Value::as_object_mut)
+    {
+        population.insert("after".to_string(), after);
+    }
     if let Some(private_receipt) = transaction
         .successor_fields
         .get_mut(POPULATION_EVIDENCE_FIELD)
@@ -217,11 +242,108 @@ pub(super) fn record_population_after(root: &Path, transaction: &mut UpgradeTran
     {
         private_receipt.insert("after".to_string(), evidence);
     }
+    transaction
+        .successor_fields
+        .insert(RECOVERY_FIELD.to_string(), recovery);
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProcessBirth {
+    pid: u32,
+    start_token: String,
+}
+
+fn comparable_births(observation: &Value, evidence: &Value) -> Option<BTreeMap<u32, String>> {
+    let count = observation["processCount"].as_u64()?;
+    let evidence = evidence.as_array()?;
+    if observation["state"] != "observed" || count != evidence.len() as u64 {
+        return None;
+    }
+    let mut births = BTreeMap::new();
+    for row in evidence {
+        let birth: ProcessBirth = ProcessBirth::deserialize(row).ok()?;
+        if birth.pid == 0
+            || birth.start_token.is_empty()
+            || births.insert(birth.pid, birth.start_token).is_some()
+        {
+            return None;
+        }
+    }
+    Some(births)
+}
+
+#[derive(Default)]
+struct RecoveryCounts {
+    returned: usize,
+    needs_attention: usize,
+    unknown: usize,
+}
+
+fn compare_births(before: &BTreeMap<u32, String>, after: &[Client]) -> RecoveryCounts {
+    let after: BTreeMap<_, _> = after
+        .iter()
+        .map(|client| (client.identity.pid, &client.identity.start_token))
+        .collect();
+    let mut counts = RecoveryCounts::default();
+    for (&pid, birth) in before {
+        match after.get(&pid) {
+            Some(after_birth) if *after_birth == birth => counts.returned += 1,
+            None if process_is_absent(pid) => counts.needs_attention += 1,
+            _ => counts.unknown += 1,
+        }
+    }
+    counts
+}
+
+#[cfg(target_os = "linux")]
+fn process_is_absent(pid: u32) -> bool {
+    // Missing from the scoped scan can mean a race or an unreadable process.
+    // Confirm absence separately, without reading its executable or arguments.
+    matches!(
+        std::fs::metadata(format!("/proc/{pid}")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+fn process_is_absent(_pid: u32) -> bool {
+    false
+}
+
+fn recovery_receipt(counts: Option<&RecoveryCounts>) -> Value {
+    let state = if counts.is_some_and(|counts| counts.unknown == 0) {
+        "observed"
+    } else {
+        "unknown"
+    };
+    let guidance = counts
+        .is_none_or(|counts| counts.needs_attention > 0 || counts.unknown > 0)
+        .then_some(
+            "Check the Agent Browser connection in each affected MCP client host. Reconnect from that host if the connection is unavailable.",
+        );
+    json!({
+        "schemaVersion": "agent-browser.mcp-client-recovery.v1",
+        "state": state,
+        "evidenceScope": "installed_process_birth",
+        "returnedCount": counts.map(|counts| counts.returned),
+        "needsAttentionCount": counts.map(|counts| counts.needs_attention),
+        "unknownCount": counts.map(|counts| counts.unknown),
+        "reconnectGuidance": guidance,
+    })
+}
+
+fn observe_population(root: &Path, budget: Duration) -> Result<Inventory, &'static str> {
+    observe_population_with(root, budget, std::convert::identity)
 }
 
 /// Run one read-only scan. An unresponsive filesystem cannot delay the outcome
-/// beyond the observation budget. The worker checks its deadline between entries.
-fn observe_population(root: &Path, budget: Duration) -> Result<Inventory, &'static str> {
+/// beyond the observation budget, including the private birth comparison.
+fn observe_population_with<T: Send + 'static>(
+    root: &Path,
+    budget: Duration,
+    project: impl FnOnce(Inventory) -> T + Send + 'static,
+) -> Result<T, &'static str> {
     let deadline = Instant::now() + budget;
     if budget.is_zero() {
         return Err("deadline_elapsed");
@@ -231,10 +353,19 @@ fn observe_population(root: &Path, budget: Duration) -> Result<Inventory, &'stat
     let _worker = std::thread::Builder::new()
         .name("mcp-population".into())
         .spawn(move || {
-            let _ = send.send(inventory_until(&root, Some(deadline)));
+            let observation = inventory_until(&root, Some(deadline))
+                .map_err(|_| "inventory_unavailable")
+                .and_then(|inventory| {
+                    if inventory.state == "unsupported_platform" {
+                        Err("unsupported_platform")
+                    } else {
+                        Ok(project(inventory))
+                    }
+                });
+            let _ = send.send(observation);
         })
         .map_err(|_| "inventory_unavailable")?;
-    let inventory = receive
+    let observation = receive
         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
         .map_err(|error| match error {
             mpsc::RecvTimeoutError::Timeout => "deadline_elapsed",
@@ -243,11 +374,7 @@ fn observe_population(root: &Path, budget: Duration) -> Result<Inventory, &'stat
     if Instant::now() >= deadline {
         return Err("deadline_elapsed");
     }
-    let inventory = inventory.map_err(|_| "inventory_unavailable")?;
-    if inventory.state == "unsupported_platform" {
-        return Err("unsupported_platform");
-    }
-    Ok(inventory)
+    observation
 }
 
 /// Publish aggregate observations and fixed reasons. Retain only PID and birth
@@ -679,6 +806,99 @@ mod tests {
         for child in &mut fixture.children[2..] {
             assert!(child.try_wait().unwrap().is_none());
         }
+    }
+
+    #[test]
+    fn recovery_reports_exact_survivor_and_confirmed_absence() {
+        use super::super::*;
+
+        let mut fixture = Fixture::new();
+        fixture.spawn("old", false, false);
+        fixture.spawn("current", false, false);
+        fixture.spawn("old", true, false);
+        let paths = install_paths(&fixture.root);
+        let mut transaction =
+            new_upgrade_transaction(&paths, "current".into(), "a".repeat(64), "b".repeat(64));
+        record_population_before(&fixture.root, &mut transaction);
+        retire(&fixture.root, |receipt| {
+            transaction
+                .successor_fields
+                .insert("mcpClientRetirement".to_string(), receipt.clone());
+            Ok(())
+        })
+        .unwrap();
+        assert!(fixture.children[0].wait().unwrap().code().is_none());
+        fixture.spawn("current", false, false);
+        record_population_after(&fixture.root, &mut transaction);
+        write_private_json_atomic(
+            &transaction_path(&fixture.root, &transaction.transaction_id),
+            &transaction,
+        )
+        .unwrap();
+
+        let status = workstation_upgrade_status_for_root(&fixture.root).unwrap();
+        let latest = &status["latestTransaction"];
+        let recovery = &latest["mcpClientRecovery"];
+        assert_eq!(latest[POPULATION_FIELD]["before"]["processCount"], 2);
+        assert_eq!(latest[POPULATION_FIELD]["after"]["processCount"], 2);
+        assert_eq!(recovery["state"], "observed");
+        assert_eq!(recovery["returnedCount"], 1);
+        assert_eq!(recovery["needsAttentionCount"], 1);
+        assert_eq!(recovery["unknownCount"], 0);
+        assert!(recovery["reconnectGuidance"]
+            .as_str()
+            .unwrap()
+            .contains("affected MCP client"));
+        assert_eq!(latest["mcpClientRetirement"]["reconnectRequired"], true);
+        let output = json!([recovery, latest[POPULATION_FIELD]]).to_string();
+        for private_field in ["startToken", "executablePath", "signalingPid", "pid"] {
+            assert!(
+                !output.contains(&format!(r#""{private_field}""#)),
+                "{output}"
+            );
+        }
+        assert!(latest.get(POPULATION_EVIDENCE_FIELD).is_none());
+    }
+
+    #[test]
+    fn recovery_reports_unknown_for_reused_pid_and_unavailable_baseline() {
+        use super::super::*;
+
+        let mut fixture = Fixture::new();
+        fixture.spawn("current", false, false);
+        let paths = install_paths(&fixture.root);
+        let mut transaction =
+            new_upgrade_transaction(&paths, "current".into(), "a".repeat(64), "b".repeat(64));
+        record_population_before(&fixture.root, &mut transaction);
+        transaction
+            .successor_fields
+            .get_mut(POPULATION_EVIDENCE_FIELD)
+            .unwrap()["before"][0]["startToken"] = json!("linux:fixture-previous-boot:1");
+        record_population_after(&fixture.root, &mut transaction);
+        let recovery = &transaction.successor_fields["mcpClientRecovery"];
+        assert_eq!(recovery["state"], "unknown");
+        assert_eq!(recovery["returnedCount"], 0);
+        assert_eq!(recovery["needsAttentionCount"], 0);
+        assert_eq!(recovery["unknownCount"], 1);
+        assert!(recovery["reconnectGuidance"].is_string());
+
+        let (before, evidence) =
+            population_receipts(observe_population(&fixture.root, Duration::ZERO));
+        transaction
+            .successor_fields
+            .get_mut(POPULATION_FIELD)
+            .unwrap()["before"] = before;
+        transaction
+            .successor_fields
+            .get_mut(POPULATION_EVIDENCE_FIELD)
+            .unwrap()["before"] = evidence;
+        record_population_after(&fixture.root, &mut transaction);
+        let recovery = &transaction.successor_fields["mcpClientRecovery"];
+        assert_eq!(recovery["state"], "unknown");
+        assert!(recovery["returnedCount"].is_null());
+        assert!(recovery["needsAttentionCount"].is_null());
+        assert!(recovery["unknownCount"].is_null());
+        assert!(recovery["reconnectGuidance"].is_string());
     }
 
     #[test]

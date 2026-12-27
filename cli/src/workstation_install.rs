@@ -2320,6 +2320,7 @@ fn workstation_upgrade_status_for_root(root: &Path) -> Result<Value, String> {
             "presentationValidationSummary": transaction.presentation_validation_summary,
             "mcpClientRetirement": transaction.successor_fields.get("mcpClientRetirement"),
             "mcpClientPopulation": transaction.successor_fields.get(mcp_clients::POPULATION_FIELD),
+            "mcpClientRecovery": transaction.successor_fields.get(mcp_clients::RECOVERY_FIELD),
             "terminalResult": transaction.terminal_result,
             "stopReason": transaction.stop_reason,
             "serviceStateMigration": transaction.service_state_migration,

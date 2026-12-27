@@ -5889,6 +5889,12 @@ Inspect latestTransaction.mcpClientPopulation for installed MCP process counts
 before retirement and after acceptance or rollback. An observed zero means no
 processes were found. Unavailable counts are null. A null after sample means
 no final observation was recorded. Counts alone cannot prove reconnection.
+The adjacent mcpClientRecovery report counts prior installed processes seen
+again with the same birth identity (returnedCount), confirmed absent
+(needsAttentionCount), or uncertain (unknownCount). A replacement process
+cannot prove continuity. Null counts mean comparison was unavailable. Check
+the connection in each affected MCP host and reconnect there if needed.
+These observations do not test the host connection or restart clients.
 
 Fresh install and upgrade use one durable transaction engine. Before candidate
 staging, real-host apply joins two read-only runtime census rounds across
