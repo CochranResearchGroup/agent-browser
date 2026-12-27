@@ -2,6 +2,24 @@ use super::*;
 
 #[test]
 fn public_refusal_keeps_recovery_and_occurrence_id() {
+    // The journal dispatcher binds its sink once per process. Other MCP tests
+    // may already have initialized it under a different temporary home.
+    const CHILD: &str = "AGENT_BROWSER_TEST_PUBLIC_REFUSAL_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let test = "mcp::refusal_tests::public_refusal_keeps_recovery_and_occurrence_id";
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && stdout.contains("1 passed"),
+            "{stdout} {}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        return;
+    }
     let root = std::env::temp_dir().join(format!("public-refusal-{}", uuid::Uuid::new_v4()));
     let guard = crate::test_utils::EnvGuard::new(&["HOME", "AGENT_BROWSER_HOME"]);
     guard.set("HOME", root.to_str().unwrap());

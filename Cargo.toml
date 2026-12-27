@@ -22,3 +22,9 @@ strip = true
 inherits = "release"
 lto = "thin"
 codegen-units = 16
+
+# The production-scale service tests verify the entire record digest while
+# holding the commit lock. Exercise the release SHA-256 implementation without
+# optimizing the application or changing the lock budget.
+[profile.test.package."sha2:0.10"]
+opt-level = 3

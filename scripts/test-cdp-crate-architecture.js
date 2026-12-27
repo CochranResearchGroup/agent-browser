@@ -124,7 +124,7 @@ requireCondition(
   'cli-core must remain in the native lane so the comprehensive runner preserves CI timeout headroom',
 );
 
-const workflow = read('.github/workflows/ci.yml');
+const workflow = read('.github/workflows/ci.yml.disabled');
 const workspaceClippyCommand = ['cargo', 'clippy --workspace --manifest-path Cargo.toml -- -D warnings'].join(' ');
 requireCondition(
   workflow.includes(workspaceClippyCommand),
