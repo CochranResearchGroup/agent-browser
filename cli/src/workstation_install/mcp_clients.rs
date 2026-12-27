@@ -283,13 +283,16 @@ struct RecoveryCounts {
 fn compare_births(before: &BTreeMap<u32, String>, after: &[Client]) -> RecoveryCounts {
     let after: BTreeMap<_, _> = after
         .iter()
-        .map(|client| (client.identity.pid, &client.identity.start_token))
+        .map(|client| (client.identity.pid, client))
         .collect();
     let mut counts = RecoveryCounts::default();
     for (&pid, birth) in before {
         match after.get(&pid) {
-            Some(after_birth) if *after_birth == birth => counts.returned += 1,
-            None if process_is_absent(pid) => counts.needs_attention += 1,
+            Some(client) if &client.identity.start_token == birth && client.stale => {
+                counts.needs_attention += 1;
+            }
+            Some(client) if &client.identity.start_token == birth => counts.returned += 1,
+            None if process_birth_has_exited(pid, birth) => counts.needs_attention += 1,
             _ => counts.unknown += 1,
         }
     }
@@ -297,17 +300,12 @@ fn compare_births(before: &BTreeMap<u32, String>, after: &[Client]) -> RecoveryC
 }
 
 #[cfg(target_os = "linux")]
-fn process_is_absent(pid: u32) -> bool {
-    // Missing from the scoped scan can mean a race or an unreadable process.
-    // Confirm absence separately, without reading its executable or arguments.
-    matches!(
-        std::fs::metadata(format!("/proc/{pid}")),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound
-    )
+fn process_birth_has_exited(pid: u32, birth: &str) -> bool {
+    crate::process_identity::linux_process_birth_has_exited(pid, birth)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn process_is_absent(_pid: u32) -> bool {
+fn process_birth_has_exited(_pid: u32, _birth: &str) -> bool {
     false
 }
 
@@ -320,7 +318,7 @@ fn recovery_receipt(counts: Option<&RecoveryCounts>) -> Value {
     let guidance = counts
         .is_none_or(|counts| counts.needs_attention > 0 || counts.unknown > 0)
         .then_some(
-            "Check the Agent Browser connection in each affected MCP client host. Reconnect from that host if the connection is unavailable.",
+            "Check the Agent Browser connection in each affected MCP client host. Reconnect from that host if the connection is unavailable or uses a different generation.",
         );
     json!({
         "schemaVersion": "agent-browser.mcp-client-recovery.v1",
@@ -809,11 +807,11 @@ mod tests {
     }
 
     #[test]
-    fn recovery_reports_exact_survivor_and_confirmed_absence() {
+    fn recovery_reports_exact_survivor_and_unreaped_exit() {
         use super::super::*;
 
         let mut fixture = Fixture::new();
-        fixture.spawn("old", false, false);
+        let retired_pid = fixture.spawn("old", false, false);
         fixture.spawn("current", false, false);
         fixture.spawn("old", true, false);
         let paths = install_paths(&fixture.root);
@@ -827,9 +825,15 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert!(fixture.children[0].wait().unwrap().code().is_none());
+        let retired_stat = || fs::read_to_string(format!("/proc/{retired_pid}/stat")).unwrap();
+        let assert_unreaped = || {
+            let stat = retired_stat();
+            assert!(stat.rsplit_once(')').unwrap().1.starts_with(" Z "));
+        };
+        assert_unreaped();
         fixture.spawn("current", false, false);
         record_population_after(&fixture.root, &mut transaction);
+        assert_unreaped();
         write_private_json_atomic(
             &transaction_path(&fixture.root, &transaction.transaction_id),
             &transaction,
@@ -858,6 +862,27 @@ mod tests {
             );
         }
         assert!(latest.get(POPULATION_EVIDENCE_FIELD).is_none());
+    }
+
+    #[test]
+    fn recovery_reports_stale_survivor_as_needing_attention() {
+        use super::super::*;
+
+        let mut fixture = Fixture::new();
+        fixture.spawn("old", false, false);
+        let paths = install_paths(&fixture.root);
+        let mut transaction =
+            new_upgrade_transaction(&paths, "current".into(), "a".repeat(64), "b".repeat(64));
+        record_population_before(&fixture.root, &mut transaction);
+        record_population_after(&fixture.root, &mut transaction);
+
+        let recovery = &transaction.successor_fields[RECOVERY_FIELD];
+        assert_eq!(recovery["state"], "observed");
+        assert_eq!(recovery["returnedCount"], 0);
+        assert_eq!(recovery["needsAttentionCount"], 1);
+        assert_eq!(recovery["unknownCount"], 0);
+        assert!(recovery["reconnectGuidance"].is_string());
+        assert!(fixture.children[0].try_wait().unwrap().is_none());
     }
 
     #[test]

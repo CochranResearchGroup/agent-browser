@@ -1,6 +1,15 @@
 # Local validation batches
 
-In a fresh worktree, run the Node validation entry points directly before invoking pnpm. The source-bound planner, validation runner and login gate reject shared writable dependency roots. Keep each checkout’s node_modules local, including workspace packages. Normal internal links and the pnpm store can be shared. If a dependency root is linked, stop and use an isolated checkout without touching the linked target. Run `pnpm install --frozen-lockfile` there. Direct shell calls to pnpm bypass this protection.
+In a fresh worktree, run the Node validation entry points directly before
+invoking pnpm. The source-bound planner, validation runner and login gate
+require checkout-local writable pnpm paths, including workspace `node_modules`,
+`.pnpm` and `.bin` directories, launchers and install metadata. Normal package
+links and the pnpm content store can be shared. Managed pnpm checks report
+missing root dependencies or missing dependencies in an identifiable target
+workspace for direct `pnpm --dir` and `pnpm -C` commands.
+
+Run `pnpm install --frozen-lockfile` in an isolated checkout and leave shared
+targets intact. Direct shell calls to pnpm bypass the managed preflight.
 
 Use `pnpm validation:select -- --base <ref>` to identify relevant checks for the complete slice, then review their scope and effects. Auth owner implementation, test and fixture paths select the existing owner-auth composition and default-bootstrap checks. Documentation/governance paths select policy/link checks; documentation-site paths also select its production build. JSON output adds `coverage.complete` and per-path `coverage.gaps`; human output names unresolved coverage. Unknown paths retain conservative classification, but a broad tier alone does not prove complete local coverage. Resolve gaps before claiming readiness.
 

@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
 const runner = new URL('./ci/rust-tests.sh', import.meta.url);
+const currentSelection = new URL('../cli/src/workstation_install/current_selection.rs', import.meta.url);
 
 function setup(t) {
   const root = mkdtempSync(join(tmpdir(), 'agent-browser-rust-dashboard-'));
@@ -58,6 +59,21 @@ test('missing dashboard returns a setup result before a matching focused test ca
   assert.deepEqual(fixture.calls(), []);
 });
 
+test('focused dashboard preflight matches the current Rust test declarations', () => {
+  const assetIndependentTest = 'accepted_upgrade_recovery_survives_resume_stop_reason_replacement';
+  const tests = [...readFileSync(currentSelection, 'utf8').matchAll(
+    /^\s*#\[test\]\s*(?:#\[[^\n]+\]\s*)*fn ([a-z0-9_]+)\(/gm,
+  )].map(match => match[1]);
+  assert.ok(tests.includes(assetIndependentTest), 'confirm the asset-independent exemption still exists');
+  const dashboardTests = tests.filter(name => name !== assetIndependentTest);
+  assert.ok(dashboardTests.length > 0);
+
+  const loop = /for test_name in \\\n([\s\S]+?); do/.exec(readFileSync(runner, 'utf8'));
+  assert.ok(loop, 'find the focused dashboard preflight test list');
+  const focusedTests = loop[1].split('\\\n').map(name => name.trim());
+  assert.deepEqual(focusedTests.sort(), dashboardTests.sort());
+});
+
 test('placeholder and incomplete exports block installation test selections', (t) => {
   const fixture = setup(t);
   const selections = [
@@ -82,6 +98,8 @@ test('placeholder and incomplete exports block installation test selections', (t
   indexOnly.writeAsset('elsewhere.js', 'window.ready = true;');
   const result = indexOnly.run(selections[0]);
   assert.equal(result.status, 78);
+  indexOnly.writeAsset('_next/static/chunks/empty.js', '');
+  assert.equal(indexOnly.run(selections[0]).status, 78);
   assert.deepEqual(indexOnly.calls(), []);
 });
 
