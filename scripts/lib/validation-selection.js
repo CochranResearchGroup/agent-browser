@@ -144,6 +144,12 @@ function isServiceClient(file) {
     'scripts/lib/fixture-handoff-admission.js',
     'scripts/lib/fixture-reply-loss.js',
     'scripts/smoke-task-operation-recovery.mjs',
+    'scripts/smoke-hosted-browser-attachment.mjs',
+    'scripts/smoke-hosted-browser-restart-runner.mjs',
+    'scripts/smoke-mcp-manual-login.py',
+    'scripts/smoke-mcp-workflow-download.js',
+    'scripts/smoke-siteguide-verification.js',
+    'scripts/test-mcp-task-routing.py',
   ].includes(file)) return true;
   if (['scripts/test-login-playbook.js', 'scripts/test-login-playbook-hosted.js', 'scripts/test-native-receiving-browser.js'].includes(file)) return true;
   if (['scripts/test-taught-guide-discovery.mjs', 'scripts/test-native-image-challenge.js', 'scripts/test-task-briefing-client.js', 'scripts/test-teaching-draft.js', 'scripts/test-teaching-evidence.js', 'scripts/test-teaching-review.js', 'scripts/test-workspace-siteguides.mjs'].includes(file)) return true;
