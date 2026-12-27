@@ -21,6 +21,7 @@ import time
 import urllib.request
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from session_state_store import load_state
 
 
 def read_display_number(fd):
@@ -686,10 +687,8 @@ def main(scenario_factory=None, worker_script=__file__):
             for database in root.rglob('runtime.sqlite3'):
                 try:
                     with sqlite3.connect('file:' + str(database) + '?mode=ro', uri=True) as connection:
-                        row = connection.execute("SELECT json FROM state_documents WHERE kind='browser_session_state'").fetchone()
-                    if row:
-                        pin_states.append(json.loads(row[0]).get('profileExecutables', {}))
-                except sqlite3.Error:
+                        pin_states.append(load_state(connection).get('profileExecutables', {}))
+                except (sqlite3.Error, TypeError):
                     continue
             assert any(pins.get(copied['destination']['id']) == expected_destination for pins in pin_states), 'copied profile must retain its original exact executable pin'
             assert len(close_dispatches)==1,'operation reconciliation replayed Native close'

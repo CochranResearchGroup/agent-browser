@@ -63,9 +63,7 @@ fn project(value: &mut Value, limit: usize) {
 
 /// Read projection only. Older legacy document records stay durable until the
 /// next publication archives them and reduces the active document atomically.
-pub(super) fn project_json(json: &str) -> Result<Value, String> {
-    let mut value: Value =
-        serde_json::from_str(json).map_err(|_| "terminal_history_document_invalid")?;
+pub(super) fn project_active(mut value: Value) -> Result<Value, String> {
     project(&mut value, active_limit()?);
     Ok(value)
 }
@@ -89,10 +87,13 @@ pub(super) fn archive_overflow(connection: &Connection, value: &mut Value) -> Re
           json TEXT NOT NULL, UNIQUE(kind,digest));",
         )
         .map_err(|_| "terminal_history_archive_unavailable")?;
-    let old: Option<Value> = previous
+    let mut old: Option<Value> = previous
         .map(|text| serde_json::from_str(&text))
         .transpose()
         .map_err(|_| "terminal_history_previous_invalid")?;
+    if let Some(old) = &mut old {
+        old[super::session_records::LINKS] = super::session_records::links(connection)?;
+    }
     for source in old.iter().chain(std::iter::once(&*value)) {
         for kind in ["sessionHistory", "tabHistory"] {
             let retained = retained_indices(source, kind, limit);

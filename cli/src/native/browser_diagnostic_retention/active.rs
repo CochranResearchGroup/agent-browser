@@ -9,13 +9,19 @@ pub(super) fn revision(db: &Connection) -> Result<String, String> {
     if let Some(id) = metadata(db, REVISION)? {
         return Ok(id);
     }
-    // Every supported publisher already updates state_documents atomically.
+    // History lives in state_documents; tabs and links pin it from their rows.
     // Invalidation adds a fixed-size change token, with no foreground JSON walk.
     db.execute_batch("CREATE TRIGGER IF NOT EXISTS diagnostic_doc_insert AFTER INSERT ON state_documents WHEN NEW.kind='browser_session_state'
             BEGIN UPDATE runtime_metadata SET value=lower(hex(randomblob(16))) WHERE key='diagnostic_retention_revision'; END;
         CREATE TRIGGER IF NOT EXISTS diagnostic_doc_update AFTER UPDATE ON state_documents WHEN NEW.kind='browser_session_state'
             BEGIN UPDATE runtime_metadata SET value=lower(hex(randomblob(16))) WHERE key='diagnostic_retention_revision'; END;
         CREATE TRIGGER IF NOT EXISTS diagnostic_doc_delete AFTER DELETE ON state_documents WHEN OLD.kind='browser_session_state'
+            BEGIN UPDATE runtime_metadata SET value=lower(hex(randomblob(16))) WHERE key='diagnostic_retention_revision'; END;
+        CREATE TRIGGER IF NOT EXISTS diagnostic_record_insert AFTER INSERT ON session_records WHEN NEW.collection IN('tabs','remoteViewTabHandoffs')
+            BEGIN UPDATE runtime_metadata SET value=lower(hex(randomblob(16))) WHERE key='diagnostic_retention_revision'; END;
+        CREATE TRIGGER IF NOT EXISTS diagnostic_record_update AFTER UPDATE ON session_records WHEN NEW.collection IN('tabs','remoteViewTabHandoffs')
+            BEGIN UPDATE runtime_metadata SET value=lower(hex(randomblob(16))) WHERE key='diagnostic_retention_revision'; END;
+        CREATE TRIGGER IF NOT EXISTS diagnostic_record_delete AFTER DELETE ON session_records WHEN OLD.collection IN('tabs','remoteViewTabHandoffs')
             BEGIN UPDATE runtime_metadata SET value=lower(hex(randomblob(16))) WHERE key='diagnostic_retention_revision'; END;
         CREATE TRIGGER IF NOT EXISTS diagnostic_change_insert AFTER INSERT ON terminal_history_archive
             BEGIN UPDATE runtime_metadata SET value=lower(hex(randomblob(16))) WHERE key='diagnostic_retention_revision'; END;
@@ -105,7 +111,8 @@ impl Active {
             'navigationHistory',json_extract(json,'$.navigationHistory'),
             'navigationDailySummaries',json_extract(json,'$.navigationDailySummaries'),
             'sessionHistory',json_extract(json,'$.sessionHistory'),'tabHistory',json_extract(json,'$.tabHistory'),
-            'handoffs',json_extract(json,'$.remoteViewTabHandoffs'),'tabs',json_extract(json,'$.tabs'))
+            'handoffs',(SELECT json_group_object(key,json(json)) FROM session_records WHERE collection='remoteViewTabHandoffs'),
+            'tabs',(SELECT json_group_object(key,json(json)) FROM session_records WHERE collection='tabs'))
             FROM state_documents WHERE kind='browser_session_state'",[],|r|r.get(0)).map_err(database_error)?;
         let snapshot: Value =
             serde_json::from_str(&raw).map_err(|_| "diagnostic_retention_history_invalid")?;

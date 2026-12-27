@@ -152,7 +152,7 @@ def main():
             databases = list(root.rglob('runtime.sqlite3'))
             assert len(databases) == 1, 'one exact fixture runtime database required'
             with sqlite3.connect('file:' + str(databases[0]) + '?mode=ro', uri=True) as connection:
-                row = connection.execute("SELECT json FROM state_documents WHERE kind='browser_session_state'").fetchone()
+                row = connection.execute("SELECT json FROM selection_live WHERE kind='browser_session_state'").fetchone()
             assert row, 'converted owner state must be durable'
             state = json.loads(row[0])
             assert state.get('profileExecutables', {}).get(profile_id) == expected, 'public conversion must retain the exact fixture executable pin'

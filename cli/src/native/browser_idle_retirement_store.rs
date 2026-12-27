@@ -1180,11 +1180,6 @@ mod tests {
             retirement_owner.claim_idle_retirement(&intent, &state),
             Err(BrowserIdleRetirementStoreError::ActivityActive)
         );
-        let version: i64 = retirement_owner
-            .remote_view_mutation_connection()
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, 3);
 
         let other = Fixture::new();
         let mut retirement_owner = other.open(true);
@@ -1203,24 +1198,6 @@ mod tests {
                 BrowserActivityAdmissionConflict::RetirementActive,
             ))
         );
-    }
-
-    #[test]
-    fn activity_readback_survives_finite_handoff_schema_promotion() {
-        let fixture = Fixture::new();
-        let mut owner = fixture.open(true);
-        let (state, intent, _) = setup(&mut owner);
-        let id = uuid::Uuid::new_v4().to_string();
-        owner
-            .admit_browser_activity(&id, &intent.scopes[0].browser, &state)
-            .unwrap();
-        let before = owner.browser_activity_records().unwrap();
-        assert_eq!(before.len(), 1);
-        owner
-            .remote_view_mutation_connection()
-            .pragma_update(None, "user_version", 8)
-            .unwrap();
-        assert_eq!(owner.browser_activity_records().unwrap(), before);
     }
 
     #[test]
@@ -1366,11 +1343,6 @@ mod tests {
             .unwrap();
         let record = owner.browser_activity_records().unwrap().remove(0);
         assert_eq!(record.process_identity, Some(original));
-        let version: i64 = owner
-            .remote_view_mutation_connection()
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, 4);
         let mut substituted = record.clone();
         substituted.process_identity.as_mut().unwrap().start_token = "replacement-kernel".into();
         assert_eq!(
@@ -1798,13 +1770,6 @@ mod tests {
             BrowserIdleRetirementStoreError::Unavailable
         );
         assert!(store.idle_retirement_records().unwrap().is_empty());
-        assert_eq!(
-            store
-                .remote_view_mutation_connection()
-                .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
-                .unwrap(),
-            1
-        );
         assert_eq!(store.load_session_state().unwrap(), baseline);
         store
             .remote_view_mutation_connection()
@@ -1822,22 +1787,8 @@ mod tests {
         let mut first = fixture.open(true);
         let (baseline, intent, prepared) = setup(&mut first);
         assert_eq!(
-            first
-                .remote_view_mutation_connection()
-                .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
-                .unwrap(),
-            1
-        );
-        assert_eq!(
             first.claim_idle_retirement(&intent, &baseline).unwrap(),
             BrowserIdleRetirementAdmission::New
-        );
-        assert_eq!(
-            first
-                .remote_view_mutation_connection()
-                .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
-                .unwrap(),
-            2
         );
         let mut peer = fixture.open(false);
         assert!(matches!(

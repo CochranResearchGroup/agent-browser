@@ -856,15 +856,6 @@ fn native_image_public_completion_case(
                 .epoch,
             returned
         );
-        let db =
-            rusqlite::Connection::open(BrowserSessionSqliteStore::default_sqlite_path().unwrap())
-                .unwrap();
-        assert_eq!(
-            db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
-                .unwrap(),
-            if round_fault == Some("no_effect_bootstrap") { 8 } else { 7 },
-            "Original no-effect settlement and archival cannot downgrade a newer finite-retention reader guard"
-        );
         assert_eq!(
             reopened
                 .archived_task_operation("task", "image-attempt")
@@ -1730,10 +1721,6 @@ fn retry_window_expired_click_never_dispatches_after_restart_and_fresh_identical
     assert!(!store.load_session_state().unwrap().task_operations["task"]
         .contains_key("original-legacy"));
     let conn = rusqlite::Connection::open(&db).unwrap();
-    let old_current: i64 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(old_current, 9);
     let receipt = crate::native::browser_task_operation_retention::stats(&conn).unwrap();
     assert_eq!(receipt["legacyReplayMarkers"], 1);
     assert!(

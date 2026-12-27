@@ -1,4 +1,5 @@
 use super::*;
+use crate::native::browser_session_store::session_records;
 use serde_json::json;
 
 const DAY: u64 = 86_400_000;
@@ -14,19 +15,17 @@ fn fixture(doc: Value) -> Connection {
          CREATE TABLE state_documents(kind TEXT PRIMARY KEY, schema_version TEXT, json TEXT NOT NULL);
          CREATE TABLE terminal_history_archive(sequence INTEGER PRIMARY KEY, kind TEXT NOT NULL,digest TEXT NOT NULL,json TEXT NOT NULL,UNIQUE(kind,digest));",
     ).unwrap();
-    db.execute(
-        "INSERT INTO state_documents VALUES ('browser_session_state','fixture',?1)",
-        [doc.to_string()],
-    )
-    .unwrap();
+    session_records::install(&db).unwrap();
+    store(&db, doc);
     db
 }
 
+fn store(db: &Connection, state: Value) {
+    session_records::save(db, "fixture", state).unwrap();
+}
+
 fn doc(db: &Connection) -> Value {
-    let raw: String = db
-        .query_row("SELECT json FROM state_documents", [], |row| row.get(0))
-        .unwrap();
-    serde_json::from_str(&raw).unwrap()
+    session_records::load(db).unwrap().unwrap().1
 }
 
 fn archive(db: &Connection, id: &str, ended: u64) {
@@ -292,22 +291,20 @@ fn foreground_writer_keeps_its_uncommitted_changes_and_cleanup_retries() {
         .unwrap();
     foreground.execute_batch(
         "CREATE TABLE runtime_metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-         CREATE TABLE state_documents(kind TEXT PRIMARY KEY, schema_version TEXT,json TEXT NOT NULL);
-         INSERT INTO state_documents VALUES ('browser_session_state','fixture','{}')"
+         CREATE TABLE state_documents(kind TEXT PRIMARY KEY, schema_version TEXT,json TEXT NOT NULL);"
     ).unwrap();
+    session_records::install(&foreground).unwrap();
+    store(&foreground, json!({}));
     until_idle(&mut foreground, &clock(35));
     let mut background = Connection::open(&path).unwrap();
     background.busy_timeout(std::time::Duration::ZERO).unwrap();
     let tx = foreground
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .unwrap();
-    tx.execute(
-        "UPDATE state_documents SET json=?1",
-        [json!({"sessions":{"live":{"id":"live"}},
-        "tabHistory":[{"id":"old","closedAtMs":DAY}]})
-        .to_string()],
-    )
-    .unwrap();
+    store(
+        &tx,
+        json!({"sessions":{"live":{"id":"live"}},"tabHistory":[{"id":"old","closedAtMs":DAY}]}),
+    );
     assert_eq!(
         run_batch(&mut background, &clock(35)).unwrap_err(),
         "diagnostic_retention_yielded_to_writer"
@@ -338,8 +335,7 @@ fn steady_publication_stays_within_the_shared_budget_across_sixty_days() {
         state["tabHistory"].as_array_mut().unwrap().push(json!({
             "id":format!("tab-{day}"),"closedAtMs":day*DAY
         }));
-        db.execute("UPDATE state_documents SET json=?1", [state.to_string()])
-            .unwrap();
+        store(&db, state);
         archive(&db, &format!("session-{day}"), day * DAY);
         until_idle(&mut db, &clock(day));
         let report = status(&db).unwrap();

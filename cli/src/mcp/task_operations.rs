@@ -66,7 +66,8 @@ pub(super) fn projection(operation: &BrowserTaskOperation) -> Value {
 pub(super) fn lookup(task_id: &str, request_id: &str) -> Result<Value, String> {
     let path = BrowserSessionSqliteStore::default_sqlite_path()?;
     let store = BrowserSessionSqliteStore::open_read_only(&path)?;
-    let (state, operation) = store.task_operation_snapshot(task_id, request_id)?;
+    let (snapshot, operation) = store.task_operation_snapshot(task_id, request_id)?;
+    let state = snapshot.view();
     let operation = operation.ok_or("browser_task_operation_not_found")?;
     crate::native::browser_task_operations::validate_no_effect_outcome(&operation)?;
     if investigation_summary(&operation).is_some() {
@@ -88,7 +89,7 @@ pub(super) fn lookup(task_id: &str, request_id: &str) -> Result<Value, String> {
         .is_some_and(|browser| {
             browser.pid == operation.process_pid
                 && operation.process_identity.is_some()
-                && store.original_browser_identity(&state, browser) == operation.process_identity
+                && store.original_browser_identity(state, browser) == operation.process_identity
         })
         && state
             .tabs

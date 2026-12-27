@@ -1,0 +1,353 @@
+//! One row per live session record, handoff link and task action.
+//!
+//! These rows are the only authority for what they hold. The session document
+//! in `state_documents` keeps the remaining history until ticket #1072 moves
+//! it. A map entry is one row; any other field is one row in `FIELDS`.
+//! An action belongs to its task, and a policy entry to its policy map.
+use agent_browser_service_model::BrowserTaskOperation;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+
+pub(crate) const ACTIONS: &str = "taskOperations";
+pub(crate) const LINKS: &str = "remoteViewTabHandoffs";
+const FIELDS: &str = "field";
+/// Maps of maps: one row per inner entry, owned by the outer key.
+const NESTED: [&str; 2] = [ACTIONS, "hostPolicies"];
+/// Fields still stored in the session document.
+const HISTORY: [&str; 6] = [
+    "historyCompactionEvents",
+    "navigationDailySummaries",
+    "navigationHistory",
+    "sessionHistory",
+    "tabHistory",
+    "taskArtifactReferences",
+];
+
+/// `selection_live` and `selection_links` keep their established names and
+/// columns, but are views. Nothing is stored twice.
+const SCHEMA: &str = include_str!("browser_session_records.sql");
+
+type Identity = (String, String, String);
+type Rows = BTreeMap<Identity, String>;
+
+pub(crate) fn install(connection: &Connection) -> Result<(), String> {
+    connection
+        .execute_batch(SCHEMA)
+        .map_err(|error| format!("browser_session_records_install_failed:{error}"))
+}
+
+fn split(value: Value) -> Result<(Map<String, Value>, Rows), String> {
+    let Value::Object(fields) = value else {
+        return Err("browser_session_records_invalid".into());
+    };
+    let mut history = Map::new();
+    let mut rows = BTreeMap::new();
+    let mut add = |collection: &str, owner: &str, key: String, value: &Value| {
+        rows.insert((collection.into(), owner.into(), key), value.to_string());
+    };
+    for (field, value) in fields {
+        if HISTORY.contains(&field.as_str()) {
+            history.insert(field, value);
+        } else if NESTED.contains(&field.as_str()) {
+            for (owner, entry) in value.as_object().ok_or("browser_session_records_invalid")? {
+                let Value::Object(entries) = entry else {
+                    add(&field, "", owner.clone(), entry);
+                    continue;
+                };
+                // An owner can be known before its first entry. Keep that fact.
+                if entries.is_empty() {
+                    add(&field, owner, String::new(), &Value::Null);
+                }
+                for (key, entry) in entries {
+                    add(&field, owner, key.clone(), entry);
+                }
+            }
+        } else if let Value::Object(entries) = value {
+            for (key, entry) in entries {
+                add(&field, "", key, &entry);
+            }
+        } else {
+            add(FIELDS, "", field, &value);
+        }
+    }
+    Ok((history, rows))
+}
+
+fn insert(state: &mut Map<String, Value>, id: Identity, json: &str) -> Result<(), String> {
+    let (collection, owner, key) = id;
+    let value: Value = serde_json::from_str(json)
+        .map_err(|_| format!("browser_session_record_invalid:{collection}"))?;
+    if collection == FIELDS {
+        state.insert(key, value);
+        return Ok(());
+    }
+    let mut entries = state
+        .entry(collection.clone())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !owner.is_empty() {
+        entries = entries
+            .as_object_mut()
+            .ok_or("browser_session_records_invalid")?
+            .entry(owner)
+            .or_insert_with(|| Value::Object(Map::new()));
+        if key.is_empty() {
+            return Ok(());
+        }
+    }
+    entries
+        .as_object_mut()
+        .ok_or("browser_session_records_invalid")?
+        .insert(key, value);
+    Ok(())
+}
+
+fn stored(connection: &Connection) -> Result<Rows, String> {
+    let failed = |error| format!("browser_session_records_read_failed:{error}");
+    connection
+        .prepare("SELECT collection,owner,key,json FROM session_records")
+        .map_err(failed)?
+        .query_map([], |row| {
+            Ok(((row.get(0)?, row.get(1)?, row.get(2)?), row.get(3)?))
+        })
+        .map_err(failed)?
+        .collect::<Result<_, _>>()
+        .map_err(failed)
+}
+
+/// The schema version and the full state, joined from one moment. A caller that
+/// also needs other records opens the transaction itself.
+pub(crate) fn load(connection: &Connection) -> Result<Option<(String, Value)>, String> {
+    let failed =
+        |error| format!("browser_runtime_document_read_failed:browser_session_state:{error}");
+    let transaction = connection
+        .is_autocommit()
+        .then(|| connection.unchecked_transaction())
+        .transpose()
+        .map_err(failed)?;
+    let document: Option<(String, String)> = connection
+        .query_row(
+            "SELECT schema_version,json FROM state_documents WHERE kind='browser_session_state'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(failed)?;
+    let state = document
+        .map(|(schema, history)| Ok::<_, String>((schema, assemble(connection, &history)?)))
+        .transpose()?;
+    if let Some(transaction) = transaction {
+        transaction.commit().map_err(failed)?;
+    }
+    Ok(state)
+}
+
+fn assemble(connection: &Connection, history: &str) -> Result<Value, String> {
+    let mut state: Map<String, Value> =
+        serde_json::from_str(history).map_err(|_| "terminal_history_document_invalid")?;
+    for (id, json) in stored(connection)? {
+        insert(&mut state, id, &json)?;
+    }
+    Ok(Value::Object(state))
+}
+
+/// Handoff links pin the history they refer to.
+pub(crate) fn links(connection: &Connection) -> Result<Value, String> {
+    let json: String = connection
+        .query_row(
+            "SELECT json_group_object(id,json(record)) FROM selection_links",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| format!("browser_session_records_read_failed:{error}"))?;
+    serde_json::from_str(&json).map_err(|_| "browser_session_record_invalid".into())
+}
+
+/// Write only the rows that differ. The caller holds the writer transaction
+/// and has already compared or merged against the current state.
+pub(crate) fn save(connection: &Connection, schema: &str, value: Value) -> Result<(), String> {
+    let failed = |error| format!("browser_runtime_document_save_failed:{error}");
+    let (history, rows) = split(value)?;
+    let mut previous = stored(connection)?;
+    for (id, json) in &rows {
+        if previous.remove(id).as_ref() != Some(json) {
+            put(connection, &id.0, &id.1, &id.2, json)?;
+        }
+    }
+    for (collection, owner, key) in previous.keys() {
+        connection
+            .execute(
+                "DELETE FROM session_records WHERE collection=?1 AND owner=?2 AND key=?3",
+                params![collection, owner, key],
+            )
+            .map_err(failed)?;
+    }
+    connection
+        .execute(
+            "INSERT INTO state_documents(kind,schema_version,json) VALUES('browser_session_state',?1,?2)
+             ON CONFLICT(kind) DO UPDATE SET schema_version=excluded.schema_version,json=excluded.json
+             WHERE schema_version IS NOT excluded.schema_version OR json IS NOT excluded.json",
+            params![schema, Value::Object(history).to_string()],
+        )
+        .map_err(failed)?;
+    Ok(())
+}
+
+pub(crate) fn put_record(
+    connection: &Connection,
+    collection: &str,
+    key: &str,
+    record: &impl serde::Serialize,
+) -> Result<(), String> {
+    let value = serde_json::to_value(record).map_err(|error| error.to_string())?;
+    put(connection, collection, "", key, &value.to_string())
+}
+
+/// One task's active actions, read by key.
+pub(crate) fn task_actions(
+    connection: &Connection,
+    task: &str,
+) -> Result<BTreeMap<String, BrowserTaskOperation>, String> {
+    let failed = |_| "browser_task_operation_read_failed".to_string();
+    connection
+        .prepare("SELECT key,json FROM session_records WHERE collection='taskOperations' AND owner=?1 AND key<>''")
+        .map_err(failed)?
+        .query_map([task], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))
+        .map_err(failed)?
+        .map(|row| {
+            let (request, json) = row.map_err(failed)?;
+            let action = serde_json::from_str(&json)
+                .map_err(|_| "browser_task_operation_document_invalid")?;
+            Ok((request, action))
+        })
+        .collect()
+}
+
+/// Store one record. `json` must be compact with sorted keys, as `Value` writes it.
+pub(crate) fn put(
+    connection: &Connection,
+    collection: &str,
+    owner: &str,
+    key: &str,
+    json: &str,
+) -> Result<(), String> {
+    connection
+        .execute(
+            "INSERT INTO session_records(collection,owner,key,json) VALUES(?1,?2,?3,?4)
+             ON CONFLICT(collection,owner,key) DO UPDATE SET json=excluded.json",
+            params![collection, owner, key, json],
+        )
+        .map(|_| ())
+        .map_err(|error| format!("browser_session_record_write_failed:{error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn database() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE state_documents(kind TEXT PRIMARY KEY,schema_version TEXT NOT NULL,json TEXT NOT NULL)").unwrap();
+        install(&db).unwrap();
+        db
+    }
+
+    fn state() -> Value {
+        json!({"schemaVersion":"v1","nextSessionSequence":3,"lastRemoteViewDesktopId":null,
+            "sharedBrowserIds":["b"],"hostPolicies":{"revision":1,"audit":[],"appDefaults":{},
+                "taskOverrides":{"s":{"mode":"a"},"other":{"mode":"b"}}},
+            "sessions":{"s":{"id":"s"}},"browsers":{"b":{"pid":1}},
+            "tabs":{"t":{"browserId":"b","targetId":"target","at":1},"u":{"browserId":"b","targetId":"other"}},
+            "remoteViewTabHandoffs":{"link":{"tabId":"t"},"peer":{"tabId":"u"}},
+            "taskOperations":{"s":{"one":{"state":"pending"}},"empty":{}},
+            "tabHistory":[{"id":"old"}],"taskArtifactReferences":{"s":[]}})
+    }
+
+    fn load(db: &Connection) -> Value {
+        super::load(db).unwrap().unwrap().1
+    }
+
+    #[test]
+    fn records_survive_a_round_trip_and_a_save_writes_only_what_changed() {
+        let db = database();
+        let mut value = state();
+        save(&db, "v1", value.clone()).unwrap();
+        assert_eq!(load(&db), value);
+
+        let before = db.total_changes();
+        save(&db, "v1", value.clone()).unwrap();
+        assert_eq!(db.total_changes(), before, "an unchanged save wrote rows");
+
+        value["tabs"]["t"]["at"] = json!(2);
+        value["taskOperations"]["s"]["two"] = json!({"state":"pending"});
+        value["hostPolicies"]["taskOverrides"]["s"]["mode"] = json!("c");
+        value["browsers"].as_object_mut().unwrap().clear();
+        save(&db, "v1", value.clone()).unwrap();
+        assert_eq!(db.total_changes() - before, 4, "one row per changed record");
+        value.as_object_mut().unwrap().remove("browsers");
+        assert_eq!(load(&db), value);
+    }
+
+    #[test]
+    fn a_full_load_never_mixes_two_commits() {
+        let path =
+            std::env::temp_dir().join(format!("ab-session-records-{}", uuid::Uuid::new_v4()));
+        let writer = Connection::open(&path).unwrap();
+        writer.pragma_update(None, "journal_mode", "WAL").unwrap();
+        writer.execute_batch("CREATE TABLE state_documents(kind TEXT PRIMARY KEY,schema_version TEXT NOT NULL,json TEXT NOT NULL)").unwrap();
+        install(&writer).unwrap();
+        let publish = |number: u64| {
+            let tx = writer.unchecked_transaction().unwrap();
+            let value = json!({"nextSessionSequence":number,"tabHistory":[number]});
+            save(&tx, "v1", value).unwrap();
+            tx.commit().unwrap();
+        };
+        publish(0);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let db = Connection::open(&path).unwrap();
+                db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    let value = load(&db);
+                    assert_eq!(value["tabHistory"][0], value["nextSessionSequence"]);
+                }
+            });
+            for number in 1..500 {
+                publish(number);
+            }
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            reader.join().unwrap();
+        });
+        drop(writer);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn live_and_link_views_exclude_actions_and_history() {
+        let db = database();
+        save(&db, "v1", state()).unwrap();
+        let live: String = db
+            .query_row(
+                "SELECT json FROM selection_live WHERE kind='browser_session_state' AND schema_version='v1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut expected = state();
+        for field in HISTORY.iter().chain(&[ACTIONS, LINKS]) {
+            expected.as_object_mut().unwrap().remove(*field);
+        }
+        assert_eq!(serde_json::from_str::<Value>(&live).unwrap(), expected);
+        let plan: String = db
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT id FROM selection_links WHERE tab_id='t'",
+                [],
+                |r| r.get(3),
+            )
+            .unwrap();
+        assert!(plan.contains("session_record_links"), "{plan}");
+        assert_eq!(links(&db).unwrap()["link"]["tabId"], "t");
+    }
+}

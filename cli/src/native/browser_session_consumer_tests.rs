@@ -1096,8 +1096,7 @@ impl ManagedBrowserCommandEffects for Process {
             open_store(&self.root, false)
                 .remote_view_mutation_connection()
                 .execute_batch(
-                    "CREATE TRIGGER fail_activity_session_publication BEFORE UPDATE ON state_documents
-                     WHEN NEW.kind='browser_session_state'
+                    "CREATE TRIGGER fail_activity_session_publication BEFORE INSERT ON session_records
                      BEGIN SELECT RAISE(ABORT, 'fixture storage unavailable'); END;",
                 )
                 .unwrap();

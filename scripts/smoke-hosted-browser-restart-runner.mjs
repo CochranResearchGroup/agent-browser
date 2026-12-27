@@ -49,7 +49,7 @@ const workflow=async(name,args)=>{
  return value.data??value;
 };
 const boot=(await readFile('/proc/sys/kernel/random/boot_id','utf8')).trim();
-const record=()=>JSON.parse(execFileSync('/usr/bin/python3',['-c',"import json,sqlite3,sys;from pathlib import Path;c=sqlite3.connect(Path(sys.argv[1]).as_uri()+'?mode=ro',uri=True);s=json.loads(c.execute('select json from state_documents where kind=?',('browser_session_state',)).fetchone()[0]);t=s['sessions'][sys.argv[2]];assert t['browserId']==sys.argv[3];print(json.dumps(s['browsers'][sys.argv[3]]))",join(agentHome,'service','runtime.sqlite3'),task.taskId,task.browserId],{encoding:'utf8',timeout:10000}));
+const record=()=>JSON.parse(execFileSync('/usr/bin/python3',['-c',"import json,sqlite3,sys;from pathlib import Path;c=sqlite3.connect(Path(sys.argv[1]).as_uri()+'?mode=ro',uri=True);s=json.loads(c.execute('select json from selection_live where kind=?',('browser_session_state',)).fetchone()[0]);t=s['sessions'][sys.argv[2]];assert t['browserId']==sys.argv[3];print(json.dumps(s['browsers'][sys.argv[3]]))",join(agentHome,'service','runtime.sqlite3'),task.taskId,task.browserId],{encoding:'utf8',timeout:10000}));
 let profile;
 const observeProcess=async expected=>{
  if(expected){try{await stat('/proc/'+expected.pid);return {...expected,pidAbsent:false};}catch(error){if(!['ENOENT','ESRCH'].includes(error.code))throw error;return {...expected,pidAbsent:true,alive:false};}}

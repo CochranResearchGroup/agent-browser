@@ -587,7 +587,8 @@ fn begin_inner(
         .filter(|action| eligible_action(action) || native && eligible_native(action, command))
         .ok_or("browser_task_operation_action_invalid")?
         .to_owned();
-    let (state, original) = reader.task_operation_snapshot(task_id, &request_id)?;
+    let (snapshot, original) = reader.task_operation_snapshot(task_id, &request_id)?;
+    let state = snapshot.view();
     // Only a missing key consults history: retained originals forbid a new one.
     let has_history = key_path()?.exists() || reader.has_task_operations()?;
     if let Some(original) = original {
@@ -612,10 +613,10 @@ fn begin_inner(
     // evidence is never replaced by a caller timestamp or guessed coordinates.
     let observation = if native && action == "native_input" {
         if command.get("loginTarget").is_some() {
-            original_login_observation(&state, task_id, command)?;
-            login_episode_step(&state, task_id, command, None, native_time.as_ref())?;
+            original_login_observation(state, task_id, command)?;
+            login_episode_step(state, task_id, command, None, native_time.as_ref())?;
         } else if command.get("imageAttempt").is_some() {
-            let observed = original_native_image_observation(&state, task_id, command)?;
+            let observed = original_native_image_observation(state, task_id, command)?;
             let current = native_time
                 .as_ref()
                 .ok_or("browser_native_time_evidence_invalid")?;
@@ -625,7 +626,7 @@ fn begin_inner(
                 service_time: Some(current.clone()),
             })?;
         } else {
-            let observed = original_native_observation(&state, task_id, command)?;
+            let observed = original_native_observation(state, task_id, command)?;
             observed
                 .service_time
                 .as_ref()
@@ -642,9 +643,9 @@ fn begin_inner(
         None
     };
     if observation.is_some() && command.get("loginTarget").is_none() {
-        image_attempt_budget(&state, task_id, command)?;
+        image_attempt_budget(state, task_id, command)?;
     }
-    let expected = context(&state, task_id)?;
+    let expected = context(state, task_id)?;
     let mode = reader.inspect_task_mode(task_id)?;
     if mode["mode"] == "unverified" {
         let reason = match mode["reason"].as_str() {
@@ -678,7 +679,7 @@ fn begin_inner(
         created_at_ms: now_ms()?,
         completed_at_ms: None,
         evidence_references: if command.get("loginTarget").is_some() {
-            let login_observation = original_login_observation(&state, task_id, command)?;
+            let login_observation = original_login_observation(state, task_id, command)?;
             let qualified_now = super::native_login_perception::qualified_time(
                 &login_observation,
                 native_time

@@ -6217,7 +6217,11 @@ mod tests {
         db.execute_batch(
             "CREATE TRIGGER reject_idle_reaper_rewrite BEFORE UPDATE ON state_documents
             WHEN NEW.kind='browser_session_state' AND NEW.json=OLD.json
-            BEGIN SELECT RAISE(ABORT,'idle reaper rewrote unchanged session state'); END;",
+            BEGIN SELECT RAISE(ABORT,'idle reaper rewrote unchanged session state'); END;
+            CREATE TRIGGER reject_idle_reaper_record BEFORE INSERT ON session_records
+            WHEN EXISTS(SELECT 1 FROM session_records WHERE collection=NEW.collection
+                AND owner=NEW.owner AND key=NEW.key AND json=NEW.json)
+            BEGIN SELECT RAISE(ABORT,'idle reaper rewrote an unchanged record'); END;",
         )
         .unwrap();
         let before = super::super::browser_session_store::session_snapshot_read_count();
@@ -6229,8 +6233,10 @@ mod tests {
             1,
             "idle reaper phases must share one current history read"
         );
-        db.execute_batch("DROP TRIGGER reject_idle_reaper_rewrite")
-            .unwrap();
+        db.execute_batch(
+            "DROP TRIGGER reject_idle_reaper_rewrite; DROP TRIGGER reject_idle_reaper_record",
+        )
+        .unwrap();
         let host = restarted
             .as_ref()
             .expect("restart reaping must load retained ownership without a client request");

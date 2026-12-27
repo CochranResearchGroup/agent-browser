@@ -23,9 +23,9 @@ A click reads and writes a few small records. Its cost does not depend on how mu
 | Step | Records | Size in one inspected store |
 | --- | --- | --- |
 | Find the target | One session, one tab, one browser | About 1.5 KB together |
-| Check it is allowed | The task's host binding and policy; the browser's control state and automation switch | Small; confirm in ticket 3 |
+| Check it is allowed | The task's host binding and policy; the browser's control state and automation switch | Under 1 KB each in the measured headless store |
 | Check it has not run | One lookup by task and request | One row or none |
-| Record that it is starting | One action row with its receipt lifetime, and an in-flight mark for the browser | One action averages about 7 KB today, which ticket 3 should reduce |
+| Record that it is starting | One action row with its receipt lifetime, and an in-flight mark for the browser | One action averages about 1 KB. An earlier 7 KB figure was per task |
 | Record the outcome | The same action row, the session and tab activity times, and the in-flight mark | The same rows |
 
 That is a few reads by key and two small commits. The first commit must happen before input, so that a crash cannot lead to a repeat. A browser with a Remote View desktop also adds one activity receipt.
@@ -65,11 +65,22 @@ A click also touches records outside the session document:
 
 The launch custody ledger is 1.2 MB. The traced headless click read only a small record for its own browser. Ticket 5 must confirm the same for a Remote View browser.
 
+### After ticket 3
+
+Measured with a real client, host and headless browser, five traced clicks per store. Bytes are medians for client and host together, on files in the service folder.
+
+| Store | Read | Written | Median click |
+| --- | --- | --- | --- |
+| Almost empty, 5 KB of session state | 926 KB | 60 KB | 77 ms |
+| 3.5 MB of session state | 83.8 MB | 81 KB, 337 KB at most | 829 ms |
+
+Writes fell from 14.6 MB because a save now writes only changed rows. Reads did not fall, because a click still loads the whole session several times. Ticket 4 removes those loads. The machine was busy, so the times are approximate; an earlier run gave 1,267 ms for the large store. Writes already come close to the limit; ticket 4 must also find what the occasional larger write contains.
+
 ## Design
 
 ### One row per record
 
-Each session, tab, browser, host binding, policy and action becomes its own row with a stable key. The row is the only authority. The `selection_live` and `selection_links` copies and their triggers are removed once their readers use rows.
+Each session, tab, browser, host binding, policy and action becomes its own row with a stable key. The row is the only authority. Ticket 3 replaces the `selection_live` and `selection_links` copies and their triggers with read-only views of the rows. Handoff links also become rows in ticket 3, because sharing a link already saves one record. Readers that need one browser, tab or task look up its row directly.
 
 About 30 source files load or save the whole session. They do not all need to change:
 
@@ -104,6 +115,7 @@ The host keeps its in-memory state current by reading only the rows changed sinc
 - Migrate in one transaction: copy the rows, compare counts and content digests by record type, remove the old documents, then raise the version. A failure or crash leaves schema 9 usable. A second run does nothing.
 - Account for every record as preserved, or as expired under ADR 0005. Any unexplained difference stops the migration.
 - Migrate when the new runtime host starts, after the old host has stopped. An ordinary client must not trigger it.
+- Until ticket 6 lands, the branch creates new stores at schema 10 and refuses older ones with `browser_runtime_migration_required`, leaving them unchanged. This is one reason tickets 3 to 6 reach `main` together.
 - Older binaries already refuse a newer schema. Running MCP clients from the old version get an error that tells them to reconnect.
 - Once new actions are recorded, do not restore the older backup. That could forget a completed action and allow a repeat. Repair forward instead.
 

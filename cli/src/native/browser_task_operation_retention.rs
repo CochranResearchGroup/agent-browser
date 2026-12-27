@@ -495,7 +495,7 @@ fn reclaim(connection: &Connection) -> Result<(), String> {
                     ORDER BY closed_upper_ms DESC,generation DESC LIMIT 1)
             UNION ALL
             SELECT l.rowid FROM task_receipt_lifetimes l WHERE l.held=1 AND l.task_id NOT IN (
-                SELECT s.key FROM state_documents d,json_each(d.json,'$.sessions') s WHERE d.kind='browser_session_state')
+                SELECT key FROM session_records WHERE collection='sessions')
             LIMIT ?1
          ) SELECT l.task_id,l.request_id,l.issued,l.native_input,l.expired
            FROM due CROSS JOIN task_receipt_lifetimes l WHERE l.rowid=due.row_id",
@@ -519,7 +519,6 @@ fn reclaim(connection: &Connection) -> Result<(), String> {
     }
     let archived = has_table(connection, "task_operation_archive")?;
     let (_, floor) = clock(connection)?;
-    let mut removals = json!({});
     let mut reclaimed = 0_i64;
     for (task, id, issued, native_input, expired) in due {
         if !expired {
@@ -527,7 +526,7 @@ fn reclaim(connection: &Connection) -> Result<(), String> {
                 "SELECT EXISTS(SELECT 1 FROM task_receipt_lifetimes WHERE task_id=?1 AND observation_id=?2 AND native_input=1)",
                 params![task,id],|r|r.get::<_,bool>(0)).map_err(|_|STORE_ERROR)?;
             if protects_native {
-                let live:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM state_documents d,json_each(d.json,'$.sessions') s WHERE d.kind='browser_session_state' AND s.key=?1)",[&task],|r|r.get(0)).map_err(|_|STORE_ERROR)?;
+                let live:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM session_records WHERE collection='sessions' AND owner='' AND key=?1)",[&task],|r|r.get(0)).map_err(|_|STORE_ERROR)?;
                 if live {
                     connection.execute("UPDATE task_receipt_lifetimes SET held=1 WHERE task_id=?1 AND request_id=?2",params![task,id]).map_err(|_|STORE_ERROR)?;
                     continue;
@@ -541,7 +540,12 @@ fn reclaim(connection: &Connection) -> Result<(), String> {
                     )
                     .map_err(|_| STORE_ERROR)?;
             }
-            removals["taskOperations"][&task][&id] = Value::Null;
+            connection
+                .execute(
+                    "DELETE FROM session_records WHERE collection='taskOperations' AND owner=?1 AND key=?2",
+                    params![task, id],
+                )
+                .map_err(|_| STORE_ERROR)?;
             reclaimed += 1;
         }
         if issued.is_some_and(|g| g <= floor)
@@ -567,14 +571,6 @@ fn reclaim(connection: &Connection) -> Result<(), String> {
                 [reclaimed],
             )
             .map_err(|_| STORE_ERROR)?;
-        // One merge patch removes active copies; IDs are literal JSON keys.
-        connection.execute("WITH patched(doc) AS MATERIALIZED (
-            SELECT json_patch(json,?1) FROM state_documents WHERE kind='browser_session_state'),
-            empty_tasks(patch) AS (
-            SELECT json_object('taskOperations',json_group_object(t.key,NULL))
-              FROM patched,json_each(doc,'$.taskOperations') t WHERE t.value='{}')
-            UPDATE state_documents SET json=json_patch((SELECT doc FROM patched),(SELECT patch FROM empty_tasks))
-            WHERE kind='browser_session_state'",[removals.to_string()]).map_err(|_|STORE_ERROR)?;
     }
     protect_against_downgrade(connection)
 }
@@ -582,6 +578,11 @@ fn reclaim(connection: &Connection) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::native::browser_session_store::session_records;
+
+    fn publish(c: &Connection, state: Value) {
+        session_records::save(c, "fixture", state).unwrap();
+    }
 
     fn original(id: &str, state: BrowserTaskOperationState) -> BrowserTaskOperation {
         serde_json::from_value(json!({
@@ -594,14 +595,27 @@ mod tests {
     fn database() -> Connection {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("CREATE TABLE state_documents(kind TEXT PRIMARY KEY,schema_version TEXT NOT NULL,json TEXT NOT NULL);
-            INSERT INTO state_documents VALUES('browser_session_state','fixture','{}');
             PRAGMA user_version=8;").unwrap();
+        session_records::install(&c).unwrap();
+        publish(&c, json!({}));
         c
     }
 
     fn put(c: &Connection, row: &BrowserTaskOperation) {
-        c.execute("UPDATE state_documents SET json=json_patch(json,?1) WHERE kind='browser_session_state'",[json!({"taskOperations":{&row.task_id:{&row.request_id:row}}}).to_string()]).unwrap();
+        session_records::put(
+            c,
+            session_records::ACTIONS,
+            &row.task_id,
+            &row.request_id,
+            &serde_json::to_string(row).unwrap(),
+        )
+        .unwrap();
         record(c, row).unwrap();
+    }
+
+    fn schema(c: &Connection) -> i64 {
+        c.query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap()
     }
 
     fn sweep(c: &mut Connection, ms: u64) -> Result<(), String> {
@@ -787,16 +801,15 @@ mod tests {
         let mut c = database();
         let start = 1_700_000_000_000;
         sweep(&mut c, start).unwrap();
-        super::super::browser_session_store::validate_runtime_schema_with_max(&c, 8).unwrap();
-        // This publication has exactly the old schema and no receipt index entry.
+        assert_eq!(schema(&c), 8);
+        // This publication has no receipt index entry.
         let legacy = original("legacy-click", BrowserTaskOperationState::OwnerAcknowledged);
-        c.execute(
-            "UPDATE state_documents SET json=?1 WHERE kind='browser_session_state'",
-            [json!({"taskOperations":{"task":{"legacy-click":legacy}}}).to_string()],
-        )
-        .unwrap();
+        publish(
+            &c,
+            json!({"taskOperations":{"task":{"legacy-click":legacy}}}),
+        );
         sweep(&mut c, start + 60_000).unwrap();
-        super::super::browser_session_store::validate_runtime_schema_with_max(&c, 8).unwrap_err();
+        assert_eq!(schema(&c), 9);
         assert_eq!(stats(&c).unwrap()["trackedRequests"], 1);
         check(&c, "task", "legacy-click", true).unwrap();
         sweep(&mut c, start + 120_000).unwrap();
@@ -818,7 +831,7 @@ mod tests {
         sweep(&mut c, start).unwrap();
         sweep(&mut c, start + 60_000).unwrap();
         let expires = start + 60_000 + RETRY_WINDOW_MS;
-        c.execute_batch("CREATE TRIGGER fail_gc BEFORE UPDATE ON state_documents BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+        c.execute_batch("CREATE TRIGGER fail_gc BEFORE DELETE ON session_records BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
         assert!(sweep(&mut c, expires).is_err());
         check(&c, "task", &id, true).unwrap();
         assert_eq!(
@@ -828,12 +841,6 @@ mod tests {
         );
         c.execute_batch("DROP TRIGGER fail_gc").unwrap();
         sweep(&mut c, expires).unwrap();
-        assert_eq!(
-            super::super::browser_session_store::validate_runtime_schema_with_max(&c, 8)
-                .unwrap_err(),
-            "browser_runtime_database_schema_unsupported:9"
-        );
-        super::super::browser_session_store::validate_runtime_schema_with_max(&c, 9).unwrap();
         assert!(check(&c, "task", &id, false)
             .unwrap_err()
             .starts_with("browser_task_operation_expired"));
@@ -855,28 +862,22 @@ mod tests {
                 )
             })
             .collect::<serde_json::Map<_, _>>();
-        c.execute(
-            "UPDATE state_documents SET json=?1",
-            [json!({"taskOperations":{"task":rows}}).to_string()],
-        )
-        .unwrap();
+        publish(&c, json!({"taskOperations":{"task":rows}}));
         let now = 1_700_000_000_000;
         sweep(&mut c, now).unwrap();
         assert_eq!(stats(&c).unwrap()["trackedRequests"], 64);
-        // Policy rows share the same table and JSON column. Fail only on
-        // evaluation of the canonical session payload, allowing indexed
-        // configuration reads and unrelated metadata lookups.
+        // Fail only on evaluation of an action's stored payload.
         c.execute_batch(
-            "CREATE TEMP VIEW state_documents AS
-                SELECT kind,schema_version,
-                       CASE WHEN kind='browser_session_state' THEN json('invalid canonical read')
+            "CREATE TEMP VIEW session_records AS
+                SELECT collection,owner,key,
+                       CASE WHEN collection='taskOperations' THEN json('invalid canonical read')
                             ELSE json END AS json
-                  FROM main.state_documents;",
+                  FROM main.session_records;",
         )
         .unwrap();
         assert!(c
             .query_row(
-                "SELECT json FROM state_documents WHERE kind='browser_session_state'",
+                "SELECT json FROM session_records WHERE collection='taskOperations'",
                 [],
                 |r| r.get::<_, String>(0)
             )
@@ -898,8 +899,9 @@ mod tests {
             std::env::temp_dir().join(format!("active-import-{}.sqlite3", uuid::Uuid::new_v4()));
         let mut db = Connection::open(&path).unwrap();
         db.execute_batch("PRAGMA journal_mode=WAL;PRAGMA user_version=8;
-            CREATE TABLE state_documents(kind TEXT PRIMARY KEY,schema_version TEXT,json TEXT NOT NULL);
-            INSERT INTO state_documents VALUES('browser_session_state','v1','{}')").unwrap();
+            CREATE TABLE state_documents(kind TEXT PRIMARY KEY,schema_version TEXT,json TEXT NOT NULL);").unwrap();
+        session_records::install(&db).unwrap();
+        publish(&db, json!({}));
         let start = 1_700_000_000_000;
         sweep(&mut db, start).unwrap();
         let rows = (0..140)
@@ -912,11 +914,7 @@ mod tests {
                 )
             })
             .collect::<serde_json::Map<_, _>>();
-        db.execute(
-            "UPDATE state_documents SET json=?1",
-            [json!({"taskOperations":{"task":rows}}).to_string()],
-        )
-        .unwrap();
+        publish(&db, json!({"taskOperations":{"task":rows}}));
         let writer = Connection::open(&path).unwrap();
         writer.busy_timeout(std::time::Duration::ZERO).unwrap();
         // With only receipt import pending, a held foreground writer must
@@ -930,13 +928,28 @@ mod tests {
         writer.execute_batch("ROLLBACK").unwrap();
         let injected = Arc::new(AtomicBool::new(false));
         let once = injected.clone();
-        db.authorizer(Some(move |ctx:AuthContext<'_>|{
-            if matches!(ctx.action,AuthAction::Read{table_name:"state_documents",column_name:"json"}) && !once.swap(true,Ordering::SeqCst) {
-                let late=original("late",BrowserTaskOperationState::OwnerAcknowledged);
-                writer.execute("UPDATE state_documents SET json=json_set(json,'$.taskOperations.task.late',json(?1))",[serde_json::to_string(&late).unwrap()]).unwrap();
+        db.authorizer(Some(move |ctx: AuthContext<'_>| {
+            if matches!(
+                ctx.action,
+                AuthAction::Read {
+                    table_name: "session_records",
+                    column_name: "json"
+                }
+            ) && !once.swap(true, Ordering::SeqCst)
+            {
+                let late = original("late", BrowserTaskOperationState::OwnerAcknowledged);
+                session_records::put(
+                    &writer,
+                    session_records::ACTIONS,
+                    "task",
+                    "late",
+                    &serde_json::to_string(&late).unwrap(),
+                )
+                .unwrap();
             }
             Authorization::Allow
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(
             sweep(&mut db, start).unwrap_err(),
             super::super::browser_diagnostic_retention::YIELDED_TO_WRITER,
@@ -1047,11 +1060,7 @@ mod tests {
     #[test]
     fn retry_window_keeps_native_attempt_accounting_while_its_task_is_live() {
         let mut c = database();
-        c.execute(
-            "UPDATE state_documents SET json=?1",
-            [json!({"sessions":{"task":{"id":"task"}}}).to_string()],
-        )
-        .unwrap();
+        publish(&c, json!({"sessions":{"task":{"id":"task"}}}));
         let capture = issue(&c).unwrap();
         let input = issue(&c).unwrap();
         let mut observed = original(&capture, BrowserTaskOperationState::OwnerAcknowledged);
@@ -1073,7 +1082,7 @@ mod tests {
             .unwrap_err()
             .starts_with("browser_task_operation_expired"));
         c.execute(
-            "UPDATE state_documents SET json=json_remove(json,'$.sessions.task')",
+            "DELETE FROM session_records WHERE collection='sessions' AND key='task'",
             [],
         )
         .unwrap();

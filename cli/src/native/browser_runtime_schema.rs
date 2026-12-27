@@ -1,7 +1,11 @@
 // Schema 2 marks durable idle-retirement obligations. A schema-1-only reader
 // must not silently ignore those obligations. Existing schema 1 is read without
 // migration; the first custody claim promotes it atomically with its record.
-pub(crate) const BROWSER_RUNTIME_DATABASE_MAX_SCHEMA: i64 = 9;
+pub(crate) const BROWSER_RUNTIME_DATABASE_MAX_SCHEMA: i64 = 10;
+
+// Schema 10 stores each live session record, handoff link and task action as
+// its own row. Earlier schemas keep them in one document and need migration.
+pub(crate) const BROWSER_RUNTIME_DATABASE_RECORD_SCHEMA: i64 = 10;
 
 // Schema 6 protects archived original task operations from older readers that
 // cannot consult their duplicate-execution history. Promoted on first archival.

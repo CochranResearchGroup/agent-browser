@@ -461,7 +461,8 @@ fn address_task_command_impl(
     if let (Some(capture), Some(samples)) = (capture, samples) {
         crate::connection::latency::finish(capture, "addressed task live state read", samples);
     }
-    let state = state?;
+    let live = state?;
+    let state = live.view();
     let task = state
         .sessions
         .get(task_id)

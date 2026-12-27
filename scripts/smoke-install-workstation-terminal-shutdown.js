@@ -198,7 +198,7 @@ async function runBrowser() {
   const database = new DatabaseSync(join(context.agentHome, 'service', 'runtime.sqlite3'), { readOnly: true });
   try {
     const read = database.prepare('SELECT json FROM state_documents WHERE kind = ?');
-    const state = JSON.parse(read.get('browser_session_state').json);
+    const state = JSON.parse(database.prepare('SELECT json FROM selection_live WHERE kind = ?').get('browser_session_state').json);
     assert.deepEqual(state.browsers, {});
     assert.deepEqual(state.sessions, {});
     const custody = JSON.parse(read.get(`terminal_shutdown_authority:${plan.digest}`).json);

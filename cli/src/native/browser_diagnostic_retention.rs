@@ -118,7 +118,7 @@ pub(super) fn status(db: &Connection) -> Result<Value, String> {
         "migrationGraceOriginMs":metadata(db,GRACE_ORIGIN)?.map(|n|n.parse::<u64>()).transpose()
             .map_err(|_|"diagnostic_retention_grace_origin_invalid")?});
     if result["lastBatch"].is_object() {
-        let active_bytes: i64 = db.query_row("SELECT COALESCE(length(CAST(json_extract(json,'$.taskOperations') AS BLOB)),0) FROM state_documents WHERE kind='browser_session_state'",[],|r|r.get(0)).map_err(database_error)?;
+        let active_bytes: i64 = db.query_row("SELECT COALESCE(SUM(length(CAST(json AS BLOB))),0) FROM session_records WHERE collection='taskOperations'",[],|r|r.get(0)).map_err(database_error)?;
         let archive_bytes: i64 = if archive::table_exists(db, "task_operation_archive")? {
             db.query_row(
                 "SELECT COALESCE(SUM(length(CAST(json AS BLOB))),0) FROM task_operation_archive",

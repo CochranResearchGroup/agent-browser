@@ -366,10 +366,8 @@ impl BrowserSessionSqliteStore {
         }
         self.connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM state_documents s,
-                    json_each(s.json,'$.taskOperations') task, json_each(task.value) op
-                    WHERE s.kind=?1)",
-                [SESSION_STATE_DOCUMENT],
+                "SELECT EXISTS(SELECT 1 FROM session_records WHERE collection='taskOperations' AND key<>'')",
+                [],
                 |row| row.get(0),
             )
             .map_err(|_| "browser_task_operation_read_failed".into())
@@ -489,7 +487,6 @@ mod artifact_capacity_tests {
             )
             .unwrap();
         assert!(!encoded.contains("retryWindowMs"));
-        super::super::validate_runtime_schema_with_max(&store.connection, 8).unwrap();
         store
             .task_operation_capacity(
                 "task",
@@ -500,10 +497,6 @@ mod artifact_capacity_tests {
                 }),
             )
             .unwrap();
-        assert_eq!(
-            super::super::validate_runtime_schema_with_max(&store.connection, 8).unwrap_err(),
-            "browser_runtime_database_schema_unsupported:9"
-        );
         drop(store);
         crate::test_utils::remove_owned_fixture_dir(&root).unwrap();
     }

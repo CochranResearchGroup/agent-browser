@@ -9,6 +9,8 @@
  * Optional: AGENT_BROWSER_LATENCY_STABLE_TIME_BINARY,
  * AGENT_BROWSER_CLICK_COST_SAMPLES (3 to 60, default 6) and
  * AGENT_BROWSER_CLICK_COST_SCALES (history sizes, default 0,0.5,1).
+ * After timing, a few clicks per arm run under strace to count stored bytes by
+ * file. The goal is at most 64 KiB read and written; #1070 makes it required.
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -16,7 +18,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { createMcpStdioClient, createSmokeContext, parseJsonOutput, runCli } from './smoke-utils.js';
-import { addSyntheticHistory, sessionDocumentBytes } from './lib/synthetic-session-history.mjs';
+import { addSyntheticHistory, sessionRecordSizes, sessionStateBytes } from './lib/synthetic-session-history.mjs';
+import { storedBytesDuring, traceArguments } from './lib/click-store-trace.mjs';
 
 assert.equal(process.platform, 'linux', 'This benchmark reads Linux process accounting');
 const binary = process.env.AGENT_BROWSER_SMOKE_AGENT_BROWSER_CMD;
@@ -30,6 +33,8 @@ assert(Number.isSafeInteger(samples) && samples >= 3 && samples <= 60, 'Use 3 to
 const scales = (process.env.AGENT_BROWSER_CLICK_COST_SCALES ?? '0,0.5,1').split(',').map(Number);
 assert(scales[0] === 0 && scales.length >= 2 && scales.every((s) => Number.isFinite(s) && s >= 0 && s <= 10), 'Start scales at 0 and add at least one size up to 10');
 
+const tracedClicks = 5;
+const storedByteGoal = 64 * 1024;
 const page = `data:text/html,${encodeURIComponent('<title>Click cost</title><button id="go" style="width:200px;height:80px" onclick="window.clicks=(window.clicks||0)+1">go</button>')}`;
 const tickMs = 1000 / Number(execFileSync('getconf', ['CLK_TCK'], { encoding: 'utf8' }));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -80,8 +85,11 @@ class Arm {
     return reply.data;
   }
 
-  async open() {
-    this.client = await connect(this.context.env, ['mcp', 'serve'], '2025-06-18');
+  async open(traceFile) {
+    const command = ['mcp', 'serve'];
+    this.client = traceFile
+      ? await connect({ ...this.context.env, AGENT_BROWSER_SMOKE_AGENT_BROWSER_CMD: 'strace' }, traceArguments(traceFile, [binary, ...command]), '2025-06-18')
+      : await connect(this.context.env, command, '2025-06-18');
     this.task = await this.call('browser_open', { profile: 'click-cost', profileMode: 'existing', taskKey: 'click-cost', mode: 'automation', serviceName: 'agent-browser-benchmark', agentName: 'click-history-cost', taskName: 'Measure synthetic clicks', url: page });
   }
 
@@ -136,7 +144,29 @@ class Arm {
       try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes('mcp\0serve'); } catch { return false; }
     });
     assert(this.clients.length > 0, 'MCP client process not found');
-    this.documentBytes = sessionDocumentBytes(this.store);
+    this.documentBytes = sessionStateBytes(this.store);
+  }
+
+  /** Restart under strace, which follows the runtime host this client starts. */
+  async storedBytes() {
+    await this.stop();
+    const file = join(this.context.tempHome, 'click.strace');
+    await this.open(file);
+    await this.click();
+    const samples = [];
+    for (let i = 0; i < tracedClicks && !interrupted; i++) {
+      samples.push(await storedBytesDuring(file, join(this.context.agentHome, 'service'), () => this.click()));
+    }
+    const summary = (side) => {
+      const total = (sample) => Object.values(sample[side]).reduce((sum, bytes) => sum + bytes, 0);
+      const files = [...new Set(samples.flatMap((sample) => Object.keys(sample[side])))].sort();
+      return {
+        median: quantile(samples.map(total), 0.5), max: quantile(samples.map(total), 1),
+        medianByFile: Object.fromEntries(files.map((file) => [file, quantile(samples.map((sample) => sample[side][file] ?? 0), 0.5)])),
+      };
+    };
+    const [read, written] = [summary('read'), summary('written')];
+    return { clicks: samples.length, read, written, goalMet: Math.max(read.max, written.max) <= storedByteGoal };
   }
 
   usage() {
@@ -152,7 +182,7 @@ const receipt = {
   browser: realpathSync(browser),
   clock: 'StableTime monotonic counter',
   limitation: 'Synthetic history and a headless browser. Desktop browsers also rewrite their activity log. Elapsed time includes one clock request.',
-  loadAverage: [], arms: [],
+  storedByteGoal, loadAverage: [], arms: [],
 };
 const load = () => receipt.loadAverage.push(readFileSync('/proc/loadavg', 'utf8').trim());
 let clock;
@@ -188,14 +218,17 @@ try {
   for (const arm of arms) {
     const reply = await arm.call('browser_command', { taskId: arm.task.taskId, action: 'evaluate', params: { script: 'window.clicks' } });
     assert.equal(reply.result, arm.clicks, 'Every click must land exactly once');
+    // Tracing slows a click, so it starts after every timed one.
+    arm.stored = await arm.storedBytes();
     const all = rows.get(arm);
     const median = (pick) => quantile(all.map(pick), 0.5);
     const cost = (key) => ({ total: median((row) => row.host[key] + row.client[key]), host: median((row) => row.host[key]), client: median((row) => row.client[key]) });
     const elapsed = all.map((row) => row.elapsedMs);
     receipt.arms.push({
-      historyScale: arm.scale, sessionDocumentBytes: arm.documentBytes, clicks: all.length,
+      historyScale: arm.scale, sessionStateBytes: arm.documentBytes, clicks: all.length,
       elapsedMs: { p50: quantile(elapsed, 0.5), p90: quantile(elapsed, 0.9), max: quantile(elapsed, 1) },
       medianPerClick: { cpuMs: cost('cpuMs'), bytesRead: cost('bytesRead'), bytesWritten: cost('bytesWritten') },
+      storedBytesPerClick: arm.stored, recordSizes: sessionRecordSizes(arm.store),
     });
   }
   const [fresh] = receipt.arms;

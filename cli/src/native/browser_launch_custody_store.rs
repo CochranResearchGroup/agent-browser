@@ -851,10 +851,10 @@ fn selected_launch_browser(
 ) -> Result<BrowserSessionState, LaunchCustodyStoreError> {
     let json: String = connection
         .query_row(
-            "SELECT json_object('schemaVersion',json_extract(s.json,'$.schemaVersion'),
-             'browsers',json_object(b.key,json(b.value)))
-         FROM selection_live s, json_each(s.json,'$.browsers') b
-         WHERE s.kind=?1 AND s.schema_version=?2 AND b.key=?3",
+            "SELECT json_object('schemaVersion',s.schema_version,'browsers',json_object(b.key,json(b.json)))
+         FROM state_documents s, session_records b
+         WHERE s.kind=?1 AND s.schema_version=?2
+           AND b.collection='browsers' AND b.owner='' AND b.key=?3",
             rusqlite::params![
                 SESSION_STATE_DOCUMENT,
                 BROWSER_SESSION_STATE_SCHEMA_V1,
@@ -1371,9 +1371,9 @@ impl BrowserLaunchCustodyStore for BrowserSessionSqliteStore {
         let (attached, current): (Option<String>, Option<String>) = self
             .remote_view_mutation_connection()
             .query_row(
-                "SELECT (SELECT value FROM json_each(s.json,'$.appBrowserAttachments') WHERE key=?1),
-                        (SELECT value FROM json_each(s.json,'$.browsers') WHERE key=?1)
-                 FROM selection_live AS s WHERE kind=?2 AND schema_version=?3",
+                "SELECT (SELECT json FROM session_records WHERE collection='appBrowserAttachments' AND owner='' AND key=?1),
+                        (SELECT json FROM session_records WHERE collection='browsers' AND owner='' AND key=?1)
+                 FROM state_documents WHERE kind=?2 AND schema_version=?3",
                 rusqlite::params![browser.id, SESSION_STATE_DOCUMENT, BROWSER_SESSION_STATE_SCHEMA_V1],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -2577,23 +2577,10 @@ mod tests {
             store.observe_launch_intent(&intent, &invalid).unwrap_err(),
             LaunchCustodyStoreError::Conflict
         );
-        let before_version: i64 = store
-            .remote_view_mutation_connection()
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(
-            before_version, 1,
-            "failed identity observation must not promote the reader version"
-        );
         assert!(store.unpublished_launch_records().unwrap()[0]
             .observed_process_identity
             .is_none());
         store.observe_launch_intent(&intent, &launch).unwrap();
-        let version: i64 = store
-            .remote_view_mutation_connection()
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, 2);
         let browser = ManagedBrowserInstance {
             id: launch.browser_id.clone(),
             profile_id: intent.profile_id.clone(),

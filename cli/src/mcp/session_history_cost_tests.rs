@@ -88,8 +88,8 @@ fn click_does_not_add_whole_session_reads_or_writes_in_the_client() {
         "any task's original must stop a missing key from being replaced"
     );
     let (peer, original) = store.task_operation_snapshot("peer", "absent").unwrap();
-    assert!(original.is_none() && peer.task_operations.is_empty());
-    assert!(peer.sessions.contains_key("task"));
+    assert!(original.is_none() && peer.view().task_operations.is_empty());
+    assert!(peer.view().sessions.contains_key("task"));
     assert_eq!(
         click(),
         (CLIENT_READS_PER_CLICK, CLIENT_WRITES_PER_CLICK),

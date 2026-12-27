@@ -12,6 +12,7 @@ import json
 import sqlite3
 import threading
 import time
+from session_state_store import load_state
 
 
 ORIGINAL_KEY = 'synthetic-v1-pending-acquire'
@@ -165,8 +166,7 @@ class UpgradedPool:
         assert not record['references'].get('jobId') and not record['references'].get('sessionId'), record
         assert not record['details'].get('operationIdSha256'), record
         with sqlite3.connect(db) as connection:
-            state = json.loads(connection.execute(
-                "SELECT json FROM state_documents WHERE kind='browser_session_state'").fetchone()[0])
+            state = load_state(connection)
         assert not state['sessions'] and not state['browsers']
         assert not json.loads((db.parent / 'state.json').read_text()).get('jobs')
         assert outcomes(db) == {ORIGINAL_KEY: {'kind': 'acquire_provisioning_failed'}}
