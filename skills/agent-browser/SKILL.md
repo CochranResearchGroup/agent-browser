@@ -145,4 +145,4 @@ Clock failures: check the generation's StableTime launcher before reporting an o
 
 CDP-free Auth Receipts password delivery uses `browser_command`: [native paste target](references/cli-and-service.md#native-paste-target).
 
-After upgrades, check `latestTransaction.mcpClientRecovery` for unresolved MCP clients and reconnect guidance.
+After upgrades, see `latestTransaction.mcpClientRecovery` for MCP status and reconnect guidance.

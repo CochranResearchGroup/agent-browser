@@ -9,6 +9,19 @@ executes trusted direct commands without a shell and retains each result, includ
 failures followed by passing checks. Keep private paths and secrets out of shared
 plans and logs. An incomplete receipt is not a successful batch.
 
+In a fresh checkout, invoke the runner directly so it can check dependency paths
+before starting pnpm.
+
+```bash
+node scripts/dev/run-validation.js --plan <checks.json> --output-dir <new-directory>
+```
+
+Keep writable pnpm directories, launchers and install
+metadata local to the checkout. Package links and the pnpm content store can
+be shared. If setup is missing or the runner finds an external writable link,
+run `pnpm install --frozen-lockfile` from an isolated checkout and leave shared
+targets intact.
+
 Auth source qualification uses `pnpm test:owner-auth-source` with explicit
 `AUTH_RECEIPTS_SOURCE`, `AUTH_RECEIPTS_SDK_SOURCE` and `RECEIPTS_SOURCE` roots.
 Its preflight reports missing inputs before setup and returns sanitized source

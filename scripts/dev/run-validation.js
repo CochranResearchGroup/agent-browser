@@ -2,8 +2,8 @@
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
-import { PLAN_SCHEMA, assertLocalDependencies, assertOutsideSource, runBoundValidation } from '../lib/local-validation.mjs';
+import { join, resolve } from 'node:path';
+import { PLAN_SCHEMA, assertLocalDependencies, assertOutsideSource, isPnpmCommand, runBoundValidation } from '../lib/local-validation.mjs';
 
 const usage = 'Usage: pnpm validation:run --plan <checks.json> --output-dir <new-directory> [--reuse-receipt <prior-v2-receipt.json>]\nReuse accepts a terminal successful source-bound v2 receipt only. Recomputed current input identity determines which checks are reused; invalidated checks execute in new custody.';
 
@@ -53,7 +53,7 @@ try {
     };
     save();
     for (const check of receipt.checks) {
-      if (['pnpm', 'pnpm.cmd'].includes(basename(check.command))) assertLocalDependencies();
+      if (isPnpmCommand(check.command)) assertLocalDependencies([check]);
       const log = openSync(join(output, check.log), 'wx', 0o600);
       check.state = 'running';
       check.startedAt = new Date().toISOString();
