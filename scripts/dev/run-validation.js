@@ -2,8 +2,8 @@
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { PLAN_SCHEMA, assertOutsideSource, runBoundValidation } from '../lib/local-validation.mjs';
+import { basename, join, resolve } from 'node:path';
+import { PLAN_SCHEMA, assertLocalDependencies, assertOutsideSource, runBoundValidation } from '../lib/local-validation.mjs';
 
 const usage = 'Usage: pnpm validation:run --plan <checks.json> --output-dir <new-directory> [--reuse-receipt <prior-v2-receipt.json>]\nReuse accepts a terminal successful source-bound v2 receipt only. Recomputed current input identity determines which checks are reused; invalidated checks execute in new custody.';
 
@@ -53,6 +53,7 @@ try {
     };
     save();
     for (const check of receipt.checks) {
+      if (['pnpm', 'pnpm.cmd'].includes(basename(check.command))) assertLocalDependencies();
       const log = openSync(join(output, check.log), 'wx', 0o600);
       check.state = 'running';
       check.startedAt = new Date().toISOString();
@@ -83,7 +84,7 @@ try {
     }
   }
 } catch (error) {
-  console.error(boundPlan ? JSON.stringify({ code: error.code ?? 'validation_execution_unavailable' }) : error instanceof Error ? error.message : String(error));
+  console.error(boundPlan ? JSON.stringify({ code: error.code ?? 'validation_execution_unavailable', problems: error.problems }) : error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
 }
 

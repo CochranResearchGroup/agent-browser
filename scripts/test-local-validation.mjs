@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawn,spawnSync,execFileSync} from 'node:child_process';
-import {chmodSync,existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {chmodSync,existsSync,linkSync,mkdirSync,mkdtempSync,readFileSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import test from 'node:test';
@@ -279,4 +279,66 @@ test('invocation metadata is normalized before both identity and check dispatch'
  f.env.npm_lifecycle_event='validation:run';f.env.npm_package_name='synthetic-run';f.env.INIT_CWD='/synthetic/another-launch';f.env.SHLVL='17';
  const ran=f.run('run-validation.js',['--plan',f.planPath,'--output-dir',f.output]);assert.equal(ran.status,0,ran.stderr);
  f.env.npm_lifecycle_event='validation:assess';assert.equal(f.run('assess-validation.mjs',['--plan',f.planPath,'--receipt',join(f.output,'receipt.json'),'--json']).status,0);
+});
+
+test('managed pnpm refuses a neighboring dependency tree before any writes', t => {
+ const f = fixture(t);
+ const neighbor = join(f.root, 'neighbor', 'node_modules');
+ mkdirSync(join(neighbor, '.bin'), {recursive:true});
+ const metadata = join(neighbor, '.pnpm-workspace-state-v1.json');
+ const launcher = join(neighbor, '.bin', 'playwright');
+ writeFileSync(metadata, '{"lastValidatedTimestamp":0}');
+ writeFileSync(launcher, 'neighbor');
+ symlinkSync(neighbor, join(f.repo, 'node_modules'), 'dir');
+ f.env.FIXTURE_MODE = 'touch-pnpm';
+ f.env.FIXTURE_CALLS = join(f.root, 'calls');
+ writeFileSync(f.planPath, JSON.stringify({checks:[{id:'probe',command:'pnpm',args:['test']}]}));
+ const result = f.run('run-validation.js',['--plan',f.planPath,'--output-dir',f.output]);
+ assert.equal(result.status, 1);
+ assert.match(result.stderr, /validation_dependency_tree_unsafe/);
+ assert.equal(existsSync(f.env.FIXTURE_CALLS), false);
+ assert.equal(readFileSync(metadata,'utf8'), '{"lastValidatedTimestamp":0}');
+ assert.equal(readFileSync(launcher,'utf8'), 'neighbor');
+});
+
+test('source-bound planning rejects linked workspace modules and explains missing setup', t => {
+ const f = fixture(t);
+ writeFileSync(join(f.repo,'package.json'), '{"devDependencies":{"fixture":"1"}}');
+ writeFileSync(join(f.repo,'docs','package.json'), '{}');
+ const plan = () => f.run('validation-plan.mjs',['--base',f.base,'--output',f.planPath]);
+ const missing = plan();
+ assert.match(missing.stderr, /pnpm install --frozen-lockfile/);
+ mkdirSync(join(f.repo,'node_modules'));
+ symlinkSync(f.root, join(f.repo,'docs','node_modules'), 'dir');
+ assert.match(plan().stderr, /validation_dependency_tree_unsafe/);
+});
+
+test('managed pnpm accepts a local dependency tree with shared package-store files', t => {
+ const f = fixture(t);
+ const store = join(f.root,'store');
+ const modules = join(f.repo,'node_modules');
+ mkdirSync(store);
+ mkdirSync(join(modules,'.pnpm'), {recursive:true});
+ writeFileSync(join(store,'file'),'immutable package');
+ linkSync(join(store,'file'),join(modules,'.pnpm','file'));
+ symlinkSync('.pnpm/file',join(modules,'package'));
+ writeFileSync(f.planPath, JSON.stringify({checks:[{id:'probe',command:'pnpm',args:['test']}]}));
+ const result = f.run('run-validation.js',['--plan',f.planPath,'--output-dir',f.output]);
+ assert.equal(result.status, 0,result.stderr);
+ assert.equal(readFileSync(join(store,'file'),'utf8'),'immutable package');
+});
+
+test('managed validation rechecks pnpm roots after a preceding check creates a link', t => {
+ const f = fixture(t);
+ const target = join(f.root,'outside');
+ mkdirSync(target);
+ f.env.FIXTURE_CALLS = join(f.root,'calls');
+ writeFileSync(f.planPath, JSON.stringify({checks:[
+  {id:'setup', command:process.execPath, args:['-e', "require('node:fs').symlinkSync('../outside','node_modules','dir')"]},
+  {id:'probe',command:'pnpm',args:['test']}
+ ]}));
+ const result = f.run('run-validation.js',['--plan',f.planPath,'--output-dir',f.output]);
+ assert.equal(result.status,1);
+ assert.match(result.stderr,/validation_dependency_tree_unsafe/);
+ assert.equal(existsSync(f.env.FIXTURE_CALLS),false);
 });

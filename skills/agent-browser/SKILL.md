@@ -144,3 +144,5 @@ Latency: [phases](references/cli-and-service.md#optional-command-latency-diagnos
 Clock failures: check the generation's StableTime launcher before reporting an outage. [Freshness and deadlines](references/cli-and-service.md#native-freshness-time).
 
 CDP-free Auth Receipts password delivery uses `browser_command`: [native paste target](references/cli-and-service.md#native-paste-target).
+
+After upgrades, check `latestTransaction.mcpClientRecovery` for unresolved MCP clients and reconnect guidance.

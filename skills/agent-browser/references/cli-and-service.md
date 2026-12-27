@@ -259,6 +259,16 @@ isolated development and foreign processes are preserved. Install doctor exposes
 `installedMcpClients` and fails when old clients remain or inventory is unproven.
 Retirement targets and outcomes are retained in the private install transaction.
 Forward recovery also reconciles MCP clients against the selected candidate.
+Inspect latestTransaction.mcpClientPopulation for installed MCP process counts
+before retirement and after acceptance or rollback. An observed zero means no
+processes were found. Unavailable counts are null. A null after sample means
+no final observation was recorded. Counts alone cannot prove reconnection.
+The adjacent mcpClientRecovery report counts prior installed processes seen
+again with the same birth identity (returnedCount), confirmed absent
+(needsAttentionCount), or uncertain (unknownCount). A replacement process
+cannot prove continuity. Null counts mean comparison was unavailable. Check
+the connection in each affected MCP host and reconnect there if needed.
+These observations do not test the host connection or restart clients.
 
 When you reapply the accepted workstation installation with the default
 preserve policy, an exact match returns `already_selected` and the original

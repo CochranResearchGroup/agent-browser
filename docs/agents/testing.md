@@ -25,6 +25,16 @@ discovery. The runner defaults
 per-test source wrapping. Override it only through
 `RUST_TEST_STACK_SIZE_BYTES` when measuring a reviewed test-stack change.
 
+On Linux, the comprehensive runner, `--compartment cli-workstation`, and
+focused filters that select dashboard-dependent current-installation tests
+require a built export under `packages/dashboard/out`. The runner checks
+for a nonempty `index.html` and JavaScript under `_next/static`. Cargo's
+placeholder page cannot satisfy the check, even beside stale JavaScript.
+If setup is incomplete, the runner prints `dashboard_test_setup_required`
+and exits with status 78 before invoking Cargo. Run `pnpm build:dashboard`
+from the checkout and retry the same test command. Focused filters that
+exclude these tests can still run with the Rust-only fallback.
+
 On WSL, every Cargo command that can compile code must run through
 `scripts/ci/cargo-safe.sh`. The wrapper admits up to two concurrent repository
 Cargo invocations when current memory, swap, CPU, disk, and active claims can

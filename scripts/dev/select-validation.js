@@ -310,6 +310,9 @@ function selectRecommendations(files, base) {
     add('pnpm test:development-runtime', 'development service installation or its fixture changed');
   }
 
+  if (files.some(file => ['scripts/ci/rust-tests.sh', 'scripts/test-rust-dashboard-prerequisite.js'].includes(file))) {
+    add('node --test scripts/test-rust-dashboard-prerequisite.js', 'Rust dashboard prerequisites changed');
+  }
   if (files.some(isRepositoryToolingSurface)) {
     add('pnpm test:repository-tooling', 'candidate, worktree closeout or local validation tooling changed');
   }

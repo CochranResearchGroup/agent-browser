@@ -12,6 +12,7 @@ function selection(files, options) {
 
 for (const [file, job] of [
   ['scripts/lib/stable-time-launcher.sh', 'repositoryTooling'],
+  ['scripts/test-rust-dashboard-prerequisite.js', 'repositoryTooling'],
   ['scripts/lib/terminal-shutdown-process.js', 'workstation'],
   ['scripts/test-terminal-shutdown-process.js', 'workstation'],
   ['scripts/test-native-checkbox-assistance.js', 'serviceClient'],
