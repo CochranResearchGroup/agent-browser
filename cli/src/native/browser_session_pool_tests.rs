@@ -426,10 +426,12 @@ fn native_policy_focus_cases(image: bool) {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as u64;
-        let mut observation = serde_json::json!({"desktopId":"viewing","generation":9,"windowId":7,"window":{"x":0,"y":0,"width":320,"height":200},"displayWidth":320,"displayHeight":200,"region":{"x":0,"y":0,"width":320,"height":200},"frameSha256":"a".repeat(64),"nativeControlEpoch":4,"observedAtMs":now,"registeredActionId":"hcaptcha-checkbox-p181-v2","family":"hcaptcha","candidateSha256":"b".repeat(64),"x":50,"y":50});
+        let captured = crate::connection::stable_time::fixture_stamp(now);
+        let _clock = crate::connection::stable_time::Fixture::set(Ok(captured.clone()));
+        let mut observation = serde_json::json!({"desktopId":"viewing","generation":9,"windowId":7,"window":{"x":0,"y":0,"width":320,"height":200},"displayWidth":320,"displayHeight":200,"region":{"x":0,"y":0,"width":320,"height":200},"frameSha256":"a".repeat(64),"nativeControlEpoch":4,"observedAtMs":now,"serviceTime":captured,"registeredActionId":"hcaptcha-checkbox-p181-v2","family":"hcaptcha","candidateSha256":"b".repeat(64),"x":50,"y":50});
         if image {
             let candidates=(0..9).map(|index|serde_json::json!({"candidateId":format!("tile:{}:{}",index+1,"a".repeat(16)),"bounds":{"x":100+(index%3)*66,"y":200+(index/3)*66,"width":64,"height":64}})).collect::<Vec<_>>();
-            observation = serde_json::json!({"desktopId":"viewing","generation":9,"windowId":7,"processDigest":"b".repeat(64),"window":{"x":0,"y":0,"width":640,"height":480},"displayWidth":640,"displayHeight":480,"region":{"x":0,"y":0,"width":640,"height":480},"frameSha256":"a".repeat(64),"nativeControlEpoch":4,"observedAtMs":now,"registeredActionId":super::super::browser_native_image::PROFILE_ID,"puzzleSha256":"","candidates":candidates,"verify":{"x":100,"y":414,"width":80,"height":30}});
+            observation = serde_json::json!({"desktopId":"viewing","generation":9,"windowId":7,"processDigest":"b".repeat(64),"window":{"x":0,"y":0,"width":640,"height":480},"displayWidth":640,"displayHeight":480,"region":{"x":0,"y":0,"width":640,"height":480},"frameSha256":"a".repeat(64),"nativeControlEpoch":4,"observedAtMs":now,"serviceTime":captured,"registeredActionId":super::super::browser_native_image::PROFILE_ID,"puzzleSha256":"","candidates":candidates,"verify":{"x":100,"y":414,"width":80,"height":30}});
             observation["puzzleSha256"] =
                 serde_json::json!(super::super::browser_native_image::digest(&(
                     &observation["frameSha256"],
@@ -1647,7 +1649,7 @@ fn pool_demand_acquires_a_free_desktop_for_an_independent_browser() {
 }
 
 #[test]
-fn pool_demand_below_limit_waits_for_new_desktop_readback_before_placement() {
+fn pool_demand_exhausts_growth_before_reusing_only_observed_desktops() {
     let fixture = Fixture::new();
     let provider = Rc::new(RefCell::new(Provider {
         pool_maximum: Some(3),
@@ -1665,23 +1667,18 @@ fn pool_demand_below_limit_waits_for_new_desktop_readback_before_placement() {
         .occupied_desktops
         .insert(first.assignments[0].desktop_id.clone());
     provider.borrow_mut().fail_new_windows = true;
-    assert_eq!(
-        prepare_remote_view_session_pool(&mut adapter, &mut store, &pool)
-            .err()
-            .as_deref(),
-        Some("remote_view_runtime_assignment_unavailable"),
-        "an occupied desktop cannot be offered below the pool limit"
-    );
-    assert_eq!(provider.borrow().acquisitions.len(), 2);
+    let fallback = prepare_remote_view_session_pool(&mut adapter, &mut store, &pool).unwrap();
+    assert_eq!(provider.borrow().acquisitions.len(), 3);
+    assert_eq!(fallback.desktops, first.desktops);
 
     provider.borrow_mut().fail_new_windows = false;
     let recovered = prepare_remote_view_session_pool(&mut adapter, &mut store, &pool).unwrap();
-    assert_eq!(recovered.desktops.len(), 1);
-    assert_ne!(
-        recovered.desktops[0].desktop.desktop_id,
-        first.assignments[0].desktop_id
-    );
-    assert_eq!(provider.borrow().acquisitions.len(), 2);
+    assert_eq!(recovered.desktops.len(), 2);
+    assert!(recovered
+        .desktops
+        .iter()
+        .all(|candidate| candidate.desktop.desktop_id != first.assignments[0].desktop_id));
+    assert_eq!(provider.borrow().acquisitions.len(), 3);
 }
 
 #[test]
@@ -10924,14 +10921,16 @@ fn late_maintenance_failures_preserve_committed_borrowed_expiry_and_failed_scope
         );
         let result = owner.reap(130);
         if failure == "borrowed_close" {
-            assert_eq!(
-                result
-                    .as_ref()
-                    .unwrap()
-                    .deferred_browser_errors
-                    .get(&a.browser_id)
-                    .map(String::as_str),
-                Some("synthetic_task_close_outcome_unknown")
+            // An unknown close is reported against the exact tab.
+            let holds = &result.as_ref().unwrap().retention_holds;
+            assert!(
+                holds.iter().any(|hold| {
+                    hold.scope == "tab"
+                        && hold.browser_id == b.browser_id
+                        && hold.target_id == b_tab.tab_id
+                        && hold.reason_code == "synthetic_task_close_outcome_unknown"
+                }),
+                "{holds:?}"
             );
         } else {
             let expected = if failure == "native_close" {
@@ -10951,22 +10950,18 @@ fn late_maintenance_failures_preserve_committed_borrowed_expiry_and_failed_scope
             durable.browsers[&first.browser_id],
             configured.browsers[&first.browser_id]
         );
-        assert_eq!(
-            durable.sessions[&first.session_id],
-            configured.sessions[&first.session_id]
-        );
-        assert_eq!(
-            durable.sessions[&second.session_id],
-            configured.sessions[&second.session_id]
-        );
-        assert_eq!(
-            durable.tabs[&first_tab.tab_id],
-            configured.tabs[&first_tab.tab_id]
-        );
-        assert_eq!(
-            durable.tabs[&second_tab.tab_id],
-            configured.tabs[&second_tab.tab_id]
-        );
+        // Exact tab expiry commits before browser maintenance. A later
+        // retirement failure preserves the sessions without reviving tabs.
+        for (session, tab) in [(&first, &first_tab), (&second, &second_tab)] {
+            let mut expected = configured.sessions[&session.session_id].clone();
+            expected.current_tab_id = None;
+            assert_eq!(durable.sessions[&session.session_id], expected);
+            assert!(!durable.tabs.contains_key(&tab.tab_id));
+            assert!(durable
+                .tab_history
+                .iter()
+                .any(|entry| entry.id == tab.tab_id));
+        }
         assert_eq!(
             durable.sessions[&protected.session_id],
             configured.sessions[&protected.session_id]
@@ -10992,11 +10987,11 @@ fn late_maintenance_failures_preserve_committed_borrowed_expiry_and_failed_scope
             assert!(!durable.sessions.contains_key(&b.session_id));
             assert_eq!(records.len(), 1);
             let wire = serde_json::to_value(&records[0]).unwrap();
-            assert!(wire["effects"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|effect| effect["settled"] == true));
+            // The earlier tab closes are outside this browser journal.
+            assert_eq!(
+                records[0].has_settled_browser_close(&first.browser_id),
+                failure == "profile_cleanup"
+            );
             if failure == "native_close" {
                 assert!(wire["effects"]
                     .as_array()

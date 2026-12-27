@@ -70,6 +70,8 @@ pub(super) fn tools() -> Vec<Value> {
                     "operation":{"type":"string"},"site":{"type":"string","description":"Site URL for playbook discovery"},"task":{"type":"string","description":"Describe the work to do on that site"}},"required":["category"]}}),
     ]);
     for tool in &mut tools {
+        // The public selection catalog already carries a name and description.
+        tool.as_object_mut().unwrap().remove("title");
         if matches!(
             tool["name"].as_str(),
             Some(

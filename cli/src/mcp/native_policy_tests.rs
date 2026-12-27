@@ -616,6 +616,9 @@ fn native_policy_override_public_mcp_preserves_exact_scope_and_refusal() {
 
 #[test]
 fn native_owner_allowance596_public_schema_and_invalid_deadlines() {
+    let _clock = crate::connection::stable_time::Fixture::set(Ok(
+        crate::connection::stable_time::fixture_stamp(1_000),
+    ));
     for action in ["native_capture", "native_input"] {
         for value in [100, 300000] {
             let mut params =

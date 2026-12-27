@@ -4810,7 +4810,7 @@ mod tests {
                 "serviceName": "JournalDownloader",
                 "agentName": "article-probe-agent",
                 "taskName": "probeACSwebsite",
-                "ms": 100,
+                "ms": 600_000,
                 "jobTimeoutMs": 10,
             }))
             .await;
@@ -4846,7 +4846,8 @@ mod tests {
             }))
             .await;
         assert_eq!(next.get("success").and_then(Value::as_bool), Some(true));
-        assert!(next_started.elapsed() < Duration::from_millis(100));
+        // Well short of the timed-out job, but generous to a busy machine.
+        assert!(next_started.elapsed() < Duration::from_secs(60));
 
         handle.shutdown().await;
         let _ = std::fs::remove_dir_all(&home);

@@ -167,7 +167,7 @@ mod tests {
             assert!(status.contains("409"));
             assert!(missing["error"].as_str().unwrap().contains("absolute path"));
             #[cfg(target_os="linux")]
-            {
+            let fixture_id = {
                 let root=std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
                 let source=root.join("version.c");
                 let executable=root.join("custom-chromium");
@@ -187,10 +187,17 @@ int main(int argc, char **argv) {
                 assert_eq!(build["selection"]["executablePath"],executable.to_str().unwrap());
                 assert_eq!(build["selection"]["expectedSha256"], build["sha256"]);
                 assert_eq!(build["selection"]["buildId"],build["id"]);
-            }
+                build["id"].clone()
+            };
             let(status,catalog)=exchange("GET",endpoint,cookie,Value::Null).await;
             assert!(status.contains("200"),"{status} {catalog}");
             assert_eq!(catalog["data"]["schemaVersion"],"agent-browser.workspace-browser-catalog.v1");
+            #[cfg(target_os="linux")]
+            {
+                let builds = catalog["data"]["builds"].as_array().unwrap();
+                assert_eq!(builds.len(), 1);
+                assert_eq!(builds[0]["id"], fixture_id);
+            }
             assert!(catalog["data"]["profiles"].as_array().unwrap().is_empty());
             let (status,profiles_only)=exchange("GET",&format!("{endpoint}?part=profiles"),cookie,Value::Null).await;
             assert!(status.contains("200"));

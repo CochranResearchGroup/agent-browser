@@ -263,3 +263,8 @@ const leaseArchitecture = selection(['scripts/test-lease-authority-crate-archite
 assert.deepEqual(leaseArchitecture.unknownFiles, []);
 assert.equal(leaseArchitecture.tier, 'broad');
 assert(leaseArchitecture.rustCompartments.includes('lease-authority'));
+
+const cdpArchitecture = selection(['scripts/test-cdp-crate-architecture.js']);
+assert.deepEqual(cdpArchitecture.unknownFiles, []);
+assert.equal(cdpArchitecture.tier, 'broad');
+assert(cdpArchitecture.rustCompartments.includes('transport'));

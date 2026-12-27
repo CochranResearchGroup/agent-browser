@@ -4,6 +4,7 @@ use super::*;
 
 #[test]
 fn native_challenge_missing_original_capture_refuses_before_transport() {
+    use crate::connection::stable_time::{fixture_stamp, Fixture};
     use crate::native::browser_session_store::BrowserSessionSqliteStore;
     use agent_browser_service_model::BrowserSessionState;
     use std::io::{BufRead, BufReader, Write};
@@ -12,6 +13,7 @@ fn native_challenge_missing_original_capture_refuses_before_transport() {
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc,
     };
+    let _clock = Fixture::set(Ok(fixture_stamp(123_000)));
     let root = std::env::temp_dir().join(format!("native-challenge-{}", uuid::Uuid::new_v4()));
     let sockets = root.join("s");
     std::fs::create_dir_all(&sockets).unwrap();
@@ -34,6 +36,17 @@ fn native_challenge_missing_original_capture_refuses_before_transport() {
     let state: BrowserSessionState = serde_json::from_value(value).unwrap();
     let store = BrowserSessionSqliteStore::default_sqlite().unwrap();
     store.save_session_state(&state).unwrap();
+    // Caller fingerprinting precedes original observation lookup.
+    use std::os::unix::fs::OpenOptionsExt;
+    let database = BrowserSessionSqliteStore::default_sqlite_path().unwrap();
+    std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(database.with_file_name("task-operation-mac.key"))
+        .unwrap()
+        .write_all(&[7; 32])
+        .unwrap();
     let listener =
         UnixListener::bind(crate::connection::get_socket_path("challenge-lane")).unwrap();
     listener.set_nonblocking(true).unwrap();

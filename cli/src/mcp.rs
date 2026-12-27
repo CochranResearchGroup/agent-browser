@@ -12490,18 +12490,19 @@ mod tests {
         );
         for tool in tools {
             if tool["name"] == "browser_command" {
-                // Profile-copy and build choices bind a profile without an open
-                // task. Every other advanced
-                // operation still advertises an exact task requirement.
+                // Launch and failure readbacks can precede task creation.
+                // A taskless failure log must identify the exact occurrence.
                 assert_eq!(tool["inputSchema"]["required"], json!(["action"]));
-                let alternatives = tool["inputSchema"]["anyOf"].as_array().unwrap();
-                assert_eq!(alternatives.len(), 2);
-                assert_eq!(alternatives[0]["required"], json!(["taskId"]));
                 assert_eq!(
-                    alternatives[1]["properties"]["action"]["enum"],
-                    json!(["profile_duplicate", "browser_build"])
+                    tool["inputSchema"]["anyOf"],
+                    json!([
+                        {"required":["taskId"]},
+                        {"properties":{"action":{"enum":["profile_duplicate","browser_build",
+                            "failure_recovery","launch_status"]}},"required":["params"]},
+                        {"properties":{"action":{"const":"failure_log"},
+                            "params":{"required":["occurrenceId"]}},"required":["params"]}
+                    ])
                 );
-                assert_eq!(alternatives[1]["required"], json!(["params"]));
             } else if !matches!(
                 tool["name"].as_str(),
                 Some("browser_open" | "browser_discover")
