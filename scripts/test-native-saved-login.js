@@ -137,6 +137,11 @@ assert.equal(shifted.inputs.length,3);
 const competing=tiledFixture(({data,args})=>{if(args.params.region?.x===429)data.loginControls.controls.push({...data.loginControls.controls[0],bounds:{x:1000,y:770,width:200,height:40},targetRef:'competing'});});
 assert.equal((await createNativeSavedLoginClient({...competing,expectedAccount:'configured@example.test'}).resolve({taskId:'task',episodeId:'episode'})).reason,'native_saved_login_target_ambiguous');
 assert.equal(competing.inputs.length,0);
+// Copies of the intended account spread over tiles: the topmost is chosen and freshly recaptured.
+const spread=tiledFixture(({data,args,step})=>{if(step===1&&args.params.region?.x===429)data.loginControls.controls.push({...data.loginControls.controls[0],bounds:{x:650,y:700,width:300,height:40},targetRef:'top-copy'});});
+assert.equal((await createNativeSavedLoginClient({...spread,expectedAccount:'configured@example.test'}).resolve({taskId:'task',episodeId:'episode'})).status,'verified_access_after_native_saved_login');
+assert.equal(spread.inputs.length,3);
+assert(spread.inputs[1].params.loginTarget.targetRef.startsWith('top-copy'));
 const moved=tiledFixture(({data,sequence})=>{if(sequence===3)data.binding.window.y++;});
 assert.equal((await createNativeSavedLoginClient({...moved,expectedAccount:'configured@example.test'}).resolve({taskId:'task',episodeId:'episode'})).reason,'native_saved_login_native_binding_changed');
 assert.equal(moved.inputs.length,0);

@@ -4812,6 +4812,8 @@ Use browser_command native_capture with loginControls profile english-chrome-v1
 and expectedAccount to obtain deterministic current Native control candidates.
 The profile pins English Tesseract5.3.4/model metadata and flat rectangular
 control geometry. Return values exclude raw OCR/pixels, field values and passwords.
+A saved-login popup can list several accounts. Only the expected account is selectable,
+and the topmost of several rows for that account is used.
 Use native_input loginTarget with observationRequestId, opaque targetRef and the
 original episodeId. The owner derives the OS click and fences current Native
 window, geometry, control and pixels. Never supply coordinates or mix raw actions.

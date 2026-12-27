@@ -873,10 +873,13 @@ pub(crate) fn observe_refined(
     mut refine: impl FnMut(&RgbaImage) -> Result<Vec<Value>, String>,
 ) -> Result<Value, String> {
     let original = observe(capture, region, request)?;
-    if original["controls"]
-        .as_array()
-        .is_some_and(|cs| cs.iter().any(|c| c["kind"] == "credential_entry"))
-    {
+    // Reading another account's row does not show that the intended one is absent.
+    let any_account = request.get("expectedAccount").is_none();
+    if original["controls"].as_array().is_some_and(|cs| {
+        cs.iter().any(|c| {
+            c["kind"] == "credential_entry" && (any_account || c["configuredAccountMatch"] == true)
+        })
+    }) {
         return Ok(original);
     }
     use base64::Engine;
