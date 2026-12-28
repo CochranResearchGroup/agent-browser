@@ -3513,6 +3513,14 @@ input. Use `get title`,
 Screenshots contain an inline JPEG and metadata. File output, arbitrary
 evaluation and unsupported reads are withheld. Never repeat an uncertain action.
 
+When the supervisor connects a retained record's owner, run
+`agent-browser retained read ID` or call supervised MCP
+`browser_read_retained` with the owner-issued `recordId`. Managed task MCP
+also takes the task's `taskId`. Current rules apply to the original capture
+context, including records created while integration was disabled. The owner
+still checks existing read access. If the read is withheld, ask the authorized
+record owner to verify the original profile, capture and permissions.
+
 The dashboard server can receive a separate private status endpoint through
 `AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET`. An authenticated, bound human
 superuser can inspect the selected tab. To show the editor link, the trusted

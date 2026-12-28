@@ -9,6 +9,8 @@ from pathlib import Path
 from threading import RLock
 from types import MappingProxyType
 
+from retained import RetainedObservation, RetainedSource, WITHHELD, record_id
+
 
 @dataclass(frozen=True)
 class Policy:
@@ -154,7 +156,7 @@ class Session:
     """Bind a trusted profile, mode-aware permission check and browser handlers."""
 
     def __init__(self, profile, ordinary, *, policy=_DEFAULT_POLICY, host=None,
-                 runtime=None, authorize=lambda enabled: True):
+                 runtime=None, authorize=lambda enabled: True, retained=None):
         if type(profile) is not str or not profile:
             raise ValueError("missing profile")
         if type(policy) is not Policy:
@@ -165,6 +167,11 @@ class Session:
             # Ordinary sessions need no isolation attestation. Protected
             # admission requires an explicitly supplied supervisor runtime.
             runtime = Runtime(policy, isolated=None)
+        if retained is not None and (
+                type(retained) is not RetainedSource
+                or (runtime._settings is not None and retained.owner != runtime._settings.owner)):
+            raise ValueError("invalid retained observation source")
+        self._retained = retained
         self._profile = profile
         self.ordinary = ordinary
         self._runtime = runtime
@@ -259,10 +266,13 @@ class Session:
         if type(argv) is not list or not argv or any(type(s) is not str for s in argv):
             return deliver(refused)
 
+        retained_read = argv[0] == "retained"
+        if retained_read:
+            refused = {"refused": WITHHELD}
         runtime = self._runtime
         with runtime._lock, runtime._current_policy() as current:
             enabled = self.enabled
-            requires_isolation = enabled or runtime._temporary(self) is not None
+            requires_isolation = enabled or retained_read or runtime._temporary(self) is not None
             if (not current or self not in runtime._sessions
                     or not runtime._available(require_isolation=requires_isolation)
                     or runtime._busy
@@ -283,12 +293,22 @@ class Session:
             runtime._busy = True
 
         try:
+            observation = None
             with ExitStack() as delivery:
                 scope = getattr(host, "delivery_scope", None)
                 if callable(scope):
                     delivery.enter_context(scope())
                 try:
-                    result = self._execute(argv, enabled, inherited, host)
+                    if retained_read:
+                        observation = self._select_retained(argv, delivery)
+                        if enabled:
+                            if not callable(getattr(host, "publish", None)):
+                                raise ValueError(WITHHELD)
+                            result = {"result": host.dispatch_retained(observation)}
+                        else:
+                            result = {"result": observation.reply(observation.content(), protected=False)}
+                    else:
+                        result = self._execute(argv, enabled, inherited, host)
                 except Exception:
                     result = refused
                 with runtime._lock, runtime._current_policy() as current:
@@ -296,17 +316,33 @@ class Session:
                             or generation != runtime._generation
                             or not _allowed(self._authorize, enabled)
                             or (identity_check is not None and not _allowed(identity_check))
+                            or (observation is not None and not _allowed(observation.authorized))
                             or generation != runtime._generation
                             or not runtime._mode_agrees(self, enabled)):
                         result = refused
                     # Serialize and write while the generation is still current.
                     if (enabled and "result" in result and argv != ["sanitizer", "status"]
                             and hasattr(host, "publish")):
-                        return host.publish(result, deliver)
+                        def publish(response):
+                            return deliver(refused if retained_read and "result" not in response
+                                           else response)
+
+                        return host.publish(result, publish)
                     return deliver(result)
         finally:
             with runtime._lock:
                 runtime._busy = False
+
+    def _select_retained(self, argv, delivery):
+        if (len(argv) != 3 or argv[1] != "read" or not record_id(argv[2])
+                or self._retained is None
+                or (self._host is not None and self._retained.owner != self._host.identity.user)):
+            raise ValueError(WITHHELD)
+        observation = delivery.enter_context(self._retained.lease(argv[2]))
+        if type(observation) is not RetainedObservation:
+            raise ValueError(WITHHELD)
+        observation.qualify(argv[2], self._retained.owner, self.profile)
+        return observation
 
     def _execute(self, argv, enabled, inherited, host):
         if argv == ["sanitizer", "status"]:

@@ -12,7 +12,7 @@ from sanitizer.delivery import BLOCKED, Identity, ON, Refused
 from sanitizer_client import redeem
 from forms import form
 from markup import markup
-from images import screenshot, _activation
+from images import screenshot, _activation, _validate_image
 
 
 # The previously qualified P318 broker has no profile-aware capture API.
@@ -250,6 +250,24 @@ class BrowserHost:
             return {"clicked": True}
 
     def dispatch(self, argv):
+        return self._observe(lambda: self._dispatch(argv))
+
+    def dispatch_retained(self, observation):
+        """Apply current profile rules using the retained source's original page."""
+        if _validate_profile is None or observation.profile != self._profile_id:
+            raise Refused()
+
+        def observation_delivery():
+            data = observation.content()
+            result = self.deliver((observation.url, observation.title), data, observation.check)
+            if observation.mime == "image/png":
+                _validate_image(result, data)
+            self._recheck_observation = observation.check
+            return observation.reply(result, protected=True)
+
+        return self._observe(observation_delivery)
+
+    def _observe(self, execute):
         if not self.connected():
             raise Refused()
         version = self.start_delivery()
@@ -259,7 +277,7 @@ class BrowserHost:
         self._observed = False
         self._inflight_epoch = self._connection_epoch
         try:
-            result = self._dispatch(argv)
+            result = execute()
             self._delivery_epoch = self._inflight_epoch
             return result
         finally:

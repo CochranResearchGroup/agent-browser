@@ -20,7 +20,8 @@ A refusal or timeout cannot establish whether a prior action took effect.
 Do not automatically repeat the action.
 
 Run `agent-browser mcp serve` with that socket and without routing flags
-to expose the bound browser-tool catalog. Resources and history stay withheld.
+to expose the bound browser-tool catalog. The host can attach a retained
+observation source to this session.
 For a private supervised dashboard backend, set `AGENT_BROWSER_DASHBOARD=1`,
 `AGENT_BROWSER_DASHBOARD_BACKEND_ONLY=1`, the absolute private Unix listener
 at `AGENT_BROWSER_SANITIZER_DASHBOARD_SOCKET`, and the authenticated ingress
@@ -138,6 +139,41 @@ ordinary observation endpoint returns no page capture. Use the shared editor
 to assign lists, review affected applications and profiles and inspect version
 history before activation. Its **Rollback linked rules** action restores the
 preceding linked version.
+
+## Read retained observations through their existing owner
+
+The supervising front end can pass `retained=RetainedSource(owner, lease)`
+when admitting a `Session` or calling `IncidentRuntime.open_session`. Bind the
+lease opener to the authenticated recipient and the record owner's existing
+read interface. Give the agent only the owner's opaque 32-character lowercase
+hexadecimal identifier. Browser content and agent requests supply no owner,
+profile, source path, page metadata or access decision.
+
+The owner opens one read-only lease for the specified ID and holds it until
+delivery completes. Return a `RetainedObservation` with the exact original
+identifier, durable profile ID, owner, URL, title, media type and kind. Keep
+the original record and its retention policy in the owning source. Its
+`authorized` callback must check the existing right of this recipient to
+access this exact version, including expiry, revocation and replacement.
+Refuse if the original capture context cannot be proven. A profile name
+or the current tab cannot supply missing historical evidence.
+
+Use `agent-browser retained read ID` or the supervised MCP tool
+`browser_read_retained` with `recordId`. Managed MCP also takes the exact
+admitted `taskId`. The private JavaScript and HTTP adapters use operation
+`retained_read` with `recordId`. The result includes `kind`, `contentType`
+and `observation`. The source can return bounded UTF-8 text, supported
+JSON observations or PNG images. Protected image reads return an inline
+JPEG. Reads use current integration settings and rules for the original
+capture scope. Existing source authorization remains required when
+integration is disabled. Download capture, general archive endpoints and
+private operator previews keep their own admission boundaries.
+
+If the gateway returns `retained_observation_withheld`, ask the authorized
+record owner to verify the original capture, profile and existing permission.
+Use a fresh authorized observation if the owner cannot establish that
+provenance. Retrying a read does not grant original access or replay the
+original action.
 
 ## Bind the contextual shield to the Native viewer
 

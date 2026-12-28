@@ -8569,6 +8569,7 @@ Environment:
                                  Force an unsafe launch when a runtime profile browserFamily does not match the resolved executable family
   AGENT_BROWSER_SANITIZER_SOCKET  Supervised Unix socket. Use sanitizer status,
                                   snapshot, click @e1 or screenshot (inline JSON).
+                                  Use retained read ID with an owner-issued retained record ID.
                                   Use sanitizer status --delegation-id ID for a host-issued grant.
                                   The Codex status host redeems direct and standing grants privately.
                                   The trusted operator host supplies a connected input descriptor
@@ -8695,6 +8696,7 @@ Examples:
   agent-browser --auto-connect snapshot  # Auto-discover running Chrome
   agent-browser stream enable            # Start runtime streaming on an auto-selected port
   agent-browser stream status            # Inspect runtime streaming state
+  agent-browser retained read ID         # Read a retained observation in an admitted Sanitizer session
   agent-browser sanitizer status         # Discover setup or inspect your supervised session
   agent-browser sanitizer status --delegation-id ID # Or supervised MCP sanitizer_status with delegationId
   agent-browser sanitizer status --operator # From the authenticated operator host

@@ -14,7 +14,7 @@ from protected import BrowserHost
 
 
 @contextmanager
-def fixture(*, clock=lambda: (10, 11), runtime=None, transport=serve, **options):
+def fixture(*, clock=lambda: (10, 11), runtime=None, transport=serve, retained=None, **options):
     with TemporaryDirectory() as directory, sync_playwright() as driver:
         root = Path(directory)
         broker = Broker(root / "broker", clock, **options)
@@ -33,7 +33,7 @@ def fixture(*, clock=lambda: (10, 11), runtime=None, transport=serve, **options)
                                    url == "https://example.invalid/demo" and title == "Demo")
                 if runtime is None:
                     runtime = Runtime(Policy(True), isolated=lambda: True)
-                yield Session("demo", None, host=host, runtime=runtime), page, broker
+                yield Session("demo", None, host=host, runtime=runtime, retained=retained), page, broker
         finally:
             browser.close()
             broker.db.close()

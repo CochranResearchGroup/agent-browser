@@ -25,8 +25,10 @@ class IncidentRuntime(Runtime):
             return None
         return host.broker, host.identity.session
 
-    def open_session(self, profile, ordinary, *, host=None, authorize=lambda enabled: True):
-        return Session(profile, ordinary, host=host, runtime=self, authorize=authorize)
+    def open_session(self, profile, ordinary, *, host=None, authorize=lambda enabled: True,
+                     retained=None):
+        return Session(profile, ordinary, host=host, runtime=self, authorize=authorize,
+                       retained=retained)
 
     def _admit(self, session, requested):
         binding = self._binding(session._host)

@@ -6,6 +6,7 @@ use serde_json::{json, Map, Value};
 
 const FRAME_LIMIT: u64 = 65_536;
 const SELECTOR_PATTERN: &str = "^@e[0-9]{1,20}$";
+const RETAINED_PATTERN: &str = "^[0-9a-f]{32}$";
 const DELEGATION_PATTERN: &str = "^[0-9a-f]{32}$";
 type ToolSpec = (&'static str, &'static [&'static str], Option<&'static str>);
 const TOOLS: &[ToolSpec] = &[
@@ -19,6 +20,11 @@ const TOOLS: &[ToolSpec] = &[
     ("browser_is_visible", &["is", "visible"], Some("selector")),
     ("browser_click", &["click"], Some("selector")),
     ("sanitizer_status", &["sanitizer", "status"], None),
+    (
+        "browser_read_retained",
+        &["retained", "read"],
+        Some("recordId"),
+    ),
 ];
 
 #[derive(Clone, Copy)]
@@ -113,6 +119,10 @@ fn tool_catalog() -> Vec<Value> {
         .iter()
         .map(|(name, _, parameter)| {
             let (properties, required) = match parameter {
+                Some("recordId") => (
+                    json!({"recordId": {"type": "string", "pattern": RETAINED_PATTERN}}),
+                    vec!["recordId"],
+                ),
                 Some(key) => (
                     json!({(*key): {"type": "string", "pattern": SELECTOR_PATTERN}}),
                     vec![*key],
@@ -229,9 +239,15 @@ fn request(socket: &OsStr, name: &str, params: &Value) -> Option<Value> {
             argv.extend(["--delegation-id", grant]);
         }
         (Some(key), Some(Some(arguments))) if arguments.len() == 1 => {
-            let selector = arguments.get(*key)?.as_str()?;
-            reference(selector)?;
-            argv.push(selector);
+            let value = arguments.get(*key)?.as_str()?;
+            if *key == "recordId" {
+                if !crate::sanitizer::retained_id(value) {
+                    return None;
+                }
+            } else {
+                reference(value)?;
+            }
+            argv.push(value);
         }
         _ => return None,
     }
@@ -273,7 +289,7 @@ fn project_result(name: &str, result: &Value, selector: Option<&str>) -> Option<
         "browser_click" if result["clicked"] == true => Some(json!({"clicked": selector?})),
         // Protected screenshots are an inline pair. No filesystem path is issued.
         "browser_screenshot" if result["jpeg"].is_string() => Some(result.clone()),
-        "sanitizer_status" if result.is_object() => Some(result.clone()),
+        "sanitizer_status" | "browser_read_retained" if result.is_object() => Some(result.clone()),
         _ => None,
     }
 }
@@ -291,7 +307,11 @@ fn call(connection: Connection<'_>, params: &Value) -> Value {
         reply["session"] = json!("supervised");
         reply["trace"] = json!({});
     }
-    if is_error {
+    if is_error && name == "browser_read_retained" {
+        reply["error"] = json!(crate::sanitizer::RETAINED_RECOVERY);
+        reply["code"] = json!(crate::sanitizer::RETAINED_WITHHELD);
+        reply["failure"] = json!({"code": crate::sanitizer::RETAINED_WITHHELD});
+    } else if is_error {
         reply["error"] = json!("Sanitizer withheld this request. Check the supervised session.");
         reply["code"] = json!("sanitizer_withheld");
         reply["failure"] = json!({"code": "sanitizer_withheld"});
