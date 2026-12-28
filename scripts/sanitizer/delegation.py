@@ -9,6 +9,7 @@ import stat
 from uuid import uuid4
 
 from gateway import serve_command_connection
+from originals import ORIGINAL_ACTION, OriginalAccess, OriginalSeat
 from overrides import (
     MAX_SUSPENSION_SECONDS, SCOPES, OverrideChange, qualified_bounds,
     stable_time_bounds, suspension_seconds,
@@ -136,6 +137,20 @@ class DelegationStore:
                 )
             """)
 
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS original_grants (
+                    id TEXT PRIMARY KEY REFERENCES grants(id),
+                    capture TEXT NOT NULL, team INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS original_readers (
+                    seq INTEGER PRIMARY KEY REFERENCES audit(seq), agent TEXT NOT NULL,
+                    session TEXT NOT NULL
+                )
+            """)
+        self.originals = OriginalAccess(self)
+
     @contextmanager
     def _transaction(self):
         db = sqlite3.connect(self.database, isolation_level=None)
@@ -185,22 +200,23 @@ class DelegationStore:
         """Only temporary overrides for different agents are independent instructions."""
         db.execute("""
             UPDATE grants SET superseded = 1
-            WHERE id != ? AND operator = ? AND action != ?
+            WHERE id != ? AND operator = ? AND action NOT IN (?, ?)
               AND (agent = ? OR action LIKE 'settings:%' OR ? LIKE 'settings:%'
                    OR action LIKE 'suspend-global:%' OR ? LIKE 'suspend-global:%')
-        """, (grant, binding.operator, _STATUS, binding.agent, action, action))
+        """, (grant, binding.operator, _STATUS, ORIGINAL_ACTION, binding.agent, action, action))
 
     @staticmethod
     def _record(db, grant, outcome):
-        db.execute("INSERT INTO audit (grant_id, outcome) VALUES (?, ?)", (grant, outcome))
+        return db.execute("INSERT INTO audit (grant_id, outcome) VALUES (?, ?)", (grant, outcome)).lastrowid
 
-    def _lifetime_refusal(self, row):
+    def _lifetime_refusal(self, row, *, deadline=None):
         if row["superseded"]:
             return "superseded"
         now = self.qualified_time()
         if now is None or now[0] < row["issued_at"]:
             return "clock_unavailable"
-        if now[1] >= row["expires_at"]:
+        expires = row["expires_at"]
+        if now[1] >= (expires if deadline is None else min(expires, deadline)):
             return "expired"
         return None
 
@@ -212,7 +228,7 @@ class DelegationStore:
             row = db.execute("SELECT * FROM grants WHERE id = ?", (grant,)).fetchone()
             if row is None or any(row[key] != value for key, value in asdict(binding).items()):
                 return "missing"
-            if row["action"] != action:
+            if row["action"] != action or action == ORIGINAL_ACTION:
                 return "outside_scope"
             if row["consumed"]:
                 self._record(db, grant, "replayed")
@@ -257,15 +273,16 @@ class DelegationStore:
         """Host-only content-free records for the admitted action and lifetime."""
         with self._transaction() as db:
             return [dict(row) for row in db.execute("""
-                SELECT g.id AS grantId, g.operator, g.agent,
+                SELECT g.id AS grantId, g.operator, COALESCE(reader.agent, g.agent) AS agent,
                        CASE WHEN g.action LIKE 'override:%' THEN substr(g.action, 10, instr(substr(g.action, 10), ':') - 1)
                             WHEN g.action LIKE 'settings:profile:%' THEN 'profile'
                             WHEN g.action LIKE 'settings:%' OR g.action LIKE 'suspend-global:%'
                             THEN 'global' ELSE 'task' END AS scope,
-                       g.task, g.session, g.profile,
+                       g.task, COALESCE(reader.session, g.session) AS session, g.profile,
                        g.action, g.source, g.issued_at AS issuedAt, g.expires_at AS expiresAt,
                        a.outcome
-                FROM audit a JOIN grants g ON g.id = a.grant_id ORDER BY a.seq
+                FROM audit a JOIN grants g ON g.id = a.grant_id
+                LEFT JOIN original_readers reader ON reader.seq = a.seq ORDER BY a.seq
             """)]
 
 
@@ -278,8 +295,12 @@ class CodexIngress:
     """
 
     def __init__(self, store, binding, *, task_deadline, standing_status=None, standing_override=None,
-                 settings=None):
-        """Supply the runtime's SettingsStore to authorize changes to protection."""
+                 settings=None, original_source=None):
+        """Supply only the authenticated host's exact original capture source."""
+        if original_source is not None and (
+            original_source._store is not store or original_source._binding != binding
+        ):
+            raise ValueError("original source does not match the delegating admission")
         if settings is not None and settings.owner != binding.operator:
             raise ValueError("settings do not match the delegating operator")
         self._store = store
@@ -288,6 +309,7 @@ class CodexIngress:
         self._standing = standing_status
         self._standing_override = standing_override
         self._settings = settings
+        self._original_source = None if original_source is None else original_source._original_seat
 
     def _issue(self, action, source, event, deadline, *, decision=None):
         if action != _STATUS:
@@ -314,6 +336,10 @@ class CodexIngress:
             command, action = ["sanitizer", "status"], _STATUS
         else:
             text = text.rstrip(".!").removeprefix("please ")
+            if text.startswith("grant access to original "):
+                if self._original_source is None or not _identifier(turn):
+                    return None
+                return self._store.originals.issue(self._original_source, turn, text, self._deadline)
             timed = re.fullmatch(
                 r"(?:temporarily )?(?:disable|turn off) (?:the )?sanitizer globally"
                 r" for ([1-9][0-9]{0,4}) (seconds?|minutes?|hours?)", text
@@ -355,6 +381,10 @@ class CodexIngress:
                 action = change.action
         grant = self._issue(action, "direct", turn, self._deadline)
         return [*command, "--delegation-id", grant] if grant is not None else None
+
+    def revoke_original(self, grant):
+        """Accept only from the already authenticated operator ingress."""
+        return self._store.originals.revoke(self._binding, grant)
 
     def _operator_setting(self, text):
         master = re.fullmatch(r"turn (on|off) (?:the )?sanitizer master switch", text)
@@ -431,7 +461,7 @@ class StandingOverride(StandingStatus):
 class DelegatedSession:
     """Agent socket adapter. Agent-supplied arguments never select an identity."""
 
-    def __init__(self, store, binding, session, *, settings=None, parent=None):
+    def __init__(self, store, binding, session, *, settings=None, parent=None, task_deadline=None):
         if session.profile != binding.profile:
             raise ValueError("delegation profile does not match admitted session")
         self._store = store
@@ -441,6 +471,7 @@ class DelegatedSession:
                                      or not session.uses_settings(settings.store)):
             raise ValueError("settings do not match the delegated runtime and owner")
         self._settings = settings
+        self._original_seat = None
         self._ancestors = ()
         if parent is not None:
             if (type(parent) is not DelegatedSession or settings is None
@@ -453,14 +484,36 @@ class DelegatedSession:
             self._ancestors = (parent._binding, *parent._ancestors)
         if settings is not None:
             session.bind_override_identity(binding, ancestors=self._ancestors)
+        if type(task_deadline) is int and (parent is None or parent._original_seat is not None):
+            seat = OriginalSeat(binding, task_deadline, None if parent is None else parent._original_seat)
+            if session.register_original_containment(
+                    lambda reason: self._store.originals.withdraw(seat, reason)):
+                self._original_seat = seat
+
+    def offer_original(self, value, *, current, authorize):
+        """Only the trusted supervisor can register an approved, bound capture."""
+        with self._session.original_operation() as admitted:
+            if self._original_seat is None or admitted is None:
+                raise ValueError("private originals require an isolated incident-capable admission")
+
+            def current_source():
+                return self._session.has_supervisor_isolation() and current()
+
+            return self._store.originals.offer(
+                self._original_seat, value, current=current_source, authorize=authorize,
+            )
 
     def task_finished(self, outcome):
         """Withdraw admission and reconcile all overrides issued for this task."""
         if outcome not in ("completed", "cancelled"):
             raise ValueError("invalid task outcome")
-        self._session.close()
-        if self._settings is not None:
-            self._settings.store.end_task_overrides(self._binding, outcome)
+        try:
+            if self._original_seat is not None:
+                self._store.originals.withdraw(self._original_seat, outcome)
+        finally:
+            self._session.close()
+            if self._settings is not None:
+                self._settings.store.end_task_overrides(self._binding, outcome)
 
     def close(self):
         """Listener exit withdraws its task and cancels any remaining overrides."""
@@ -474,6 +527,14 @@ class DelegatedSession:
             return self._session._command(argv, deliver)
         if argv == ["sanitizer", "status"]:
             return _status(self._session, "self", deliver)
+        if (len(argv) == 5 and argv[:2] == ["sanitizer", "original"]
+                and argv[3] == "--delegation-id"):
+            if self._original_seat is not None:
+                return self._store.originals.deliver(
+                    self._original_seat, argv[2], argv[4], deliver,
+                    admission=self._session.original_operation,
+                )
+            return deliver(_refusal("original_unavailable"))
         change = override = suspension = None
         if argv == ["sanitizer", "settings"] or len(argv) < 4 or argv[-2] != "--delegation-id":
             return deliver(_refusal("request_invalid"))

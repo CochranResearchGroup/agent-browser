@@ -245,6 +245,32 @@ class Session:
         with runtime._lock:
             yield self in runtime._sessions and runtime._available(require_isolation=True)
 
+    def register_original_containment(self, observer):
+        """Only an incident-capable supervisor can host original access."""
+        register = getattr(self._runtime, "observe_containment", None)
+        return callable(register) and register(self, observer)
+
+    def contain_original_exposure(self):
+        """Process a trusted incident notice without sending original bytes."""
+        containment = getattr(self._runtime, "contain", None)
+        if not callable(containment):
+            raise ValueError("original access requires an incident-capable runtime")
+        return containment()
+
+    @contextmanager
+    def original_operation(self, *, expected=None):
+        """Check the exact admission, and fence final publication against changes."""
+        runtime = self._runtime
+        with runtime._lock, runtime._current_policy() as current:
+            stamp = runtime._generation
+            enabled = runtime._mode(self)
+            admitted = (current and self in runtime._sessions and not runtime._busy
+                        and runtime._available(require_isolation=True)
+                        and runtime._mode_agrees(self, enabled) and _allowed(self._authorize, enabled)
+                        and (expected is None or expected == stamp)
+                        and stamp == runtime._generation)
+            yield stamp if admitted else None
+
     def claim_hosted_admission(self):
         """Reserve an isolated session for exactly one hosted task."""
         with self.isolated_operation() as isolated:
