@@ -8,7 +8,9 @@ From the repository root, set M1_BINARY to the absolute canonical path of the
 generation's native agent-browser executable and M1_DIGEST to its full SHA-256
 from the trusted development installation receipt. Set
 AGENT_BROWSER_SMOKE_BROWSER_EXECUTABLE to an absolute Chrome executable.
-Use a short, private TMPDIR for disposable homes and Unix sockets.
+Use a short, private TMPDIR for disposable homes and Unix sockets. The smoke
+uses the configured StableTime client from the calling environment so a
+disposable browser home does not hide its clock configuration.
 
 Run these checks from the root.
 
@@ -16,14 +18,22 @@ Run these checks from the root.
     node --test packages/client/development.test.mjs
     node packages/client/continue.smoke.mjs
 
-The smoke uses a local data URL. It opens a task through the application, reads
-the briefing and continues the original target through both the application and
-the native generation. It disconnects a client during an operation, checks the
-owner's original record and verifies one effect on the page. It then stops the
-fixture Chrome and verifies Continue's recovery advice on the retained task.
+The smoke opens equivalent tasks on a local data URL through the application and
+the native generation, compares fresh observations, and verifies that each task
+has an independent browser and target. It disconnects the application caller
+during an operation and issues Continue while the original operation is still
+pending. It reads the operation independently by its original request ID and
+verifies one effect on the page. After stopping the application's fixture
+Chrome, it verifies that reconnect status still returns retained task metadata
+while Continue requires intervention. It also checks the independent native
+task's fresh observation and recovery after stopping its Chrome.
 
-Reconnect status can verify the original browser process and target. To decide
-what to do about an earlier action, look up the original operation using
+Use `browser_reconnect` with operation `status` to inspect retained metadata.
+Require fresh evidence of the original browser process and target before
+resuming browser work. On an ordinary task, `browser_continue` with
+`status: observed` and `urlObserved: true` reports a fresh observation of that
+task's target. To decide what to do about an earlier action, look up the original
+operation using
 `browser_command` with action `task_operation`, the same `taskId` and the
 original `params.requestId`. Browser-wide pending counts cannot establish an
 individual operation's outcome. Do not replay an uncertain action.
