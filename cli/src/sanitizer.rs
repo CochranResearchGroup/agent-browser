@@ -20,6 +20,69 @@ pub fn run(socket: OsString) -> i32 {
     }
 }
 
+/// Pre-task discovery carries no authority or assertion of session protection.
+pub(crate) fn discovery() -> serde_json::Value {
+    #[cfg(unix)]
+    let installation = read_installation().unwrap_or("unreachable");
+    #[cfg(not(unix))]
+    let installation = "unconfigured";
+    let guidance = match installation {
+        "compatible" => "Check the bound session before relying on protected delivery.",
+        "absent" => "Ask the owner to install a compatible shared Sanitizer release.",
+        "incompatible" => "Ask the owner to coordinate an upgrade across consumers.",
+        "changed" => "The deployment changed. Check status again.",
+        "unreachable" => "Ask the owner to check shared deployment connectivity.",
+        _ => "Ask the operator to configure shared Sanitizer diagnostics.",
+    };
+    serde_json::json!({
+        "installation": installation, "effectivePolicy": "unresolved", "guidance": guidance
+    })
+}
+
+/// Read a bounded installation label only. Never send commands to the operator socket.
+#[cfg(unix)]
+fn read_installation() -> std::io::Result<&'static str> {
+    use socket2::{Domain, SockAddr, Socket, Type};
+    use std::io::{self, Read};
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    use std::time::Duration;
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+    else {
+        return Ok("unconfigured");
+    };
+    let path = dir.join("agent-browser-sanitizer-status.sock");
+    let info = match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok("unconfigured"),
+        other => other?,
+    };
+    let parent = dir.symlink_metadata()?;
+    // SAFETY: geteuid takes no arguments and has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    if !parent.is_dir()
+        || !info.file_type().is_socket()
+        || [parent, info]
+            .iter()
+            .any(|m| m.uid() != uid || m.mode() & 0o077 != 0)
+    {
+        return Ok("unreachable");
+    }
+    let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
+    socket.connect_timeout(&SockAddr::unix(path)?, Duration::from_secs(1))?;
+    socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut reply = Vec::new();
+    (&socket).take(32).read_to_end(&mut reply)?;
+    Ok(match reply.as_slice() {
+        b"absent\n" => "absent",
+        b"incompatible\n" => "incompatible",
+        b"compatible\n" => "compatible",
+        b"changed\n" => "changed",
+        b"unconfigured\n" => "unconfigured",
+        _ => "unreachable",
+    })
+}
+
 /// Route the human CLI before any native browser launch, using the supervisor's
 /// inherited connected descriptor as the operator channel.
 pub fn run_local() -> Option<i32> {
@@ -27,8 +90,13 @@ pub fn run_local() -> Option<i32> {
     if args.next()?.as_os_str() != "sanitizer" {
         return None;
     }
+    let args = args.collect::<Vec<_>>();
+    if args == ["status"] {
+        println!("{}", serde_json::json!({"result": discovery()}));
+        return Some(0);
+    }
     #[cfg(unix)]
-    if operator_command(&args.collect::<Vec<_>>()) {
+    if operator_command(&args) {
         use std::os::fd::AsFd;
         use std::os::unix::net::UnixStream;
         if let Ok(fd) = std::io::stdin().as_fd().try_clone_to_owned() {

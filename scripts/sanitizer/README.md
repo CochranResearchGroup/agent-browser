@@ -64,13 +64,70 @@ optional `preview_url` argument. Supply it only when the editor and preview
 are bound to the same verified owner, browser and tab as `OperatorStatus`.
 The mount's principal must revalidate the authenticated human and exact tab
 on each request. Its capture callback must call `compare` on the owning page
-thread and refuse stale targets. The diagnostics page provides a same-origin
-link to fresh, no-store comparisons. Comparison data stays on the private
-operator origin. Use the same service collection for editor and delivery.
-The shared editor supports application and URL/title targeting. Profile
-targeting needs explicit support from Sanitizer before it can be offered.
+thread with the admitted `Session` and authenticated owner client. That
+requires the shared linked-rules `compare` operation and the same owner,
+application, profile, page and environment as protected delivery. The
+supervisor supplies a durable profile ID when admitting the session.
+Agent Browser sends it only to a profile-aware broker. The P318 broker
+continues to deliver with its existing application and page scopes.
+
+The diagnostics page provides a same-origin link to fresh, no-store
+comparisons. For each channel the active collection and saved draft process
+the same original. The explicit preview on the operator origin shows the
+original, both results, matching rules and processing times. The editor's
+ordinary observation endpoint returns no page capture. Use the shared editor
+to assign lists, review affected applications and profiles and inspect version
+history before activation. Its **Rollback linked rules** action restores the
+preceding linked version.
+
+## Bind the contextual shield to the Native viewer
+
+The Native desktop owner calls `viewer_tools(shell, viewer_id)` on its existing
+authenticated viewer response. Pass the opaque viewer lease ID and serve the
+extension on that viewer's existing authenticated HTTPS origin. Provision the
+shared editor's existing per-session CSRF cookie on that origin. If the owner
+integration or expected shell hooks are absent, return the original viewer shell.
+
+Pass `viewer_selection(request, viewer_id)` and `viewer_capture(selection)` to
+the same `handoff.mount`. The selection callback checks that the authenticated
+owner still holds the exact viewer lease, then returns the current attested
+`ViewerSelection` with logical browser, application, session, profile, page
+target, frame, loader, URL, title and selection generation. Derive these
+fields from the Native owner and browser owner. The generation must change on
+selection replacement, including a switch away and back. Retire the prior
+viewer lease on reconnect or revocation. Missing or ambiguous evidence
+returns no selection. This lookup works independently of the Sanitizer
+service and integration settings.
+
+On an explicit comparison request, the capture callback resolves the exact
+bound browser/session and schedules `compare(session, client, selection)` on
+its owning page thread. That comparison also checks the profile and document.
+Contextual management requests recheck the viewer lease and selection; old
+URLs cannot choose a different browser or page. The ordinary contextual
+editor response uses only page scope metadata and starts no capture.
+
+This source hook uses the existing Remote View viewer and authorization.
+Qualification on an installed authenticated viewer and desktop transport is
+tracked in #1042.
 
 ## Bind delegated status to the trusted host
+
+For the dedicated Codex App Server integration, follow the
+[Codex status host guide](#trusted-codex-status-host).
+
+A trusted front end can construct `HostedTask` from `trusted_host` with the
+journal, verified binding, isolated session, absolute installed binary path
+and qualified task deadline. Supply only operator-enrolled standing policy.
+Run `serve()` on the browser thread, await readiness with `wait_ready` and use
+`spawn_agent` for task CLI or MCP processes. The host supplies their connection.
+After readiness, call `take_standing_command()` once to collect any command
+issued on trusted task admission. For a direct turn the authenticated front
+end sends one JSON line `[canonical_turn_id, raw_prompt]` on a separate
+connected channel. Call `serve_operator_turn(connection, authenticated_operator=owner)`
+with the independently verified owner. Keep this channel private to the front
+end. Forward only a successful reply's `result` command to the bound task. Close
+the task on completion or cancellation. Installing this adapter alone does
+not connect an external Codex front end to these callbacks.
 
 Create a `DelegationStore` in a supervisor-only private state directory.
 The store uses the host's StableTime client, independently of Sanitizer.
@@ -235,9 +292,10 @@ fixture reads both pinned source revisions from that repository. See
 For the installed workflow, point P318_CLI at a disposable development
 launcher. Set P318_BACKEND to its installed generation binary for the isolated
 HTTP test. Set `P318_VIEWER_SHELL` to the native `web/viewer-shell.html` fixture
-for the browser test of the dashboard and native viewer links.
-Use Remote View revision 8722d047b43f1f8ac6f0c279846cbfb3968384cd for that
-file and put its tests directory on PYTHONPATH for administrator_time_observation.
+for the browser test of the dashboard and Native viewer links. Set
+`P319_VIEWER_CSS` to its `web/viewer.css` to also qualify the toolbar layout.
+Use Remote View revision 8722d047b43f1f8ac6f0c279846cbfb3968384cd for those
+files and put its tests directory on PYTHONPATH for administrator_time_observation.
 Use the provisioned StableTime client configuration through
 REMOTE_VIEW_STABLE_TIME_CONFIG. Run python3 scripts/sanitizer/qualify.py.
 The harness prints synthetic timings in milliseconds and stops on failure.
@@ -249,3 +307,88 @@ with the development launcher and the Sanitizer socket unset.
 
 Set `P319_CLI` to the absolute branch binary to exercise delegated and
 operator CLI status alongside self-status through disposable Unix channels.
+
+## Trusted Codex status host
+
+The dedicated frontend runs one scoped Codex turn for a direct operator status
+request or an enrolled task start. It redeems a single-use status grant through
+the installed Agent Browser client for the same admitted task. Codex sees a
+single status tool and its bounded result. The frontend keeps grant identifiers,
+operator identity, session routing and the authority journal in the supervisor.
+
+### Install in a trusted supervisor
+
+Use the packaged `codex_host.py` alongside `trusted_host.py` in the installed
+Agent Browser scripts. Pass absolute reviewed executables for Agent Browser and
+Codex. The frontend checks the local Codex schema for isolated dynamic tools
+before enabling the integration. The current compatibility proof used
+Codex 0.180.0 on Linux. See the [Codex App Server dynamic tool protocol](https://learn.chatgpt.com/docs/app-server#dynamic-tool-calls-experimental).
+The direct Unix peer path needs Linux `SO_PEERCRED` and `pidfd_open` support.
+
+The existing browser supervisor supplies the exact isolated `Session`, verified
+`Binding`, owner-only `DelegationStore` and qualified UTC task deadline.
+Admit with `CodexStatusFrontend.admit`. Supply a dedicated Codex working
+directory and dedicated Codex state managed by the host. The supervisor's
+`launch_isolated` function takes a command and the supplied `Popen` arguments
+and returns its owned child with stdin and stdout pipes. Use the existing
+supervisor containment for this process. Keep the authority database, raw
+browser access, task sockets, other tasks, and operator IPC outside the Codex
+process's accessible filesystem and process namespace. The only tool path is
+the frontend's checked App Server stdio callback. The verified installed CLI
+runs separately against the task listener with the exact host-issued command.
+
+#### Direct operator input
+
+After the supervisor independently authenticates the operator and admits their
+frontend process, construct `OperatorPeer(owner, pid=pid, uid=uid)` from that
+trusted launcher state. Keep the peer pin open for the operator session.
+The kernel supplies the peer credentials on each connected Unix socket. The
+frontend checks both the process and user identity and refuses a departed
+generation. A shared Unix account requires the existing supervisor isolation to
+keep the confirmed operator process and its input unavailable to the task.
+
+Give that operator process the supervisor-created private listener for the
+admission. Use `serve_operator(listener, stop)` on the supervisor side or
+`serve_operator_turn(connection)` for an already accepted connection. Send one
+JSON line with the stable frontend turn ID and the direct natural-language
+prompt. For example, an authenticated operator can ask “Can you check the
+Sanitizer status?”
+
+```json
+["operator-turn-481","Can you check the Sanitizer status?"]
+```
+
+The private reply carries the effective delegated status or a refusal. A
+general Codex connection, agent login, pasted instruction, tool output, file
+or webpage supplies no operator provenance. The frontend accepts status
+requests for its admitted task. Use the separate operator CLI and settings
+surfaces for other actions.
+
+#### Standing status
+
+Provide an absolute `enrollment` file populated from the verified operator's
+standing enrollment. The containing directory must be private and supervisor
+owned. The file must be a supervisor-owned regular file with no group or other
+permissions and a single link. Each record covers one operator-owned agent
+and profile. Supply the real UTC expiry in seconds.
+
+```json
+{"owner":"operator","status":[{"agent":"codex","profile":"work","expiresAt":1800000000}]}
+```
+
+Start `frontend.task.serve()` on the owning browser thread. On its trusted
+admission callback, call `frontend.run_standing_on_admission()` from the
+supervisor's task launcher. The earliest qualified task or enrollment deadline
+wins. Each exact admission issues the standing request once. Use
+`operator=None` for a standing-only launch. When the task finishes, stop its
+operator listener and close the hosted task with the actual completion or
+cancellation outcome.
+
+### Local qualification
+
+Run `test_codex_host` against the pinned installed Agent Browser client, with
+`P319_CLI` set to its absolute executable. The synthetic App Server fixture
+exercises exact tool and turn checks, kernel peer authentication, status
+redemption and standing enrollment without provider calls. For real local
+Codex protocol qualification, use a disposable Codex state and a loopback
+model fixture in an isolated network namespace.

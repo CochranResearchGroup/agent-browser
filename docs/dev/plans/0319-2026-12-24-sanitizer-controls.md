@@ -23,6 +23,10 @@ acceptance remains open.
 
 ## Problem Statement
 
+An agent can have the installed browser tools and a running Sanitizer service
+yet receive only a request for a supervised session. Agents cannot tell whether
+protection is disabled, unavailable or working from that refusal.
+
 The operator cannot find Sanitizer on an ordinary installed dashboard.
 The current panel needs an expanded browser rail, a live selection and a
 privately bound status response. A successful Native viewer receipt proves
@@ -31,6 +35,10 @@ An operator needs to know what an agent can see, change that decision during
 work and recover ordinary automation without losing control of the browser.
 
 ## Solution
+
+Make status available through ordinary CLI and MCP entry points. Agent Browser
+establishes the trusted connection internally. A fresh agent can verify what
+it receives without configuring a socket or learning a special launch sequence.
 
 Keep a shield beside SiteGuides and a contextual shield in Remote View.
 Open one management experience with Overview, Protection settings, Profiles
@@ -71,9 +79,19 @@ Codex and the CLI even when the service is unavailable.
 29. As a task owner, I want verified subagents to inherit only the intended exception so that I can delegate without exposing originals.
 30. As an operator, I want to find and revoke grants in activity history so that I can verify restoration without logging private content.
 31. As an operator, I want compatible upgrades and rollback across the three products so that I can keep working through a regression.
+32. As an agent, I want to check Sanitizer availability before opening a tab so that I can diagnose missing setup without operator privileges.
+33. As an agent, I want to open and continue a protected task through my usual tools so that I can act on safe content without manual configuration.
+34. As an operator, I want an existing profile exception preserved when I activate the global default so that unrelated work keeps its intended policy.
+35. As an operator, I want a fresh agent to demonstrate masking and safe interaction so that I can verify the installed workflow independently of service health.
 
 ## Implementation Decisions
 
+- Separate read-only capability discovery from session-specific effective policy.
+  Report an unresolved binding until the task and profile are known. Keep
+  operator delegation separate from agent self-status. Preserve supervised
+  clients while removing caller setup from ordinary launch and continuation.
+- After acceptance, require explicit operator activation for protection by
+  default on inheriting profiles, including new ones. Preserve saved exceptions.
 - Coordinate local changes across Agent Browser, Sanitizer and ASBA SDK.
   Extend the shared editor and engine with additive profile rules. Adapt the
   ASBA consumer to the protected browser lifecycle and test existing workflows.
@@ -135,6 +153,10 @@ Agent Browser, Sanitizer and ASBA SDK. Verify the master switch during a failed
 upgrade. A clear trusted Codex instruction to disable protection for one task
 must take effect without another confirmation and restore on task completion.
 
+Use the public installed workflow as the acceptance boundary. Start with
+no caller-supplied connection. A running service or successful status response
+alone cannot pass a protected delivery check. Reuse the P318 fixtures below.
+
 Test observable outcomes through three workflows with synthetic data.
 
 1. Authenticated operator workflow. Exercise the actual dashboard and Native
@@ -159,6 +181,8 @@ Test observable outcomes through three workflows with synthetic data.
    Use isolated upgrade and failure fixtures for disruptive scenarios.
 
 ## Out of Scope
+
+Agent-authored rule proposals are deferred.
 
 A second rule engine or viewer, hostile-code isolation, managing unrelated
 ASBA traffic, bypassing independent permissions, changing production defaults
@@ -191,6 +215,7 @@ Blocked by: None
 
 Find the compatible Sanitizer service used by ASBA and guide setup when it is missing.
 
+- [ ] From an ordinary CLI and MCP client, discover availability before opening a tab without a supplied socket. Report missing setup and unresolved session policy accurately without exposing private rules.
 - [ ] Demonstrate absent, compatible, incompatible and unreachable installations. Do not silently replace a shared service.
 - [ ] Prove disabled operation without dependencies and distinguish registration, connectivity and last protected delivery through operator diagnostics.
 
@@ -200,6 +225,7 @@ Blocked by: None
 
 Let the operator request effective status through Codex and the CLI with verifiable authority.
 
+- [ ] Exercise the installed trusted host without manual connection setup. Verify self-status alone grants no operator powers.
 - [ ] Demonstrate direct natural-language and authorized standing instructions through the trusted host without repeat confirmation. Reject expired, forged, replayed and out-of-scope instructions, including webpage, file, email and tool content.
 - [ ] Show agent self-status separately. Bind operator, executing agent, scope, action and lifetime. Prove an authenticated agent cannot self-authorize. Keep audit records content-free.
 
@@ -227,6 +253,11 @@ Open the shared editor from the dashboard and compare the same original capture 
 Blocked by: #1035
 
 Reach the same management experience from the authenticated Native desktop.
+
+The source hook uses the existing Native viewer toolbar and shared editor.
+It revalidates the authenticated viewer lease and exact page selection before
+serving contextual editor or preview requests. Installed Native wiring and
+desktop transport remain part of #1042.
 
 - [ ] Verify exact browser, application and page selection across switching, navigation and reconnect. Refuse stale or incorrect bindings.
 - [ ] Use the existing viewer and its owner-approved integration. Preserve human visibility and access boundaries even with protection off or unavailable.
@@ -286,9 +317,17 @@ Blocked by: #1036, #1038, #1040, #1041, #1057
 
 Prove the integrated operator and agent experience on an authorized installed generation.
 
+- [ ] Keep P319 open until a fresh agent without special briefing uses the installed production runtime through ordinary CLI and MCP workflows. Verify effective status and actual masking of known synthetic values in both DOM results and screenshots. Repeat after a live rule change and outage recovery, then demonstrate ordinary automation with integration disabled. Use authorized test scope and restore prior settings. Passing does not activate the global default.
 - [ ] Record source, executable digest, selected generation and shared service identity. Authenticate both shields, exercise real editor changes, and verify protected DOM and screenshot deliveries before and after live changes.
 - [ ] Exercise scoped delegation, peer isolation, outage recovery, disable and re-enable. Restore previous settings, close disposable tasks and verify health and cleanup. Keep open for any missing installed path.
 - [ ] Include evidence of a coordinated upgrade and rollback across Agent Browser, Sanitizer and ASBA SDK, with rules and settings preserved.
+
+### Proposed clarification for #1054 under #1030
+
+Blocked by: #1037
+
+- [ ] Open, continue and close a disposable task through ordinary CLI and MCP without caller connection settings. Verify the bound profile policy and compare a masked marker with a usable safe control in the same tab.
+- [ ] Refuse a mismatched continuation without disclosing content or replaying actions. Verify disabled operation without the service.
 
 ### Coordinated additions
 

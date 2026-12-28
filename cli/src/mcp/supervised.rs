@@ -6,6 +6,7 @@ use serde_json::{json, Map, Value};
 
 const FRAME_LIMIT: u64 = 65_536;
 const SELECTOR_PATTERN: &str = "^@e[0-9]{1,20}$";
+const DELEGATION_PATTERN: &str = "^[0-9a-f]{32}$";
 type ToolSpec = (&'static str, &'static [&'static str], Option<&'static str>);
 const TOOLS: &[ToolSpec] = &[
     ("browser_snapshot", &["snapshot"], None),
@@ -96,6 +97,14 @@ fn tool_catalog() -> Vec<Value> {
                     json!({(*key): {"type": "string", "pattern": SELECTOR_PATTERN}}),
                     vec![*key],
                 ),
+                None if *name == "sanitizer_status" => (
+                    json!({"delegationId": {
+                        "type": "string",
+                        "pattern": DELEGATION_PATTERN,
+                        "description": "Single-use grant from the trusted operator host. Omit for self-status.",
+                    }}),
+                    vec![],
+                ),
                 None => (json!({}), vec![]),
             };
             json!({"name": name, "inputSchema": {
@@ -120,6 +129,17 @@ fn request(socket: &OsStr, name: &str, params: &Value) -> Option<Value> {
     match (parameter, arguments) {
         (None, None) => (),
         (None, Some(Some(arguments))) if arguments.is_empty() => (),
+        (None, Some(Some(arguments))) if name == "sanitizer_status" && arguments.len() == 1 => {
+            let grant = arguments.get("delegationId")?.as_str()?;
+            if grant.len() != 32
+                || !grant
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            {
+                return None;
+            }
+            argv.extend(["--delegation-id", grant]);
+        }
         (Some(key), Some(Some(arguments))) if arguments.len() == 1 => {
             let selector = arguments.get(*key)?.as_str()?;
             reference(selector)?;

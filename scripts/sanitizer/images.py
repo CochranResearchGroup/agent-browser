@@ -37,7 +37,7 @@ def screenshot(host, argv):
     broker, user = host.broker, host.identity.user
     with suppress(Exception):
         with host.target() as (cdp, key, check):
-            version = _activation(broker, user)
+            version = host.start_delivery()
             capture = cdp.send("Page.captureScreenshot", {
                 "format": "png", "captureBeyondViewport": False, "fromSurface": True,
             })

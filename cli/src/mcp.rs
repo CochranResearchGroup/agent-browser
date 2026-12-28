@@ -12437,6 +12437,19 @@ mod tests {
     }
 
     #[test]
+    fn sanitizer_discovery_before_task() {
+        let response = handle_jsonrpc_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"browser_discover","arguments":{"category":"sanitizer"}}}"#,
+            "default",
+        ).unwrap();
+        let payload: Value =
+            serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(payload["data"]["effectivePolicy"], "unresolved");
+        assert!(payload["data"]["installation"].is_string());
+    }
+
+    #[test]
     fn tools_list_returns_only_bounded_workflow_catalog() {
         let response = handle_jsonrpc_line(
             r#"{"jsonrpc":"2.0","id":"tools","method":"tools/list"}"#,

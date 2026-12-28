@@ -34,6 +34,7 @@ async function workspace(t, { viewport, status, settings } = {}) {
   const page = await browser.newPage({ viewport, timezoneId: "UTC" });
   t.after(() => page.close());
   page.setDefaultTimeout(6000);
+  page.setDefaultNavigationTimeout(20000);
   await page.route("**/*", route => {
     const url = new URL(route.request().url());
     if (url.origin !== "https://dashboard.test") return route.abort();
@@ -58,6 +59,12 @@ test("keyboard opens the persistent shield beside SiteGuides at either rail widt
   await guides.focus();
   await page.keyboard.press("Tab");
   assert.equal(await shield.evaluate(element => element === document.activeElement), true);
+  const tooltip = page.getByRole("tooltip");
+  assert.equal(await shield.innerText(), "No tab");
+  assert.equal(await shield.locator("svg.lucide-shield").getAttribute("aria-hidden"), "true");
+  assert.equal(await shield.getAttribute("data-tone"), "unknown");
+  assert.equal(await tooltip.textContent(), "Select a live managed tab to see its effective protection.");
+  assert.equal(await shield.getAttribute("aria-describedby"), await tooltip.getAttribute("id"));
 
   const dialog = page.getByRole("dialog", { name: "Sanitizer" });
   await page.keyboard.press("Enter");
@@ -70,50 +77,63 @@ test("keyboard opens the persistent shield beside SiteGuides at either rail widt
   assert.equal(await shield.evaluate(element => element === document.activeElement), true);
   await page.getByRole("button", { name: "Collapse browser rail" }).click();
   await shield.focus();
+  assert.equal(await tooltip.textContent(), "Select a live managed tab to see its effective protection.");
   await page.keyboard.press("Space");
   const overview = dialog.getByRole("tab", { name: "Overview", exact: true, selected: true });
   await overview.focus();
-  await page.keyboard.press("ArrowRight");
-  await dialog.getByRole("tabpanel", { name: "Protection settings" }).waitFor();
   const tabs = dialog.getByRole("tablist", { name: "Sanitizer sections" });
-  assert.deepEqual(await tabs.getByRole("tab").allTextContents(), [
-    "Overview", "Protection settings", "Profiles and applications", "Rules and lists", "Diagnostics and previews",
-  ]);
+  const sections = ["Protection settings", "Profiles and applications", "Rules and lists", "Diagnostics and previews"];
+  assert.deepEqual(await tabs.getByRole("tab").allTextContents(), ["Overview", ...sections]);
+  for (const name of sections) {
+    await page.keyboard.press("ArrowRight");
+    await dialog.getByRole("tabpanel", { name, exact: true }).waitFor();
+  }
 });
 
 const tabUrl = tab => `/?browser=alice-browser&tab=${tab}&session=${tab}-session`;
 const editor = "https://sanitizer-editor.test/editor";
+const preview = "https://sanitizer-editor.test/sanitizer/diagnostics";
 
 function reply(route, status, data = {}) {
   return route.fulfill({ status, json: data, headers: { "cache-control": "no-store" } });
 }
 
+async function assertIndicator(page, { label, short, icon, tone, detail }) {
+  const shield = page.getByRole("button", { name: `Sanitizer: ${label}`, exact: true });
+  assert.equal(await shield.innerText(), short);
+  assert.equal(await shield.getAttribute("data-tone"), tone);
+  assert.equal(await shield.locator(`svg.lucide-${icon}`).getAttribute("aria-hidden"), "true");
+  await shield.hover();
+  assert.equal(await page.getByRole("tooltip").textContent(), detail);
+  return shield;
+}
+
 test("the shield describes authenticated tab protection independently of connection and delivery", async t => {
   let current;
+  let serviceUnavailable = false;
   const page = await workspace(t, {
-    status: route => current ? reply(route, 200, current) : reply(route, 404),
+    status: (route, url) => url.searchParams.has("tabId") && serviceUnavailable
+      ? reply(route, 503)
+      : current ? reply(route, 200, current) : reply(route, 404),
   });
   const cases = [
-    ["Protected", "Active", "On", true],
-    ["Optional edits off", "Reduced", "Off", true],
-    ["Processor passthrough authorized", "Passing", "Unavailable · Passing through", true],
-    ["Outage blocked", "Blocked", "Unavailable · Blocked", true],
-    ["Outage blocked", "Blocked", "Unavailable · Blocked", false],
-    ["Integration disabled", "Off", null, false],
+    ["Protected", "Active", "shield-check", "active", "Sanitizer is protecting this tab’s agent observations.", "On", true],
+    ["Optional edits off", "Reduced", "shield-alert", "reduced", "Mandatory protection remains active with optional transformations disabled.", "Off", true],
+    ["Processor passthrough authorized", "Passing", "shield-alert", "reduced", "Sanitizer’s owner has authorized passthrough during a processor outage.", "Unavailable · Passing through", true],
+    ["Outage blocked", "Blocked", "shield-x", "blocked", "Protected agent observations are withheld during the outage.", "Unavailable · Blocked", true],
+    ["Outage blocked", "Blocked", "shield-x", "blocked", "Protected agent observations are withheld during the outage.", "Unavailable · Blocked", false],
+    ["Integration disabled", "Off", "shield-off", "disabled", "Agent Browser is operating with Sanitizer integration off.", null, false],
   ];
   await page.goto("https://dashboard.test" + tabUrl("alice"));
   await page.getByRole("button", { name: /^Sanitizer:/ }).waitFor();
-  for (const [label, short, protection, connected] of cases) {
+  await page.getByRole("button", { name: "Collapse browser rail" }).click();
+  for (const [label, short, icon, tone, detail, protection, connected] of cases) {
     current = { enabled: protection !== null, connected, protection, lastDelivery: connected ? 100 : null,
-      editorUrl: editor, previewUrl: "https://sanitizer-editor.test/sanitizer/diagnostics" };
+      editorUrl: editor, previewUrl: preview };
     const read = page.waitForResponse(response => new URL(response.url()).searchParams.get("tabId") === "alice");
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     assert.deepEqual(await (await read).json(), current);
-    const shield = page.getByRole("button", { name: `Sanitizer: ${label}`, exact: true });
-    const title = await shield.getAttribute("title");
-    assert.ok(title.startsWith(`Sanitizer: ${label}`));
-    assert.equal(await shield.innerText(), short);
-    assert.equal(await shield.locator("svg").count(), 1);
+    const shield = await assertIndicator(page, { label, short, icon, tone, detail });
     await shield.click();
     const dialog = page.getByRole("dialog", { name: "Sanitizer" });
     await dialog.getByText(connected ? "Connected" : "Disconnected", { exact: true }).waitFor();
@@ -131,6 +151,12 @@ test("the shield describes authenticated tab protection independently of connect
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "hidden" });
   }
+  serviceUnavailable = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await assertIndicator(page, {
+    label: "Status unavailable", short: "Offline", icon: "shield-x", tone: "blocked",
+    detail: "The dashboard could not confirm current protection.",
+  });
 });
 
 test("changing selection invalidates a bound editor link before a delayed reply can restore it", async t => {
@@ -143,27 +169,35 @@ test("changing selection invalidates a bound editor link before a delayed reply 
       if (url.searchParams.get("tabId") !== "alice") {
         return reply(route, 404, { editorUrl: "https://never-render.test/editor" });
       }
-      if (hold) {
+      const delayed = hold;
+      if (delayed) {
         started.resolve();
         await release.promise;
       }
       try {
-        await reply(route, 200, { enabled: true, connected: true, protection: "On", lastDelivery: null, editorUrl: editor });
+        await reply(route, 200, { enabled: true, connected: true, protection: "On", lastDelivery: 100, editorUrl: editor, previewUrl: preview });
       } finally {
-        if (hold) answered.resolve();
+        if (delayed) answered.resolve();
       }
     },
   });
   t.after(() => release.resolve());
+  await page.clock.install();
   await page.goto("https://dashboard.test" + tabUrl("alice"));
   await page.getByRole("button", { name: "Sanitizer: Protected", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Sanitizer" });
   const editorLink = dialog.getByRole("link", { name: "Open Sanitizer editor" });
+  const previewLink = dialog.getByRole("link", { name: "Open private previews" });
   assert.equal(await editorLink.getAttribute("href"), editor);
+  assert.equal(await dialog.locator("time").getAttribute("datetime"), "1970-01-01T00:01:40.000Z");
+  await dialog.getByRole("tab", { name: "Diagnostics and previews" }).click();
+  assert.equal(await previewLink.getAttribute("href"), preview);
+  await dialog.getByRole("tab", { name: "Overview" }).click();
 
   hold = true;
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.clock.fastForward(5000);
   await started.promise;
+  assert.equal(await editorLink.getAttribute("href"), editor);
   await page.evaluate(url => {
     history.replaceState({}, "", url);
     window.dispatchEvent(new Event("agent-browser-dashboard-workspace-selection-change"));
@@ -173,8 +207,90 @@ test("changing selection invalidates a bound editor link before a delayed reply 
   release.resolve();
   await answered.promise;
   assert.equal(await editorLink.count(), 0);
+  assert.equal(await dialog.locator("time").count(), 0);
   await dialog.getByRole("tab", { name: "Rules and lists" }).click();
   assert.equal(await editorLink.count(), 0);
+  await dialog.getByRole("tab", { name: "Diagnostics and previews" }).click();
+  assert.equal(await previewLink.count(), 0);
+});
+
+test("an authenticated non-owner sees unknown tab status and no private links or controls", async t => {
+  let owner = true;
+  const status = { enabled: true, connected: true, protection: "On", lastDelivery: 100, editorUrl: editor, previewUrl: preview };
+  const settings = { revision: 0, masterEnabled: true, globalEnabled: false, profiles: {} };
+  const page = await workspace(t, {
+    status: (route, url) => url.searchParams.has("tabId")
+      ? reply(route, owner ? 200 : 404, owner ? status : {})
+      : reply(route, 404),
+    settings: route => reply(route, owner ? 200 : 404, owner ? settings : {}),
+  });
+  await page.goto("https://dashboard.test" + tabUrl("alice"));
+  await page.getByRole("button", { name: "Sanitizer: Protected", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Sanitizer" });
+  const section = name => dialog.getByRole("tab", { name, exact: true });
+  const editorLink = dialog.getByRole("link", { name: "Open Sanitizer editor" });
+  const previewLink = dialog.getByRole("link", { name: "Open private previews" });
+  const masterSwitch = dialog.getByRole("button", { name: "Turn master switch off" });
+  assert.equal(await editorLink.getAttribute("href"), editor);
+  await section("Diagnostics and previews").click();
+  assert.equal(await previewLink.getAttribute("href"), preview);
+  await section("Protection settings").click();
+  await masterSwitch.waitFor();
+
+  owner = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await dialog.getByText(/Settings unavailable/).waitFor();
+  assert.equal(await masterSwitch.count(), 0);
+  await section("Rules and lists").click();
+  assert.equal(await editorLink.count(), 0);
+  await section("Diagnostics and previews").click();
+  assert.equal(await previewLink.count(), 0);
+  await section("Overview").click();
+  await dialog.getByText("Unknown or unconfigured", { exact: true }).waitFor();
+  assert.equal(await dialog.locator("time").count(), 0);
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await assertIndicator(page, {
+    label: "Unknown or unconfigured", short: "Unknown", icon: "shield", tone: "unknown",
+    detail: "The dashboard has no verified status for this tab.",
+  });
+});
+
+test("returning to the dashboard clears private links until operator access is verified again", async t => {
+  const requestStarted = Promise.withResolvers();
+  const releaseDenial = Promise.withResolvers();
+  let denied = false;
+  const page = await workspace(t, {
+    status: async (route, url) => {
+      if (!url.searchParams.has("tabId")) return reply(route, 404);
+      if (denied) {
+        requestStarted.resolve();
+        await releaseDenial.promise;
+        return reply(route, 403);
+      }
+      return reply(route, 200, {
+        enabled: true, connected: true, protection: "On", lastDelivery: 100, editorUrl: editor, previewUrl: preview,
+      });
+    },
+  });
+  t.after(() => releaseDenial.resolve());
+  await page.goto("https://dashboard.test" + tabUrl("alice"));
+  await page.getByRole("button", { name: "Sanitizer: Protected", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Sanitizer" });
+  await dialog.getByRole("tab", { name: "Diagnostics and previews" }).click();
+  const previewLink = dialog.getByRole("link", { name: "Open private previews" });
+  assert.equal(await previewLink.getAttribute("href"), preview);
+
+  denied = true;
+  await page.clock.install();
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await previewLink.waitFor({ state: "detached", timeout: 2000 });
+  await requestStarted.promise;
+  await dialog.getByRole("tab", { name: "Rules and lists" }).click();
+  assert.equal(await dialog.getByRole("link", { name: "Open Sanitizer editor" }).count(), 0);
+  const denial = page.waitForResponse(response => response.status() === 403);
+  releaseDenial.resolve();
+  await denial;
 });
 
 test("setup diagnostics are available without a selected tab and stay separate from effective protection", async t => {
@@ -187,7 +303,11 @@ test("setup diagnostics are available without a selected tab and stay separate f
     settings: route => reply(route, 200, { revision: 0, masterEnabled: true, globalEnabled: false, profiles: {} }),
   });
   await page.goto("https://dashboard.test/");
-  await page.getByRole("button", { name: "Sanitizer: Unconfigured", exact: true }).click();
+  const shield = await assertIndicator(page, {
+    label: "Unconfigured", short: "Setup", icon: "shield", tone: "unknown",
+    detail: "Configure a compatible shared Sanitizer service to enable protection.",
+  });
+  await shield.click();
   const dialog = page.getByRole("dialog", { name: "Sanitizer" });
   await dialog.getByText("Select a live managed tab to see its effective protection.").waitFor();
   await dialog.getByRole("tab", { name: "Diagnostics and previews" }).click();

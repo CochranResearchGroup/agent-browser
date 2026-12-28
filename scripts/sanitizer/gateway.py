@@ -119,6 +119,7 @@ class Runtime:
                 raise ValueError("conflicting runtime mode")
             if not _allowed(session._authorize, enabled) or generation != self._generation:
                 raise ValueError("session admission refused")
+            session._bind_host(session._host)
             self._sessions.add(session)
 
     def _close(self, session):
@@ -138,8 +139,8 @@ class Runtime:
                 raise ValueError("fresh isolated session required")
             if any(policy.effective(member.profile) != enabled for member in self._sessions):
                 raise ValueError("conflicting runtime mode")
+            session._bind_host(host)
             self._policy = policy
-            session._host = host
             self._generation += 1
 
 
@@ -165,8 +166,15 @@ class Session:
         self._host = host
         self._reference_scope = object()
         self._override_identity = None
+        self._hosted = False
         requested = None if policy is _DEFAULT_POLICY else policy
         runtime._admit(self, requested)
+
+    def _bind_host(self, host):
+        bind_profile = getattr(host, "bind_profile", None)
+        if callable(bind_profile):
+            bind_profile(self.profile)
+        self._host = host
 
     @property
     def profile(self):
@@ -220,6 +228,13 @@ class Session:
         with runtime._lock:
             yield self in runtime._sessions and runtime._available(require_isolation=True)
 
+    def claim_hosted_admission(self):
+        """Reserve an isolated session for exactly one hosted task."""
+        with self.isolated_operation() as isolated:
+            if not isolated or self._hosted:
+                raise ValueError("the task requires a fresh isolated session")
+            self._hosted = True
+
     def has_supervisor_isolation(self):
         """Delegation requires the supervisor to contain ordinary access even when disabled."""
         with self.isolated_operation() as isolated:
@@ -256,22 +271,26 @@ class Session:
             runtime._busy = True
 
         try:
-            try:
-                result = self._execute(argv, enabled, inherited, host)
-            except Exception:
-                result = refused
-            with runtime._lock, runtime._current_policy() as current:
-                if (not current or not runtime._available(require_isolation=requires_isolation)
-                        or generation != runtime._generation
-                        or not _allowed(self._authorize, enabled)
-                        or generation != runtime._generation
-                        or not runtime._mode_agrees(self, enabled)):
+            with ExitStack() as delivery:
+                scope = getattr(host, "delivery_scope", None)
+                if callable(scope):
+                    delivery.enter_context(scope())
+                try:
+                    result = self._execute(argv, enabled, inherited, host)
+                except Exception:
                     result = refused
-                # Serialize and write while the generation is still current.
-                if (enabled and "result" in result and argv != ["sanitizer", "status"]
-                        and hasattr(host, "publish")):
-                    return host.publish(result, deliver)
-                return deliver(result)
+                with runtime._lock, runtime._current_policy() as current:
+                    if (not current or not runtime._available(require_isolation=requires_isolation)
+                            or generation != runtime._generation
+                            or not _allowed(self._authorize, enabled)
+                            or generation != runtime._generation
+                            or not runtime._mode_agrees(self, enabled)):
+                        result = refused
+                    # Serialize and write while the generation is still current.
+                    if (enabled and "result" in result and argv != ["sanitizer", "status"]
+                            and hasattr(host, "publish")):
+                        return host.publish(result, deliver)
+                    return deliver(result)
         finally:
             with runtime._lock:
                 runtime._busy = False
@@ -321,8 +340,8 @@ def serve_command_connection(client, dispatch):
     dispatch(json.loads(line), deliver)
 
 
-def serve(path, session, stop, *, ready=None, close_on_stop=False):
-    """Run on the browser thread. Opt in when this listener owns the admission."""
+def serve(path, session, stop, *, ready=None, on_ready=None, close_on_stop=False):
+    """Run on the browser thread and announce a bound listener before accepting commands."""
     with ExitStack() as lifetime:
         if close_on_stop:
             lifetime.callback(session.close)
@@ -334,6 +353,8 @@ def serve(path, session, stop, *, ready=None, close_on_stop=False):
         server.bind(str(path))
         lifetime.callback(path.unlink, missing_ok=True)
         server.listen(8)
+        if on_ready is not None:
+            on_ready()
         if ready is not None:
             ready.set()
         server.settimeout(0.2)

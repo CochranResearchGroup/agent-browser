@@ -8565,6 +8565,7 @@ Environment:
   AGENT_BROWSER_SANITIZER_SOCKET  Supervised Unix socket. Use sanitizer status,
                                   snapshot, click @e1 or screenshot (inline JSON).
                                   Use sanitizer status --delegation-id ID for a host-issued grant.
+                                  The Codex status host redeems direct and standing grants privately.
                                   The trusted operator host supplies a connected input descriptor
                                   for sanitizer status, settings and overrides with --operator.
                                   Settings commands: master on|off, global on|off,
@@ -8580,7 +8581,10 @@ Environment:
   AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET  Private dashboard status, settings and overrides socket.
                                   A trusted operator binding can supply an HTTPS /editor URL
                                   and a private /sanitizer/diagnostics URL on the editor origin.
+                                  The bound human can compare the selected tab against active and draft rules.
                                   Profile-specific rules depend on shared Sanitizer support.
+                                  A mounted Native viewer shield opens the same shared editor for its current page.
+                                  Open it again after switching tabs, navigation or reconnect.
   AGENT_BROWSER_PROFILE_LEASE_MODE
                                  Emergency service acquisition mode. fail_open_ephemeral redirects duplicate or exclusively leased requests to an isolated unauthenticated profile. unsafe_claim_any lets an attributable client reuse an explicitly named session/profile across principal-continuity and profile-lease conflicts. Upgrade, action-policy, owner-generation, viewer, and controller authority remain enforced.
   AGENT_BROWSER_EXTENSIONS       Comma-separated browser extension paths
@@ -8683,8 +8687,8 @@ Examples:
   agent-browser --auto-connect snapshot  # Auto-discover running Chrome
   agent-browser stream enable            # Start runtime streaming on an auto-selected port
   agent-browser stream status            # Inspect runtime streaming state
-  agent-browser sanitizer status         # Inspect your supervised session
-  agent-browser sanitizer status --delegation-id ID # Redeem the host's grant
+  agent-browser sanitizer status         # Discover setup or inspect your supervised session
+  agent-browser sanitizer status --delegation-id ID # Or supervised MCP sanitizer_status with delegationId
   agent-browser sanitizer status --operator # From the authenticated operator host
   agent-browser sanitizer settings --operator # Read persistent settings
   agent-browser sanitizer settings master off --operator # Restore ordinary automation

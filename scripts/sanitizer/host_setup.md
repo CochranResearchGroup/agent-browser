@@ -32,6 +32,27 @@ saved global default and trusted profiles under the master switch. A selected
 session supplies its own effective policy. Settings reads and writes need no
 management connection, even while a setup request waits for a reply.
 
+Keep the database in persistent state and the socket paths in private runtime
+directories. Start only one worker per pair of socket paths. The worker keeps
+a private sibling `.lock` file for each socket and reclaims an abandoned socket
+after an abrupt exit. Leave lock files in place while workers can start.
+During upgrade or rollback, stop the active worker before starting the next
+generation with the same database path and owner. The new worker reads the
+saved master, default and profile choices, even if Sanitizer is offline.
+
+## Read-only agent discovery
+
+On Unix the worker also publishes a read-only listener in the user's private
+`XDG_RUNTIME_DIR` under `agent-browser-sanitizer-status.sock`. Use one worker
+per runtime directory. Keep the operator socket and settings in their separate
+private directory. Ordinary CLI and MCP clients in the same runtime can read
+only the deployment label. The listener accepts no commands. The operator
+keeps registration, connectivity and delivery history private.
+
+Without a runtime directory the worker serves only the operator interface.
+An absent listener reports unconfigured. A failed probe reports unreachable.
+Neither changes protection settings or authorizes browser access.
+
 ## Owner inventory
 
 The shared Sanitizer deployment owner supplies the inventory to the trusted
