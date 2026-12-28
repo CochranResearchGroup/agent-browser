@@ -3,8 +3,9 @@
 // migration; the first custody claim promotes it atomically with its record.
 pub(crate) const BROWSER_RUNTIME_DATABASE_MAX_SCHEMA: i64 = 10;
 
-// Schema 10 stores each live session record, handoff link and task action as
-// its own row. Earlier schemas keep them in one document and need migration.
+// Schema 10 stores sessions, history, handoff links and actions as individual
+// rows. Runtime host startup converts older stores before publishing readiness.
+// Older clients must reconnect to the migrated host with a current executable.
 pub(crate) const BROWSER_RUNTIME_DATABASE_RECORD_SCHEMA: i64 = 10;
 
 // Schema 6 protects archived original task operations from older readers that

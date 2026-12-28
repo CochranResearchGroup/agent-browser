@@ -161,7 +161,7 @@ pub(crate) fn archived(
         return Ok(None);
     }
     let encoded: Option<String> = connection.query_row("SELECT json FROM task_operation_archive WHERE task_id=?1 AND request_id=?2", params![task,request], |r|r.get(0)).optional().map_err(|_| "browser_task_operation_archive_read_failed: inspect runtime storage; do not replay original requests")?;
-    encoded.map(|s| serde_json::from_str::<BrowserTaskOperation>(&s).map_err(|_| "browser_task_operation_archive_record_invalid: restore runtime storage from its supported backup; do not replay".to_string())).transpose()?.map(|row| {
+    encoded.map(|s| serde_json::from_str::<BrowserTaskOperation>(&s).map_err(|_| "browser_task_operation_archive_record_invalid: retain the original action receipts for forward recovery; do not replay".to_string())).transpose()?.map(|row| {
         if row.task_id != task || row.request_id != request { Err("browser_task_operation_archive_identity_conflict".into()) } else { Ok(row) }
     }).transpose()
 }

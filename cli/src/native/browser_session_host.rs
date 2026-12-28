@@ -6812,8 +6812,8 @@ mod tests {
         let owner = restarted.as_mut().unwrap();
         let db = rusqlite::Connection::open(owner.persistence.database_path().unwrap()).unwrap();
         db.execute_batch(
-            "CREATE TRIGGER reject_idle_reaper_rewrite BEFORE UPDATE ON state_documents
-            WHEN NEW.kind='browser_session_state' AND NEW.json=OLD.json
+            "CREATE TRIGGER reject_idle_reaper_rewrite BEFORE UPDATE ON session_history_rows
+            WHEN NEW.json=OLD.json
             BEGIN SELECT RAISE(ABORT,'idle reaper rewrote unchanged session state'); END;
             CREATE TRIGGER reject_idle_reaper_record BEFORE INSERT ON session_records
             WHEN EXISTS(SELECT 1 FROM session_records WHERE collection=NEW.collection

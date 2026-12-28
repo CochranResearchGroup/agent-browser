@@ -18,6 +18,8 @@ pub(crate) const SERVICE_REQUEST_EXPLICIT_PROFILE_ROUTING_FIELD: &str =
     "_agentBrowserServiceRequestExplicitProfileRouting";
 pub(crate) const RUNTIME_HOST_ENV: &str = "AGENT_BROWSER_RUNTIME_HOST";
 pub(crate) const RUNTIME_HOST_PROCESS_ENV: &str = "AGENT_BROWSER_RUNTIME_HOST_PROCESS";
+pub(crate) const RECORD_PROTOCOL_FIELD: &str = "_agentBrowserRuntimeRecordProtocol";
+pub(crate) const RECORD_PROTOCOL_VERSION: u64 = 10;
 #[cfg(test)]
 pub(crate) const DEFAULT_MAX_RUNTIME_LANES: usize = 64;
 

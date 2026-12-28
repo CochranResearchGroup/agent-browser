@@ -959,6 +959,8 @@ Mode](/service-mode#run-a-guarded-synthetic-desktop-interaction).
 
 For the full service model, including queueing, HTTP and MCP access, browser health recovery, and release validation, see [Service Mode](/service-mode). <code>service runtime-backup status</code> verifies the current Browser Runtime SQLite backup without changing it. <code>service runtime-backup create</code> performs one online backup, validates its SQLite integrity and digest, and retains at most one previous backup. These backup commands never restore data and do not modify the separate Service State store.
 
+Only the runtime host upgrades an older Browser Runtime database to schema 10. It verifies a separate backup of the database and control files before converting records. If a client reports that migration is required, arrange an authorized host upgrade. Reconnect MCP with the current executable afterward. Preserve the upgraded store and its action receipts. Restoring an older backup could repeat a completed action.
+
 ```bash
 agent-browser service state validate --path /tmp/candidate-state.json --json
 agent-browser service status          # Inspect worker state, browser health, queue depth, profile lease waits, site policies, and providers

@@ -417,9 +417,10 @@ fn idle_cache_wakes_for_age_and_reclassifies_foreground_history_before_deleting(
     // The foreground writer puts a different row at the old ordinal and moves
     // the original to ordinal one while the background worker is idle.
     let newer = json!({"url":"new","visitedAtMs":16*DAY});
-    db.execute(
-        "UPDATE state_documents SET json=json_set(json,'$.navigationHistory',json(?1))",
-        [json!([newer,{"url":"old","visitedAtMs":10*DAY}]).to_string()],
+    session_records::save(
+        &db,
+        "fixture",
+        json!({"navigationHistory":[newer,{"url":"old","visitedAtMs":10*DAY}]}),
     )
     .unwrap();
     assert!(!run_batch_cached(&mut db, &clock(16), &mut cache).unwrap());
@@ -507,4 +508,22 @@ fn tab_activity_preserves_history_classification_but_reassignment_invalidates_it
     let moved = update("other", "b");
     assert_ne!(moved, before);
     assert_ne!(update("other", "new"), moved);
+}
+
+#[test]
+fn retention_classification_uses_history_metadata_without_payloads() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let db = fixture(
+        json!({"navigationHistory":[{"visitedAtMs":DAY,"url":"https://example.invalid/retained"}]}),
+    );
+    let revision = active::revision(&db).unwrap();
+    db.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Read {
+            table_name: "session_history_rows",
+            column_name: "json",
+        } => Authorization::Deny,
+        _ => Authorization::Allow,
+    }))
+    .unwrap();
+    active::Active::load(&db, revision, &clock(3)).unwrap();
 }

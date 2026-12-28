@@ -8,6 +8,22 @@ CREATE INDEX session_record_targets
     ON session_records(json_extract(json,'$.browserId'),json_extract(json,'$.targetId')) WHERE collection='tabs';
 CREATE INDEX session_record_links
     ON session_records(json_extract(json,'$.tabId')) WHERE collection='remoteViewTabHandoffs';
+-- The schema and empty collection shapes are independent of record payloads.
+CREATE TABLE session_metadata(kind TEXT PRIMARY KEY, schema_version TEXT NOT NULL, shape TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE session_history_rows(
+    collection TEXT NOT NULL, owner TEXT NOT NULL, ordinal INTEGER NOT NULL,
+    json TEXT NOT NULL,
+    facts TEXT GENERATED ALWAYS AS (json_object('ordinal',ordinal,'bytes',length(CAST(json AS BLOB)),
+             'id',json_extract(json,'$.id'),'tabId',json_extract(json,'$.tabId'),
+             'browserId',json_extract(json,'$.browserId'),'sessionId',json_extract(json,'$.sessionId'),
+             'visitedAtMs',json_extract(json,'$.visitedAtMs'),'lastVisitedAtMs',json_extract(json,'$.lastVisitedAtMs'),
+             'endedAtMs',json_extract(json,'$.endedAtMs'),'closedAtMs',json_extract(json,'$.closedAtMs'))) VIRTUAL,
+    PRIMARY KEY(collection,owner,ordinal)) WITHOUT ROWID;
+-- A covering index lets retention classify dates, pins and sizes without
+-- loading URLs, artifact references or terminal record payloads.
+CREATE INDEX session_history_retention ON session_history_rows(
+    collection,owner,ordinal,facts)
+    WHERE collection IN('navigationHistory','navigationDailySummaries','sessionHistory','tabHistory');
 CREATE VIEW selection_live AS SELECT kind,schema_version,
     (SELECT json_group_object(name,json(body)) FROM (
         SELECT collection AS name,json_group_object(key,json(json)) AS body FROM session_records
@@ -17,7 +33,7 @@ CREATE VIEW selection_live AS SELECT kind,schema_version,
             UNION ALL SELECT owner,json_group_object(key,json(json)) FILTER (WHERE key<>'') FROM session_records
                 WHERE collection='hostPolicies' AND owner<>'' GROUP BY owner) HAVING count(*)>0
         UNION ALL SELECT key,json FROM session_records WHERE collection='field')) AS json
-    FROM state_documents WHERE kind='browser_session_state';
+    FROM session_metadata WHERE kind='browser_session_state';
 CREATE VIEW selection_links AS SELECT key AS id,json_extract(json,'$.tabId') AS tab_id,json AS record
     FROM session_records WHERE collection='remoteViewTabHandoffs';
 -- Which records changed, in order. A long-lived reader applies only these.
@@ -87,3 +103,15 @@ CREATE TABLE browser_control(browser TEXT PRIMARY KEY, header TEXT NOT NULL) WIT
 CREATE TABLE browser_control_audit(browser TEXT PRIMARY KEY REFERENCES browser_control(browser), audit TEXT NOT NULL);
 CREATE TABLE browser_flights(browser TEXT NOT NULL, request TEXT NOT NULL, state TEXT, owner TEXT,
     PRIMARY KEY(browser,request), FOREIGN KEY(browser) REFERENCES browser_control(browser)) WITHOUT ROWID;
+CREATE TRIGGER change_session_history_rows_insert AFTER INSERT ON session_history_rows
+    BEGIN INSERT INTO session_changes(collection,owner,key) VALUES('document','','browser_session_state'); END;
+CREATE TRIGGER change_session_history_rows_delete AFTER DELETE ON session_history_rows
+    BEGIN INSERT INTO session_changes(collection,owner,key) VALUES('document','','browser_session_state'); END;
+CREATE TRIGGER change_session_history_rows_update AFTER UPDATE ON session_history_rows
+    BEGIN INSERT INTO session_changes(collection,owner,key) VALUES('document','','browser_session_state'); END;
+CREATE TRIGGER change_session_metadata_insert AFTER INSERT ON session_metadata
+    BEGIN INSERT INTO session_changes(collection,owner,key) VALUES('document','','browser_session_state'); END;
+CREATE TRIGGER change_session_metadata_delete AFTER DELETE ON session_metadata
+    BEGIN INSERT INTO session_changes(collection,owner,key) VALUES('document','','browser_session_state'); END;
+CREATE TRIGGER change_session_metadata_update AFTER UPDATE ON session_metadata
+    BEGIN INSERT INTO session_changes(collection,owner,key) VALUES('document','','browser_session_state'); END;

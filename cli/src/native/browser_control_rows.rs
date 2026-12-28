@@ -2,6 +2,9 @@
 //! lock also coordinates lost-task retirement. The SQLite writer decides
 //! permission and records dispatch in the same transaction.
 use super::*;
+use crate::native::browser_session_store::runtime_migration::{
+    fingerprint, unambiguous_json, RecordFingerprint,
+};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::BTreeSet;
 
@@ -141,6 +144,38 @@ fn save(
         }
     }
     Ok(())
+}
+
+pub(in crate::native) fn import_migration_control(
+    db: &Connection,
+    key: &str,
+    bytes: &[u8],
+) -> Result<BTreeMap<&'static str, RecordFingerprint>, String> {
+    let raw =
+        std::str::from_utf8(bytes).map_err(|_| "browser_runtime_migration_control_invalid")?;
+    let json = unambiguous_json(db, raw)?;
+    let before: Control =
+        serde_json::from_value(json).map_err(|_| "browser_runtime_migration_control_invalid")?;
+    save(db, key, None, &before)?;
+    let after = load(db, key, Scope::Full)?.ok_or("browser_runtime_migration_control_missing")?;
+    if encode(&before)? != encode(&after)? {
+        return Err("browser_runtime_migration_control_mismatch".into());
+    }
+    Ok(BTreeMap::from([
+        ("header", fingerprint(1, header(&after)?.as_bytes())),
+        (
+            "flights",
+            fingerprint(after.flights.len(), encode(&after.flights)?.as_bytes()),
+        ),
+        (
+            "owners",
+            fingerprint(after.owners.len(), encode(&after.owners)?.as_bytes()),
+        ),
+        (
+            "audit",
+            fingerprint(after.audit.len(), encode(&after.audit)?.as_bytes()),
+        ),
+    ]))
 }
 
 pub(super) fn read_at(path: &Path, scope: Scope<'_>) -> Result<Option<Control>, String> {

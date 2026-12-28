@@ -25,6 +25,7 @@ use super::browser_session_store::BrowserSessionSqliteStore;
 mod control_rows;
 #[path = "browser_human_handoff.rs"]
 mod human_handoff;
+pub(super) use control_rows::import_migration_control;
 use control_rows::Scope;
 pub(crate) use human_handoff::{
     begin_handoff, begin_reopened_handoff, handoff_intent, prepare_handoff,

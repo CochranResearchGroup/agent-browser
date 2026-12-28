@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -74,4 +74,27 @@ test('traced actions with no matching store traffic invalidate the measurement',
   const { clickCostResult } = await import('./lib/click-store-trace.mjs');
   const cost = { actions: 5, goalMet: true, read: { max: 0 }, maxWithoutCheckpointCopy: 0 };
   assert.equal(clickCostResult([{ historyScale: 1, storedBytesPerAction: { click: cost } }]).exitCode, 1);
+});
+
+test('the history benchmark seeds ordered rows and preserves retained history', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'click-history-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'runtime.sqlite3');
+  const db = new DatabaseSync(path);
+  try {
+    db.exec('CREATE TABLE state_documents(kind TEXT PRIMARY KEY,schema_version TEXT,json TEXT)');
+    db.exec(readFileSync(new URL('../cli/src/native/browser_session_records.sql', import.meta.url), 'utf8'));
+    db.exec(`CREATE TABLE task_receipt_lifetimes(task_id,request_id,issued,ended,window_ms,exhausted,needs_investigation,native_input);
+      INSERT INTO session_metadata VALUES ('browser_session_state','v1','{}');
+      INSERT INTO session_records(collection,owner,key,json) VALUES ('taskOperations','task','request','{}');
+      INSERT INTO session_history_rows VALUES ('tabHistory','',0,'{"id":"saved"}');`);
+    const before = sessionHistory.sessionStateBytes(path);
+    sessionHistory.addSyntheticHistory(path, 0.001);
+    assert(sessionHistory.sessionStateBytes(path) > before);
+    assert.equal(sessionHistory.sessionRecordSizes(path).tabHistory.records, 2);
+    assert.equal(db.prepare('SELECT json FROM session_history_rows WHERE ordinal=0 AND collection=?').get('tabHistory').json, '{"id":"saved"}');
+    assert.equal(db.prepare('SELECT count(*) AS n FROM state_documents').get().n, 0);
+  } finally {
+    db.close();
+  }
 });

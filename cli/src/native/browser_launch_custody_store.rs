@@ -852,7 +852,7 @@ fn selected_launch_browser(
     let json: String = connection
         .query_row(
             "SELECT json_object('schemaVersion',s.schema_version,'browsers',json_object(b.key,json(b.json)))
-         FROM state_documents s, session_records b
+         FROM session_metadata s, session_records b
          WHERE s.kind=?1 AND s.schema_version=?2
            AND b.collection='browsers' AND b.owner='' AND b.key=?3",
             rusqlite::params![
@@ -1380,7 +1380,7 @@ impl BrowserLaunchCustodyStore for BrowserSessionSqliteStore {
             .query_row(
                 "SELECT (SELECT json FROM session_records WHERE collection='appBrowserAttachments' AND owner='' AND key=?1),
                         (SELECT json FROM session_records WHERE collection='browsers' AND owner='' AND key=?1)
-                 FROM state_documents WHERE kind=?2 AND schema_version=?3",
+                 FROM session_metadata WHERE kind=?2 AND schema_version=?3",
                 rusqlite::params![browser.id, SESSION_STATE_DOCUMENT, BROWSER_SESSION_STATE_SCHEMA_V1],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )

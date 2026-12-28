@@ -1,8 +1,6 @@
 //! One row per live session record, handoff link and task action.
 //!
-//! These rows are the only authority for what they hold. The session document
-//! in `state_documents` keeps the remaining history until ticket #1072 moves
-//! it. A map entry is one row; any other field is one row in `FIELDS`.
+//! Each history entry has its own row. Its ordinal preserves the order of duplicates.
 //! An action belongs to its task, and a policy entry to its policy map.
 use agent_browser_service_model::BrowserTaskOperation;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -14,7 +12,7 @@ pub(crate) const LINKS: &str = "remoteViewTabHandoffs";
 const FIELDS: &str = "field";
 /// Maps of maps: one row per inner entry, owned by the outer key.
 const NESTED: [&str; 2] = [ACTIONS, "hostPolicies"];
-/// Fields still stored in the session document.
+/// Ordered collections stored outside the live ownership projection.
 const HISTORY: [&str; 6] = [
     "historyCompactionEvents",
     "navigationDailySummaries",
@@ -155,7 +153,7 @@ pub(crate) fn load(connection: &Connection) -> Result<Option<(String, Value)>, S
         .map_err(failed)?;
     let document: Option<(String, String)> = connection
         .query_row(
-            "SELECT schema_version,json FROM state_documents WHERE kind='browser_session_state'",
+            "SELECT schema_version,shape FROM session_metadata WHERE kind='browser_session_state'",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -173,6 +171,22 @@ pub(crate) fn load(connection: &Connection) -> Result<Option<(String, Value)>, S
 fn assemble(connection: &Connection, history: &str) -> Result<Value, String> {
     let mut state: Map<String, Value> =
         serde_json::from_str(history).map_err(|_| "terminal_history_document_invalid")?;
+    for ((collection, owner, _), json) in history_rows(connection)? {
+        let target = state
+            .get_mut(&collection)
+            .ok_or("session_history_shape_missing")?;
+        let target = if collection == "taskArtifactReferences" {
+            target
+                .get_mut(owner)
+                .ok_or("session_artifact_owner_missing")?
+        } else {
+            target
+        };
+        target
+            .as_array_mut()
+            .ok_or("session_history_array_missing")?
+            .push(serde_json::from_str(&json).map_err(|_| "session_history_row_invalid")?);
+    }
     for (id, json) in stored(connection)? {
         insert(&mut state, id, &json)?;
     }
@@ -299,6 +313,89 @@ pub(crate) fn links(connection: &Connection) -> Result<Value, String> {
     serde_json::from_str(&json).map_err(|_| "browser_session_record_invalid".into())
 }
 
+type HistoryRows = BTreeMap<(String, String, i64), String>;
+
+fn history_rows(db: &Connection) -> Result<HistoryRows, String> {
+    db.prepare("SELECT collection,owner,ordinal,json FROM session_history_rows")
+        .map_err(read_failed)?
+        .query_map([], |row| {
+            Ok(((row.get(0)?, row.get(1)?, row.get(2)?), row.get(3)?))
+        })
+        .map_err(read_failed)?
+        .collect::<Result<_, _>>()
+        .map_err(read_failed)
+}
+
+fn save_history(
+    db: &Connection,
+    schema: &str,
+    mut shape: Map<String, Value>,
+) -> Result<(), String> {
+    let mut prior = history_rows(db)?;
+    let mut upsert = db
+        .prepare_cached(
+            "INSERT INTO session_history_rows(collection,owner,ordinal,json) VALUES(?1,?2,?3,?4)
+           ON CONFLICT(collection,owner,ordinal) DO UPDATE SET json=excluded.json",
+        )
+        .map_err(read_failed)?;
+    for (collection, value) in &mut shape {
+        let mut save_list = |owner: &str, items: &mut Value| -> Result<(), String> {
+            // Retention leaves gaps. Preserve the sequence of surviving keys
+            // so appending a record after cleanup writes just that record.
+            let start = (collection.clone(), owner.to_owned(), i64::MIN);
+            let end = (collection.clone(), owner.to_owned(), i64::MAX);
+            let ordinals: Vec<_> = prior.range(start..=end).map(|(key, _)| key.2).collect();
+            let mut last = -1_i64;
+            for (index, row) in items
+                .as_array_mut()
+                .ok_or("session_history_array_invalid")?
+                .drain(..)
+                .enumerate()
+            {
+                last = match ordinals.get(index) {
+                    Some(&ordinal) => ordinal,
+                    None => last
+                        .checked_add(1)
+                        .ok_or("session_history_ordinal_exhausted")?,
+                };
+                let key = (collection.clone(), owner.to_owned(), last);
+                let json = row.to_string();
+                if prior.remove(&key).as_ref() != Some(&json) {
+                    upsert
+                        .execute(params![collection, owner, key.2, json])
+                        .map_err(read_failed)?;
+                }
+            }
+            Ok(())
+        };
+        if collection == "taskArtifactReferences" {
+            for (owner, items) in value
+                .as_object_mut()
+                .ok_or("session_artifact_map_invalid")?
+            {
+                save_list(owner, items)?;
+            }
+        } else {
+            save_list("", value)?;
+        }
+    }
+    let mut delete = db
+        .prepare_cached(
+            "DELETE FROM session_history_rows WHERE collection=?1 AND owner=?2 AND ordinal=?3",
+        )
+        .map_err(read_failed)?;
+    for (name, owner, index) in prior.keys() {
+        delete
+            .execute(params![name, owner, index])
+            .map_err(read_failed)?;
+    }
+    db.execute("INSERT INTO session_metadata(kind,schema_version,shape) VALUES('browser_session_state',?1,?2)
+          ON CONFLICT(kind) DO UPDATE SET schema_version=excluded.schema_version,shape=excluded.shape
+          WHERE schema_version IS NOT excluded.schema_version OR shape IS NOT excluded.shape",
+          params![schema,Value::Object(shape).to_string()]).map_err(read_failed)?;
+    Ok(())
+}
+
 /// Write only the rows that differ. The caller holds the writer transaction
 /// and has already compared or merged against the current state.
 pub(crate) fn save(connection: &Connection, schema: &str, value: Value) -> Result<(), String> {
@@ -318,15 +415,7 @@ pub(crate) fn save(connection: &Connection, schema: &str, value: Value) -> Resul
             )
             .map_err(failed)?;
     }
-    connection
-        .execute(
-            "INSERT INTO state_documents(kind,schema_version,json) VALUES('browser_session_state',?1,?2)
-             ON CONFLICT(kind) DO UPDATE SET schema_version=excluded.schema_version,json=excluded.json
-             WHERE schema_version IS NOT excluded.schema_version OR json IS NOT excluded.json",
-            params![schema, Value::Object(history).to_string()],
-        )
-        .map_err(failed)?;
-    Ok(())
+    save_history(connection, schema, history)
 }
 
 pub(crate) fn put_record(
@@ -402,6 +491,48 @@ mod tests {
 
     fn load(db: &Connection) -> Value {
         super::load(db).unwrap().unwrap().1
+    }
+
+    #[test]
+    fn saving_after_retention_preserves_surviving_history_rows() {
+        let db = database();
+        save(&db, "v1", json!({"tabHistory":[1,2,3,4]})).unwrap();
+        db.execute(
+            "DELETE FROM session_history_rows WHERE ordinal IN (0,2)",
+            [],
+        )
+        .unwrap();
+        let mut value = load(&db);
+        assert_eq!(value, json!({"tabHistory":[2,4]}));
+        let before = db.total_changes();
+        save(&db, "v1", value.clone()).unwrap();
+        assert_eq!(
+            db.total_changes(),
+            before,
+            "unchanged survivors were rewritten"
+        );
+        value["tabHistory"].as_array_mut().unwrap().push(json!(5));
+        save(&db, "v1", value.clone()).unwrap();
+        assert_eq!(load(&db), value);
+    }
+
+    #[test]
+    fn history_rows_preserve_order_duplicates_and_empty_collections_without_a_document() {
+        let db = database();
+        let value = json!({"tabHistory":[{"id":"z"},{"id":"a"},{"id":"z"}],"sessionHistory":[],"taskArtifactReferences":{"task":[{"id":"one"},{"id":"two"}],"empty":[]}});
+        save(&db, "v1", value.clone()).unwrap();
+        assert_eq!(load(&db), value);
+        let count = |table: &str| {
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(count("state_documents"), 0);
+        assert_eq!(count("session_history_rows"), 5);
+        let prior = db.total_changes();
+        save(&db, "v1", value).unwrap();
+        assert_eq!(db.total_changes(), prior);
     }
 
     #[test]

@@ -67,11 +67,7 @@ fn initialize(connection: &Connection) -> Result<(), String> {
         CREATE TABLE task_receipt_counts(id INTEGER PRIMARY KEY CHECK(id=1),rows INTEGER NOT NULL,
           identifier_bytes INTEGER NOT NULL,legacy_markers INTEGER NOT NULL,held INTEGER NOT NULL,reclaimed INTEGER NOT NULL);
         INSERT INTO task_receipt_counts VALUES(1,0,0,0,0,0);
-        CREATE TRIGGER task_receipt_indexed AFTER UPDATE OF ended ON task_receipt_lifetimes BEGIN
-          DELETE FROM task_receipt_dirty WHERE task=NEW.task_id AND request=NEW.request_id;
-        END;
         CREATE TRIGGER task_receipt_add AFTER INSERT ON task_receipt_lifetimes BEGIN
-          DELETE FROM task_receipt_dirty WHERE task=NEW.task_id AND request=NEW.request_id;
           UPDATE task_receipt_counts SET rows=rows+1,
              identifier_bytes=identifier_bytes+length(CAST(NEW.task_id AS BLOB))+length(CAST(NEW.request_id AS BLOB)),
              legacy_markers=legacy_markers+(NEW.expired AND NEW.issued IS NULL), held=held+NEW.held WHERE id=1;
@@ -85,7 +81,42 @@ fn initialize(connection: &Connection) -> Result<(), String> {
           UPDATE task_receipt_counts SET legacy_markers=legacy_markers+(NEW.expired AND NEW.issued IS NULL)-(OLD.expired AND OLD.issued IS NULL),
              held=held+NEW.held-OLD.held WHERE id=1;
         END;
-    ").map_err(|_| STORE_ERROR.to_owned())
+    ").map_err(|_| STORE_ERROR.to_owned())?;
+    install_receipt_queue_triggers(connection)
+}
+
+fn install_receipt_queue_triggers(connection: &Connection) -> Result<(), String> {
+    connection.execute_batch("
+        CREATE TRIGGER IF NOT EXISTS task_receipt_indexed_insert AFTER INSERT ON task_receipt_lifetimes BEGIN
+          DELETE FROM task_receipt_dirty WHERE task=NEW.task_id AND request=NEW.request_id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS task_receipt_indexed AFTER UPDATE OF ended ON task_receipt_lifetimes BEGIN
+          DELETE FROM task_receipt_dirty WHERE task=NEW.task_id AND request=NEW.request_id;
+        END;
+    ").map_err(|_| STORE_ERROR.into())
+}
+
+/// Reuse the existing clock and replay fences. Only their queue and the source
+/// of change notifications differ after converting the old session document.
+pub(super) fn attach_migrated_receipt_queue(connection: &Connection) -> Result<(), String> {
+    if !has_table(connection, "task_receipt_clock")? {
+        return Ok(());
+    }
+    install_receipt_queue_triggers(connection)?;
+    if has_table(connection, "task_receipt_import_watch")? {
+        // The active importer recreates these triggers on session_records
+        // before using the dirty bit. An already-frozen snapshot is retained.
+        connection
+            .execute_batch(
+                "
+            DROP TRIGGER IF EXISTS task_receipt_watch_insert;
+            DROP TRIGGER IF EXISTS task_receipt_watch_update;
+            UPDATE task_receipt_import_watch SET dirty=1 WHERE id=1;
+        ",
+            )
+            .map_err(|_| STORE_ERROR)?;
+    }
+    Ok(())
 }
 
 fn clock(connection: &Connection) -> Result<(i64, i64), String> {

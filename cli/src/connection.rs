@@ -282,6 +282,10 @@ pub(crate) fn attach_daemon_auth_token(cmd: &Value, session: &str) -> Result<Val
         .as_object_mut()
         .ok_or("Command payload must be a JSON object")?;
     obj.insert(DAEMON_AUTH_FIELD.to_string(), Value::String(token));
+    obj.insert(
+        crate::runtime_host::RECORD_PROTOCOL_FIELD.to_string(),
+        Value::from(crate::runtime_host::RECORD_PROTOCOL_VERSION),
+    );
     Ok(authenticated)
 }
 
@@ -2802,6 +2806,10 @@ mod tests {
         assert_eq!(authenticated["id"], "1");
         assert_eq!(authenticated["action"], "ping");
         assert_eq!(authenticated[DAEMON_AUTH_FIELD], "secret-token");
+        assert_eq!(
+            authenticated[crate::runtime_host::RECORD_PROTOCOL_FIELD],
+            crate::runtime_host::RECORD_PROTOCOL_VERSION
+        );
 
         let _ = fs::remove_file(&token_path);
         let _ = fs::remove_dir(&dir);

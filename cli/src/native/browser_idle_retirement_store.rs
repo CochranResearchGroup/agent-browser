@@ -159,6 +159,17 @@ fn save_retirements(db: &Connection, records: &Ledger) -> Result<()> {
     .map_err(|_| Error::Unavailable)
 }
 
+pub(super) fn validate_migration_ledger(
+    connection: &Connection,
+    ledger: &serde_json::Value,
+) -> std::result::Result<(), String> {
+    let ledger =
+        Ledger::deserialize(ledger).map_err(|_| "browser_runtime_migration_retirement_invalid")?;
+    validate_ledger(connection, ledger)
+        .map(|_| ())
+        .map_err(|_| "browser_runtime_migration_retirement_invalid".into())
+}
+
 fn validate_ledger(connection: &Connection, ledger: Ledger) -> Result<Ledger> {
     #[cfg(test)]
     CUSTODY_READS.set(CUSTODY_READS.get() + 1);
@@ -295,7 +306,7 @@ fn activity_ownership<'a>(
     use super::browser_session_store::task_store::load_row;
     let valid: bool = connection
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM state_documents WHERE kind=?1 AND schema_version=?2)",
+            "SELECT EXISTS(SELECT 1 FROM session_metadata WHERE kind=?1 AND schema_version=?2)",
             rusqlite::params![SESSION_STATE_DOCUMENT, BROWSER_SESSION_STATE_SCHEMA_V1],
             |r| r.get(0),
         )
@@ -1018,7 +1029,7 @@ impl BrowserSessionSqliteStore {
 /// Import opaque legacy entries without interpreting their browser identities.
 /// The index serves exact retries. The counter avoids walking the window to
 /// find its length on every append.
-fn ensure_activity_receipts(connection: &Connection) -> Result<()> {
+pub(super) fn ensure_activity_receipts(connection: &Connection) -> Result<()> {
     let installed: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='browser_activity_receipts')",
         [], |row|row.get(0)).map_err(|_|Error::Unavailable)?;

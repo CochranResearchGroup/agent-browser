@@ -16,12 +16,12 @@ const hex = (bytes) => randomBytes(bytes).toString('hex');
 const canonical = (value) => JSON.stringify(value, (_, item) => item && typeof item === 'object' && !Array.isArray(item)
   ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : 1))) : item);
 
-/** Live records, links, actions and the remaining history document together. */
+/** Live records, links, actions and ordered history records together. */
 export function sessionStateBytes(path) {
   const db = new DatabaseSync(path, { readOnly: true });
   try {
-    return db.prepare(`SELECT (SELECT length(CAST(json AS BLOB)) FROM state_documents WHERE kind='browser_session_state')
-      + (SELECT sum(length(CAST(json AS BLOB))) FROM session_records) AS bytes`).get().bytes;
+    return db.prepare(`SELECT (SELECT coalesce(sum(length(CAST(json AS BLOB))),0) FROM session_history_rows)
+      + (SELECT coalesce(sum(length(CAST(json AS BLOB))),0) FROM session_records) AS bytes`).get().bytes;
   } finally {
     db.close();
   }
@@ -33,6 +33,8 @@ export function sessionRecordSizes(path) {
   try {
     return Object.fromEntries(db.prepare(`SELECT collection, count(*) AS records, max(length(CAST(json AS BLOB))) AS largestBytes,
       sum(length(CAST(json AS BLOB))) AS bytes FROM session_records WHERE collection<>'field' GROUP BY collection
+      UNION ALL SELECT collection, count(*), max(length(CAST(json AS BLOB))), sum(length(CAST(json AS BLOB)))
+        FROM session_history_rows GROUP BY collection
       UNION ALL SELECT kind, 1, length(CAST(json AS BLOB)), length(CAST(json AS BLOB)) FROM state_documents
       UNION ALL SELECT 'field:' || key, 1, length(CAST(json AS BLOB)), length(CAST(json AS BLOB)) FROM session_records WHERE collection='field'`)
       .all().map(({ collection, ...size }) => [collection, size]));
@@ -78,7 +80,8 @@ export function addSyntheticHistory(path, scale) {
   const db = new DatabaseSync(path);
   try {
     db.exec('BEGIN IMMEDIATE');
-    const state = JSON.parse(db.prepare("SELECT json FROM state_documents WHERE kind='browser_session_state'").get().json);
+    const state = {};
+    const shape = JSON.parse(db.prepare("SELECT shape FROM session_metadata WHERE kind='browser_session_state'").get().shape);
     const original = db.prepare("SELECT json FROM session_records WHERE collection='taskOperations' AND key<>'' LIMIT 1").get();
     assert(original, 'Complete one click before adding synthetic history');
     const template = JSON.parse(original.json);
@@ -137,7 +140,14 @@ export function addSyntheticHistory(path, scale) {
       record.run('taskOperations', sessions[session], requestId, canonical({ ...template, ...owner(session), requestId, taskId: sessions[session], tabId: tab, targetId: tab, createdAtMs: at, completedAtMs: at + 3000, fingerprint: hex(32) }));
       lifetime.run(sessions[session], requestId, 7 * 24 * HOUR_MS);
     }
-    db.prepare("UPDATE state_documents SET json=? WHERE kind='browser_session_state'").run(canonical(state));
+    const next = db.prepare("SELECT coalesce(max(ordinal), -1) + 1 AS start FROM session_history_rows WHERE collection=? AND owner=''");
+    const append = db.prepare("INSERT INTO session_history_rows(collection,owner,ordinal,json) VALUES(?,'',?,?)");
+    for (const [collection, rows] of Object.entries(state)) {
+      shape[collection] ??= [];
+      const { start } = next.get(collection);
+      rows.forEach((row, i) => append.run(collection, start + i, canonical(row)));
+    }
+    db.prepare("UPDATE session_metadata SET shape=? WHERE kind='browser_session_state'").run(canonical(shape));
     db.exec('COMMIT');
   } finally {
     db.close();

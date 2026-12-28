@@ -69,12 +69,15 @@ pub(super) fn project_active(mut value: Value) -> Result<Value, String> {
 }
 
 /// Caller owns the publication transaction; an archival failure must abort it.
-/// Only the previous document needs parsing; the next one is already a value.
+/// Only terminal records and their handoff pins participate in overflow.
 pub(super) fn archive_overflow(connection: &Connection, value: &mut Value) -> Result<(), String> {
     let limit = active_limit()?;
     let previous: Option<String> = connection
         .query_row(
-            "SELECT json FROM state_documents WHERE kind='browser_session_state'",
+            "SELECT json_object(
+               'sessionHistory',(SELECT json_group_array(json(json)) FROM (SELECT json FROM session_history_rows WHERE collection='sessionHistory' ORDER BY ordinal)),
+               'tabHistory',(SELECT json_group_array(json(json)) FROM (SELECT json FROM session_history_rows WHERE collection='tabHistory' ORDER BY ordinal)))
+             FROM session_metadata WHERE kind='browser_session_state'",
             [],
             |row| row.get(0),
         )

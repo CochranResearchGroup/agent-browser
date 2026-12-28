@@ -132,6 +132,20 @@ pub async fn run_daemon(session: &str) {
         }
     };
 
+    // Migrate before writing ownership metadata or binding the endpoint.
+    // Unchanged hosts without a migrated store retain their existing wire contract.
+    let requires_record_protocol = if crate::runtime_host::admission_enabled() {
+        match super::browser_session_store::runtime_migration::prepare_host_startup(&socket_dir) {
+            Ok(required) => required,
+            Err(error) => {
+                let _ = writeln!(std::io::stderr(), "{error}");
+                process::exit(1);
+            }
+        }
+    } else {
+        false
+    };
+
     // When debug mode is on, redirect stderr to a log file so daemon
     // output can be inspected (the daemon normally has stderr piped to its
     // parent which drops the read end after startup).
@@ -355,6 +369,7 @@ pub async fn run_daemon(session: &str) {
         &socket_path,
         session,
         daemon_auth_token.clone(),
+        requires_record_protocol,
         stream_client,
         stream_server_instance,
         idle_timeout_ms,
@@ -470,6 +485,7 @@ struct RuntimeHostRouter {
     browser_sessions: super::browser_session_host::SharedBrowserSessionHost,
     creation_lock: Arc<Mutex<()>>,
     terminal_shutdown: Arc<RwLock<Option<(String, bool)>>>,
+    requires_record_protocol: bool,
     socket_dir: PathBuf,
     service_reconcile_interval_ms: Option<u64>,
     service_job_timeout_ms: Option<u64>,
@@ -541,6 +557,7 @@ impl RuntimeHostRouter {
             browser_sessions,
             creation_lock: Arc::new(Mutex::new(())),
             terminal_shutdown: Arc::new(RwLock::new(None)),
+            requires_record_protocol: false,
             socket_dir,
             service_reconcile_interval_ms: options.service_reconcile_interval_ms,
             service_job_timeout_ms: options.service_job_timeout_ms,
@@ -1099,6 +1116,7 @@ async fn run_socket_server(
     socket_path: &Path,
     session: &str,
     daemon_auth_token: Arc<String>,
+    requires_record_protocol: bool,
     stream_client: Option<Arc<RwLock<Option<Arc<CdpClient>>>>>,
     stream_server: Option<Arc<StreamServer>>,
     idle_timeout_ms: Option<u64>,
@@ -1113,7 +1131,7 @@ async fn run_socket_server(
         None
     };
 
-    let router = RuntimeHostRouter::new(
+    let mut router = RuntimeHostRouter::new(
         socket_path
             .parent()
             .unwrap_or(std::path::Path::new("."))
@@ -1128,6 +1146,7 @@ async fn run_socket_server(
             service_monitor_interval_ms,
         },
     )?;
+    router.requires_record_protocol = requires_record_protocol;
     router.preload_supervised_lanes(session).await?;
     let browser_session_reaper = spawn_browser_session_reaper(router.clone());
     let history_retention = super::browser_diagnostic_retention::spawn_worker();
@@ -1211,6 +1230,7 @@ async fn run_socket_server(
     socket_path: &PathBuf,
     session: &str,
     daemon_auth_token: Arc<String>,
+    requires_record_protocol: bool,
     stream_client: Option<Arc<RwLock<Option<Arc<CdpClient>>>>>,
     stream_server: Option<Arc<StreamServer>>,
     idle_timeout_ms: Option<u64>,
@@ -1246,7 +1266,7 @@ async fn run_socket_server(
         None
     };
 
-    let router = RuntimeHostRouter::new(
+    let mut router = RuntimeHostRouter::new(
         socket_dir.to_path_buf(),
         session,
         stream_client,
@@ -1258,6 +1278,7 @@ async fn run_socket_server(
             service_monitor_interval_ms,
         },
     )?;
+    router.requires_record_protocol = requires_record_protocol;
     router.preload_supervised_lanes(session).await?;
     let browser_session_reaper = spawn_browser_session_reaper(router.clone());
     let history_retention = super::browser_diagnostic_retention::spawn_worker();
@@ -1401,6 +1422,29 @@ async fn handle_connection<S>(
                 }
                 if let Some(obj) = cmd.as_object_mut() {
                     obj.remove(DAEMON_AUTH_FIELD);
+                    let version = obj.remove(crate::runtime_host::RECORD_PROTOCOL_FIELD);
+                    // The separate peer-verified terminal control contract still
+                    // needs to inspect or stop this process during recovery.
+                    if router.requires_record_protocol
+                        && obj.get("action").and_then(Value::as_str)
+                            != Some(TERMINAL_SHUTDOWN_CONTROL)
+                        && version.as_ref().and_then(Value::as_u64)
+                            != Some(crate::runtime_host::RECORD_PROTOCOL_VERSION)
+                    {
+                        let response = serde_json::json!({
+                            "id": obj.get("id"),
+                            "success": false,
+                            "error": "browser_runtime_reconnect_required: reconnect the MCP client using the current agent-browser executable; inspect original action outcomes before retrying"
+                        });
+                        if writer
+                            .write_all(format!("{response}\n").as_bytes())
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                        continue;
+                    }
                 }
 
                 if cmd["action"] == TERMINAL_SHUTDOWN_CONTROL {
@@ -1931,6 +1975,82 @@ mod tests {
         cleanup_owned_auth_token(&root, "runtime-host", "retiring-token", true);
         assert_eq!(fs::read(&token_path).unwrap(), [0xff]);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn runtime_host_migration_requires_an_old_mcp_client_to_reconnect_before_dispatch() {
+        let guard = crate::test_utils::EnvGuard::new(&[
+            "HOME",
+            "AGENT_BROWSER_HOME",
+            "AGENT_BROWSER_RUNTIME_HOST",
+        ]);
+        let home =
+            std::env::temp_dir().join(format!("ab-record-protocol-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&home).unwrap();
+        guard.set("HOME", home.to_str().unwrap());
+        guard.set("AGENT_BROWSER_HOME", home.to_str().unwrap());
+        guard.set("AGENT_BROWSER_RUNTIME_HOST", "1");
+        let mut router = RuntimeHostRouter::new(
+            home.clone(),
+            "fixture-lane",
+            None,
+            None,
+            None,
+            RuntimeHostWorkerOptions {
+                service_reconcile_interval_ms: None,
+                service_job_timeout_ms: None,
+                service_monitor_interval_ms: None,
+            },
+        )
+        .unwrap();
+        router.requires_record_protocol = true;
+        for current in [false, true] {
+            let (mut client, server) = tokio::io::duplex(8192);
+            let task = tokio::spawn(handle_connection(
+                server,
+                router.clone(),
+                "fixture-lane",
+                None,
+                None,
+                Arc::new(Notify::new()),
+                Arc::new("synthetic-token".into()),
+                None,
+            ));
+            let mut command = serde_json::json!({
+                "id": "mcp-command",
+                "action": "worker_status",
+                (DAEMON_AUTH_FIELD): "synthetic-token"
+            });
+            if current {
+                command[crate::runtime_host::RECORD_PROTOCOL_FIELD] =
+                    serde_json::json!(crate::runtime_host::RECORD_PROTOCOL_VERSION);
+            }
+            client
+                .write_all(format!("{command}\n").as_bytes())
+                .await
+                .unwrap();
+            let mut response = String::new();
+            let mut reader = BufReader::new(client);
+            tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut response))
+                .await
+                .unwrap()
+                .unwrap();
+            let reply: Value = serde_json::from_str(&response).unwrap();
+            if current {
+                assert_eq!(reply["success"], true, "{reply}");
+            } else {
+                assert_eq!(reply["success"], false, "{reply}");
+                assert_eq!(reply["id"], "mcp-command");
+                assert!(reply["error"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("browser_runtime_reconnect_required: reconnect the MCP client"));
+            }
+            drop(reader);
+            task.await.unwrap();
+        }
+        router.shutdown().await;
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[cfg(target_os = "linux")]

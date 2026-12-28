@@ -31,6 +31,11 @@ mod lost_task_retirement;
 pub(crate) mod mode_inspection;
 #[path = "browser_profile_build_store.rs"]
 pub(crate) mod profile_build;
+#[path = "browser_runtime_migration.rs"]
+pub(in crate::native) mod runtime_migration;
+#[cfg(test)]
+#[path = "browser_runtime_migration_tests.rs"]
+mod runtime_migration_tests;
 #[path = "browser_runtime_reset_store.rs"]
 mod runtime_reset;
 #[path = "browser_task_operation_archive.rs"]
@@ -264,9 +269,16 @@ impl BrowserSessionSqliteStore {
     }
 
     pub(crate) fn open(service_directory: &Path) -> Result<Self, String> {
-        let connection =
-            open_runtime_connection(&service_directory.join(BROWSER_RUNTIME_DATABASE_FILENAME))?;
+        let path = service_directory.join(BROWSER_RUNTIME_DATABASE_FILENAME);
+        let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(|error| {
+                format!(
+                    "browser_runtime_database_open_failed:{}:{error}",
+                    path.display()
+                )
+            })?;
         validate_runtime_schema(&connection)?;
+        configure_runtime_connection(&connection)?;
         selection_index::ensure(&connection)?;
         Ok(Self { connection })
     }
@@ -922,7 +934,7 @@ impl BrowserSessionSqliteStore {
     pub(crate) fn has_focus_browser(&self, browser_id: &str) -> Result<bool, String> {
         self.connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM state_documents s, session_records b
+                "SELECT EXISTS(SELECT 1 FROM session_metadata s, session_records b
                  WHERE s.kind=?1 AND s.schema_version=?2
                    AND b.collection='browsers' AND b.owner='' AND b.key=?3)",
                 params![
@@ -1946,6 +1958,11 @@ fn open_runtime_connection(path: &Path) -> Result<Connection, String> {
             path.display()
         )
     })?;
+    configure_runtime_connection(&connection)?;
+    Ok(connection)
+}
+
+fn configure_runtime_connection(connection: &Connection) -> Result<(), String> {
     connection
         .busy_timeout(Duration::from_secs(5))
         .map_err(|error| format!("browser_runtime_database_busy_timeout_failed:{error}"))?;
@@ -1955,8 +1972,7 @@ fn open_runtime_connection(path: &Path) -> Result<Connection, String> {
              PRAGMA synchronous=FULL;
              PRAGMA foreign_keys=ON;",
         )
-        .map_err(|error| format!("browser_runtime_database_pragma_failed:{error}"))?;
-    Ok(connection)
+        .map_err(|error| format!("browser_runtime_database_pragma_failed:{error}"))
 }
 
 /// A renewed activity deadline or another session joining this process does
@@ -2318,8 +2334,14 @@ fn verify_sqlite_backup(path: &Path) -> Result<(), String> {
     let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|error| format!("browser_runtime_backup_open_failed:{error}"))?;
     sqlite_integrity_state(&connection)?;
-    validate_runtime_schema(&connection)
-        .map_err(|error| format!("browser_runtime_backup_schema_invalid:{error}"))
+    validate_runtime_schema(&connection).map_err(|error| {
+        match error.strip_prefix("browser_runtime_migration_required:") {
+            Some(version) => format!(
+                "browser_runtime_backup_prior_schema_refused:{version}; retain original action outcomes and repair forward"
+            ),
+            None => format!("browser_runtime_backup_schema_invalid:{error}"),
+        }
+    })
 }
 
 fn regular_file_bytes(path: &Path) -> Result<u64, String> {
@@ -2983,10 +3005,16 @@ mod tests {
             },
         );
         store.save_session_state(&state).unwrap();
-        // A historical document error exercises the same caller-visible boundary
+        // A historical row error exercises the same caller-visible boundary
         // as a large archive: the rail must never deserialize that collection.
-        store.connection.execute("UPDATE state_documents SET json=json_set(json,'$.navigationHistory','history-canary')
-            WHERE kind='browser_session_state'", []).unwrap();
+        store
+            .connection
+            .execute(
+                "INSERT INTO session_history_rows(collection,owner,ordinal,json)
+            VALUES('navigationHistory','',0,json_quote('history-canary'))",
+                [],
+            )
+            .unwrap();
         let reads = session_snapshot_read_count();
         let (compact, catalog) = store.load_rail_snapshot().unwrap();
         let projection = workspace_projection(&compact, &catalog).unwrap();

@@ -15,12 +15,20 @@ pub(super) fn ensure(connection: &Connection) -> Result<(), String> {
     }
     let tx = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)
         .map_err(|error| format!("presentation_index_begin_failed:{error}"))?;
-    if !installed(&tx)? {
-        tx.execute_batch(include_str!("browser_presentation_index.sql"))
-            .map_err(|error| format!("presentation_index_install_failed:{error}"))?;
-    }
+    ensure_in_transaction(&tx)?;
     tx.commit()
         .map_err(|error| format!("presentation_index_commit_failed:{error}"))
+}
+
+pub(super) fn ensure_in_transaction(connection: &Connection) -> Result<(), String> {
+    if !presentation_installed(connection)
+        .map_err(|error| format!("presentation_index_inspect_failed:{error}"))?
+    {
+        connection
+            .execute_batch(include_str!("browser_presentation_index.sql"))
+            .map_err(|error| format!("presentation_index_install_failed:{error}"))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
