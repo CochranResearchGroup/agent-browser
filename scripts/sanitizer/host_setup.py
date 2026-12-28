@@ -1,5 +1,6 @@
 """Read the Sanitizer owner's deployment inventory from the trusted operator host."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 import os
@@ -207,6 +208,54 @@ class _OperatorControls:
         return self.setup.command(request)
 
 
+@contextmanager
+def _discovery_listener(diagnostics):
+    """Publish only deployment availability, never a command or management channel."""
+    import socketserver
+    from threading import Thread
+
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime:
+        yield
+        return
+    directory = Path(runtime)
+    info = directory.lstat()
+    if (not directory.is_absolute() or not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.geteuid() or info.st_mode & 0o077):
+        raise ValueError("private runtime directory required")
+    path = directory / "agent-browser-sanitizer-status.sock"
+
+    class Discovery(socketserver.BaseRequestHandler):
+        def handle(self):
+            # No caller input, settings access, or operator identity crosses this boundary.
+            result = diagnostics.status(integration_enabled=False)
+            try:
+                self.request.settimeout(1)
+                self.request.sendall((result["installation"] + "\n").encode("ascii"))
+            except OSError:
+                pass
+
+    # Serialize diagnostics independently of offline operator commands.
+    with socketserver.UnixStreamServer(str(path), Discovery) as server:
+        bound = path.lstat()
+        try:
+            path.chmod(0o600)
+            worker = Thread(target=server.serve_forever, args=(0.1,), daemon=True)
+            worker.start()
+            try:
+                yield
+            finally:
+                server.shutdown()
+                worker.join()
+        finally:
+            try:
+                current = path.lstat()
+                if (current.st_dev, current.st_ino) == (bound.st_dev, bound.st_ino):
+                    path.unlink()
+            except FileNotFoundError:
+                pass
+
+
 def _main():
     import argparse
     import signal
@@ -252,7 +301,8 @@ def _main():
 
     signal.signal(signal.SIGINT, request_stop)
     signal.signal(signal.SIGTERM, request_stop)
-    with socketserver.ThreadingUnixStreamServer(str(path), Handler) as server:
+    with (_discovery_listener(controls.setup.diagnostics),
+          socketserver.ThreadingUnixStreamServer(str(path), Handler) as server):
         # A slow shared management read must not block offline settings.
         server.daemon_threads = True
         server.timeout = 0.2

@@ -3488,6 +3488,20 @@ This is useful for multimodal AI models that can reason about visual layout, unl
 
 ## Supervised Sanitizer sessions
 
+Before opening a tab, run `agent-browser sanitizer status` or call
+`browser_discover` with only `category: "sanitizer"`. Ordinary clients need
+no socket argument. The result reports shared installation availability and
+guidance. An unconfigured host has no discovery binding. Only a verified
+inventory can establish absence. Even a compatible installation leaves
+`effectivePolicy` unresolved until a task and profile are bound. Check the
+supervised session before relying on protection. Discovery grants no access
+to rules, private comparisons or operator commands.
+
+In supervised MCP, call `sanitizer_status` without arguments for self-status.
+Only when the trusted host supplies a single-use grant for this task, pass it
+as `delegationId` instead of redeeming it through the CLI. A normal Codex
+conversation alone does not establish that host binding.
+
 Use `snapshot` to get protected accessibility rows and fresh element references.
 Use `get text @e1`, `get value @e1`, `get attr @e1 title`, `get html @e1`,
 `is visible @e1`, `fill @e1 hello`, `type @e1 world` or `click @e1` with an
@@ -3507,8 +3521,23 @@ If a previously available status read fails, the dashboard clears the displayed
 status and editor link. It retries transient failures up to three times and
 offers **Retry status**. A bound operator can open private previews when the
 supervisor supplies a verified HTTPS `/sanitizer/diagnostics` URL on the editor
-origin. The shared editor supports rules scoped by application and URL or page
-title. Profile-specific rules require support from Sanitizer.
+origin. Open **Rules and lists** to edit the saved draft in the shared editor.
+With a linked-rules-compatible Sanitizer, assign lists to applications and
+stable profiles and scope them by site, URL pattern or page title. Review every
+affected application and profile and the version history before applying a
+linked change. **Rollback linked rules** restores its previous rules in one step.
+In **Diagnostics and previews**, choose **Compare selected tab** to see the same
+original DOM text, accessibility snapshot and screenshot beside the active and
+saved draft results, with matching rules and processing times. Only the bound
+human operator can open this preview.
+
+In a Native viewer with the contextual integration mounted, choose the
+**Sanitizer** shield to open the shared editor for the browser's current page.
+The viewer's settings also offer **Compare protections** to the bound owner.
+After switching tabs, navigating or reconnecting, return to the viewer and
+open the shield again. A stale editor session refuses further requests.
+The existing authenticated desktop stays available while integration is off
+or the Sanitizer service is unreachable.
 
 In **Protection settings**, the master switch controls integration across
 all profiles. With the master off, supervised sessions can resume ordinary

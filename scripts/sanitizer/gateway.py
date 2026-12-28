@@ -119,6 +119,7 @@ class Runtime:
                 raise ValueError("conflicting runtime mode")
             if not _allowed(session._authorize, enabled) or generation != self._generation:
                 raise ValueError("session admission refused")
+            session._bind_host(session._host)
             self._sessions.add(session)
 
     def _close(self, session):
@@ -138,8 +139,8 @@ class Runtime:
                 raise ValueError("fresh isolated session required")
             if any(policy.effective(member.profile) != enabled for member in self._sessions):
                 raise ValueError("conflicting runtime mode")
+            session._bind_host(host)
             self._policy = policy
-            session._host = host
             self._generation += 1
 
 
@@ -167,6 +168,12 @@ class Session:
         self._override_identity = None
         requested = None if policy is _DEFAULT_POLICY else policy
         runtime._admit(self, requested)
+
+    def _bind_host(self, host):
+        bind_profile = getattr(host, "bind_profile", None)
+        if callable(bind_profile):
+            bind_profile(self.profile)
+        self._host = host
 
     @property
     def profile(self):

@@ -64,13 +64,63 @@ optional `preview_url` argument. Supply it only when the editor and preview
 are bound to the same verified owner, browser and tab as `OperatorStatus`.
 The mount's principal must revalidate the authenticated human and exact tab
 on each request. Its capture callback must call `compare` on the owning page
-thread and refuse stale targets. The diagnostics page provides a same-origin
-link to fresh, no-store comparisons. Comparison data stays on the private
-operator origin. Use the same service collection for editor and delivery.
-The shared editor supports application and URL/title targeting. Profile
-targeting needs explicit support from Sanitizer before it can be offered.
+thread with the admitted `Session` and authenticated owner client. That
+requires the shared linked-rules `compare` operation and the same owner,
+application, profile, page and environment as protected delivery. The
+supervisor supplies a durable profile ID when admitting the session.
+Agent Browser sends it only to a profile-aware broker. The P318 broker
+continues to deliver with its existing application and page scopes.
+
+The diagnostics page provides a same-origin link to fresh, no-store
+comparisons. For each channel the active collection and saved draft process
+the same original. The explicit preview on the operator origin shows the
+original, both results, matching rules and processing times. The editor's
+ordinary observation endpoint returns no page capture. Use the shared editor
+to assign lists, review affected applications and profiles and inspect version
+history before activation. Its **Rollback linked rules** action restores the
+preceding linked version.
+
+## Bind the contextual shield to the Native viewer
+
+The Native desktop owner calls `viewer_tools(shell, viewer_id)` on its existing
+authenticated viewer response. Pass the opaque viewer lease ID and serve the
+extension on that viewer's existing authenticated HTTPS origin. Provision the
+shared editor's existing per-session CSRF cookie on that origin. If the owner
+integration or expected shell hooks are absent, return the original viewer shell.
+
+Pass `viewer_selection(request, viewer_id)` and `viewer_capture(selection)` to
+the same `handoff.mount`. The selection callback checks that the authenticated
+owner still holds the exact viewer lease, then returns the current attested
+`ViewerSelection` with logical browser, application, session, profile, page
+target, frame, loader, URL, title and selection generation. Derive these
+fields from the Native owner and browser owner. The generation must change on
+selection replacement, including a switch away and back. Retire the prior
+viewer lease on reconnect or revocation. Missing or ambiguous evidence
+returns no selection. This lookup works independently of the Sanitizer
+service and integration settings.
+
+On an explicit comparison request, the capture callback resolves the exact
+bound browser/session and schedules `compare(session, client, selection)` on
+its owning page thread. That comparison also checks the profile and document.
+Contextual management requests recheck the viewer lease and selection; old
+URLs cannot choose a different browser or page. The ordinary contextual
+editor response uses only page scope metadata and starts no capture.
+
+This source hook uses the existing Remote View viewer and authorization.
+Qualification on an installed authenticated viewer and desktop transport is
+tracked in #1042.
 
 ## Bind delegated status to the trusted host
+
+A trusted front end can construct `HostedTask` from `trusted_host` with the
+journal, verified binding, isolated session, absolute installed binary path
+and qualified task deadline. Supply only operator-enrolled standing policy.
+Run `serve()` on the browser thread, await readiness with `wait_ready` and use
+`spawn_agent` for task CLI or MCP processes. The host supplies their connection.
+Call `operator_prompt` only for authenticated input and `task_started` only on
+trusted admission. Deliver a returned command only to the bound task. Close
+the task on completion or cancellation. Installing this adapter alone does
+not connect an external Codex front end to these callbacks.
 
 Create a `DelegationStore` in a supervisor-only private state directory.
 The store uses the host's StableTime client, independently of Sanitizer.
@@ -235,9 +285,10 @@ fixture reads both pinned source revisions from that repository. See
 For the installed workflow, point P318_CLI at a disposable development
 launcher. Set P318_BACKEND to its installed generation binary for the isolated
 HTTP test. Set `P318_VIEWER_SHELL` to the native `web/viewer-shell.html` fixture
-for the browser test of the dashboard and native viewer links.
-Use Remote View revision 8722d047b43f1f8ac6f0c279846cbfb3968384cd for that
-file and put its tests directory on PYTHONPATH for administrator_time_observation.
+for the browser test of the dashboard and Native viewer links. Set
+`P319_VIEWER_CSS` to its `web/viewer.css` to also qualify the toolbar layout.
+Use Remote View revision 8722d047b43f1f8ac6f0c279846cbfb3968384cd for those
+files and put its tests directory on PYTHONPATH for administrator_time_observation.
 Use the provisioned StableTime client configuration through
 REMOTE_VIEW_STABLE_TIME_CONFIG. Run python3 scripts/sanitizer/qualify.py.
 The harness prints synthetic timings in milliseconds and stops on failure.

@@ -107,6 +107,12 @@ class HostSetup(unittest.TestCase):
             observation = broker.capture(Identity("host", *browser.binding), "original")
             self.assertEqual(redeem(self.production, browser_grant, observation), "filtered")
             self.assertEqual(self.status()["lastProtectedDelivery"], 1767225600)
+            with self.operator_worker(inventory=True):
+                with socket.socket(socket.AF_UNIX) as client:
+                    client.settimeout(3)
+                    client.connect(str(self.root / "agent-browser-sanitizer-status.sock"))
+                    with client.makefile("rb") as source:
+                        self.assertEqual(source.read(64), b"compatible\n")
 
         self.assertEqual(self.status()["installation"], "unreachable")
 
@@ -130,7 +136,8 @@ class HostSetup(unittest.TestCase):
                 with connection.makefile("rb") as source:
                     return json.loads(source.readline())
 
-        with subprocess.Popen(command, stderr=subprocess.PIPE) as worker:
+        env = {**os.environ, "XDG_RUNTIME_DIR": str(self.root)}
+        with subprocess.Popen(command, stderr=subprocess.PIPE, env=env) as worker:
             try:
                 for _ in range(100):
                     try:
@@ -149,6 +156,48 @@ class HostSetup(unittest.TestCase):
                     worker.terminate()
                 worker.communicate(timeout=5)
         self.assertFalse(operator_socket.exists())
+
+    def test_discovery_exposes_only_installation_and_tracks_inventory(self):
+        endpoint = self.root / "agent-browser-sanitizer-status.sock"
+
+        def installation():
+            with socket.socket(socket.AF_UNIX) as connection:
+                connection.settimeout(3)
+                connection.connect(str(endpoint))
+                with connection.makefile("rb") as source:
+                    return source.read(64)
+
+        with self.operator_worker(inventory=True):
+            self.assertEqual(installation(), b"unreachable\n")
+            self.document["active"]["protocol"] = 2
+            self.write_inventory()
+            self.assertEqual(installation(), b"incompatible\n")
+            self.document["active"] = None
+            self.write_inventory()
+            self.assertEqual(installation(), b"absent\n")
+        self.assertFalse(endpoint.exists())
+
+    @unittest.skipUnless(os.environ.get("P319_CLI"), "set P319_CLI to the branch binary")
+    def test_ordinary_clients_discover_before_open(self):
+        binary = os.environ["P319_CLI"]
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.root),
+               "XDG_RUNTIME_DIR": str(self.root)}
+        query = dict(jsonrpc="2.0", id=1, method="tools/call",
+                     params=dict(name="browser_discover", arguments=dict(category="sanitizer")))
+        self.document["active"] = None
+        self.write_inventory()
+        with self.operator_worker(inventory=True):
+            cli = subprocess.run([binary, "sanitizer", "status"], env=env, text=True,
+                                 capture_output=True, check=True, timeout=20)
+            status = json.loads(cli.stdout)["result"]
+            self.assertEqual(status["installation"], "absent")
+            self.assertEqual(status["effectivePolicy"], "unresolved")
+            self.assertEqual(set(status), {"installation", "effectivePolicy", "guidance"})
+            mcp = subprocess.run([binary, "mcp", "serve"], env=env, text=True,
+                                 input=json.dumps(query) + "\n", capture_output=True,
+                                 check=True, timeout=60)
+            payload = json.loads(mcp.stdout)["result"]["content"][0]["text"]
+            self.assertEqual(json.loads(payload)["data"], status)
 
     def test_standalone_settings_work_without_a_browser_or_sanitizer_packages(self):
         with self.operator_worker() as request:

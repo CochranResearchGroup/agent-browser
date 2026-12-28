@@ -5340,6 +5340,29 @@ After a reattached browser closes, the service retries exit observations for up 
 
 ## Supervised Sanitizer sessions
 
+In a Native viewer with the contextual integration mounted, choose the
+**Sanitizer** shield to open the shared editor for the browser's current page.
+The viewer's settings also offer **Compare protections** to the bound owner.
+After switching tabs, navigating or reconnecting, return to the viewer and
+open the shield again. A stale editor session refuses further requests.
+The existing authenticated desktop stays available while integration is off
+or the Sanitizer service is unreachable.
+
+
+Before opening a tab, run `agent-browser sanitizer status` or call
+`browser_discover` with only `category: "sanitizer"`. Ordinary clients need
+no socket argument. The result reports shared installation availability and
+guidance. An unconfigured host has no discovery binding. Only a verified
+inventory can establish absence. Even a compatible installation leaves
+`effectivePolicy` unresolved until a task and profile are bound. Check the
+supervised session before relying on protection. Discovery grants no access
+to rules, private comparisons or operator commands.
+
+In supervised MCP, call `sanitizer_status` without arguments for self-status.
+Only when the trusted host supplies a single-use grant for this task, pass it
+as `delegationId` instead of redeeming it through the CLI. A normal Codex
+conversation alone does not establish that host binding.
+
 Use `snapshot` to get protected accessibility rows and fresh element references.
 Use `get text @e1`, `get value @e1`, `get attr @e1 title`, `get html @e1`,
 `is visible @e1`, `fill @e1 hello`, `type @e1 world` or `click @e1` with an
@@ -5357,7 +5380,13 @@ supervisor supplies `OperatorStatus(..., editor_url=...)` with the deployment's
 canonical HTTPS `/editor` URL, without credentials, a query or a fragment.
 If a previously available status read fails, the dashboard clears the displayed
 status and editor link. It retries transient failures up to three times and
-offers **Retry status**.
+offers **Retry status**. A bound operator can use **Rules and lists** to open
+the shared editor, scope lists and review affected applications and profiles.
+**Diagnostics and previews** opens the private comparison for the selected tab
+when a linked-rules-compatible Sanitizer is bound. The owner can review the
+original, active result and saved draft for DOM text, accessibility and the
+screenshot, with rule matches and timings. Agents use their regular protected
+observation commands.
 
 A trusted supervisor can bind a Unix agent process to a private command
 socket with `AGENT_BROWSER_SANITIZER_SOCKET`. Run `agent-browser sanitizer status`

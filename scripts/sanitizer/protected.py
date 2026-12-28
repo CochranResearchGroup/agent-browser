@@ -5,12 +5,17 @@ import stat
 from contextlib import contextmanager
 from pathlib import Path
 
+from sanitizer import delivery
 from sanitizer.agent_browser import _identity
 from sanitizer.delivery import Identity, ON, Refused
 from sanitizer_client import redeem
 from forms import form
 from markup import markup
 from images import screenshot, _activation
+
+
+# The previously qualified P318 broker has no profile-aware capture API.
+_validate_profile = getattr(delivery, "_valid_profile_id", None)
 
 
 class BrowserHost:
@@ -26,6 +31,8 @@ class BrowserHost:
         self.refs = {}
         self.last_delivery = None
         self._reference_version = None
+        self._profile_id = None
+        self._capture_activation = None
         self._reference_scope = None
         self._delivery_version = None
         self._endpoint_identity = None
@@ -33,6 +40,13 @@ class BrowserHost:
         self._inflight_epoch = None
         self._delivery_epoch = None
         self._observed = False
+
+    def bind_profile(self, profile_id):
+        """Accept the supervisor's stable profile once for this browser host."""
+        if (self._profile_id not in (None, profile_id)
+                or (_validate_profile is not None and not _validate_profile(profile_id))):
+            raise ValueError("protected browser profile binding mismatch")
+        self._profile_id = profile_id
 
     def fence_references(self, admission, generation):
         """Keep references valid only within the issuing admission and generation."""
@@ -112,12 +126,19 @@ class BrowserHost:
         finally:
             cdp.detach()
 
-    def deliver(self, key, data, check, *, record=True, **kwargs):
+    def start_delivery(self):
+        self._capture_activation = None
+        return _activation(self.broker, self.identity.user)
+
+    def deliver(self, key, data, check, *, record=True, activation=None):
         check()
-        kwargs.setdefault("activation", self._delivery_version)
-        ref, version = self.broker.capture(
-            self.identity, data, page=dict(url=key[-2], title=key[-1]),
-            with_activation=True, **kwargs)
+        version = self._delivery_version if activation is None else activation
+        if _activation(self.broker, self.identity.user) != version:
+            raise Refused()
+        scope = {"profile_id": self._profile_id} if _validate_profile is not None else {}
+        ref, self._capture_activation = self.broker.capture(
+            self.identity, data, page=dict(url=key[-2], title=key[-1]), context="browser",
+            with_activation=True, activation=self._capture_activation, **scope)
         result = redeem(self.endpoint, self.grant, ref)
         check()
         if record:
@@ -197,7 +218,7 @@ class BrowserHost:
     def dispatch(self, argv):
         if not self.connected():
             raise Refused()
-        version = _activation(self.broker, self.identity.user)
+        version = self.start_delivery()
         if version != self._reference_version:
             self.refs.clear()
         self._delivery_version = version
