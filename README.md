@@ -3573,7 +3573,7 @@ Sanitizer status?” and preauthorized standing policies enter through the
 operator's trusted front end. The agent CLI can redeem grants through its
 session socket. See [the supervisor integration](scripts/sanitizer/README.md).
 
-The [Codex status host](scripts/sanitizer/codex-host.md) can handle a direct
+The [Codex status host](scripts/sanitizer/README.md#trusted-codex-status-host) can handle a direct
 operator turn or an enrolled task start. It runs an isolated Codex turn with
 one status tool. The supervisor redeems the grant privately. An ordinary
 Codex conversation has no operator authority.
