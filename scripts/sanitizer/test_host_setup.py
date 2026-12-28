@@ -14,8 +14,10 @@ from threading import Event
 import time
 import unittest
 
+from gateway import Runtime, Session
 from host_setup import host_setup_diagnostics
-from operator_status import OperatorSetup
+from operator_status import OperatorSettings, OperatorSetup
+from settings import SettingsChange, SettingsStore
 
 
 OWNER = "fixture-owner"
@@ -108,6 +110,29 @@ class HostSetup(unittest.TestCase):
             observation = broker.capture(Identity("host", *browser.binding), "original")
             self.assertEqual(redeem(self.production, browser_grant, observation), "filtered")
             self.assertEqual(self.status()["lastProtectedDelivery"], 1767225600)
+
+            production_socket = self.production
+
+            class BrowserHost:
+                def connected(self):
+                    return True
+
+                def dispatch(self, _argv):
+                    original = broker.capture(Identity("host", *browser.binding), "original")
+                    return redeem(production_socket, browser_grant, original)
+
+            settings = SettingsStore(self.root / "browser-policy", OWNER, clock=lambda: (100, 101))
+            controls = OperatorSettings(settings, profiles=("fixture-profile",))
+            controls.apply(SettingsChange("global", "on"), source="cli")
+            browser_session = Session("fixture-profile", lambda _: "original", host=BrowserHost(),
+                                      runtime=Runtime(isolated=lambda: True, settings=settings))
+            self.assertEqual(browser_session.command(["snapshot"]), {"result": "filtered"})
+            suspended = controls.suspend_global(60, source="cli")["result"]["globalSuspension"]
+            self.assertEqual(browser_session.command(["snapshot"]), {"result": "original"})
+            self.assertEqual(adapter.text("private", "original"), "filtered")
+            controls.revoke_override(suspended["id"])
+            self.assertEqual(browser_session.command(["snapshot"]), {"result": "filtered"})
+
             with self.operator_worker(inventory=True):
                 with socket.socket(socket.AF_UNIX) as client:
                     client.settimeout(3)

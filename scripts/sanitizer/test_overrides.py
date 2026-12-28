@@ -365,7 +365,7 @@ class OverrideTests(unittest.TestCase):
             controls.apply(SettingsChange("global", "on"), source="cli")
             binding = Binding("owner", "agent", "task", "session", "profile")
             agent = DelegatedSession(grants, binding, session(store, "profile"), settings=controls)
-            unrelated = Session("profile", lambda _: "standalone ASBA")
+            unrelated = Session("profile", lambda _: "independent runtime")
             peer = session(store, "profile")
             scheduled_job = session(store, "job-profile")
             ingress = CodexIngress(grants, binding, task_deadline=120, settings=store)
@@ -377,7 +377,7 @@ class OverrideTests(unittest.TestCase):
             self.assertIn("result", agent.command(command))
             self.assertEqual(peer.command(["snapshot"]), {"result": "ordinary"})
             self.assertEqual(scheduled_job.command(["snapshot"]), {"result": "ordinary"})
-            self.assertEqual(unrelated.command(["snapshot"]), {"result": "standalone ASBA"})
+            self.assertEqual(unrelated.command(["snapshot"]), {"result": "independent runtime"})
             suspension = controls.read()["result"]["globalSuspension"]
             self.assertEqual(suspension["expiresAt"], 160)
             self.assertEqual(suspension["remainingSeconds"], 59)
