@@ -166,6 +166,7 @@ class Session:
         self._host = host
         self._reference_scope = object()
         self._override_identity = None
+        self._hosted = False
         requested = None if policy is _DEFAULT_POLICY else policy
         runtime._admit(self, requested)
 
@@ -226,6 +227,13 @@ class Session:
         runtime = self._runtime
         with runtime._lock:
             yield self in runtime._sessions and runtime._available(require_isolation=True)
+
+    def claim_hosted_admission(self):
+        """Reserve an isolated session for exactly one hosted task."""
+        with self.isolated_operation() as isolated:
+            if not isolated or self._hosted:
+                raise ValueError("the task requires a fresh isolated session")
+            self._hosted = True
 
     def has_supervisor_isolation(self):
         """Delegation requires the supervisor to contain ordinary access even when disabled."""
@@ -328,8 +336,8 @@ def serve_command_connection(client, dispatch):
     dispatch(json.loads(line), deliver)
 
 
-def serve(path, session, stop, *, ready=None, close_on_stop=False):
-    """Run on the browser thread. Opt in when this listener owns the admission."""
+def serve(path, session, stop, *, ready=None, on_ready=None, close_on_stop=False):
+    """Run on the browser thread and announce a bound listener before accepting commands."""
     with ExitStack() as lifetime:
         if close_on_stop:
             lifetime.callback(session.close)
@@ -341,6 +349,8 @@ def serve(path, session, stop, *, ready=None, close_on_stop=False):
         server.bind(str(path))
         lifetime.callback(path.unlink, missing_ok=True)
         server.listen(8)
+        if on_ready is not None:
+            on_ready()
         if ready is not None:
             ready.set()
         server.settimeout(0.2)

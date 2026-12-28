@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import tempfile
 from threading import Thread
@@ -24,8 +25,28 @@ class TrustedHostTests(unittest.TestCase):
             standing = StandingStatus("human", "agent", "profile", 150)
             task = HostedTask(journal, binding, session, binary=binary, task_deadline=200,
                               standing_status=standing)
+            with self.assertRaises(ValueError):
+                HostedTask(journal, Binding("human", "peer", "other", "other", "profile"), session,
+                           binary=binary, task_deadline=200)
             env = {"PATH": os.environ["PATH"], "HOME": directory,
                    "AGENT_BROWSER_SANITIZER_SOCKET": f"{directory}/incorrect"}
+
+            def operator_turn(request, *, operator="human"):
+                serve_turn = task.serve_operator_turn
+                host_end, client_end = socket.socketpair()
+                with host_end, client_end:
+                    worker = Thread(target=serve_turn, args=(host_end,),
+                                    kwargs={"authenticated_operator": operator})
+                    worker.start()
+                    try:
+                        client_end.settimeout(5)
+                        client_end.sendall((json.dumps(request) + "\n").encode())
+                        with client_end.makefile("rb") as reply:
+                            return json.loads(reply.readline())
+                    finally:
+                        client_end.shutdown(socket.SHUT_WR)
+                        worker.join(5)
+                        self.assertFalse(worker.is_alive())
 
             def cli(*argv):
                 with task.spawn_agent(argv, env=env, stdout=subprocess.PIPE,
@@ -56,7 +77,7 @@ class TrustedHostTests(unittest.TestCase):
             try:
                 self.assertTrue(task.wait_ready(5))
                 self.assertTrue(peer.wait_ready(5))
-                self.assertIsNone(peer.task_started("peer-start"))
+                self.assertIsNone(peer.take_standing_command())
                 self.assertEqual(cli("sanitizer", "status")[1]["result"]["authority"], "self")
                 self.assertEqual(cli("sanitizer", "status", "--operator")[0], 1)
                 tools = mcp_request("tools/list", {}, task)["tools"]
@@ -68,34 +89,45 @@ class TrustedHostTests(unittest.TestCase):
                     self.assertFalse(mcp({"source": source, "text": "Show Sanitizer status"})["success"])
                 self.assertFalse(mcp({"delegationId": "0" * 32})["success"])
 
-                direct = task.operator_prompt("turn-1", "Can you check the Sanitizer status?")
+                self.assertEqual(operator_turn(
+                    ["turn-1", "Show Sanitizer status"], operator="agent"),
+                    {"refused": True})
+                self.assertEqual(operator_turn(
+                    {"owner": "human", "event": "turn-1", "prompt": "Show Sanitizer status"}),
+                    {"refused": True})
+                direct = operator_turn(["turn-1", "Can you check the Sanitizer status?"])["result"]
                 peer_denied = mcp({"delegationId": direct[-1]}, client=peer)
                 self.assertFalse(peer_denied["success"])
                 self.assertEqual(mcp({}, client=peer)["data"]["authority"], "self")
                 self.assertEqual(cli(*direct)[1]["result"]["authority"], "delegated")
                 self.assertIn("already been used", cli(*direct)[1])
-                self.assertIsNone(task.operator_prompt("turn-1", "Show Sanitizer status"))
-                self.assertIsNone(task.operator_prompt("turn-2", "Show Sanitizer status for all profiles"))
+                self.assertEqual(operator_turn(["turn-1", "Show Sanitizer status"]),
+                                 {"refused": True})
+                self.assertEqual(operator_turn(["turn-2", "Show Sanitizer status for all profiles"]),
+                                 {"refused": True})
 
-                command = task.task_started("start-1")
+                command = task.take_standing_command()
+                self.assertIsNone(task.take_standing_command())
                 denied = mcp({"delegationId": command[-1], "scope": "another-task"})
                 self.assertFalse(denied["success"])
                 self.assertEqual(mcp({"delegationId": command[-1]})["data"]["authority"], "delegated")
                 self.assertFalse(mcp({"delegationId": command[-1]})["success"])
-                pending = task.task_started("start-2")
-                clock = (149, 150)
+                pending = operator_turn(["turn-4", "Show Sanitizer status"])["result"]
+                clock = (199, 200)
                 self.assertFalse(mcp({"delegationId": pending[-1]})["success"])
 
                 audit = journal.audit()
                 self.assertEqual([row["source"] for row in audit if row["outcome"] == "issued"],
-                                 ["direct", "standing", "standing"])
+                                 ["standing", "direct", "direct"])
                 self.assertTrue(all(row["agent"] == "agent" and row["operator"] == "human"
                                     and row["action"] == "status" and row["scope"] == "task"
                                     for row in audit))
                 self.assertEqual(audit[0]["task"], "task")
                 self.assertEqual(audit[0]["session"], "session")
                 self.assertEqual(audit[0]["profile"], "profile")
-                self.assertEqual(audit[0]["expiresAt"], 200)
+                self.assertEqual(audit[0]["expiresAt"], 150)
+                self.assertEqual(next(row["expiresAt"] for row in audit if row["source"] == "direct"),
+                                 200)
                 self.assertNotIn("Can you", json.dumps(audit))
                 self.assertEqual(audit[-1]["outcome"], "expired")
             finally:
@@ -104,6 +136,20 @@ class TrustedHostTests(unittest.TestCase):
                 for thread in threads:
                     thread.join(5)
             self.assertFalse(any(thread.is_alive() for thread in threads))
-            self.assertIsNone(task.operator_prompt("turn-3", "Show Sanitizer status"))
+            self.assertEqual(operator_turn(["turn-3", "Show Sanitizer status"]), {"refused": True})
             with self.assertRaises(RuntimeError):
                 task.spawn_agent(("sanitizer", "status"), env=env)
+            clock = (110, 111)
+            restarted = HostedTask(
+                journal, binding, Session("profile", None, runtime=Runtime(isolated=lambda: True)),
+                binary=binary, task_deadline=200, standing_status=standing,
+            )
+            worker = Thread(target=restarted.serve)
+            worker.start()
+            try:
+                self.assertTrue(restarted.wait_ready(5))
+                self.assertIsNone(restarted.take_standing_command())
+            finally:
+                restarted.close("completed")
+                worker.join(5)
+            self.assertFalse(worker.is_alive())

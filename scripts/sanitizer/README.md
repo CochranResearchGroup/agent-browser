@@ -117,8 +117,12 @@ journal, verified binding, isolated session, absolute installed binary path
 and qualified task deadline. Supply only operator-enrolled standing policy.
 Run `serve()` on the browser thread, await readiness with `wait_ready` and use
 `spawn_agent` for task CLI or MCP processes. The host supplies their connection.
-Call `operator_prompt` only for authenticated input and `task_started` only on
-trusted admission. Deliver a returned command only to the bound task. Close
+After readiness, call `take_standing_command()` once to collect any command
+issued on trusted task admission. For a direct turn the authenticated front
+end sends one JSON line `[canonical_turn_id, raw_prompt]` on a separate
+connected channel. Call `serve_operator_turn(connection, authenticated_operator=owner)`
+with the independently verified owner. Keep this channel private to the front
+end. Forward only a successful reply's `result` command to the bound task. Close
 the task on completion or cancellation. Installing this adapter alone does
 not connect an external Codex front end to these callbacks.
 

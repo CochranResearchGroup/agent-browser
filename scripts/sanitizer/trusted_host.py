@@ -1,4 +1,7 @@
 """Wire a supervisor-admitted task to the installed Agent Browser clients."""
+from dataclasses import astuple
+from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -6,7 +9,8 @@ from tempfile import TemporaryDirectory
 from threading import Event, Lock
 
 from delegation import CodexIngress, DelegatedSession
-from gateway import serve
+from gateway import serve, serve_command_connection
+from settings import identifier
 
 _SOCKET = "AGENT_BROWSER_SANITIZER_SOCKET"
 
@@ -14,20 +18,23 @@ _SOCKET = "AGENT_BROWSER_SANITIZER_SOCKET"
 class HostedTask:
     """Bind one authenticated operator's task to its exact supervised session.
 
-    The trusted front end owns this object. It calls operator_prompt only from
-    its authenticated operator input handler and supplies standing_status from
-    independently authorized enrollment. Agent requests go only to the command
-    listener. The supervisor must prevent access to other tasks, raw browser
-    channels, and the authority journal independently of this transport.
+    The trusted front end owns this object and provides standing_status from
+    independently authorized enrollment. Operator input uses a separately
+    admitted connection. Agent requests go only to the command listener.
+    The supervisor must prevent access to other tasks, raw browser channels,
+    and the authority journal independently of this transport.
     """
 
     def __init__(self, journal, binding, session, *, binary, task_deadline, standing_status=None):
         binary = Path(binary)
         if not binary.is_absolute() or not binary.is_file() or not os.access(binary, os.X_OK):
             raise ValueError("the trusted host requires an absolute installed executable")
-        if type(task_deadline) is not int or not session.has_supervisor_isolation():
-            raise ValueError("the trusted host requires isolated task admission and a deadline")
+        if type(task_deadline) is not int:
+            raise ValueError("the trusted host requires a task deadline")
         self._binary = binary
+        self._operator = binding.operator
+        self._admission_event = "start:" + sha256(json.dumps(astuple(binding)).encode()).hexdigest()
+        self._standing_command = None
         self._session = session
         self._agent = DelegatedSession(journal, binding, session)
         self._ingress = CodexIngress(journal, binding, task_deadline=task_deadline,
@@ -36,22 +43,46 @@ class HostedTask:
         self._ready = Event()
         self._lock = Lock()
         self._socket = None
+        session.claim_hosted_admission()
 
-    def operator_prompt(self, turn_id, text):
-        """Map an authenticated operator turn to its single-use agent command."""
+    def serve_operator_turn(self, connection, *, authenticated_operator):
+        """Accept one turn on a connected input channel held by the trusted front end.
+
+        The front end authenticates the operator independently and supplies its
+        canonical turn ID and raw input, before any agent processing. The returned
+        command belongs in that task's private client. Never connect this handler
+        to an agent-facing listener or derive the operator from framed input.
+        """
+        def dispatch(turn, deliver):
+            if (authenticated_operator != self._operator
+                    or type(turn) is not list or len(turn) != 2
+                    or not identifier(turn[0]) or type(turn[1]) is not str):
+                return deliver({"refused": True})
+            turn_id, prompt = turn
+            event = "turn:" + sha256(turn_id.encode()).hexdigest()
+            with self._lock:
+                command = None
+                if (self._ready.is_set() and not self._stop.is_set()
+                        and self._session.has_supervisor_isolation()):
+                    command = self._ingress.authorized_command(event, prompt)
+            return deliver({"result": command} if command is not None else {"refused": True})
+
+        serve_command_connection(connection, dispatch)
+
+    def _on_listener_bound(self):
         with self._lock:
             if not self._stop.is_set() and self._session.has_supervisor_isolation():
-                return self._ingress.authorized_command(turn_id, text)
-        return None
-
-    def task_started(self, event_id):
-        """Apply enrolled standing status on an authenticated task-start event."""
-        with self._lock:
-            if not self._stop.is_set() and self._session.has_supervisor_isolation():
-                grant = self._ingress.task_started(event_id)
+                grant = self._ingress.task_started(self._admission_event)
                 if grant is not None:
-                    return ["sanitizer", "status", "--delegation-id", grant]
-        return None
+                    self._standing_command = ["sanitizer", "status", "--delegation-id", grant]
+
+    def take_standing_command(self):
+        """Forward the enrolled command once, after this task's listener binds."""
+        with self._lock:
+            if not self._ready.is_set() or self._stop.is_set():
+                return None
+            command, self._standing_command = self._standing_command, None
+            return command
 
     def serve(self):
         """Run the command listener on the owning browser thread."""
@@ -61,7 +92,8 @@ class HostedTask:
                     raise ValueError("task listener has already been started or closed")
                 self._socket = Path(directory) / "agent.sock"
             try:
-                serve(self._socket, self._agent, self._stop, ready=self._ready)
+                serve(self._socket, self._agent, self._stop, ready=self._ready,
+                      on_ready=self._on_listener_bound)
             finally:
                 self.close("cancelled")
 
@@ -87,4 +119,5 @@ class HostedTask:
         with self._lock:
             if not self._stop.is_set():
                 self._stop.set()
+                self._standing_command = None
                 self._agent.task_finished(outcome)
