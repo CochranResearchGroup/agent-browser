@@ -14,9 +14,7 @@ def client_environment(root):
         "PATH": os.environ["PATH"],
         "HOME": str(root),
         "XDG_RUNTIME_DIR": str(root),
-        "AGENT_BROWSER_HOME": str(root / "native"),
-        "AGENT_BROWSER_SOCKET_DIR": str(root / "sock"),
-        "AGENT_BROWSER_EXECUTABLE_PATH": str(root / "no-native-browser"),
+        "TMPDIR": str(root),
     }
 
 
@@ -35,14 +33,14 @@ class InstalledLifecycleTest(unittest.TestCase):
                 self.assertEqual(info.returncode, 0, info.stderr)
                 self.assertIn(text, info.stdout)
             run = subprocess.run(
-                [os.environ["P319_CLI"], "--json", "open", "https://example.invalid/demo"],
+                [os.environ["P319_CLI"], "--json", "open", "http://127.0.0.1:1/private-lifecycle-marker"],
                 env=client_environment(root), capture_output=True, timeout=40, text=True,
             )
             self.assertNotEqual(run.returncode, 0)
             reply = json.loads(run.stdout)
             self.assertEqual(reply["failure"]["code"], "sanitizer_withheld")
-            self.assertNotIn("example.invalid", run.stdout + run.stderr)
-            self.assertFalse((root / "sock").exists())
+            self.assertNotIn("private-lifecycle-marker", run.stdout + run.stderr)
+            self.assertFalse((root / "agent-browser").exists())
 
     def exercise_disposable(self, *, mcp, enabled):
         from concurrent.futures import ThreadPoolExecutor
@@ -256,7 +254,7 @@ class InstalledLifecycleTest(unittest.TestCase):
                 checked.result()
             self.assertEqual(len(opened), 1, "Open replay and mismatches cannot start another browser")
             self.assertEqual(clicks, [1], "Continuation and refused requests cannot replay a click")
-            self.assertFalse((root / "sock").exists(), "Managed clients never enter native fallback")
+            self.assertFalse((root / "agent-browser").exists(), "Managed clients never enter native fallback")
 
     def check_task(self, first, resume, observe, activate, status, close, mismatch, reopen, enabled):
         fields = ("taskId", "profileId", "browserId", "tabId", "targetId")
