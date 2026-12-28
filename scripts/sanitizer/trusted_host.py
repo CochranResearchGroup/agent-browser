@@ -34,6 +34,7 @@ class HostedTask:
         if type(task_deadline) is not int:
             raise ValueError("the trusted host requires a task deadline")
         self._binary = binary
+        self._binding = binding
         self._operator = binding.operator
         self._admission_event = "start:" + sha256(json.dumps(astuple(binding)).encode()).hexdigest()
         self._standing_command = None
@@ -51,6 +52,7 @@ class HostedTask:
         self._ready = Event()
         self._lock = Lock()
         self._socket = None
+        self._managed_spawn = None
         session.claim_hosted_admission()
 
     def serve_operator_turn(self, connection, *, authenticated_operator):
@@ -121,11 +123,41 @@ class HostedTask:
             command, self._standing_command = self._standing_command, None
             return command
 
+    def bind_lifecycle(self, session, *, agent, task, session_id, spawn):
+        """Attach this claim to its exact enrolled seat without opening a second listener.
+
+        The trusted lifecycle supplies its isolated process launcher. Each
+        launched executable must enter the same private XDG runtime as the task.
+        """
+        binding = self._binding
+        if (session is not self._session or (agent, task, session_id) != (
+                binding.agent, binding.task, binding.session) or not callable(spawn)):
+            raise ValueError("trusted host does not match the managed task")
+        with self._lock:
+            if self._socket is not None or self._managed_spawn is not None or self._stop.is_set():
+                raise ValueError("trusted host already bound or closed")
+            self._managed_spawn = spawn
+        try:
+            self._on_listener_bound()
+            self._ready.set()
+        except Exception:
+            self.close("cancelled")
+            raise
+
+    def redeem_lifecycle(self, argv, deliver):
+        """Redeem only the delegated controls of the enrolled task."""
+        if (not self._ready.is_set() or self._stop.is_set() or self._managed_spawn is None
+                or len(argv) < 4 or argv[0] != "sanitizer"
+                or argv[1] not in ("status", "settings", "override", "overrides")
+                or argv[-2] != "--delegation-id"):
+            return deliver({"refused": True})
+        return self._agent._command(argv, deliver)
+
     def serve(self):
         """Run the command listener on the owning browser thread."""
         with TemporaryDirectory(prefix="ab-sanitizer-") as directory:
             with self._lock:
-                if self._socket is not None or self._stop.is_set():
+                if self._socket is not None or self._managed_spawn is not None or self._stop.is_set():
                     raise ValueError("task listener has already been started or closed")
                 self._socket = Path(directory) / "agent.sock"
             try:
@@ -145,6 +177,10 @@ class HostedTask:
                 raise RuntimeError("the task command listener is unavailable")
             agent_env = {key: value for key, value in env.items()
                          if not key.startswith("AGENT_BROWSER_SANITIZER_")}
+            if self._managed_spawn is not None:
+                agent_env.pop("XDG_RUNTIME_DIR", None)
+                return self._managed_spawn([self._binary, *argv], env=agent_env, stdin=stdin,
+                                           stdout=stdout, stderr=stderr)
             agent_env[_SOCKET] = str(self._socket)
             return subprocess.Popen([self._binary, *argv], env=agent_env, stdin=stdin,
                                     stdout=stdout, stderr=stderr)

@@ -232,7 +232,12 @@ class CodexStatusFrontend:
                 return None
         if agent.returncode:
             return None
-        return json.loads(response)["result"]
+        reply = json.loads(response)
+        if type(reply) is not dict:
+            return None
+        if reply.keys() == {"success", "data", "error"} and reply["success"] is True and reply["error"] is None:
+            return reply["data"]
+        return reply.get("result")
 
     def _read_status(self, command):
         payload = self._redeem(command)
