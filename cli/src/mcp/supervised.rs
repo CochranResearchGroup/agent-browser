@@ -21,7 +21,21 @@ const TOOLS: &[ToolSpec] = &[
     ("sanitizer_status", &["sanitizer", "status"], None),
 ];
 
+#[derive(Clone, Copy)]
+enum Connection<'a> {
+    Admitted(&'a OsStr),
+    Managed(Option<&'a OsStr>),
+}
+
 pub(crate) fn run_supervised_stdio(socket: &OsStr) -> i32 {
+    run_stdio(Connection::Admitted(socket))
+}
+
+pub(crate) fn run_managed_stdio(socket: Option<&OsStr>) -> i32 {
+    run_stdio(Connection::Managed(socket))
+}
+
+fn run_stdio(connection: Connection<'_>) -> i32 {
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     let mut frame = Vec::new();
@@ -33,7 +47,7 @@ pub(crate) fn run_supervised_stdio(socket: &OsStr) -> i32 {
             _ => break,
         }
         let reply = match serde_json::from_slice::<Value>(&frame) {
-            Ok(message) => dispatch(socket, &message),
+            Ok(message) => dispatch(connection, &message),
             Err(_) => Some(super::jsonrpc_error(
                 Value::Null,
                 -32700,
@@ -54,7 +68,7 @@ pub(crate) fn run_supervised_stdio(socket: &OsStr) -> i32 {
     1
 }
 
-fn dispatch(socket: &OsStr, message: &Value) -> Option<Value> {
+fn dispatch(connection: Connection<'_>, message: &Value) -> Option<Value> {
     let id = message.get("id")?;
     if message["jsonrpc"] != "2.0" || !(id.is_string() || id.is_i64() || id.is_u64()) {
         return Some(super::jsonrpc_error(
@@ -67,12 +81,18 @@ fn dispatch(socket: &OsStr, message: &Value) -> Option<Value> {
     let result = match message["method"].as_str() {
         Some("initialize") => {
             let mut result = super::initialize_result(message.get("params"));
-            result["instructions"] = json!("The supervisor has already selected the browser. Use browser_snapshot to obtain fresh selectors for element actions.");
+            result["instructions"] = json!(match connection {
+                Connection::Admitted(_) => "The supervisor has already selected the browser. Use browser_snapshot to obtain fresh selectors for element actions.",
+                Connection::Managed(_) => "Use browser_open for the enrolled disposable task. Address browser_continue, observations, actions and browser_close with its returned taskId. Use browser_snapshot to obtain fresh selectors for element actions.",
+            });
             result
         }
         Some("ping") => json!({}),
-        Some("tools/list") => json!({"tools": tool_catalog()}),
-        Some("tools/call") => call(socket, &message["params"]),
+        Some("tools/list") => json!({"tools": match connection {
+            Connection::Admitted(_) => tool_catalog(),
+            Connection::Managed(_) => managed_catalog(),
+        }}),
+        Some("tools/call") => call(connection, &message["params"]),
         Some("resources/list") => json!({"resources": []}),
         Some("resources/templates/list") => json!({"resourceTemplates": []}),
         Some("prompts/list") => json!({"prompts": []}),
@@ -115,6 +135,74 @@ fn tool_catalog() -> Vec<Value> {
         .collect()
 }
 
+fn managed_catalog() -> Vec<Value> {
+    let mut tools = super::workflow::tools()
+        .into_iter()
+        .filter(|tool| {
+            matches!(
+                tool["name"].as_str(),
+                Some("browser_open" | "browser_continue" | "browser_close")
+            )
+        })
+        .collect::<Vec<_>>();
+    for tool in &mut tools {
+        if tool["name"] == "browser_open" {
+            tool["description"] = json!("Open the enrolled disposable automation task. Reuse its exact Open arguments for readback. Use the returned taskId in subsequent calls.");
+            tool["inputSchema"] = json!({"type": "object", "additionalProperties": false,
+                "properties": {
+                    "profileMode":{"const":"disposable"},
+                    "mode":{"const":"automation"},
+                    "taskKey":{"type":"string"},
+                    "requestId":{"type":"string"},
+                    "url":{"type":"string"},
+                    "serviceName":{"type":"string"},
+                    "agentName":{"type":"string"},
+                    "taskName":{"type":"string"}
+                },
+                "required":["profileMode","taskKey","url","serviceName","agentName","taskName"]
+            });
+        } else if tool["name"] == "browser_close" {
+            tool["inputSchema"]["properties"] = json!({
+                "taskId":{"type":"string","minLength":1},
+                "scope":{"const":"task"},
+            });
+        }
+    }
+    let mut page_tools = tool_catalog();
+    for tool in &mut page_tools {
+        tool["inputSchema"]["properties"]["taskId"] = json!({"type": "string", "minLength": 1});
+        if let Some(required) = tool["inputSchema"]["required"].as_array_mut() {
+            required.push(json!("taskId"));
+        }
+        if tool["name"] == "sanitizer_status" {
+            tool["inputSchema"]["properties"] =
+                json!({"taskId": {"type": "string", "minLength": 1}});
+        }
+    }
+    tools.extend(page_tools);
+    tools
+}
+
+fn managed_request(socket: &OsStr, name: &str, params: &Value) -> Option<Value> {
+    let params = params.as_object()?;
+    if params.len() != 2 {
+        return None;
+    }
+    let arguments = params.get("arguments")?.as_object()?;
+    let request = serde_json::to_string(arguments).ok()?;
+    let reply =
+        crate::sanitizer::supervised_request(socket, &["lifecycle", "mcp", name, &request])?;
+    let result = reply.get("result")?;
+    if matches!(name, "browser_open" | "browser_continue" | "browser_close") {
+        return result.as_object().map(|_| result.clone());
+    }
+    project_result(
+        name,
+        result,
+        arguments.get("selector").and_then(Value::as_str),
+    )
+}
+
 fn request(socket: &OsStr, name: &str, params: &Value) -> Option<Value> {
     let params = params.as_object()?;
     if params
@@ -148,7 +236,32 @@ fn request(socket: &OsStr, name: &str, params: &Value) -> Option<Value> {
         _ => return None,
     }
     let reply = crate::sanitizer::supervised_request(socket, &argv)?;
-    let result = reply.get("result")?;
+    project_result(
+        name,
+        reply.get("result")?,
+        parameter.and_then(|_| argv.last().copied()),
+    )
+}
+
+/// Project the existing managed page reply into the normal CLI data object.
+pub(crate) fn managed_cli_data(argv: &[&str], result: Value) -> Option<Value> {
+    let (tool, selector) = match argv {
+        ["snapshot"] => ("browser_snapshot", None),
+        ["screenshot"] => ("browser_screenshot", None),
+        ["get", "title"] => ("browser_get_title", None),
+        ["get", "url"] => ("browser_get_url", None),
+        ["get", "text", selector] => ("browser_get_text", Some(*selector)),
+        ["get", "html", selector] => ("browser_get_html", Some(*selector)),
+        ["get", "value", selector] => ("browser_get_value", Some(*selector)),
+        ["is", "visible", selector] => ("browser_is_visible", Some(*selector)),
+        ["click", selector] => ("browser_click", Some(*selector)),
+        ["eval", _] => return Some(json!({"result": result})),
+        _ => return Some(result),
+    };
+    project_result(tool, &result, selector)
+}
+
+fn project_result(name: &str, result: &Value, selector: Option<&str>) -> Option<Value> {
     match name {
         "browser_snapshot" => snapshot(result),
         "browser_get_title" => Some(json!({"title": result.as_str()?})),
@@ -157,7 +270,7 @@ fn request(socket: &OsStr, name: &str, params: &Value) -> Option<Value> {
         "browser_get_html" => Some(json!({"html": result.as_str()?})),
         "browser_get_value" => Some(json!({"value": result.as_str()?})),
         "browser_is_visible" => Some(json!({"visible": result.as_bool()?})),
-        "browser_click" if result["clicked"] == true => Some(json!({"clicked": argv.last()?})),
+        "browser_click" if result["clicked"] == true => Some(json!({"clicked": selector?})),
         // Protected screenshots are an inline pair. No filesystem path is issued.
         "browser_screenshot" if result["jpeg"].is_string() => Some(result.clone()),
         "sanitizer_status" if result.is_object() => Some(result.clone()),
@@ -165,11 +278,19 @@ fn request(socket: &OsStr, name: &str, params: &Value) -> Option<Value> {
     }
 }
 
-fn call(socket: &OsStr, params: &Value) -> Value {
+fn call(connection: Connection<'_>, params: &Value) -> Value {
     let name = params["name"].as_str().unwrap_or_default();
-    let data = request(socket, name, params);
+    let data = match connection {
+        Connection::Admitted(socket) => request(socket, name, params),
+        Connection::Managed(Some(socket)) => managed_request(socket, name, params),
+        Connection::Managed(None) => None,
+    };
     let is_error = data.is_none();
     let mut reply = json!({"tool": name, "success": !is_error, "data": data, "error": null});
+    if matches!(connection, Connection::Managed(_)) {
+        reply["session"] = json!("supervised");
+        reply["trace"] = json!({});
+    }
     if is_error {
         reply["error"] = json!("Sanitizer withheld this request. Check the supervised session.");
         reply["code"] = json!("sanitizer_withheld");

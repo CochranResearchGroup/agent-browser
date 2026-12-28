@@ -1,6 +1,89 @@
 //! A supervised agent process has one private command socket. Never enter
 //! native dispatch (including daemon, debugger or archive modes) on failure.
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+
+/// Discover the task socket inside a supervisor-provisioned private runtime.
+/// An enrolled directory keeps routing fenced even when its listener is down.
+pub fn managed_socket() -> Option<Result<OsString, ()>> {
+    #[cfg(not(unix))]
+    return None;
+    #[cfg(unix)]
+    {
+        use std::io::ErrorKind;
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        use std::path::PathBuf;
+
+        let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+        if !runtime.is_absolute() {
+            return None;
+        }
+        let directory = runtime.join("ab-san");
+        let enrollment = match directory.symlink_metadata() {
+            Ok(enrollment) => enrollment,
+            Err(error) if error.kind() == ErrorKind::NotFound => return None,
+            Err(_) => return Some(Err(())),
+        };
+        let path = directory.join("task.sock");
+        Some((|| {
+            // SAFETY: geteuid takes no arguments and has no preconditions.
+            let uid = unsafe { libc::geteuid() };
+            let private =
+                |entry: &std::fs::Metadata| entry.uid() == uid && entry.mode() & 0o077 == 0;
+            let root = runtime.symlink_metadata().map_err(|_| ())?;
+            let socket = path.symlink_metadata().map_err(|_| ())?;
+            if root.is_dir()
+                && enrollment.is_dir()
+                && socket.file_type().is_socket()
+                && [&root, &enrollment, &socket].into_iter().all(private)
+            {
+                Ok(path.into_os_string())
+            } else {
+                Err(())
+            }
+        })())
+    }
+}
+
+/// Dispatch the ordinary clients under the managed task admission. Transport
+/// loss or refusal is terminal for this invocation, including lifecycle calls.
+pub fn run_managed(socket: Result<&OsStr, &()>) -> i32 {
+    let (json_flags, args): (Vec<_>, Vec<_>) =
+        std::env::args_os().skip(1).partition(|arg| arg == "--json");
+    if args.as_slice() == ["mcp", "serve"] {
+        return crate::mcp::run_managed_stdio(socket.ok());
+    }
+    let json_mode = !json_flags.is_empty();
+    let reply = socket.ok().and_then(|socket| {
+        let args = args
+            .iter()
+            .map(|arg| arg.to_str())
+            .collect::<Option<Vec<_>>>()?;
+        let argv = ["lifecycle", "cli"]
+            .into_iter()
+            .chain(args.iter().copied())
+            .collect::<Vec<_>>();
+        let mut reply = supervised_request(socket, &argv)?;
+        crate::mcp::managed_cli_data(&args, reply.as_object_mut()?.remove("result")?)
+    });
+    if let Some(data) = reply {
+        println!(
+            "{}",
+            serde_json::json!({"success": true, "data": data, "error": null})
+        );
+        return 0;
+    }
+    let error = "Sanitizer withheld this request. Check the supervised session.";
+    if json_mode {
+        println!(
+            "{}",
+            serde_json::json!({"success": false, "data": null, "error": error,
+            "failure": {"code": "sanitizer_withheld"}})
+        );
+    } else {
+        eprintln!("{error}");
+    }
+    1
+}
 
 pub fn run(socket: OsString) -> i32 {
     #[cfg(unix)]

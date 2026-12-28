@@ -271,6 +271,14 @@ class BrowserHost:
         if argv in (["get", "title"], ["get", "url"]):
             with self.target() as (_, key, check):
                 return self.deliver(key, key[-1] if argv[1] == "title" else key[-2], check)
+        if argv == ["get", "page"]:
+            # Open reports both page fields from one fenced capture.
+            with self.target() as (_, key, check):
+                result = self.deliver(key, {"url": key[-2], "title": key[-1]}, check)
+                if (type(result) is not dict or result.keys() != {"url", "title"}
+                        or any(type(value) is not str for value in result.values())):
+                    raise Refused()
+                return result
         if len(argv) == 3 and argv[:2] == ["get", "html"]:
             return markup(self, argv[2])
         if argv[0] in {"get", "is", "fill", "type"}:

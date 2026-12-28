@@ -253,7 +253,8 @@ class Session:
     def command(self, argv):
         return self._command(argv, lambda response: response)
 
-    def _command(self, argv, deliver):
+    def _command(self, argv, deliver, *, identity_check=None):
+        """Hold any additional owner binding through the same publication fence."""
         refused = {"refused": True}
         if type(argv) is not list or not argv or any(type(s) is not str for s in argv):
             return deliver(refused)
@@ -264,7 +265,8 @@ class Session:
             requires_isolation = enabled or runtime._temporary(self) is not None
             if (not current or self not in runtime._sessions
                     or not runtime._available(require_isolation=requires_isolation)
-                    or runtime._busy):
+                    or runtime._busy
+                    or (identity_check is not None and not _allowed(identity_check))):
                 return deliver(refused)
             if runtime._temporary(self) is not None and not runtime._settings_snapshot.override_clock_qualified:
                 return deliver({"refused": "delegation_clock_unavailable"})
@@ -293,6 +295,7 @@ class Session:
                     if (not current or not runtime._available(require_isolation=requires_isolation)
                             or generation != runtime._generation
                             or not _allowed(self._authorize, enabled)
+                            or (identity_check is not None and not _allowed(identity_check))
                             or generation != runtime._generation
                             or not runtime._mode_agrees(self, enabled)):
                         result = refused

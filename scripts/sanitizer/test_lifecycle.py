@@ -1,0 +1,293 @@
+"""Exercise ordinary CLI and MCP entry points from a private enrolled seat."""
+
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+
+
+def client_environment(root):
+    return {
+        "PATH": os.environ["PATH"],
+        "HOME": str(root),
+        "XDG_RUNTIME_DIR": str(root),
+        "AGENT_BROWSER_HOME": str(root / "native"),
+        "AGENT_BROWSER_SOCKET_DIR": str(root / "sock"),
+        "AGENT_BROWSER_EXECUTABLE_PATH": str(root / "no-native-browser"),
+    }
+
+
+class InstalledLifecycleTest(unittest.TestCase):
+    def test_enrolled_seat_never_falls_back_if_lifecycle_socket_is_unavailable(self):
+        with TemporaryDirectory(prefix="t") as directory:
+            root = Path(directory)
+            route = root / "ab-san"
+            route.mkdir(mode=0o700)
+            with socket.socket(socket.AF_UNIX) as stopped:
+                stopped.bind(str(route / "task.sock"))
+                (route / "task.sock").chmod(0o600)
+            run = subprocess.run(
+                [os.environ["P319_CLI"], "--json", "open", "https://example.invalid/demo"],
+                env=client_environment(root), capture_output=True, timeout=40, text=True,
+            )
+            self.assertNotEqual(run.returncode, 0)
+            reply = json.loads(run.stdout)
+            self.assertEqual(reply["failure"]["code"], "sanitizer_withheld")
+            self.assertNotIn("example.invalid", run.stdout + run.stderr)
+            self.assertFalse((root / "sock").exists())
+
+    def exercise_disposable(self, *, mcp, enabled):
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import ExitStack
+        from dataclasses import replace
+        from select import select
+        from threading import Event
+        from uuid import uuid4
+
+        from playwright.sync_api import sync_playwright
+        from sanitizer.delivery import Broker, Identity
+        from sanitizer.transport import serve as redeem
+        from gateway import Runtime, Session
+        from lifecycle import Admission, BrowserTask, Lifecycle, TaskIdentity, serve
+        from protected import BrowserHost
+        from settings import SettingsChange, SettingsStore
+        from test_clients import start_process
+
+        url = "https://example.invalid/demo"
+        profile = "disposable:p319-fixture"
+        admission = Admission(
+            "task-fixture", "local-fixture", "test-agent", "Disposable workflow", url, profile,
+        )
+        with TemporaryDirectory(prefix="t") as directory, ExitStack() as cleanup:
+            root = Path(directory)
+            env = client_environment(root)
+            settings = SettingsStore(root / "settings.db", "demo")
+            if enabled:
+                settings.change(SettingsChange("profile", "enabled", profile), source="cli")
+            runtime = Runtime(isolated=lambda: True, settings=settings)
+            driver = cleanup.enter_context(sync_playwright())
+            endpoint = str(root / "redeem")
+            broker = None
+            if enabled:
+                broker = Broker(root / "broker", lambda: (10, 11))
+                cleanup.callback(broker.db.close)
+                broker.activate("demo", [{
+                    "name": "Disposable profile only", "app": "agent-browser",
+                    "profile_ids": [profile], "context": "browser",
+                    "rules": [{"search": "MarkerABC", "replace": "Customer"}],
+                }])
+                cleanup.enter_context(redeem(broker, endpoint))
+            opened = []
+            clicks = []
+            wrong_target = Event()
+
+            def launch(admitted):
+                self.assertEqual(admitted, admission)
+                browser = driver.chromium.launch(executable_path="/opt/google/chrome/chrome")
+                cleanup.callback(browser.close)
+                context = browser.new_context()
+                page = context.new_page()
+                def fixture_route(route):
+                    if route.request.url == url:
+                        route.fulfill(
+                            content_type="text/html", body="""<title>Demo MarkerABC</title>
+                            <p>MarkerABC</p>
+                            <button onclick="window.calls=(window.calls||0)+1">Public control</button>""",
+                        )
+                    else:
+                        route.abort()
+
+                context.route("**/*", fixture_route)
+                page.goto(url)
+                process = browser.new_browser_cdp_session()
+                document = context.new_cdp_session(page)
+
+                def identity():
+                    pid = next(x["id"] for x in process.send("SystemInfo.getProcessInfo")["processInfo"]
+                               if x["type"] == "browser")
+                    target = document.send("Target.getTargetInfo")["targetInfo"]["targetId"]
+                    return TaskIdentity(task_id, profile, browser_id, "tab-" + target, target, pid)
+
+                task_id, browser_id = uuid4().hex, uuid4().hex
+                binding = identity()
+                opened.append(binding)
+
+                def ordinary(argv):
+                    if argv == ["get", "url"]:
+                        return page.url
+                    if argv == ["get", "page"]:
+                        return {"url": page.url, "title": page.title()}
+                    if argv == ["snapshot"]:
+                        return {"snapshot": page.locator("body").aria_snapshot(),
+                                "refs": {"e1": {"role": "button", "name": "Public control"}}}
+                    if argv == ["click", "@e1"]:
+                        page.get_by_role("button", name="Public control").click()
+                        return {"clicked": True}
+                    if argv == ["eval", "window.calls"]:
+                        return page.evaluate("window.calls")
+                    raise ValueError("unsupported browser command")
+
+                host = BrowserHost(
+                    broker, Identity("host", "demo", "agent-browser", task_id), page, endpoint,
+                    lambda candidate, title: candidate == url and title == "Demo MarkerABC",
+                ) if broker else None
+                session = Session(profile, ordinary, runtime=runtime, host=host)
+
+                def close():
+                    clicks.append(page.evaluate("window.calls"))
+                    browser.close()
+                    return not browser.is_connected()
+
+                def verify():
+                    current = identity()
+                    return replace(current, target_id="different-target") if wrong_target.is_set() else current
+
+                return BrowserTask(binding, session, verify=verify, close=close)
+
+            lifecycle = Lifecycle(admission, launch=launch, isolated=lambda: True)
+            stop, ready = Event(), Event()
+
+            def cli(*argv, ok=True):
+                reply = subprocess.run([os.environ["P319_CLI"], "--json", *argv], env=env,
+                                       capture_output=True, text=True, timeout=40)
+                parsed = json.loads(reply.stdout)
+                self.assertEqual(reply.returncode, 0 if ok else 1, parsed)
+                self.assertEqual(parsed["success"], ok)
+                if not ok:
+                    self.assertEqual(parsed["failure"]["code"], "sanitizer_withheld")
+                    self.assertNotIn("MarkerABC", reply.stdout + reply.stderr)
+                    return
+                return parsed["data"]
+
+            def check():
+                try:
+                    self.assertTrue(ready.wait(5))
+                    if mcp:
+                        with start_process(env, os.environ["P319_CLI"], "mcp", "serve") as process:
+                            count = 0
+
+                            def rpc(method, params):
+                                nonlocal count
+                                count += 1
+                                process.stdin.write(json.dumps({
+                                    "jsonrpc": "2.0", "id": count, "method": method, "params": params,
+                                }) + "\n")
+                                process.stdin.flush()
+                                self.assertTrue(select([process.stdout], [], [], 40)[0], "MCP reply timed out")
+                                return json.loads(process.stdout.readline())["result"]
+
+                            def call(name, args, *, ok=True):
+                                response = rpc("tools/call", {"name": name, "arguments": args})
+                                self.assertEqual(response["isError"], not ok, response)
+                                reply = json.loads(response["content"][0]["text"])
+                                self.assertEqual(reply["success"], ok)
+                                self.assertEqual(reply["tool"], name)
+                                if not ok:
+                                    self.assertEqual(reply["failure"]["code"], "sanitizer_withheld")
+                                    self.assertNotIn("MarkerABC", json.dumps(response))
+                                    return
+                                return reply["data"]
+
+                            rpc("initialize", {"protocolVersion": "2025-06-18"})
+                            names = {tool["name"] for tool in rpc("tools/list", {})["tools"]}
+                            self.assertTrue({"browser_open", "browser_continue", "browser_close"} <= names)
+                            payload = {
+                                "taskKey": admission.task_key, "profileMode": "disposable", "url": url,
+                                "requestId": admission.task_key, "serviceName": admission.service,
+                                "agentName": admission.agent, "taskName": admission.name,
+                            }
+                            call("browser_open", {**payload, "profile": "other"}, ok=False)
+                            first = call("browser_open", payload)
+                            arguments = {"taskId": first["taskId"]}
+                            resume = lambda **a: call("browser_continue", arguments | a)
+                            observe = lambda: call("browser_snapshot", arguments)
+                            activate = lambda ref: call("browser_click", arguments | {"selector": ref})
+                            status = lambda: call("sanitizer_status", arguments)
+                            close = lambda: call("browser_close", arguments)
+                            def mismatch():
+                                call("browser_continue", {"taskId": "other"}, ok=False)
+                                call("browser_continue", arguments | {"profileId": "other"}, ok=False)
+                                call("browser_close", {"taskId": "other"}, ok=False)
+                                wrong_target.set()
+                                try:
+                                    call("browser_continue", arguments, ok=False)
+                                finally:
+                                    wrong_target.clear()
+
+                            reopen = lambda: call("browser_open", payload)
+                            self.check_task(first, resume, observe, activate, status, close,
+                                            mismatch, reopen, enabled)
+                            call("browser_continue", arguments, ok=False)
+                    else:
+                        cli("open", url + "/other", ok=False)
+                        first = cli("open", url)
+                        resume = lambda **_: cli("continue", first["taskId"])
+                        observe = lambda: cli("snapshot")
+                        activate = lambda ref: cli("click", ref)
+                        status = lambda: cli("sanitizer", "status")
+                        close = lambda: cli("close")
+                        def mismatch():
+                            cli("continue", "other", ok=False)
+                            cli("close", "other", ok=False)
+                            wrong_target.set()
+                            try:
+                                cli("continue", first["taskId"], ok=False)
+                            finally:
+                                wrong_target.clear()
+
+                        reopen = lambda: cli("open", url)
+                        self.check_task(first, resume, observe, activate, status, close,
+                                        mismatch, reopen, enabled)
+                        cli("continue", first["taskId"], ok=False)
+                finally:
+                    stop.set()
+
+            with ThreadPoolExecutor(1) as worker:
+                checked = worker.submit(check)
+                serve(root, lifecycle, stop, ready=ready)
+                checked.result()
+            self.assertEqual(len(opened), 1, "Open replay and mismatches cannot start another browser")
+            self.assertEqual(clicks, [1], "Continuation and refused requests cannot replay a click")
+            self.assertFalse((root / "sock").exists(), "Managed clients never enter native fallback")
+
+    def check_task(self, first, resume, observe, activate, status, close, mismatch, reopen, enabled):
+        fields = ("taskId", "profileId", "browserId", "tabId", "targetId")
+        identity = {field: first[field] for field in fields}
+        self.assertTrue(all(identity.values()))
+        self.assertEqual(identity["profileId"], "disposable:p319-fixture")
+        self.assertEqual(first["title"], "Demo Customer" if enabled else "Demo MarkerABC")
+        self.assertEqual(status()["enabled"], enabled)
+        if enabled:
+            self.assertFalse(status()["inherited"])
+            self.assertTrue(status()["connected"])
+        else:
+            self.assertFalse(status()["connected"])
+        snapshot = observe()
+        self.assertIn("Public control", snapshot["snapshot"])
+        self.assertIn("Customer" if enabled else "MarkerABC", snapshot["snapshot"])
+        if enabled:
+            self.assertNotIn("MarkerABC", json.dumps(snapshot))
+        public = next(key for key, ref in snapshot["refs"].items() if ref["name"] == "Public control")
+        self.assertEqual(activate("@" + public)["clicked"], "@" + public)
+        mismatch()
+        continued = resume()
+        self.assertEqual({field: continued[field] for field in fields}, identity)
+        self.assertEqual(continued["status"], "observed")
+        self.assertTrue(continued["urlObserved"])
+        self.assertGreater(continued["briefing"]["processPid"], 0)
+        self.assertEqual(reopen()["taskId"], first["taskId"])
+        self.assertEqual(close()["disposition"], "browser_closed")
+        self.assertTrue(close()["closed"], "Exact Close replay reads the completed close")
+
+    def test_ordinary_installed_cli_lifecycle(self):
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                self.exercise_disposable(mcp=False, enabled=enabled)
+
+    def test_ordinary_installed_mcp_lifecycle(self):
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                self.exercise_disposable(mcp=True, enabled=enabled)

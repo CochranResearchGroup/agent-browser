@@ -5340,6 +5340,21 @@ After a reattached browser closes, the service retries exit observations for up 
 
 ## Supervised Sanitizer sessions
 
+In a supervisor-enrolled disposable task, run `agent-browser --json open URL`
+and retain the returned `taskId`. Use `agent-browser --json continue TASK_ID`
+to observe the same tab and `agent-browser --json close TASK_ID` to release it.
+With ordinary `agent-browser mcp serve`, use `browser_open` with the enrolled
+disposable task arguments, then pass its `taskId` to `browser_continue`,
+`browser_snapshot`, other page tools and `browser_close`. Continue preserves
+the original target and does not replay input or navigation.
+
+Agent Browser discovers the connection in the isolated runtime the supervisor
+provides. Use `sanitizer status` in the CLI or `sanitizer_status` with the task ID
+in managed MCP to verify effective protection. If the profile has integration
+disabled, the owner’s ordinary browser handlers can serve the same tab without
+the Sanitizer service. The enrolled transport withholds commands if its listener
+is unavailable.
+
 In a Native viewer with the contextual integration mounted, choose the
 **Sanitizer** shield to open the shared editor for the browser's current page.
 The viewer's settings also offer **Compare protections** to the bound owner.
@@ -5349,8 +5364,8 @@ The existing authenticated desktop stays available while integration is off
 or the Sanitizer service is unreachable.
 
 
-Before opening a tab, run `agent-browser sanitizer status` or call
-`browser_discover` with only `category: "sanitizer"`. Ordinary clients need
+Outside an enrolled disposable runtime, run `agent-browser sanitizer status` or
+call `browser_discover` with only `category: "sanitizer"` before opening a tab. Ordinary clients need
 no socket argument. The result reports shared installation availability and
 guidance. An unconfigured host has no discovery binding. Only a verified
 inventory can establish absence. Even a compatible installation leaves
@@ -5358,7 +5373,8 @@ inventory can establish absence. Even a compatible installation leaves
 supervised session before relying on protection. Discovery grants no access
 to rules, private comparisons or operator commands.
 
-In supervised MCP, call `sanitizer_status` without arguments for self-status.
+In an already-admitted legacy MCP session, call `sanitizer_status` without
+arguments for self-status.
 Only when the trusted host supplies a single-use grant for this task, pass it
 as `delegationId` instead of redeeming it through the CLI. A normal Codex
 conversation alone does not establish that host binding.

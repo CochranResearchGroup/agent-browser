@@ -7513,6 +7513,11 @@ Examples:
             r##"
 agent-browser mcp - Browser task workflow over stdio
 
+A supervised disposable task uses the ordinary browser_open, browser_continue,
+and browser_close tools. Use the returned taskId for page tools and status.
+CLI equivalents in the enrolled runtime are open URL, continue TASK_ID, and
+close TASK_ID. Agent Browser discovers the supervisor connection.
+
 Usage:
   agent-browser mcp serve
   agent-browser mcp resources

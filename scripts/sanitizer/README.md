@@ -29,6 +29,65 @@ the existing `POST /api/exec` on its private listener and uses the same
 admission and delivery checks. Node client evaluation is available through
 the gateway when integration is disabled.
 
+## Supervise a disposable task from Open to Close
+
+The authenticated supervisor supplies a fresh, private `XDG_RUNTIME_DIR`
+for one isolated client seat and constructs `Lifecycle(Admission(...),
+launch=..., isolated=...)`. The enrollment binds the application, executing
+agent, task key, expected initial URL and stable disposable profile before
+any request can launch. Supply a positive isolation check that covers the
+original browser, native access paths and the seat's runtime namespace. Keep
+the command route under supervisor control and unreachable from other seats.
+A shared Unix UID alone does not establish agent or operator identity.
+
+The browser owner runs `lifecycle.serve(runtime_directory, lifecycle, stop)`
+on its owning browser thread and waits for readiness. The listener lives at
+`ab-san/task.sock` inside that private runtime. Keep the runtime, owner state
+and browser custody separate from other seats. Agent Browser resolves the
+transport from that standard runtime directory. Neither the CLI command nor
+the MCP client supplies a socket, service grant, debugger endpoint or profile
+policy. Retire the isolated runtime when the seat ends. If the listener fails
+while the seat still exists, its enrollment continues to fence native startup.
+
+The trusted `launch(admission)` callback uses the browser owner's disposable
+launch path and returns a `BrowserTask` with its bound `Session`, stable
+`TaskIdentity`, live owner verifier and scoped close callback. Use that exact
+profile with the owner’s existing settings store. Keep browser credentials
+and processor grants inside the supervisor. Revalidate the original process,
+browser, tab, target and profile in `verify()` throughout the task. The close
+callback reports success only after reading back release of that exact task.
+The launch owner retains responsibility for any partial launch that fails
+before returning the task. An ambiguous launch or close is fenced against a
+second effect. A fresh seat requires a new owner admission.
+
+The ordinary session callback supports `["get", "page"]` returning the current
+`{"url": str, "title": str}` and `["get", "url"]` returning its current URL.
+These are target-bound reads. Protected Open and Continue process the same page
+fields through the session’s current protection and publication checks.
+No page observation bypasses the current policy when the processor is down.
+
+For CLI, use `agent-browser --json open URL`, `agent-browser --json continue
+TASK_ID` and `agent-browser --json close TASK_ID`. Use the returned task ID as
+the continuation identity. For MCP, use the existing `browser_open` with the
+enrolled disposable request, then `browser_continue` and `browser_close` with its
+`taskId`. Use the same `taskId` on snapshots, text, markup, screenshots, clicks
+and `sanitizer_status`. The managed tool catalog is limited to these approved
+task operations and other bounded page reads. Capture references are fresh and
+task-bound. A refusal cannot resolve an earlier action's outcome.
+
+For local qualification, set `P319_CLI` to the exact offline-installed launcher
+and import the supervisor modules from the same package. Run
+`python3 -m unittest -v test_lifecycle` with the synthetic Chromium and
+Sanitizer prerequisites below. The fixture checks both modes, exact continuation,
+a safe control and cleanup. It provisions a separate seat for each case.
+
+The ASBA adapter can keep the existing MCP `tools/call` result contract
+and verify `taskId`, `profileId`, `browserId`, `tabId`, `targetId` and
+`briefing.processPid` against the same admitted task. Review the installed
+provider revision and announced capability set before selecting it.
+The lifecycle does not grant SDK control transfer, raw selectors, operator
+authority or recovery of uncertain input.
+
 ## Running the trusted host
 
 Use a reviewed matching build of the Sanitizer service and restricted client.
