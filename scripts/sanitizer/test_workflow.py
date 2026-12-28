@@ -51,6 +51,27 @@ def invoke(session, operation):
 
 
 class DeliveryTest(unittest.TestCase):
+    def test_reload_after_capture_withholds_pending_cli_observation(self):
+        with fixture() as (session, page, _broker):
+            host = session.host
+            dispatch = host.dispatch
+
+            def reload_after_capture(argv):
+                result = dispatch(argv)
+                page.reload()
+                return result
+
+            host.dispatch = reload_after_capture
+            with self.assertRaisesRegex(ValueError, "command refused"):
+                invoke(session, lambda cli: cli("snapshot"))
+            self.assertIsNone(host.last_delivery)
+
+            host.dispatch = dispatch
+            rows = invoke(session, lambda cli: cli("snapshot"))
+            button = next(row for row in rows if row["role"] == "button")
+            self.assertEqual(button["name"], "Customer")
+            self.assertEqual(host.last_delivery, 10.5)
+
     def test_oversize_does_not_advance_delivery(self):
         with fixture() as (session, _page, _broker):
             dispatch = session.host.dispatch

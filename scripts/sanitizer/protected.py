@@ -2,9 +2,10 @@
 import secrets
 import socket
 import stat
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
+from playwright.sync_api import Error as PlaywrightError
 from sanitizer import delivery
 from sanitizer.agent_browser import _identity
 from sanitizer.delivery import Identity, ON, Refused
@@ -39,6 +40,8 @@ class BrowserHost:
         self._connection_epoch = 0
         self._inflight_epoch = None
         self._delivery_epoch = None
+        self._delivery_resources = None
+        self._recheck_observation = None
         self._observed = False
 
     def bind_profile(self, profile_id):
@@ -101,15 +104,32 @@ class BrowserHost:
             return {"lastDelivery": self.last_delivery, "protection": state}
 
     @contextmanager
-    def target(self):
+    def delivery_scope(self):
+        """Keep document event monitoring alive until the gateway settles delivery."""
+        with ExitStack() as resources:
+            self._delivery_resources = resources
+            try:
+                yield
+            finally:
+                self._delivery_resources = None
+                self._recheck_observation = None
+
+    @contextmanager
+    def target(self, *, observation=True):
         """Fence reloads and same-URL history changes during observation."""
         if (not self.connected()
                 or self._inflight_epoch not in (None, self._connection_epoch)):
             raise Refused()
         epoch = self._connection_epoch
         cdp = self.page.context.new_cdp_session(self.page)
+
+        def detach():
+            with suppress(PlaywrightError):
+                cdp.detach()
+
         changes = []
-        try:
+        with ExitStack() as resources:
+            resources.callback(detach)
             for event in ("frameStartedNavigating", "frameStartedLoading", "frameNavigated",
                           "navigatedWithinDocument", "frameAttached", "javascriptDialogOpening"):
                 cdp.on("Page." + event, lambda _: changes.append(True))
@@ -123,8 +143,9 @@ class BrowserHost:
 
             check()
             yield cdp, key, check
-        finally:
-            cdp.detach()
+            if observation and self._delivery_resources is not None:
+                self._delivery_resources.enter_context(resources.pop_all())
+                self._recheck_observation = check
 
     def start_delivery(self):
         self._capture_activation = None
@@ -157,11 +178,15 @@ class BrowserHost:
                 if (not self.connected() or self._delivery_epoch != self._connection_epoch
                         or version != _activation(self.broker, self.identity.user)):
                     raise Refused()
+                if self._recheck_observation is not None:
+                    self._recheck_observation()
                 timestamp = None
                 if self._observed and version.endswith(":" + ON):
                     low, high = self.broker._now()
                     timestamp = (low + high) / 2
             except Exception:
+                self.refs.clear()
+                self._reference_version = None
                 return deliver({"refused": True})
             response = deliver(result)
             if timestamp is not None:
@@ -198,7 +223,7 @@ class BrowserHost:
 
     def click(self, ref):
         bound, node = self.refs.pop(ref)
-        with self.target() as (cdp, key, check):
+        with self.target(observation=False) as (cdp, key, check):
             if key != bound:
                 raise Refused()
             obj = cdp.send("DOM.resolveNode", {"backendNodeId": node})["object"]

@@ -271,22 +271,26 @@ class Session:
             runtime._busy = True
 
         try:
-            try:
-                result = self._execute(argv, enabled, inherited, host)
-            except Exception:
-                result = refused
-            with runtime._lock, runtime._current_policy() as current:
-                if (not current or not runtime._available(require_isolation=requires_isolation)
-                        or generation != runtime._generation
-                        or not _allowed(self._authorize, enabled)
-                        or generation != runtime._generation
-                        or not runtime._mode_agrees(self, enabled)):
+            with ExitStack() as delivery:
+                scope = getattr(host, "delivery_scope", None)
+                if callable(scope):
+                    delivery.enter_context(scope())
+                try:
+                    result = self._execute(argv, enabled, inherited, host)
+                except Exception:
                     result = refused
-                # Serialize and write while the generation is still current.
-                if (enabled and "result" in result and argv != ["sanitizer", "status"]
-                        and hasattr(host, "publish")):
-                    return host.publish(result, deliver)
-                return deliver(result)
+                with runtime._lock, runtime._current_policy() as current:
+                    if (not current or not runtime._available(require_isolation=requires_isolation)
+                            or generation != runtime._generation
+                            or not _allowed(self._authorize, enabled)
+                            or generation != runtime._generation
+                            or not runtime._mode_agrees(self, enabled)):
+                        result = refused
+                    # Serialize and write while the generation is still current.
+                    if (enabled and "result" in result and argv != ["sanitizer", "status"]
+                            and hasattr(host, "publish")):
+                        return host.publish(result, deliver)
+                    return deliver(result)
         finally:
             with runtime._lock:
                 runtime._busy = False
