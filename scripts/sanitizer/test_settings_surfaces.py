@@ -95,6 +95,17 @@ class SettingsSurfaces(unittest.TestCase):
                                      environment=agent_env).returncode, 1)
                 self.assertEqual(owner("revoke", override_id, command="overrides")["temporaryOverrides"], [])
                 self.assertEqual(cli("eval", "document.title", environment=agent_env).returncode, 1)
+                denied_suspend = cli("sanitizer", "overrides", "suspend", "60", "--operator",
+                                     environment=agent_env)
+                self.assertEqual(denied_suspend.returncode, 1)
+                suspended = owner("suspend", "60", command="overrides")["globalSuspension"]
+                self.assertEqual(suspended["expiresAt"], 160)
+                self.assertEqual(cli("eval", "document.title", environment=agent_env).returncode, 0)
+                history = owner("activity", command="overrides")["activity"]
+                self.assertEqual((history[-1]["operator"], history[-1]["action"], history[-1]["source"]),
+                                 ("owner", "suspend-global", "cli"))
+                self.assertIsNone(owner("master", "on")["globalSuspension"])
+                self.assertEqual(cli("eval", "document.title", environment=agent_env).returncode, 1)
             finally:
                 stop.set()
                 agent_thread.join(5)
@@ -232,6 +243,21 @@ class SettingsSurfaces(unittest.TestCase):
                     if native_stream:
                         code, cache, response = call("POST", headers=HEADERS, body=json.dumps(revoke))
                         self.assertEqual((code, cache, response["temporaryOverrides"]), (200, "no-store", []))
+                        suspend = dict(setting="suspend-global", value="60", revision=response["revision"])
+                        self.assertEqual(call("POST", cookie="fixture=agent", headers=HEADERS,
+                                              body=json.dumps(suspend))[0], 404)
+                        code, cache, response = call("POST", headers=HEADERS, body=json.dumps(suspend))
+                        self.assertEqual((code, cache), (200, "no-store"))
+                        self.assertEqual(response["globalSuspension"]["expiresAt"], 160)
+                        self.assertFalse(response["profiles"]["default"]["effectiveEnabled"])
+                        self.assertEqual(response["activity"][-1]["action"], "suspend-global")
+                        revoke_suspension = dict(setting="revoke-override",
+                                                 value=response["globalSuspension"]["id"],
+                                                 revision=response["revision"])
+                        code, cache, response = call("POST", headers=HEADERS, body=json.dumps(revoke_suspension))
+                        self.assertEqual((code, cache, response["globalSuspension"]), (200, "no-store", None))
+                        self.assertEqual(response["activity"][-1]["outcome"], "revoked")
+                        self.assertTrue(response["profiles"]["default"]["effectiveEnabled"])
                     else:
                         self._dashboard_panel(root, call)
                 finally:
@@ -301,7 +327,20 @@ class SettingsSurfaces(unittest.TestCase):
                     choice.select_option("enabled")
                     expect(choice).to_have_value("enabled")
                     expect(page.get_by_text("Settings saved.", exact=True)).to_be_visible()
+                    standing = page.get_by_label("Standing task instruction")
+                    standing.select_option("disabled")
+                    expect(standing).to_have_value("disabled")
+                    self.assertEqual(call()[2]["standingOverrides"], {"default": "disabled"})
+                    standing.select_option("inherit")
+                    expect(standing).to_have_value("inherit")
                     page.get_by_role("tab", name="Protection settings").click()
+                    page.get_by_role("button", name="Suspend across Agent Browser").click()
+                    expect(page.get_by_role("button", name="Re-enable Sanitizer now")).to_be_visible()
+                    self.assertEqual(call()[2]["globalSuspension"]["expiresAt"], 400)
+                    expect(page.get_by_text("Global suspension authorized by demo.", exact=False)).to_be_visible()
+                    page.get_by_role("button", name="Re-enable Sanitizer now").click()
+                    expect(page.get_by_role("button", name="Turn master switch off")).to_be_visible()
+                    self.assertIsNone(call()[2]["globalSuspension"])
                     page.get_by_role("button", name="Turn master switch off").click()
                     expect(page.get_by_role("button", name="Turn master switch on")).to_be_visible()
                     page.get_by_role("tab", name="Profiles and applications").click()

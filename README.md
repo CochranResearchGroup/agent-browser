@@ -3488,8 +3488,8 @@ This is useful for multimodal AI models that can reason about visual layout, unl
 
 ## Supervised Sanitizer sessions
 
-Before opening a tab, run `agent-browser sanitizer status` or call
-`browser_discover` with only `category: "sanitizer"`. Ordinary clients need
+Outside an enrolled disposable runtime, run `agent-browser sanitizer status` or
+call `browser_discover` with only `category: "sanitizer"` before opening a tab. Ordinary clients need
 no socket argument. The result reports shared installation availability and
 guidance. An unconfigured host has no discovery binding. Only a verified
 inventory can establish absence. Even a compatible installation leaves
@@ -3497,7 +3497,8 @@ inventory can establish absence. Even a compatible installation leaves
 supervised session before relying on protection. Discovery grants no access
 to rules, private comparisons or operator commands.
 
-In supervised MCP, call `sanitizer_status` without arguments for self-status.
+In an already-admitted legacy MCP session, call `sanitizer_status` without
+arguments for self-status.
 Only when the trusted host supplies a single-use grant for this task, pass it
 as `delegationId` instead of redeeming it through the CLI. A normal Codex
 conversation alone does not establish that host binding.
@@ -3548,13 +3549,30 @@ choice and effective integration setting. Use the selected tab’s status to
 verify protection on that tab. The operator supervisor keeps the settings in
 private state across executable updates and rollbacks.
 
+### Disposable task lifecycle
+
+In a supervisor-enrolled disposable task, run `agent-browser --json open URL`
+and retain the returned `taskId`. Use `agent-browser --json continue TASK_ID`
+to observe the same tab and `agent-browser --json close TASK_ID` to release it.
+With ordinary `agent-browser mcp serve`, use `browser_open` with the enrolled
+disposable task arguments, then pass its `taskId` to `browser_continue`,
+`browser_snapshot`, other page tools and `browser_close`. Continue preserves
+the original target and does not replay input or navigation.
+
+Agent Browser discovers the connection in the isolated runtime the supervisor
+provides. Use `sanitizer status` in the CLI or `sanitizer_status` with the task ID
+in managed MCP to verify effective protection. If the profile has integration
+disabled, the owner’s ordinary browser handlers can serve the same tab without
+the Sanitizer service. The enrolled transport withholds commands if its listener
+is unavailable.
+
 A trusted supervisor can bind a Unix agent process to a private command
 socket with `AGENT_BROWSER_SANITIZER_SOCKET`. Run `agent-browser sanitizer status`
 to check integration, profile inheritance and connection status. The supervisor
 applies the effective setting before delivering observations. Protected mode requires an
 explicit supervisor isolation check covering the runtime's ordinary access
-paths. An unset socket preserves ordinary native startup. An unreachable
-configured socket refuses commands. If the protected service disconnects,
+paths. Clients outside a lifecycle enrollment use ordinary native startup when no
+legacy socket is configured. An unreachable configured socket refuses commands. If the protected service disconnects,
 status reports **Unavailable · Blocked** and retains the last successful
 protected delivery time.
 
@@ -3589,10 +3607,28 @@ single-use settings grant from the trusted operator front end. For example,
 has no independent settings authority. Refresh element references after a
 change.
 
-Tell the trusted Codex host “Temporarily disable Sanitizer” for the current
-task, or explicitly request session, profile or global scope. The host
-issues one exact `sanitizer override on|off SCOPE --delegation-id ID`
-command. Every scope stays bound to the executing agent. A conflicting
+“Temporarily disable Sanitizer” defaults to the current task. Ask the
+trusted instruction host for a session or profile exception to change that
+scope. “Temporarily disable Sanitizer globally for this agent” applies
+across that agent's profiles. Redeem only the exact host-issued command.
+A trusted Codex frontend with operator controls can apply these changes
+offline. The host redeems the exact instruction without a model turn.
+
+An explicit global disable applies across Agent Browser agents, profiles
+and jobs. It leaves unrelated ASBA work alone. To suspend for one minute,
+ask the trusted instruction host “Disable Sanitizer globally for 1 minute”
+or use `agent-browser sanitizer overrides suspend 60 --operator` on the
+private operator connection. Enter 1 to 86400 seconds. The dashboard shows
+the countdown. The original deadline survives restart. If trusted time
+cannot confirm the suspension, protection resumes according to saved settings.
+Use `agent-browser sanitizer settings master on --operator` to end it early.
+
+In Protection settings, edit standing task instructions by profile and
+filter activity by scope or outcome. Use
+`agent-browser sanitizer overrides activity --operator` for the latest
+100 entries without observation content.
+
+A conflicting
 override needs an isolated browser runtime before it can affect delivery.
 Completion, cancellation, expiry and revocation restore the current
 preferences, including subsequent settings changes.

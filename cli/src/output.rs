@@ -7513,6 +7513,11 @@ Examples:
             r##"
 agent-browser mcp - Browser task workflow over stdio
 
+A supervised disposable task uses the ordinary browser_open, browser_continue,
+and browser_close tools. Use the returned taskId for page tools and status.
+CLI equivalents in the enrolled runtime are open URL, continue TASK_ID, and
+close TASK_ID. Agent Browser discovers the supervisor connection.
+
 Usage:
   agent-browser mcp serve
   agent-browser mcp resources
@@ -8575,6 +8580,9 @@ Environment:
                                   Protected mode requires supervisor isolation.
                                   Conflicting modes on a shared browser withhold commands.
                                   Get fresh references after a mode change.
+                                  Owner: sanitizer overrides suspend SECONDS --operator (1 to 86400).
+                                  Use sanitizer overrides activity --operator to inspect changes.
+                                  Use sanitizer settings master on --operator to end a suspension.
                                   Unsupported commands are withheld.
   AGENT_BROWSER_SANITIZER_DASHBOARD_SOCKET  Private Unix listener for a supervised dashboard backend.
   AGENT_BROWSER_SANITIZER_DASHBOARD_AGENT   Verified ingress username for that backend.

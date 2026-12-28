@@ -24,7 +24,7 @@ mod native_policy_tests;
 mod playbooks;
 mod profile_duplicate;
 mod supervised;
-pub(crate) use supervised::run_supervised_stdio;
+pub(crate) use supervised::{managed_cli_data, run_managed_stdio, run_supervised_stdio};
 #[cfg(all(test, target_os = "linux"))]
 mod session_history_cost_tests;
 mod task_operations;

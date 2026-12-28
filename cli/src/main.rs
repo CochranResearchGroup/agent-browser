@@ -2204,6 +2204,9 @@ fn exit_close_identity_failure(error: &str, json_mode: bool) -> ! {
 }
 
 fn main() {
+    if let Some(socket) = sanitizer::managed_socket() {
+        exit(sanitizer::run_managed(socket.as_deref()));
+    }
     if let Some(socket) = env::var_os("AGENT_BROWSER_SANITIZER_SOCKET") {
         let args = env::args_os().skip(1).collect::<Vec<_>>();
         if args.as_slice() == ["mcp", "serve"] {

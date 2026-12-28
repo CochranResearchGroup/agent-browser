@@ -1,17 +1,21 @@
 """Exercise real redemption listener loss on a retained Chromium tab."""
 
 from contextlib import ExitStack, contextmanager
+from functools import partial
 import os
 from pathlib import Path
 import socket
+from socketserver import StreamRequestHandler, UnixStreamServer
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
 
+from sanitizer.asba import ObservationAdapter
 from sanitizer.delivery import Broker, Identity
 from sanitizer.management import Management
 from sanitizer.transport import serve
+from sanitizer_client import redeem
 
 from delegation import Binding, CodexIngress, DelegatedSession, DelegationStore, serve_operator_cli
 from gateway import Runtime, Session
@@ -37,8 +41,8 @@ class RedemptionListener:
             self.start()
             yield
 
-    def start(self):
-        self.lifetime.enter_context(serve(self.broker, self.endpoint))
+    def start(self, broker=None):
+        self.lifetime.enter_context(serve(self.broker if broker is None else broker, self.endpoint))
 
     def stop_with_stale_socket(self, *, listening=False):
         self.lifetime.close()
@@ -49,8 +53,29 @@ class RedemptionListener:
             stale.listen(8)
         self.lifetime.callback(Path(self.endpoint).unlink)
 
-    def recover(self):
+    def recover(self, broker=None):
         self.lifetime.close()
+        self.start(broker)
+
+    @contextmanager
+    def incompatible(self):
+        """Simulate protocol skew at the replacement browser binding."""
+        class VersionTwo(StreamRequestHandler):
+            def handle(self):
+                self.request.settimeout(1)
+                self.rfile.readline(512)
+                self.wfile.write(b'{"v":2,"refused":true}\n')
+
+        self.lifetime.close()
+        with UnixStreamServer(self.endpoint, VersionTwo) as server:
+            thread = Thread(target=server.serve_forever, args=(0.05,))
+            thread.start()
+            try:
+                yield
+            finally:
+                server.shutdown()
+                thread.join()
+                Path(self.endpoint).unlink()
         self.start()
 
 
@@ -59,6 +84,40 @@ def buttons(run):
 
 
 class OutageTest(unittest.TestCase):
+    def test_listener_restoration_requires_fresh_delivery_for_this_tab(self):
+        listener = RedemptionListener()
+        clock = [10, 11]
+        with (TemporaryDirectory() as directory,
+              fixture(transport=listener.open, clock=lambda: clock) as (session, page, _)):
+            replacement = Broker(Path(directory) / "replacement", lambda: clock)
+            self.addCleanup(replacement.db.close)
+            run = session.command
+            status = OperatorStatus("demo", "browser", "tab", session)
+            retained = buttons(run)[0]["ref"]
+            self.assertEqual(status.command(QUERY)["result"]["lastDelivery"], 10.5)
+
+            clock[:] = [20, 21]
+            listener.recover(replacement)
+            # The v1 listener responds, but this tab's grant belongs to another broker.
+            warning = status.command(QUERY)["result"]
+            self.assertTrue(warning["connected"])
+            self.assertEqual(warning["protection"], "Unavailable · Blocked")
+            self.assertEqual(warning["lastDelivery"], 10.5)
+            self.assertEqual(run(["snapshot"]), REFUSED)
+            self.assertEqual(run(["click", retained]), REFUSED)
+            self.assertEqual(status.command(QUERY)["result"], warning)
+            self.assertIsNone(page.evaluate("window.calls"))
+
+            listener.recover()
+            self.assertEqual(status.command(QUERY)["result"], warning)
+            fresh = buttons(run)[0]
+            self.assertEqual(fresh["name"], "Customer")
+            restored = status.command(QUERY)["result"]
+            self.assertEqual((restored["protection"], restored["lastDelivery"]), ("On", 20.5))
+            self.assertEqual(run(["click", retained]), REFUSED)
+            self.assertEqual(run(["click", fresh["ref"]]), {"result": {"clicked": True}})
+            self.assertEqual(page.evaluate("window.calls"), 1)
+
     def test_listener_loss_withholds_results_and_recovery_requires_fresh_references(self):
         listener = RedemptionListener()
         with fixture(transport=listener.open) as (session, page, _):
@@ -94,7 +153,8 @@ class OutageTest(unittest.TestCase):
             self.assertEqual(page.evaluate("window.calls"), 1)
             restored = status.command(QUERY)["result"]
             self.assertEqual((restored["connected"], restored["protection"], restored["editorUrl"],
-                              restored["previewUrl"]), (True, "On", EDITOR, PREVIEW))
+                              restored["previewUrl"]),
+                             (True, "Unavailable · Blocked", EDITOR, PREVIEW))
 
             click = session.host.click
 
@@ -156,6 +216,55 @@ class OutageTest(unittest.TestCase):
             page.locator("button").evaluate("button => button.style.font = '52px Arial'")
             self.assertIn("jpeg", run(["screenshot"])["result"])
             check(True, "On", 20.5)
+
+    def test_incompatible_browser_binding_can_be_disabled_without_disrupting_asba(self):
+        listener = RedemptionListener()
+        with TemporaryDirectory(prefix="s-") as directory:
+            root = Path(directory)
+            store = SettingsStore(root / "settings", "demo")
+            settings = OperatorSettings(store, profiles=("demo", "other"))
+            self.assertIn("result", settings.apply(
+                SettingsChange("profile", "enabled", "demo"), source="dashboard"))
+            self.assertIn("result", settings.apply(
+                SettingsChange("profile", "disabled", "other"), source="dashboard"))
+            runtime = Runtime(isolated=lambda: True, settings=store)
+            asba_endpoint = str(root / "asba")
+            with (fixture(runtime=runtime, transport=listener.open) as (session, page, broker),
+                  serve(broker, asba_endpoint)):
+                session.ordinary = lambda argv: page.evaluate(argv[1])
+                status = OperatorStatus("demo", "browser", "tab", session, settings=settings)
+                settings_query = dict(owner="demo", action="settings")
+                before = status.command(settings_query)["result"]
+                identity = Identity("agent", "demo", "scrapaper", "unrelated-asba")
+                asba = ObservationAdapter(
+                    partial(broker.capture, Identity("host", *identity.binding)),
+                    partial(redeem, asba_endpoint, broker.grant(identity)),
+                )
+
+                self.assertEqual(asba.text("private", "MarkerABC"), "Customer")
+                self.assertEqual(buttons(session.command)[0]["name"], "Customer")
+                evaluate = ["eval", "document.querySelector('button').textContent"]
+                with listener.incompatible():
+                    blocked = status.command(QUERY)["result"]
+                    self.assertEqual((blocked["connected"], blocked["protection"]),
+                                     (False, "Unavailable · Blocked"))
+                    self.assertEqual(session.command(["snapshot"]), REFUSED)
+                    off = status.command(dict(settings_query, setting="master", value="off",
+                                              revision=before["revision"]))["result"]
+                    self.assertIs(off["masterEnabled"], False)
+                    self.assertEqual(session.command(evaluate), {"result": "MarkerABC"})
+                    self.assertEqual(asba.text("private", "MarkerABC"), "Customer")
+
+                    restored = status.command(dict(settings_query, setting="master", value="on",
+                                                   revision=off["revision"]))["result"]
+                    for field in ("masterEnabled", "globalEnabled", "profiles"):
+                        self.assertEqual(restored[field], before[field])
+                    self.assertEqual(session.command(evaluate), REFUSED)
+                    self.assertEqual(session.command(["snapshot"]), REFUSED)
+                    self.assertEqual(status.command(QUERY)["result"], blocked)
+
+                self.assertEqual(buttons(session.command)[0]["name"], "Customer")
+                self.assertEqual(asba.text("private", "MarkerABC"), "Customer")
 
     @unittest.skipUnless(os.environ.get("P318_CLI") and os.environ.get("P319_CLI"),
                          "set P318_CLI and P319_CLI to the branch binary")

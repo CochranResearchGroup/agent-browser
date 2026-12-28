@@ -5340,6 +5340,21 @@ After a reattached browser closes, the service retries exit observations for up 
 
 ## Supervised Sanitizer sessions
 
+In a supervisor-enrolled disposable task, run `agent-browser --json open URL`
+and retain the returned `taskId`. Use `agent-browser --json continue TASK_ID`
+to observe the same tab and `agent-browser --json close TASK_ID` to release it.
+With ordinary `agent-browser mcp serve`, use `browser_open` with the enrolled
+disposable task arguments, then pass its `taskId` to `browser_continue`,
+`browser_snapshot`, other page tools and `browser_close`. Continue preserves
+the original target and does not replay input or navigation.
+
+Agent Browser discovers the connection in the isolated runtime the supervisor
+provides. Use `sanitizer status` in the CLI or `sanitizer_status` with the task ID
+in managed MCP to verify effective protection. If the profile has integration
+disabled, the owner’s ordinary browser handlers can serve the same tab without
+the Sanitizer service. The enrolled transport withholds commands if its listener
+is unavailable.
+
 In a Native viewer with the contextual integration mounted, choose the
 **Sanitizer** shield to open the shared editor for the browser's current page.
 The viewer's settings also offer **Compare protections** to the bound owner.
@@ -5349,8 +5364,8 @@ The existing authenticated desktop stays available while integration is off
 or the Sanitizer service is unreachable.
 
 
-Before opening a tab, run `agent-browser sanitizer status` or call
-`browser_discover` with only `category: "sanitizer"`. Ordinary clients need
+Outside an enrolled disposable runtime, run `agent-browser sanitizer status` or
+call `browser_discover` with only `category: "sanitizer"` before opening a tab. Ordinary clients need
 no socket argument. The result reports shared installation availability and
 guidance. An unconfigured host has no discovery binding. Only a verified
 inventory can establish absence. Even a compatible installation leaves
@@ -5358,7 +5373,8 @@ inventory can establish absence. Even a compatible installation leaves
 supervised session before relying on protection. Discovery grants no access
 to rules, private comparisons or operator commands.
 
-In supervised MCP, call `sanitizer_status` without arguments for self-status.
+In an already-admitted legacy MCP session, call `sanitizer_status` without
+arguments for self-status.
 Only when the trusted host supplies a single-use grant for this task, pass it
 as `delegationId` instead of redeeming it through the CLI. A normal Codex
 conversation alone does not establish that host binding.
@@ -5428,6 +5444,24 @@ current task and restore current preferences on task completion, cancellation,
 deadline or revocation. The authenticated operator can list and revoke them
 in Protection settings or through `sanitizer overrides --operator` and
 `sanitizer overrides revoke ID --operator` on the private owner connection.
+
+A trusted Codex frontend with operator controls can apply these changes
+offline. The host redeems the exact instruction without a model turn.
+
+An explicit global disable applies across Agent Browser agents, profiles
+and jobs. It leaves unrelated ASBA work alone. To suspend for one minute,
+ask the trusted instruction host “Disable Sanitizer globally for 1 minute”
+or use `agent-browser sanitizer overrides suspend 60 --operator` on the
+private operator connection. Enter 1 to 86400 seconds. The dashboard shows
+the countdown. The original deadline survives restart. If trusted time
+cannot confirm the suspension, protection resumes according to saved settings.
+Use `agent-browser sanitizer settings master on --operator` to end it early.
+
+In Protection settings, edit standing task instructions by profile and
+filter activity by scope or outcome. Use
+`agent-browser sanitizer overrides activity --operator` for the latest
+100 entries without observation content.
+
 If the shared service disconnects, protected observations are withheld. On
 recovery, take a fresh observation on the same tab without replaying an
 uncertain interaction.
