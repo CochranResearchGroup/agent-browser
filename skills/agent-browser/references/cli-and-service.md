@@ -5445,6 +5445,9 @@ deadline or revocation. The authenticated operator can list and revoke them
 in Protection settings or through `sanitizer overrides --operator` and
 `sanitizer overrides revoke ID --operator` on the private owner connection.
 
+A trusted Codex frontend with operator controls can apply these changes
+offline. The host redeems the exact instruction without a model turn.
+
 An explicit global disable applies across Agent Browser agents, profiles
 and jobs. It leaves unrelated ASBA work alone. To suspend for one minute,
 ask the trusted instruction host “Disable Sanitizer globally for 1 minute”

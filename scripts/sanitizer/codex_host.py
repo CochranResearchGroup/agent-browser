@@ -137,13 +137,13 @@ class CodexStatusFrontend:
 
     @classmethod
     def admit(cls, journal, binding, session, *, binary, task_deadline, enrollment, operator,
-              codex, cwd, env, launch_isolated):
+              codex, cwd, env, launch_isolated, settings=None):
         """Resolve owner-enrolled standing status as part of one exact trusted admission."""
         if operator is not None and binding.operator != operator.operator:
             raise ValueError("operator does not own the task admission")
         standing = load_standing_status(enrollment, binding)
         task = HostedTask(journal, binding, session, binary=binary, task_deadline=task_deadline,
-                          standing_status=standing)
+                          standing_status=standing, settings=settings)
         try:
             return cls(task, operator, codex=codex, cwd=cwd, env=env, launch_isolated=launch_isolated)
         except (OSError, RuntimeError, ValueError):
@@ -189,9 +189,17 @@ class CodexStatusFrontend:
             return
 
     def _run(self, command, prompt):
-        if command[:3] != ["sanitizer", "status", "--delegation-id"] or len(command) != 4:
-            return _REFUSED
         try:
+            # Only the authenticated host parser can supply this exact command.
+            # Operator controls work offline and never enter a model turn.
+            if (len(command) >= 6 and command[0] == "sanitizer" and command[1] in ("settings", "override", "overrides")
+                    and command[-2] == "--delegation-id"):
+                applied = self._redeem(command)
+                if type(applied) is dict and applied.get("authority") == "delegated":
+                    return {"result": {"authority": "delegated", "applied": True}}
+                return _REFUSED
+            if command[:3] != ["sanitizer", "status", "--delegation-id"] or len(command) != 4:
+                return _REFUSED
             if _executable_identity(self._codex) != self._identity:
                 return _REFUSED
             with self._launch_isolated(
@@ -213,7 +221,7 @@ class CodexStatusFrontend:
                 subprocess.TimeoutExpired):
             return _REFUSED
 
-    def _read_status(self, command):
+    def _redeem(self, command):
         with self.task.spawn_agent(command, env=self._cli_env, stdout=subprocess.PIPE,
                                     stderr=subprocess.DEVNULL) as agent:
             try:
@@ -224,7 +232,10 @@ class CodexStatusFrontend:
                 return None
         if agent.returncode:
             return None
-        payload = json.loads(response)["result"]
+        return json.loads(response)["result"]
+
+    def _read_status(self, command):
+        payload = self._redeem(command)
         required = ("enabled", "inherited", "connected")
         if (type(payload) is not dict or payload.get("authority") != "delegated"
                 or any(type(payload.get(field)) is not bool for field in required)):

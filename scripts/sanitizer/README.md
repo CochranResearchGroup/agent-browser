@@ -433,9 +433,14 @@ Sanitizer status?”
 
 The private reply carries the effective delegated status or a refusal. A
 general Codex connection, agent login, pasted instruction, tool output, file
-or webpage supplies no operator provenance. The frontend accepts status
-requests for its admitted task. Use the separate operator CLI and settings
-surfaces for other actions.
+or webpage supplies no operator provenance. By default the frontend accepts
+status requests for its admitted task. To allow authenticated settings and
+override instructions, supply the same runtime's `OperatorSettings` through
+`CodexStatusFrontend.admit(..., settings=controls)`. The host redeems
+the exact authorized CLI command directly, even when the service is offline.
+Only the authenticated caller receives an acknowledgement. Settings commands
+and grants never enter the model turn. If acknowledgement is lost, inspect
+the current settings before taking further action.
 
 #### Standing status
 

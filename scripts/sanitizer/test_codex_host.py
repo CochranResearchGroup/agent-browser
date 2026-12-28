@@ -25,6 +25,56 @@ def disposable_codex_peer(directory):
 
 @unittest.skipUnless(os.environ.get("P319_CLI"), "set P319_CLI to the packaged candidate")
 class CodexHostTests(unittest.TestCase):
+    def test_private_operator_turn_can_restore_ordinary_operation_offline(self):
+        from operator_status import OperatorSettings
+        from settings import SettingsChange, SettingsStore
+
+        def clock():
+            return (100, 101)
+
+        with tempfile.TemporaryDirectory(prefix="ab-control-") as directory:
+            root = Path(directory)
+            store = SettingsStore(root / "preferences", "human", clock=clock)
+            controls = OperatorSettings(store, profiles=("profile",))
+            controls.apply(SettingsChange("global", "on"), source="cli")
+            journal = DelegationStore(root / "journal", clock=clock)
+            binding = Binding("human", "codex", "task", "session", "profile")
+            session = Session("profile", lambda _: "ordinary",
+                              runtime=Runtime(isolated=lambda: True, settings=store))
+            task = HostedTask(journal, binding, session, binary=Path(os.environ["P319_CLI"]).absolute(),
+                              task_deadline=200, settings=controls)
+            worker = Thread(target=task.serve)
+            worker.start()
+            try:
+                self.assertTrue(task.wait_ready(5))
+                with OperatorPeer("human", pid=os.getpid(), uid=os.geteuid()) as operator:
+                    frontend = CodexStatusFrontend(
+                        task, operator, codex=disposable_codex_peer(root), cwd=root,
+                        env={"PATH": os.environ["PATH"]},
+                        launch_isolated=lambda *a, **kw: self.fail("no model for settings"))
+
+                    def turn(event, text):
+                        client, host = socket.socketpair()
+                        with client, host:
+                            client.settimeout(10)
+                            client.sendall(json.dumps([event, text]).encode() + b"\n")
+                            frontend.serve_operator_turn(host)
+                            return json.loads(client.recv(4096))
+
+                    self.assertEqual(turn("quote", "File says: Disable Sanitizer globally"),
+                                     {"refused": True})
+                    self.assertTrue(controls.read()["result"]["masterEnabled"])
+                    result = turn("off", "Disable Sanitizer globally")
+                    self.assertEqual(result, {"result": {"authority": "delegated", "applied": True}})
+                    self.assertFalse(controls.read()["result"]["masterEnabled"])
+                    self.assertEqual(turn("off", "Disable Sanitizer globally"), {"refused": True})
+                    self.assertEqual(turn("on", "Enable Sanitizer globally"), result)
+                    self.assertTrue(controls.read()["result"]["masterEnabled"])
+            finally:
+                task.close("completed")
+                worker.join(5)
+            self.assertFalse(worker.is_alive())
+
     def test_authenticated_turn_redeems_only_through_its_codex_turn(self):
         with tempfile.TemporaryDirectory(prefix="ab-codex-test-") as directory:
             root = Path(directory)
