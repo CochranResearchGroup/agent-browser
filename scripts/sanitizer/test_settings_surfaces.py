@@ -308,6 +308,26 @@ class SettingsSurfaces(unittest.TestCase):
                     expect(choice).to_have_value("enabled")
                     self.assertEqual(call()[2]["profiles"]["default"],
                                      {"configured": "enabled", "effectiveEnabled": False})
+                    effective = page.locator("dl").filter(has_text="Effective integration setting").locator("dd")
+                    expect(effective).to_have_text("Disabled")
+                    page.get_by_role("tab", name="Protection settings").click()
+                    page.get_by_role("button", name="Turn master switch on").click()
+                    expect(page.get_by_role("button", name="Turn master switch off")).to_be_visible()
+                    page.get_by_role("tab", name="Profiles and applications").click()
+                    expect(choice).to_have_value("enabled")
+                    expect(effective).to_have_text("Enabled")
+                    choice.select_option("disabled")
+                    expect(effective).to_have_text("Disabled")
+                    choice.select_option("inherit")
+                    expect(effective).to_have_text("Enabled")
+                    self.assertEqual(call()[2]["profiles"]["default"],
+                                     {"configured": "inherit", "effectiveEnabled": True})
+                    page.get_by_role("tab", name="Protection settings").click()
+                    page.get_by_role("button", name="Disable by default").click()
+                    expect(page.get_by_role("button", name="Enable by default")).to_be_visible()
+                    page.get_by_role("tab", name="Profiles and applications").click()
+                    expect(choice).to_have_value("inherit")
+                    expect(effective).to_have_text("Disabled")
                 finally:
                     browser.close()
             finally:
