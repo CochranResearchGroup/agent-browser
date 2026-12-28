@@ -515,6 +515,14 @@ impl BrowserSessionSqliteStore {
         holds
     }
 
+    pub(super) fn has_reap_candidates(&self) -> Result<bool, String> {
+        self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_records WHERE collection IN ('browsers','disposableProfiles') AND owner='')",
+            [],
+            |row| row.get(0),
+        ).map_err(|error| format!("browser_reaper_inventory_unavailable:{error}"))
+    }
+
     pub(super) fn idle_inventory_scope(
         &self,
         browser: &agent_browser_service_model::ManagedBrowserInstance,
@@ -2674,6 +2682,7 @@ mod tests {
                 process: process.clone(),
             },
         );
+        assert!(!store.has_reap_candidates().unwrap());
         store.save_session_state(&state).unwrap();
         session_records::put(
             &store.connection,
@@ -2684,6 +2693,7 @@ mod tests {
         )
         .unwrap();
         let reader = BrowserSessionSqliteStore::open_read_only(&database).unwrap();
+        assert!(reader.has_reap_candidates().unwrap());
         let scope = reader.idle_inventory_scope(&browser).unwrap();
         assert_eq!(scope.browser, browser);
         assert_eq!(scope.process_identity, Some(process));

@@ -710,12 +710,13 @@ pub(crate) fn reap_shared_browser_sessions(
     // Initial launch recovery has no TTL requirement and must run for a vacant owner.
     let _ = super::browser_launch_custody_store::reap_initial_launch_claims();
     reap_browser_session_host(&mut host, || {
-        let state = BrowserSessionSqliteStore::default_sqlite()?.load_session_state()?;
-        if state.browsers.is_empty() && state.disposable_profiles.is_empty() {
+        // Keep one independent connection. A vacant owner needs only an
+        // index probe, and an active one loads its snapshot exactly once here.
+        let store = BrowserSessionSqliteStore::default_sqlite()?;
+        if !store.has_reap_candidates()? {
             return Ok(None);
         }
-        // Maintenance keeps its own connection.
-        let store = SharedSessionStore::separate(BrowserSessionSqliteStore::default_sqlite()?);
+        let store = SharedSessionStore::separate(store);
         load_browser_session_host(store).map(Some)
     })
 }
@@ -1295,6 +1296,9 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         legacy_service_state_path: &Path,
         config: BrowserSessionHostConfig,
     ) -> Result<Self, String> {
+        // Sample before loading. Changes during startup are replayed by the
+        // first refresh, including removals. A log gap still forces a reload.
+        let change_cursor = persistence.change_cursor();
         let previous = persistence.load_session_state()?;
         let mut state = previous.clone();
         state.retention_policy.validate()?;
@@ -1340,7 +1344,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             native_use_cursor: 0,
             selection_projection: false,
             refreshed_revision: None,
-            change_cursor: None,
+            change_cursor,
         })
     }
 
@@ -6799,13 +6803,20 @@ mod tests {
         });
         let mut restarted = None;
         let observed = reap_browser_session_host(&mut restarted, || {
-            BrowserSessionHost::load(
+            let mut loaded = BrowserSessionHost::load(
                 BrowserSessionSqliteStore::open(&directory.0).unwrap(),
                 BrowserSessionEffectAdapter::new(FixtureRuntime::default()),
                 &legacy_path,
                 config,
-            )
-            .map(Some)
+            )?;
+            let before = super::super::browser_session_store::session_snapshot_read_count();
+            loaded.refresh_before_ordinary_command()?;
+            assert_eq!(
+                super::super::browser_session_store::session_snapshot_read_count(),
+                before,
+                "the first maintenance refresh reloaded the snapshot it just read"
+            );
+            Ok(Some(loaded))
         })
         .unwrap();
         // A second pass at the same instant has no expiry or publication to do.
