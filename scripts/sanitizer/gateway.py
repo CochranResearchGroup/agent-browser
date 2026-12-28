@@ -9,6 +9,8 @@ from pathlib import Path
 from threading import RLock
 from types import MappingProxyType
 
+from retained import RetainedObservation, RetainedSource, WITHHELD, record_id
+
 
 @dataclass(frozen=True)
 class Policy:
@@ -154,7 +156,7 @@ class Session:
     """Bind a trusted profile, mode-aware permission check and browser handlers."""
 
     def __init__(self, profile, ordinary, *, policy=_DEFAULT_POLICY, host=None,
-                 runtime=None, authorize=lambda enabled: True):
+                 runtime=None, authorize=lambda enabled: True, retained=None):
         if type(profile) is not str or not profile:
             raise ValueError("missing profile")
         if type(policy) is not Policy:
@@ -165,6 +167,11 @@ class Session:
             # Ordinary sessions need no isolation attestation. Protected
             # admission requires an explicitly supplied supervisor runtime.
             runtime = Runtime(policy, isolated=None)
+        if retained is not None and (
+                type(retained) is not RetainedSource
+                or (runtime._settings is not None and retained.owner != runtime._settings.owner)):
+            raise ValueError("invalid retained observation source")
+        self._retained = retained
         self._profile = profile
         self.ordinary = ordinary
         self._runtime = runtime
@@ -238,6 +245,32 @@ class Session:
         with runtime._lock:
             yield self in runtime._sessions and runtime._available(require_isolation=True)
 
+    def register_original_containment(self, observer):
+        """Only an incident-capable supervisor can host original access."""
+        register = getattr(self._runtime, "observe_containment", None)
+        return callable(register) and register(self, observer)
+
+    def contain_original_exposure(self):
+        """Process a trusted incident notice without sending original bytes."""
+        containment = getattr(self._runtime, "contain", None)
+        if not callable(containment):
+            raise ValueError("original access requires an incident-capable runtime")
+        return containment()
+
+    @contextmanager
+    def original_operation(self, *, expected=None):
+        """Check the exact admission, and fence final publication against changes."""
+        runtime = self._runtime
+        with runtime._lock, runtime._current_policy() as current:
+            stamp = runtime._generation
+            enabled = runtime._mode(self)
+            admitted = (current and self in runtime._sessions and not runtime._busy
+                        and runtime._available(require_isolation=True)
+                        and runtime._mode_agrees(self, enabled) and _allowed(self._authorize, enabled)
+                        and (expected is None or expected == stamp)
+                        and stamp == runtime._generation)
+            yield stamp if admitted else None
+
     def claim_hosted_admission(self):
         """Reserve an isolated session for exactly one hosted task."""
         with self.isolated_operation() as isolated:
@@ -250,19 +283,43 @@ class Session:
         with self.isolated_operation() as isolated:
             return isolated
 
+    @contextmanager
+    def scheduled_policy(self, identity_check):
+        """Serialize scheduled admission or retrieval with the effective policy."""
+        runtime = self._runtime
+        with runtime._lock, runtime._current_policy() as current:
+            enabled = self.enabled
+            generation = runtime._generation
+            temporary = runtime._temporary(self)
+            if (not current or self not in runtime._sessions
+                    or not runtime._available(require_isolation=True)
+                    or (temporary is not None
+                        and not runtime._settings_snapshot.override_clock_qualified)
+                    or not runtime._mode_agrees(self, enabled)
+                    or not _allowed(self._authorize, enabled)
+                    or not _allowed(identity_check)
+                    or generation != runtime._generation):
+                yield None
+            else:
+                yield (generation, enabled), self.host
+
     def command(self, argv):
         return self._command(argv, lambda response: response)
 
-    def _command(self, argv, deliver, *, identity_check=None):
+    def _command(self, argv, deliver, *, identity_check=None, stage=None):
         """Hold any additional owner binding through the same publication fence."""
         refused = {"refused": True}
         if type(argv) is not list or not argv or any(type(s) is not str for s in argv):
             return deliver(refused)
 
+        retained_read = argv[0] == "retained"
+        if retained_read:
+            refused = {"refused": WITHHELD}
         runtime = self._runtime
         with runtime._lock, runtime._current_policy() as current:
             enabled = self.enabled
-            requires_isolation = enabled or runtime._temporary(self) is not None
+            requires_isolation = (enabled or retained_read or stage is not None
+                                  or runtime._temporary(self) is not None)
             if (not current or self not in runtime._sessions
                     or not runtime._available(require_isolation=requires_isolation)
                     or runtime._busy
@@ -274,7 +331,9 @@ class Session:
                 return deliver({"refused": "temporary_override_isolation_required"}
                                if runtime._temporary(self) is not None else refused)
             generation = runtime._generation
-            if not _allowed(self._authorize, enabled) or generation != runtime._generation:
+            if (not _allowed(self._authorize, enabled)
+                    or (identity_check is not None and not _allowed(identity_check))
+                    or generation != runtime._generation):
                 return deliver(refused)
             inherited, host = self.inherited, self.host
             fence = getattr(host, "fence_references", None)
@@ -283,12 +342,22 @@ class Session:
             runtime._busy = True
 
         try:
+            observation = None
             with ExitStack() as delivery:
                 scope = getattr(host, "delivery_scope", None)
                 if callable(scope):
                     delivery.enter_context(scope())
                 try:
-                    result = self._execute(argv, enabled, inherited, host)
+                    if retained_read:
+                        observation = self._select_retained(argv, delivery)
+                        if enabled:
+                            if not callable(getattr(host, "publish", None)):
+                                raise ValueError(WITHHELD)
+                            result = {"result": host.dispatch_retained(observation)}
+                        else:
+                            result = {"result": observation.reply(observation.content(), protected=False)}
+                    else:
+                        result = self._execute(argv, enabled, inherited, host)
                 except Exception:
                     result = refused
                 with runtime._lock, runtime._current_policy() as current:
@@ -296,17 +365,45 @@ class Session:
                             or generation != runtime._generation
                             or not _allowed(self._authorize, enabled)
                             or (identity_check is not None and not _allowed(identity_check))
+                            or (observation is not None and not _allowed(observation.authorized))
                             or generation != runtime._generation
                             or not runtime._mode_agrees(self, enabled)):
                         result = refused
                     # Serialize and write while the generation is still current.
+                    if stage is not None and "result" in result:
+                        def retain(response, host_fence):
+                            if "result" not in response:
+                                return deliver(refused)
+                            return stage(response, (generation, enabled), host_fence)
+
+                        if not enabled:
+                            return retain(result, None)
+                        retain_delivery = getattr(host, "retain_delivery", None)
+                        if callable(retain_delivery):
+                            return retain_delivery(result, retain)
+                        return deliver(refused)
                     if (enabled and "result" in result and argv != ["sanitizer", "status"]
                             and hasattr(host, "publish")):
-                        return host.publish(result, deliver)
+                        def publish(response):
+                            return deliver(refused if retained_read and "result" not in response
+                                           else response)
+
+                        return host.publish(result, publish)
                     return deliver(result)
         finally:
             with runtime._lock:
                 runtime._busy = False
+
+    def _select_retained(self, argv, delivery):
+        if (len(argv) != 3 or argv[1] != "read" or not record_id(argv[2])
+                or self._retained is None
+                or (self._host is not None and self._retained.owner != self._host.identity.user)):
+            raise ValueError(WITHHELD)
+        observation = delivery.enter_context(self._retained.lease(argv[2]))
+        if type(observation) is not RetainedObservation:
+            raise ValueError(WITHHELD)
+        observation.qualify(argv[2], self._retained.owner, self.profile)
+        return observation
 
     def _execute(self, argv, enabled, inherited, host):
         if argv == ["sanitizer", "status"]:

@@ -10,6 +10,9 @@ const responseLimit = 2000001;
 const timeout = 30000;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const refusal = Object.freeze({ refused: true });
+const retainedRefusal = Object.freeze({ refused: "retained_observation_withheld" });
+const retainedPattern = "^[0-9a-f]{32}$";
+const retainedId = new RegExp(retainedPattern);
 const refPattern = "^@e[0-9]{1,20}$";
 const ref = new RegExp(refPattern);
 const expressionLimit = 4096;
@@ -25,6 +28,7 @@ const operations = new Map([
   ["click", { argv: ["click"], needsRef: true }],
   ["screenshot", { argv: ["screenshot"] }],
   ["eval", { argv: ["eval"], ordinaryOnly: true }],
+  ["retained_read", { argv: ["retained", "read"], needsRecord: true }],
 ]);
 
 function hasKeys(value, ...keys) {
@@ -43,6 +47,12 @@ function command(name, args) {
     // The gateway applies current policy at execution and delivery. A catalog
     // read provides discovery only and must never authorize this operation.
     return [...operation.argv, expression];
+  }
+  if (operation.needsRecord) {
+    const { recordId } = args ?? {};
+    if (!hasKeys(args, "recordId") || typeof recordId !== "string"
+        || recordId.length !== 32 || !retainedId.test(recordId)) return undefined;
+    return [...operation.argv, recordId];
   }
   if (!operation.needsRef) return hasKeys(args) ? operation.argv : undefined;
   if (!hasKeys(args, "ref")) return undefined;
@@ -88,7 +98,11 @@ function exchange(socket, argv) {
           return finish(refusal);
         }
         const result = JSON.parse(decoder.decode(bytes));
-        finish(hasKeys(result, "result") ? result : refusal);
+        if (hasKeys(result, "result")) return finish(result);
+        if (hasKeys(result, "refused") && result.refused === retainedRefusal.refused) {
+          return finish(retainedRefusal);
+        }
+        finish(refusal);
       } catch {
         finish(refusal);
       }
@@ -152,7 +166,7 @@ async function serveHttp(request) {
       }
     }
     const body = JSON.stringify(reply);
-    outgoing.writeHead(reply === refusal ? 403 : 200, {
+    outgoing.writeHead(Object.hasOwn(reply, "refused") ? 403 : 200, {
       "Cache-Control": "no-store",
       "Content-Type": "application/json",
       "Content-Length": Buffer.byteLength(body),
@@ -179,8 +193,10 @@ const toolList = [...operations].map(([name, operation]) => ({
     type: "object",
     properties: operation.ordinaryOnly
       ? { expression: { type: "string", minLength: 1, maxLength: expressionLimit } }
+      : operation.needsRecord ? { recordId: { type: "string", pattern: retainedPattern } }
       : operation.needsRef ? { ref: { type: "string", pattern: refPattern } } : {},
-    required: operation.ordinaryOnly ? ["expression"] : operation.needsRef ? ["ref"] : [],
+    required: operation.ordinaryOnly ? ["expression"]
+      : operation.needsRecord ? ["recordId"] : operation.needsRef ? ["ref"] : [],
     additionalProperties: false,
   },
 }));
@@ -213,7 +229,7 @@ async function mcpReply(request, message) {
   return { ...base, result: {
     content: [{ type: "text", text: JSON.stringify(reply) }],
     structuredContent: reply,
-    isError: reply === refusal,
+    isError: Object.hasOwn(reply, "refused"),
   } };
 }
 

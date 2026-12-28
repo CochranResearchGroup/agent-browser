@@ -18,6 +18,24 @@ class IncidentRuntime(Runtime):
         # A late exposure notice can name a delivery made by a departed task.
         self._bindings = set()
         self._quarantined = False
+        self._observers = {}
+
+    def observe_containment(self, session, observer):
+        """Attach a private grant withdrawal to this session's incident fence."""
+        with self._lock:
+            if self._quarantined or session not in self._sessions:
+                return False
+            self._observers.setdefault(session, []).append(observer)
+            return True
+
+    def _close(self, session):
+        with self._lock:
+            observers = self._observers.pop(session, ())
+        try:
+            for observer in observers:
+                observer("cancelled")
+        finally:
+            super()._close(session)
 
     @staticmethod
     def _binding(host):
@@ -25,8 +43,10 @@ class IncidentRuntime(Runtime):
             return None
         return host.broker, host.identity.session
 
-    def open_session(self, profile, ordinary, *, host=None, authorize=lambda enabled: True):
-        return Session(profile, ordinary, host=host, runtime=self, authorize=authorize)
+    def open_session(self, profile, ordinary, *, host=None, authorize=lambda enabled: True,
+                     retained=None):
+        return Session(profile, ordinary, host=host, runtime=self, authorize=authorize,
+                       retained=retained)
 
     def _admit(self, session, requested):
         binding = self._binding(session._host)
@@ -45,11 +65,14 @@ class IncidentRuntime(Runtime):
     def _fence(self, exposed=None):
         with self._lock:
             if self._quarantined or (exposed is not None and exposed not in self._bindings):
-                return ()
+                return (), ()
             self._quarantined = True
             self._usable = False
             self._generation += 1
-            return tuple(binding for binding in self._bindings if binding != exposed)
+            bindings = tuple(binding for binding in self._bindings if binding != exposed)
+            observers = tuple(observer for seat in self._observers.values() for observer in seat)
+            self._observers.clear()
+            return bindings, observers
 
     @staticmethod
     def _revoke(bindings):
@@ -65,10 +88,24 @@ class IncidentRuntime(Runtime):
             raise Refused()
         return tuple(receipts)
 
+    def _contain(self, exposed=None):
+        bindings, observers = self._fence(exposed)
+        failed = False
+        for observer in observers:
+            try:
+                observer("contained")
+            except Exception:
+                # A journal failure cannot restore the quarantined admission.
+                failed = True
+        receipts = self._revoke(bindings)
+        if failed:
+            raise Refused()
+        return receipts
+
     def contain(self):
-        """Fence command delivery, revoke attached sessions and notify via the broker."""
-        return self._revoke(self._fence())
+        """Fence delivery, revoke attached grants and notify via the broker."""
+        return self._contain()
 
     def on_exposure(self, broker, notice):
         """Handle metadata from a trusted broker's post-revocation callback."""
-        return self._revoke(self._fence((broker, notice["session"])))
+        return self._contain((broker, notice["session"]))

@@ -2204,6 +2204,21 @@ fn exit_close_identity_failure(error: &str, json_mode: bool) -> ! {
 }
 
 fn main() {
+    if let Some(_session) = env::var_os("AGENT_BROWSER_SANITIZER_JOB_CLIENT") {
+        if sanitizer::managed_socket().is_some()
+            || env::var_os("AGENT_BROWSER_SANITIZER_SOCKET").is_some()
+        {
+            eprintln!("sanitizer_scheduled_job_withheld");
+            exit(1);
+        }
+        #[cfg(unix)]
+        exit(native::daemon::run_scheduled_client(&_session));
+        #[cfg(not(unix))]
+        {
+            eprintln!("sanitizer_scheduled_job_withheld");
+            exit(1);
+        }
+    }
     if let Some(socket) = sanitizer::managed_socket() {
         exit(sanitizer::run_managed(socket.as_deref()));
     }

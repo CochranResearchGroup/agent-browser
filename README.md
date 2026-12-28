@@ -3513,6 +3513,14 @@ input. Use `get title`,
 Screenshots contain an inline JPEG and metadata. File output, arbitrary
 evaluation and unsupported reads are withheld. Never repeat an uncertain action.
 
+When the supervisor connects a retained record's owner, run
+`agent-browser retained read ID` or call supervised MCP
+`browser_read_retained` with the owner-issued `recordId`. Managed task MCP
+also takes the task's `taskId`. Current rules apply to the original capture
+context, including records created while integration was disabled. The owner
+still checks existing read access. If the read is withheld, ask the authorized
+record owner to verify the original profile, capture and permissions.
+
 The dashboard server can receive a separate private status endpoint through
 `AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET`. An authenticated, bound human
 superuser can inspect the selected tab. To show the editor link, the trusted
@@ -3627,6 +3635,37 @@ In Protection settings, edit standing task instructions by profile and
 filter activity by scope or outcome. Use
 `agent-browser sanitizer overrides activity --operator` for the latest
 100 entries without observation content.
+
+### Limited access to an original capture
+
+Use a separate private task session for an original. The authenticated
+operator can grant one exact capture to the current agent or explicitly
+include verified members of its task team. The host supplies the command
+`agent-browser sanitizer original CAPTURE-ID --delegation-id ID` for
+that session. Never copy the grant, original content or private preview URL
+into shared history or reports. Settings access alone cannot authorize
+a read. Existing source permissions still apply. A changed target, loss of
+membership, revocation or expiry can withhold access.
+
+### Scheduled browser work
+
+In a supervisor-enrolled job, use `snapshot`, `screenshot`, `get title`,
+`get url`, `get text @e1`, `is visible @e1` or `click @e1`. Evaluation
+requires integration to be off. Inspect an existing job with
+`agent-browser service jobs --id ID`. A policy change or loss of task
+custody can withhold the result. Check the outcome before issuing another
+action. Never resubmit an uncertain click.
+
+The supervisor provisions a private worker for one task. It supplies
+`AGENT_BROWSER_SANITIZER_JOB_SOCKET` and the canonical session ID in
+`AGENT_BROWSER_SANITIZER_JOB_BINDING` to the worker. The supervised CLI
+receives the worker's local session name in `AGENT_BROWSER_SANITIZER_JOB_CLIENT`.
+The session name selects the worker and does not confer access. The job
+channel is separate from interactive task enrollment. Agent Browser checks
+policy at scheduling, dispatch and retrieval. Durable job records keep
+terminal metadata and omit observation content.
+
+### Override scope
 
 A conflicting
 override needs an isolated browser runtime before it can affect delivery.

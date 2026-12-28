@@ -73,6 +73,8 @@ pub fn run_managed(socket: Result<&OsStr, &()>) -> i32 {
         return crate::mcp::run_managed_stdio(socket.ok());
     }
     let json_mode = !json_flags.is_empty();
+    let retained_read = matches!(args.as_slice(), [command, action, _]
+        if command == "retained" && action == "read");
     let reply = socket.ok().and_then(|socket| {
         let args = args
             .iter()
@@ -92,17 +94,35 @@ pub fn run_managed(socket: Result<&OsStr, &()>) -> i32 {
         );
         return 0;
     }
-    let error = "Sanitizer withheld this request. Check the supervised session.";
+    let (code, error) = if retained_read {
+        (RETAINED_WITHHELD, RETAINED_RECOVERY)
+    } else {
+        (
+            "sanitizer_withheld",
+            "Sanitizer withheld this request. Check the supervised session.",
+        )
+    };
     if json_mode {
         println!(
             "{}",
             serde_json::json!({"success": false, "data": null, "error": error,
-            "failure": {"code": "sanitizer_withheld"}})
+            "failure": {"code": code}})
         );
     } else {
         eprintln!("{error}");
     }
     1
+}
+
+pub(crate) const RETAINED_WITHHELD: &str = "retained_observation_withheld";
+pub(crate) const RETAINED_RECOVERY: &str =
+    "Ask the authorized record owner to verify the original profile, capture and access. If the source cannot be verified, request a fresh observation within your task.";
+
+pub(crate) fn retained_id(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 pub fn run(socket: OsString) -> i32 {
@@ -255,6 +275,7 @@ fn print_reply(reply: Result<serde_json::Value, Box<dyn std::error::Error>>) -> 
         Some("temporary_override_isolation_required") => {
             "The override conflicts with this browser's mode. Ask the supervisor for an isolated session."
         }
+        Some(RETAINED_WITHHELD) => RETAINED_RECOVERY,
         _ => "Check the supervised session.",
     };
     eprintln!("Sanitizer withheld this request. {reason}");
@@ -789,6 +810,50 @@ fn status_fields(value: &serde_json::Value) -> Option<serde_json::Value> {
         status["previewUrl"] = serde_json::json!(preview.as_str());
     }
     Some(status)
+}
+
+pub(crate) fn supervised_reference(selector: &str) -> Option<&str> {
+    let digits = selector.strip_prefix("@e")?;
+    (!digits.is_empty() && digits.len() <= 20 && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .then_some(&selector[1..])
+}
+
+pub(crate) fn supervised_snapshot(result: &serde_json::Value) -> Option<serde_json::Value> {
+    use serde_json::{json, Map};
+    if let Some(text) = result.as_str() {
+        return Some(json!({"snapshot": text, "refs": {}}));
+    }
+    if result["snapshot"].is_string() && result["refs"].is_object() {
+        return Some(result.clone());
+    }
+    let mut refs = Map::new();
+    let mut lines = Vec::new();
+    for row in result.as_array()? {
+        let role = row["role"].as_str()?;
+        let name = row["name"].as_str().unwrap_or_default();
+        let role = if role
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            role.to_owned()
+        } else {
+            json!(role).to_string()
+        };
+        let mut line = format!("- {role}");
+        if !name.is_empty() {
+            line.push_str(&format!(" {}", json!(name)));
+        }
+        if let Some(reference) = row["ref"].as_str() {
+            let reference = supervised_reference(reference)?;
+            refs.insert(
+                reference.to_owned(),
+                json!({"role": row["role"], "name": name}),
+            );
+            line.push_str(&format!(" [ref={reference}]"));
+        }
+        lines.push(line);
+    }
+    Some(json!({"snapshot": lines.join("\n"), "refs": refs}))
 }
 
 #[cfg(test)]

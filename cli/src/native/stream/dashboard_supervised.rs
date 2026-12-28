@@ -164,7 +164,7 @@ mod unix {
                 | ["get", "text" | "html" | "value", _]
                 | ["is", "visible", _]
                 | ["click" | "eval", _]
-        )
+        ) || matches!(args.as_slice(), ["retained", "read", id] if crate::sanitizer::retained_id(id))
     }
 }
 

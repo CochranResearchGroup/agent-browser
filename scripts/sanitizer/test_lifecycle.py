@@ -44,7 +44,7 @@ class InstalledLifecycleTest(unittest.TestCase):
 
     def exercise_disposable(self, *, mcp, enabled):
         from concurrent.futures import ThreadPoolExecutor
-        from contextlib import ExitStack
+        from contextlib import ExitStack, nullcontext
         from dataclasses import replace
         from select import select
         from threading import Event
@@ -56,11 +56,13 @@ class InstalledLifecycleTest(unittest.TestCase):
         from gateway import Runtime, Session
         from lifecycle import Admission, BrowserTask, Lifecycle, TaskIdentity, serve
         from protected import BrowserHost
+        from retained import RetainedObservation, RetainedSource
         from settings import SettingsChange, SettingsStore
         from test_clients import start_process
 
         url = "https://example.invalid/demo"
         profile = "disposable:p319-fixture"
+        retained_id = "7" * 32
         admission = Admission(
             "task-fixture", "local-fixture", "test-agent", "Disposable workflow", url, profile,
         )
@@ -137,7 +139,13 @@ class InstalledLifecycleTest(unittest.TestCase):
                     broker, Identity("host", "demo", "agent-browser", task_id), page, endpoint,
                     lambda candidate, title: candidate == url and title == "Demo MarkerABC",
                 ) if broker else None
-                session = Session(profile, ordinary, runtime=runtime, host=host)
+                retained_text = page.locator("p").inner_text()
+                retained = RetainedObservation(
+                    retained_id, "history", "text/plain", "demo", profile, page.url, page.title(),
+                    lambda: retained_text, lambda: not wrong_target.is_set())
+                source = RetainedSource("demo", lambda record: nullcontext(
+                    retained if record == retained_id else None))
+                session = Session(profile, ordinary, runtime=runtime, host=host, retained=source)
 
                 def close():
                     clicks.append(page.evaluate("window.calls"))
@@ -153,14 +161,14 @@ class InstalledLifecycleTest(unittest.TestCase):
             lifecycle = Lifecycle(admission, launch=launch, isolated=lambda: True)
             stop, ready = Event(), Event()
 
-            def cli(*argv, ok=True):
+            def cli(*argv, ok=True, code="sanitizer_withheld"):
                 reply = subprocess.run([os.environ["P319_CLI"], "--json", *argv], env=env,
                                        capture_output=True, text=True, timeout=40)
                 parsed = json.loads(reply.stdout)
                 self.assertEqual(reply.returncode, 0 if ok else 1, parsed)
                 self.assertEqual(parsed["success"], ok)
                 if not ok:
-                    self.assertEqual(parsed["failure"]["code"], "sanitizer_withheld")
+                    self.assertEqual(parsed["failure"]["code"], code)
                     self.assertNotIn("MarkerABC", reply.stdout + reply.stderr)
                     return
                 return parsed["data"]
@@ -182,14 +190,14 @@ class InstalledLifecycleTest(unittest.TestCase):
                                 self.assertTrue(select([process.stdout], [], [], 40)[0], "MCP reply timed out")
                                 return json.loads(process.stdout.readline())["result"]
 
-                            def call(name, args, *, ok=True):
+                            def call(name, args, *, ok=True, code="sanitizer_withheld"):
                                 response = rpc("tools/call", {"name": name, "arguments": args})
                                 self.assertEqual(response["isError"], not ok, response)
                                 reply = json.loads(response["content"][0]["text"])
                                 self.assertEqual(reply["success"], ok)
                                 self.assertEqual(reply["tool"], name)
                                 if not ok:
-                                    self.assertEqual(reply["failure"]["code"], "sanitizer_withheld")
+                                    self.assertEqual(reply["failure"]["code"], code)
                                     self.assertNotIn("MarkerABC", json.dumps(response))
                                     return
                                 return reply["data"]
@@ -205,6 +213,11 @@ class InstalledLifecycleTest(unittest.TestCase):
                             call("browser_open", {**payload, "profile": "other"}, ok=False)
                             first = call("browser_open", payload)
                             arguments = {"taskId": first["taskId"]}
+                            retained_args = {**arguments, "recordId": retained_id}
+                            retained = call("browser_read_retained", retained_args)
+                            self.assertEqual(retained["observation"], "Customer" if enabled else "MarkerABC")
+                            call("browser_read_retained", {**retained_args, "taskId": "other"},
+                                 ok=False, code="retained_observation_withheld")
                             resume = lambda **a: call("browser_continue", arguments | a)
                             observe = lambda: call("browser_snapshot", arguments)
                             activate = lambda ref: call("browser_click", arguments | {"selector": ref})
@@ -227,6 +240,9 @@ class InstalledLifecycleTest(unittest.TestCase):
                     else:
                         cli("open", url + "/other", ok=False)
                         first = cli("open", url)
+                        retained = cli("retained", "read", retained_id)
+                        self.assertEqual(retained["observation"], "Customer" if enabled else "MarkerABC")
+                        cli("retained", "read", "8" * 32, ok=False, code="retained_observation_withheld")
                         resume = lambda **_: cli("continue", first["taskId"])
                         observe = lambda: cli("snapshot")
                         activate = lambda ref: cli("click", ref)

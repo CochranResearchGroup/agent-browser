@@ -10,6 +10,7 @@ from typing import Callable
 from urllib.parse import urlsplit
 
 from gateway import Session, _allowed, serve as serve_commands
+from retained import WITHHELD, record_id
 from settings import identifier
 
 _REFUSED = {"refused": True}
@@ -162,6 +163,8 @@ class Lifecycle:
             case ["close", *task] if len(task) <= 1:
                 task_id = task[0] if task else self._implicit_task()
                 return self._close(task_id, deliver)
+            case ["retained", "read", retained] if record_id(retained):
+                return self._retained_read(self._implicit_task(), retained, deliver)
             case ["eval", _]:
                 return self._page(self._implicit_task(), argv, deliver)
         if (tuple(argv) in _PAGE_TOOLS.values()
@@ -176,6 +179,9 @@ class Lifecycle:
         if name == "browser_close" and arguments.keys() <= {"taskId", "scope"}:
             if arguments.get("scope", "task") == "task":
                 return self._close(task_id, deliver)
+        if (name == "browser_read_retained" and arguments.keys() == {"taskId", "recordId"}
+                and record_id(arguments["recordId"])):
+            return self._retained_read(task_id, arguments["recordId"], deliver)
         if arguments.keys() == {"taskId"}:
             if name == "browser_continue":
                 return self._observe(task_id, deliver)
@@ -232,6 +238,12 @@ class Lifecycle:
             }})
 
         return self._page(task_id, ["get", "page" if opening else "url"], project)
+
+    def _retained_read(self, task_id, record, deliver):
+        def settle(response):
+            return deliver(response if "result" in response else {"refused": WITHHELD})
+
+        return self._page(task_id, ["retained", "read", record], settle)
 
     def _page(self, task_id, argv, deliver):
         if self._close_attempted or self._task is None or task_id != self._implicit_task():

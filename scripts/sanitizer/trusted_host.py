@@ -41,10 +41,12 @@ class HostedTask:
             raise ValueError("a trusted hosted parent is required")
         self._session = session
         self._agent = DelegatedSession(journal, binding, session, settings=settings,
-                                       parent=parent._agent if parent is not None else None)
+                                       parent=parent._agent if parent is not None else None,
+                                       task_deadline=task_deadline)
         self._ingress = CodexIngress(journal, binding, task_deadline=task_deadline,
                                      standing_status=standing_status,
-                                     settings=settings.store if settings is not None else None)
+                                     settings=settings.store if settings is not None else None,
+                                     original_source=self._agent)
         self._stop = Event()
         self._ready = Event()
         self._lock = Lock()
@@ -78,6 +80,28 @@ class HostedTask:
                     and self._session.has_supervisor_isolation()):
                 return self._ingress.authorized_command(event, prompt)
         return None
+
+    def offer_original(self, value, *, authenticated_operator, current, authorize):
+        """Hold an owner-selected capture on the private host for an explicit grant.
+
+        The caller supplies the current exact capture binding and the independent
+        permission check for each recipient. Neither comes from agent input.
+        """
+        with self._lock:
+            if (authenticated_operator != self._operator
+                    or not self._ready.is_set() or self._stop.is_set()):
+                raise ValueError("active authenticated original owner required")
+            return self._agent.offer_original(value, current=current, authorize=authorize)
+
+    def revoke_original(self, grant, *, authenticated_operator):
+        """Only the authenticated operator can revoke this task's original grant."""
+        if authenticated_operator != self._operator:
+            return False
+        return self._ingress.revoke_original(grant)
+
+    def contain_original_exposure(self):
+        """Handle a trusted supervisor notice by quarantining the existing runtime."""
+        return self._session.contain_original_exposure()
 
     def _on_listener_bound(self):
         with self._lock:
