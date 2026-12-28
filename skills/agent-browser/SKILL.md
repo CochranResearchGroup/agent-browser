@@ -6,7 +6,7 @@ allowed-tools: Bash(agent-browser:*)
 
 # Agent Browser
 
-Check `agent-browser sanitizer status` or `browser_discover` category `sanitizer`. Verify [policy](references/cli-and-service.md#supervised-sanitizer-sessions) on Open, Continue and Close. Refresh refs after changes. Honor refusals. Use scoped grants. Check expiry. Scope retained reads. Codex host redeems privately. Human previews only. Reopen Native shield after navigation or reconnect.
+Check `agent-browser sanitizer status` or `browser_discover` category `sanitizer`. Verify [policy](references/cli-and-service.md#supervised-sanitizer-sessions) on Open, Continue and Close. Refresh refs after changes. Honor refusals. Scope grants and retained reads. Never replay uncertain jobs. Private grants for originals. Human previews only. Reopen Native shield on page change.
 
 For signed-in work, [select an existing profile](references/service-troubleshooting.md#select-an-existing-profile) by account ID or label and service. No account match means `not_found`. Service-only lookup can miss sessions. The guide covers native Remote View.
 
