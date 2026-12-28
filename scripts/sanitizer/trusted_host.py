@@ -21,11 +21,13 @@ class HostedTask:
     The trusted front end owns this object and provides standing_status from
     independently authorized enrollment. Operator input uses a separately
     admitted connection. Agent requests go only to the command listener.
+    Owner settings enrollment and verified parents come from that supervisor.
     The supervisor must prevent access to other tasks, raw browser channels,
     and the authority journal independently of this transport.
     """
 
-    def __init__(self, journal, binding, session, *, binary, task_deadline, standing_status=None):
+    def __init__(self, journal, binding, session, *, binary, task_deadline, standing_status=None,
+                 settings=None, parent=None):
         binary = Path(binary)
         if not binary.is_absolute() or not binary.is_file() or not os.access(binary, os.X_OK):
             raise ValueError("the trusted host requires an absolute installed executable")
@@ -35,10 +37,14 @@ class HostedTask:
         self._operator = binding.operator
         self._admission_event = "start:" + sha256(json.dumps(astuple(binding)).encode()).hexdigest()
         self._standing_command = None
+        if parent is not None and type(parent) is not HostedTask:
+            raise ValueError("a trusted hosted parent is required")
         self._session = session
-        self._agent = DelegatedSession(journal, binding, session)
+        self._agent = DelegatedSession(journal, binding, session, settings=settings,
+                                       parent=parent._agent if parent is not None else None)
         self._ingress = CodexIngress(journal, binding, task_deadline=task_deadline,
-                                     standing_status=standing_status)
+                                     standing_status=standing_status,
+                                     settings=settings.store if settings is not None else None)
         self._stop = Event()
         self._ready = Event()
         self._lock = Lock()
@@ -79,6 +85,9 @@ class HostedTask:
                 grant = self._ingress.task_started(self._admission_event)
                 if grant is not None:
                     self._standing_command = ["sanitizer", "status", "--delegation-id", grant]
+                override = self._ingress.task_started_override(self._admission_event + ":override")
+                if override is not None:
+                    self._agent.command(override)
 
     def take_standing_command(self):
         """Forward the enrolled command once, after this task's listener binds."""

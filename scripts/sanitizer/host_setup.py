@@ -198,8 +198,8 @@ class _OperatorControls:
 
     def _integration_enabled(self):
         with self.settings.store.snapshot() as current:
-            return current.master and (
-                current.default or any(current.enabled(profile) for profile in self.settings.profiles)
+            return current.enabled(None) or any(
+                current.enabled(profile) for profile in self.settings.profiles
             )
 
     def command(self, request):

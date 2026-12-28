@@ -3,6 +3,7 @@
 
 import sqlite3
 
+from overrides import suspension_seconds
 from settings import SettingsChange, SettingsDenied, identifier
 
 
@@ -26,7 +27,8 @@ class OperatorSettings:
         fields = set(request) - {"owner", "action"}
         if not fields:
             return self.read()
-        profile_fields = {"profile"} if request.get("setting") == "profile" else set()
+        has_profile = request.get("setting") in ("profile", "standing-override")
+        profile_fields = {"profile"} if has_profile else set()
         if fields != {"setting", "value", "revision"} | profile_fields:
             return {"refused": True}
         revision = request["revision"]
@@ -34,6 +36,9 @@ class OperatorSettings:
             return {"refused": True}
         if request["setting"] == "revoke-override":
             return self.revoke_override(request["value"], revision=revision)
+        if request["setting"] == "suspend-global":
+            return self.suspend_global(suspension_seconds(request["value"]),
+                                       source="dashboard", revision=revision)
         try:
             change = SettingsChange(request["setting"], request["value"], request.get("profile"))
         except (TypeError, ValueError):
@@ -42,10 +47,21 @@ class OperatorSettings:
 
     def read(self):
         try:
-            with self.store.snapshot() as settings:
+            with self.store.snapshot(activity=True) as settings:
                 return {"result": settings.project(self.profiles)}
         except (OSError, sqlite3.Error, ValueError):
             return {"refused": True}
+
+    def suspend_global(self, seconds, **authority):
+        try:
+            settings = self.store.suspend_global(seconds, **authority)
+        except SettingsDenied as denial:
+            return {"refused": str(denial)}
+        except (OSError, sqlite3.Error, ValueError):
+            return {"refused": True}
+        if settings is None:
+            return {"refused": "settings_changed"}
+        return {"result": settings.project(self.profiles)}
 
     def revoke_override(self, id_, *, revision=None):
         try:

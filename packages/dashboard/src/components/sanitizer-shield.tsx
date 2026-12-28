@@ -8,7 +8,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import {
-  SanitizerProfileControls, SanitizerProtectionControls, useSanitizerSettings,
+  SanitizerProfileControls, SanitizerProtectionControls, type SanitizerControls,
 } from "@/components/sanitizer-settings";
 
 const RETRY_DELAYS_MS = [500, 1000, 2000];
@@ -264,15 +264,23 @@ function EditorLink({ url }: { url: string }) {
   return <a href={url} target="_blank" rel="noopener noreferrer">Open Sanitizer editor</a>;
 }
 
-export function SanitizerShield({ selection }: { selection: Selection | null }) {
+export function SanitizerShield({ selection, controls }: {
+  selection: Selection | null;
+  controls: SanitizerControls;
+}) {
   const path = selection ? `${STATUS_URL}?${new URLSearchParams({ browserId: selection.browserId, tabId: selection.tabId })}` : null;
   const { status, retry, invalidate } = useSelectedStatus(path);
   const { setup, retry: retrySetup } = useSetupStatus();
   const [open, setOpen] = useState(false);
-  const controls = useSanitizerSettings(open, () => {
-    invalidate.current?.();
-    retrySetup.current?.();
-  });
+  const revision = controls.settings?.revision;
+  const previousRevision = useRef(revision);
+  useEffect(() => {
+    if (previousRevision.current !== undefined && revision !== previousRevision.current) {
+      invalidate.current?.();
+      retrySetup.current?.();
+    }
+    previousRevision.current = revision;
+  }, [invalidate, retrySetup, revision]);
   const confirmed = typeof status === "object" ? status : null;
   const indicator = selection ? INDICATORS[typeof status === "object" ? status.mode : status] : setupIndicator(setup);
   const label = `Sanitizer: ${indicator.label}`;

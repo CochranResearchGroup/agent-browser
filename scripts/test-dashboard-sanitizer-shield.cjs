@@ -324,3 +324,48 @@ test("setup diagnostics are available without a selected tab and stay separate f
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await page.getByRole("button", { name: "Sanitizer: Integration disabled", exact: true }).waitFor();
 });
+
+test("the dashboard warns about a timed suspension while closed and filters its activity", async t => {
+  const id = "0123456789abcdef0123456789abcdef";
+  let suspended = true;
+  const activity = [
+    { revision: 1, id: null, operator: "owner", agent: null, scope: "profile",
+      target: "profile", action: "settings:profile:enabled", source: "dashboard",
+      outcome: "applied", expiresAt: null, restoredRevision: null },
+    { revision: 2, id, operator: "owner", agent: "agent", scope: "global",
+      target: null, action: "suspend-global", source: "codex",
+      outcome: "active", expiresAt: 200, restoredRevision: null },
+  ];
+  const state = () => ({
+    revision: suspended ? 2 : 4, masterEnabled: true, globalEnabled: true,
+    globalSuspension: suspended ? { id, operator: "owner", agent: "agent", expiresAt: 200, remainingSeconds: 59 } : null,
+    activity, standingOverrides: { profile: "inherit" },
+    profiles: { profile: { configured: "enabled", effectiveEnabled: !suspended } },
+    temporaryOverrides: [], temporaryOverridesClockQualified: true,
+  });
+  const page = await workspace(t, { settings: route => {
+    if (route.request().method() === "POST") {
+      assert.deepEqual(route.request().postDataJSON(), { setting: "master", value: "on", revision: 2 });
+      suspended = false;
+      activity[1] = { ...activity[1], outcome: "re-enabled", restoredRevision: 3 };
+    }
+    return reply(route, 200, state());
+  } });
+  await page.goto("https://dashboard.test/");
+  const warning = page.getByRole("alert").filter({ hasText: "Sanitizer is suspended across Agent Browser" });
+  await warning.waitFor();
+  await warning.getByText("00:59", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Collapse browser rail" }).click();
+  await warning.waitFor();
+  await page.getByRole("button", { name: /^Sanitizer:/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Sanitizer" });
+  await dialog.getByRole("tab", { name: "Protection settings" }).click();
+  await dialog.getByText("Override and settings activity", { exact: true }).click();
+  await dialog.getByLabel("Activity scope").selectOption("global");
+  await dialog.getByText("Global suspension", { exact: true }).waitFor();
+  assert.equal(await dialog.getByText("Profile preference", { exact: true }).count(), 0);
+  await dialog.getByRole("button", { name: "Re-enable Sanitizer now" }).click();
+  await dialog.getByRole("listitem").getByText("Re-enabled", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await warning.waitFor({ state: "detached" });
+});

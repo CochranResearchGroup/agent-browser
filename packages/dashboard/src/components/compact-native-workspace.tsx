@@ -19,6 +19,7 @@ import { NativeHandoffDrawer } from "@/components/native-handoff-drawer";
 import { TeachDesktop } from "@/components/teach-desktop";
 import { BrowserModeButton } from "@/components/browser-mode-button";
 import { SanitizerShield } from "@/components/sanitizer-shield";
+import { SanitizerSuspensionWarning, useSanitizerSettings } from "@/components/sanitizer-settings";
 import { NativeTabActions } from "@/components/native-tab-actions";
 import type { NativeBrowserWindow } from "@/lib/native-window-inventory";
 
@@ -58,6 +59,7 @@ type Props = {
 
 /** Compact inventory and native viewer share one authoritative source snapshot. */
 export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handoffs, loadHandoffs, selection, userLabel, diagnosticsHref = "/service", onLogout, canEndLocalSession = true, onRefresh, children, loading, error, nativeWindows = [], nativeSelection, nativeIssue, onSelectNativeWindow }: Props) {
+  const sanitizerControls = useSanitizerSettings();
   const [launchOpen, setLaunchOpen] = useState(false);
   const [launchNotice, setLaunchNotice] = useState<string | null>(null);
   const [libraryOpen, setLibraryOpen] = useState(false);
@@ -256,7 +258,7 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
         </div>
         <header className="native-workspace-toolbar">
           <button type="button" aria-label="SiteGuides" title="SiteGuides" onClick={() => {setLabSource(null);setLibrarySection("guides");setLibraryOpen(true)}}><BookOpen size={14} /></button>
-          <SanitizerShield selection={sanitizerSelection} />
+          <SanitizerShield selection={sanitizerSelection} controls={sanitizerControls} />
           <SubsystemHealthIndicator inventoryIssue={error} nativeIssue={nativeIssue} loading={loading} />
           <button type="button" aria-label="Open browser" title="Open browser" onClick={() => openPicker()}><Plus size={14} /></button>
           <button type="button" aria-label="Profiles and SiteGuides" title="Profiles and SiteGuides" onClick={() => {setLabSource(null);setLibrarySection("profiles");setLibraryOpen(true)}}><Wrench size={14} /></button>
@@ -316,6 +318,7 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
         }} onPointerDown={event => { drag.current = { x: event.clientX, width }; event.currentTarget.setPointerCapture(event.pointerId); }} onPointerMove={event => { if (drag.current) saveWidth(drag.current.width + event.clientX - drag.current.x); }} onPointerUp={() => { drag.current = null; }} onLostPointerCapture={() => { drag.current = null; }} />}
       </aside>
       <section className="native-workspace-main" aria-label="Browser workspace">
+        <SanitizerSuspensionWarning controls={sanitizerControls} />
         {nativeIssue && <div role="status" className="native-workspace-error">{nativeIssue}</div>}
         {launchNotice && <div role="status" className="native-workspace-error">{launchNotice}</div>}
         {closeRefreshError && <div role="alert" className="native-workspace-error">{closeRefreshError}</div>}

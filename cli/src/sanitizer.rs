@@ -145,6 +145,7 @@ fn print_reply(reply: Result<serde_json::Value, Box<dyn std::error::Error>>) -> 
         }
         Some("delegation_expired") => "This operator grant has expired.",
         Some("delegation_replayed") => "This operator grant has already been used.",
+        Some("delegation_task_ended") => "The task authorized to apply this change has ended.",
         Some("delegation_override_unavailable") => {
             "The supervisor could not commit the temporary override."
         }
@@ -262,7 +263,13 @@ impl SettingsMutation {
                 self.profile.is_none() && matches!(self.value.as_str(), "on" | "off")
             }
             "revoke-override" => self.profile.is_none() && override_identifier(&self.value),
-            "profile" => {
+            "suspend-global" => {
+                self.profile.is_none()
+                    && self.value.parse::<u64>().ok().is_some_and(|duration| {
+                        (1..=86_400).contains(&duration) && self.value == duration.to_string()
+                    })
+            }
+            "profile" | "standing-override" => {
                 self.profile.as_deref().is_some_and(settings_identifier)
                     && matches!(self.value.as_str(), "inherit" | "enabled" | "disabled")
             }
@@ -333,6 +340,7 @@ fn settings_fields(value: &serde_json::Value, owner: &str) -> Option<serde_json:
     if revision > (1_u64 << 53) - 1 {
         return None;
     }
+    let suspension = value.get("globalSuspension").filter(|data| !data.is_null());
     let mut profiles = Map::new();
     for (profile, mode) in value.get("profiles")?.as_object()? {
         let configured = mode.get("configured")?.as_str()?;
@@ -343,7 +351,8 @@ fn settings_fields(value: &serde_json::Value, owner: &str) -> Option<serde_json:
             _ => return None,
         };
         let effective = mode.get("effectiveEnabled")?.as_bool()?;
-        if !settings_identifier(profile) || effective != (master && enabled) {
+        if !settings_identifier(profile) || effective != (master && enabled && suspension.is_none())
+        {
             return None;
         }
         profiles.insert(
@@ -370,7 +379,134 @@ fn settings_fields(value: &serde_json::Value, owner: &str) -> Option<serde_json:
         settings["temporaryOverridesClockQualified"] =
             json!(value.get("temporaryOverridesClockQualified")?.as_bool()?);
     }
+    if value.get("globalSuspension").is_some() {
+        settings["globalSuspension"] = match suspension {
+            Some(data) => suspension_fields(data, owner)?,
+            None => Value::Null,
+        };
+    }
+    if let Some(standing) = value.get("standingOverrides") {
+        let mut projected = Map::new();
+        for (profile, choice) in standing.as_object()? {
+            let choice = choice.as_str()?;
+            if !settings["profiles"].as_object()?.contains_key(profile)
+                || !matches!(choice, "inherit" | "enabled" | "disabled")
+            {
+                return None;
+            }
+            projected.insert(profile.clone(), json!(choice));
+        }
+        settings["standingOverrides"] = Value::Object(projected);
+    }
+    if let Some(activity) = value.get("activity") {
+        let activity = activity.as_array()?;
+        if activity.len() > 100 {
+            return None;
+        }
+        settings["activity"] = Value::Array(
+            activity
+                .iter()
+                .map(|entry| activity_fields(entry, owner, revision))
+                .collect::<Option<Vec<_>>>()?,
+        );
+    }
     Some(settings)
+}
+
+#[cfg(unix)]
+fn nullable_identifier(value: &serde_json::Value) -> bool {
+    value.is_null() || value.as_str().is_some_and(settings_identifier)
+}
+
+#[cfg(unix)]
+fn suspension_fields(value: &serde_json::Value, owner: &str) -> Option<serde_json::Value> {
+    use serde_json::json;
+    let id = value.get("id")?.as_str()?;
+    let operator = value.get("operator")?.as_str()?;
+    let agent = value.get("agent")?;
+    let expires = value.get("expiresAt")?.as_u64()?;
+    let remaining = value.get("remainingSeconds")?.as_u64()?;
+    if !override_identifier(id)
+        || operator != owner
+        || !nullable_identifier(agent)
+        || expires > 253_402_300_799
+        || !(1..=86_400).contains(&remaining)
+    {
+        return None;
+    }
+    Some(json!({
+        "id": id, "operator": operator, "agent": agent,
+        "expiresAt": expires, "remainingSeconds": remaining,
+    }))
+}
+
+#[cfg(unix)]
+fn activity_fields(
+    value: &serde_json::Value,
+    owner: &str,
+    current_revision: u64,
+) -> Option<serde_json::Value> {
+    use serde_json::json;
+    let revision = value.get("revision")?.as_u64()?;
+    let id = value.get("id")?;
+    let operator = value.get("operator")?.as_str()?;
+    let agent = value.get("agent")?;
+    let scope = value.get("scope")?.as_str()?;
+    let target = value.get("target")?;
+    let action = value.get("action")?.as_str()?;
+    let source = value.get("source")?.as_str()?;
+    let outcome = value.get("outcome")?.as_str()?;
+    let expires = value.get("expiresAt")?;
+    let restored = value.get("restoredRevision")?;
+    if operator != owner
+        || revision > current_revision
+        || !nullable_identifier(agent)
+        || !matches!(scope, "global" | "task" | "session" | "profile")
+        || (scope == "global" && !target.is_null())
+        || (scope != "global" && !target.as_str().is_some_and(settings_identifier))
+        || !matches!(source, "dashboard" | "cli" | "codex")
+        || !matches!(
+            outcome,
+            "applied"
+                | "active"
+                | "completed"
+                | "cancelled"
+                | "expired"
+                | "clock-unavailable"
+                | "revoked"
+                | "superseded"
+                | "re-enabled"
+        )
+        || !(id.is_null() || id.as_str().is_some_and(override_identifier))
+        || !(expires.is_null() || expires.as_u64().is_some_and(|time| time <= 253_402_300_799))
+        || !(restored.is_null()
+            || restored
+                .as_u64()
+                .is_some_and(|restored| revision < restored && restored <= current_revision))
+        || !matches!(
+            action,
+            "settings:master:on"
+                | "settings:master:off"
+                | "settings:global:on"
+                | "settings:global:off"
+                | "settings:profile:inherit"
+                | "settings:profile:enabled"
+                | "settings:profile:disabled"
+                | "settings:standing-override:inherit"
+                | "settings:standing-override:enabled"
+                | "settings:standing-override:disabled"
+                | "suspend-global"
+                | "override-on"
+                | "override-off"
+        )
+    {
+        return None;
+    }
+    Some(json!({
+        "revision": revision, "id": id, "operator": operator, "agent": agent,
+        "scope": scope, "target": target, "action": action, "source": source,
+        "outcome": outcome, "expiresAt": expires, "restoredRevision": restored,
+    }))
 }
 
 /// Project only the identifiers and policy metadata needed by the operator.
@@ -556,6 +692,37 @@ fn status_fields(value: &serde_json::Value) -> Option<serde_json::Value> {
 mod tests {
     use super::status_fields;
     use serde_json::json;
+
+    #[cfg(unix)]
+    #[test]
+    fn sanitizer_operator_settings_project_suspension_and_content_free_activity() {
+        use super::settings_fields;
+
+        let mut value = json!({
+            "revision": 4, "masterEnabled": true, "globalEnabled": true,
+            "profiles": {"profile": {"configured": "enabled", "effectiveEnabled": false}},
+            "standingOverrides": {"profile": "disabled"},
+            "globalSuspension": {
+                "id": "0123456789abcdef0123456789abcdef", "operator": "owner",
+                "agent": null, "expiresAt": 160, "remainingSeconds": 59,
+                "raw": "must stay private",
+            },
+            "activity": [{
+                "revision": 4, "id": "0123456789abcdef0123456789abcdef", "operator": "owner",
+                "agent": null, "action": "suspend-global", "scope": "global", "target": null,
+                "expiresAt": 160, "source": "cli", "outcome": "active",
+                "restoredRevision": null, "raw": "must stay private",
+            }],
+        });
+        let projected = settings_fields(&value, "owner").unwrap();
+        assert_eq!(projected["standingOverrides"]["profile"], "disabled");
+        assert_eq!(projected["globalSuspension"]["remainingSeconds"], 59);
+        assert_eq!(projected["activity"][0]["action"], "suspend-global");
+        assert!(!projected.to_string().contains("must stay private"));
+        assert!(settings_fields(&value, "agent").is_none());
+        value["profiles"]["profile"]["effectiveEnabled"] = json!(true);
+        assert!(settings_fields(&value, "owner").is_none());
+    }
 
     #[test]
     fn sanitizer_status_excludes_private_and_inconsistent_fields() {

@@ -73,14 +73,18 @@ class Runtime:
             yield True
             return
         with ExitStack() as stack:
+            ancestor_tasks = {
+                (ancestor.agent, ancestor.task)
+                for member in self._sessions for ancestor in member._override_ancestors
+            }
             try:
-                snapshot = stack.enter_context(self._settings.snapshot())
+                snapshot = stack.enter_context(self._settings.snapshot(ancestor_tasks=ancestor_tasks))
             except (OSError, sqlite3.Error, ValueError):
                 yield False
                 return
-            key = snapshot.revision, snapshot.override_clock_qualified
+            key = snapshot.revision, snapshot.override_clock_qualified, snapshot.ended_ancestors
             if key != self._settings_key:
-                self._policy = Policy(snapshot.master and snapshot.default, {
+                self._policy = Policy(snapshot.enabled(None), {
                     profile: snapshot.enabled(profile) for profile in snapshot.profiles
                 })
                 self._settings_snapshot = snapshot
@@ -90,7 +94,9 @@ class Runtime:
 
     def _temporary(self, session):
         snapshot = self._settings_snapshot
-        return snapshot.temporary(session._override_identity) if snapshot and snapshot.master else None
+        if snapshot and snapshot.master and snapshot.global_suspension is None:
+            return snapshot.temporary(session._override_identity, session._override_ancestors)
+        return None
 
     def _mode(self, session):
         temporary = self._temporary(session)
@@ -166,6 +172,7 @@ class Session:
         self._host = host
         self._reference_scope = object()
         self._override_identity = None
+        self._override_ancestors = ()
         self._hosted = False
         requested = None if policy is _DEFAULT_POLICY else policy
         runtime._admit(self, requested)
@@ -208,17 +215,20 @@ class Session:
     def uses_settings(self, settings):
         return self._runtime._settings is settings
 
-    def bind_override_identity(self, binding):
+    def bind_override_identity(self, binding, *, ancestors=()):
         """Attach the trusted host admission once and fence earlier observations."""
         runtime = self._runtime
         with runtime._lock:
             if (self not in runtime._sessions or binding.profile != self.profile
                     or runtime._settings is None or binding.operator != runtime._settings.owner):
                 raise ValueError("temporary override admission mismatch")
-            if self._override_identity is not None and self._override_identity != binding:
+            if self._override_identity is not None and (
+                self._override_identity != binding or self._override_ancestors != ancestors
+            ):
                 raise ValueError("temporary override admission is already bound")
             if self._override_identity is None:
                 self._override_identity = binding
+                self._override_ancestors = ancestors
                 runtime._generation += 1
 
     @contextmanager

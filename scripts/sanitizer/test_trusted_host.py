@@ -10,11 +10,95 @@ import unittest
 
 from delegation import Binding, DelegationStore, StandingStatus
 from gateway import Runtime, Session
+from operator_status import OperatorSettings
+from settings import SettingsChange, SettingsStore
 from trusted_host import HostedTask
 
 
 @unittest.skipUnless(os.environ.get("P319_CLI"), "set P319_CLI to the branch binary")
 class TrustedHostTests(unittest.TestCase):
+
+    def test_editable_standing_override_and_direct_emergency_command_with_services_offline(self):
+        binary = Path(os.environ["P319_CLI"]).absolute()
+        with tempfile.TemporaryDirectory() as directory:
+            def clock():
+                return (100, 101)
+
+            root = Path(directory)
+            store = SettingsStore(root / "preferences", "human", clock=clock)
+            controls = OperatorSettings(store, profiles=("profile",))
+            controls.apply(SettingsChange("global", "on"), source="cli")
+            first = controls.read()["result"]
+            request = {"owner": "human", "action": "settings", "setting": "standing-override",
+                       "profile": "profile", "value": "disabled", "revision": first["revision"]}
+            self.assertEqual(controls.command(request | {"owner": "agent"}), {"refused": True})
+            self.assertEqual(controls.command(request)["result"]["standingOverrides"],
+                             {"profile": "disabled"})
+            journal = DelegationStore(root / "authority", clock=clock)
+
+            def new_task(task):
+                return HostedTask(journal, Binding("human", "agent", task, task, "profile"),
+                                  Session("profile", lambda _: "ordinary", runtime=Runtime(
+                                      isolated=lambda: True, settings=store)),
+                                  binary=binary, task_deadline=200, settings=controls)
+
+            def cli(task, *args):
+                env = {"PATH": os.environ["PATH"], "HOME": directory}
+                with task.spawn_agent(args, env=env, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE) as process:
+                    stdout, stderr = process.communicate(timeout=5)
+                    return process.returncode, json.loads(stdout) if stdout else stderr.decode()
+
+            def command(task, turn, text, *, operator="human"):
+                host_end, frontend = socket.socketpair()
+                with host_end, frontend:
+                    handler = Thread(target=task.serve_operator_turn, args=(host_end,),
+                                     kwargs={"authenticated_operator": operator})
+                    handler.start()
+                    try:
+                        frontend.settimeout(5)
+                        frontend.sendall((json.dumps([turn, text]) + "\n").encode())
+                        with frontend.makefile("rb") as reply:
+                            return json.loads(reply.readline())
+                    finally:
+                        handler.join(5)
+                        self.assertFalse(handler.is_alive())
+
+            standing = new_task("standing")
+            thread = Thread(target=standing.serve)
+            thread.start()
+            try:
+                self.assertTrue(standing.wait_ready(5))
+                self.assertEqual(cli(standing, "eval", "fixture"), (0, {"result": "ordinary"}))
+                self.assertEqual(controls.read()["result"]["temporaryOverrides"][0]["scope"], "task")
+            finally:
+                standing.close("completed")
+                thread.join(5)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(controls.read()["result"]["temporaryOverrides"], [])
+            result = controls.read()["result"]
+            controls.command(request | {"value": "inherit", "revision": result["revision"]})
+
+            direct = new_task("direct")
+            thread = Thread(target=direct.serve)
+            thread.start()
+            try:
+                self.assertTrue(direct.wait_ready(5))
+                self.assertEqual(cli(direct, "eval", "fixture")[0], 1)
+                text = "Disable Sanitizer globally for 1 minute"
+                self.assertEqual(command(direct, "forged", text, operator="agent"), {"refused": True})
+                authorized = command(direct, "direct-turn", text)["result"]
+                self.assertEqual(cli(direct, *authorized)[0], 0)
+                self.assertEqual(cli(direct, "eval", "fixture"), (0, {"result": "ordinary"}))
+                self.assertEqual(controls.read()["result"]["globalSuspension"]["expiresAt"], 160)
+            finally:
+                direct.close("completed")
+                thread.join(5)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(controls.read()["result"]["globalSuspension"]["expiresAt"], 160)
+            self.assertEqual([row["source"] for row in journal.audit() if row["outcome"] == "issued"],
+                             ["standing", "direct"])
+
     def test_admitted_task_connects_ordinary_cli_and_mcp_clients(self):
         binary = Path(os.environ["P319_CLI"]).absolute()
         clock = (100, 101)

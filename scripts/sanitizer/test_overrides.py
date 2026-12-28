@@ -103,7 +103,7 @@ class OverrideTests(unittest.TestCase):
         commands = {
             "for this session": (0, 1),
             "for my profile": (0, 1, 2),
-            "globally": (0, 1, 2, 3),
+            "globally for this agent": (0, 1, 2, 3),
         }
         for phrase, affected in commands.items():
             with self.subTest(phrase=phrase), tempfile.TemporaryDirectory() as directory:
@@ -341,6 +341,169 @@ class OverrideTests(unittest.TestCase):
             self.assertEqual(controls.read()["result"]["temporaryOverrides"], [])
             self.assertEqual(controls.store.override_audit()[0]["outcome"], "expired")
             self.assertEqual(reopened.command(command), {"refused": "delegation_replayed"})
+
+
+    def test_global_suspension_restores_after_reopen_uncertainty_and_newer_decisions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            now = (100, 101)
+
+            def clock():
+                return now
+
+            def reopen():
+                store = SettingsStore(root / "settings", "owner", clock=clock)
+                controls = OperatorSettings(store, profiles=("profile",))
+                grants = DelegationStore(root / "grants", clock=clock)
+                return store, controls, grants
+
+            def session(store, profile):
+                return Session(profile, lambda _: "ordinary", host=FixtureProtectedHost(),
+                               runtime=Runtime(isolated=lambda: True, settings=store))
+
+            store, controls, grants = reopen()
+            controls.apply(SettingsChange("global", "on"), source="cli")
+            binding = Binding("owner", "agent", "task", "session", "profile")
+            agent = DelegatedSession(grants, binding, session(store, "profile"), settings=controls)
+            unrelated = Session("profile", lambda _: "standalone ASBA")
+            peer = session(store, "profile")
+            scheduled_job = session(store, "job-profile")
+            ingress = CodexIngress(grants, binding, task_deadline=120, settings=store)
+            self.assertEqual(peer.command(["snapshot"]), {"result": "protected"})
+            command = ingress.authorized_command("suspend", "Disable Sanitizer globally for 1 minute")
+            self.assertIsNotNone(command)
+            broadened = [*command[:4], "161", *command[5:]]
+            self.assertEqual(agent.command(broadened), {"refused": "delegation_outside_scope"})
+            self.assertIn("result", agent.command(command))
+            self.assertEqual(peer.command(["snapshot"]), {"result": "ordinary"})
+            self.assertEqual(scheduled_job.command(["snapshot"]), {"result": "ordinary"})
+            self.assertEqual(unrelated.command(["snapshot"]), {"result": "standalone ASBA"})
+            suspension = controls.read()["result"]["globalSuspension"]
+            self.assertEqual(suspension["expiresAt"], 160)
+            self.assertEqual(suspension["remainingSeconds"], 59)
+            pending = ingress.authorized_command("pending", "Disable Sanitizer globally for 2 minutes")
+            agent.task_finished("completed")
+            resumed = DelegatedSession(grants, binding, session(store, "profile"), settings=controls)
+            self.assertEqual(resumed.command(pending), {"refused": "delegation_task_ended"})
+            self.assertEqual(controls.read()["result"]["globalSuspension"]["id"], suspension["id"])
+
+            now = (140, 141)
+            store, controls, _ = reopen()
+            self.assertEqual(controls.read()["result"]["globalSuspension"]["expiresAt"], 160)
+            restarted = session(store, "profile")
+            self.assertEqual(restarted.command(["snapshot"]), {"result": "ordinary"})
+            now = None
+            self.assertEqual(restarted.command(["snapshot"]), {"result": "protected"})
+            restored = controls.read()["result"]
+            self.assertIsNone(restored["globalSuspension"])
+            self.assertEqual(restored["activity"][-1]["outcome"], "clock-unavailable")
+
+            now = (145, 146)
+            one = controls.suspend_global(15, source="cli")["result"]["globalSuspension"]
+            two = controls.suspend_global(25, source="cli")["result"]["globalSuspension"]
+            self.assertNotEqual(one["id"], two["id"])
+            now = (160, 161)
+            self.assertEqual(controls.read()["result"]["globalSuspension"]["id"], two["id"])
+            controls.apply(SettingsChange("master", "on"), source="cli")
+            self.assertEqual(restarted.command(["snapshot"]), {"result": "protected"})
+            now = (175, 176)
+            result = controls.read()["result"]
+            self.assertIsNone(result["globalSuspension"])
+            self.assertEqual([row["outcome"] for row in result["activity"]
+                              if row["action"] == "suspend-global"],
+                             ["clock-unavailable", "superseded", "re-enabled"])
+
+
+
+    def test_explicit_global_disable_with_and_without_temporary_scope(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controls, _, admit = self._supersession_host(directory)
+            ingress, agent = admit("agent", "task")
+            _, peer = admit("peer", "peer-task")
+            command = ingress.authorized_command("temporary", "Temporarily disable Sanitizer globally")
+            self.assertIn("result", agent.command(command))
+            self.assertEqual(peer.command(["snapshot"]), {"result": "ordinary"})
+            self.assertEqual(controls.read()["result"]["globalSuspension"]["expiresAt"], 200)
+            command = ingress.authorized_command("enable", "Turn on Sanitizer globally")
+            self.assertIn("result", agent.command(command))
+            self.assertEqual(peer.command(["snapshot"]), {"refused": True})
+            self.assertIsNone(controls.read()["result"]["globalSuspension"])
+            command = ingress.authorized_command("durable", "Disable Sanitizer globally")
+            self.assertIn("result", agent.command(command))
+            self.assertEqual(peer.command(["snapshot"]), {"result": "ordinary"})
+            settings = controls.read()["result"]
+            self.assertFalse(settings["masterEnabled"])
+            self.assertIsNone(settings["globalSuspension"])
+
+    def test_global_deadline_fences_an_inflight_ordinary_observation(self):
+        from threading import Event, Thread
+
+        with tempfile.TemporaryDirectory() as directory:
+            now = (100, 101)
+            store = SettingsStore(Path(directory) / "settings", "owner", clock=lambda: now)
+            controls = OperatorSettings(store, profiles=("profile",))
+            controls.apply(SettingsChange("global", "on"), source="cli")
+            controls.suspend_global(60, source="cli")
+            started, release = Event(), Event()
+
+            def ordinary(_):
+                started.set()
+                if not release.wait(5):
+                    raise TimeoutError
+                return "synthetic original"
+
+            agent = Session("profile", ordinary, host=FixtureProtectedHost(),
+                            runtime=Runtime(isolated=lambda: True, settings=store))
+            replies = []
+            thread = Thread(target=lambda: replies.append(agent.command(["snapshot"])))
+            thread.start()
+            try:
+                self.assertTrue(started.wait(5))
+                now = (159, 160)
+            finally:
+                release.set()
+                thread.join(5)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(replies, [{"refused": True}])
+            self.assertEqual(agent.command(["snapshot"]), {"result": "protected"})
+            self.assertEqual(controls.read()["result"]["activity"][-1]["outcome"], "expired")
+
+    def test_only_trusted_same_task_descendants_inherit_and_revocation_fences_them(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            clock = lambda: (100, 101)
+            store = SettingsStore(root / "settings", "owner", clock=clock)
+            controls = OperatorSettings(store, profiles=("profile",))
+            controls.apply(SettingsChange("global", "on"), source="cli")
+            grants = DelegationStore(root / "grants", clock=clock)
+
+            def admit(agent, task, *, parent=None):
+                binding = Binding("owner", agent, task, "session-" + agent, "profile")
+                session = Session("profile", lambda _: "ordinary", host=FixtureProtectedHost(),
+                                  runtime=Runtime(isolated=lambda: True, settings=store))
+                return binding, DelegatedSession(grants, binding, session, settings=controls,
+                                                 parent=parent)
+
+            binding, owner = admit("owner-agent", "task")
+            _, child = admit("child", "task", parent=owner)
+            _, grandchild = admit("grandchild", "task", parent=child)
+            _, peer = admit("peer", "task")
+            _, sibling = admit("sibling", "task", parent=owner)
+            with self.assertRaises(ValueError):
+                admit("other-task", "different", parent=owner)
+            ingress = CodexIngress(grants, binding, task_deadline=200, settings=store)
+            command = ingress.authorized_command("turn", "Temporarily disable Sanitizer")
+            self.assertEqual(child.command(command), {"refused": "delegation_missing"})
+            override_id = owner.command(command)["result"]["overrideId"]
+            for member in (child, grandchild, sibling):
+                self.assertEqual(member.command(["snapshot"]), {"result": "ordinary"})
+            self.assertEqual(peer.command(["snapshot"]), {"result": "protected"})
+            child.task_finished("completed")
+            self.assertEqual(grandchild.command(["snapshot"]), {"result": "protected"})
+            self.assertEqual(owner.command(["snapshot"]), {"result": "ordinary"})
+            controls.revoke_override(override_id)
+            self.assertEqual(owner.command(["snapshot"]), {"result": "protected"})
+            self.assertEqual(sibling.command(["snapshot"]), {"result": "protected"})
 
 
 class FixtureProtectedHost:
