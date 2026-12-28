@@ -604,6 +604,16 @@ impl SharedSessionStore {
         Self::existing()
     }
 
+    /// A cursor is meaningful only on the database that issued it. Check the
+    /// actual cached connection too, since the same path can be reopened.
+    pub(in crate::native) fn owns_database(&self, identity: &FileIdentity) -> bool {
+        SHARED.try_lock().is_ok_and(|cache| {
+            cache
+                .as_ref()
+                .is_some_and(|(known, owner)| known == identity && Arc::ptr_eq(&self.0, &owner.0))
+        })
+    }
+
     /// A private connection behind the same interface.
     pub(crate) fn separate(store: BrowserSessionSqliteStore) -> Self {
         Self(Arc::new(Mutex::new(store)))

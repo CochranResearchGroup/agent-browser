@@ -703,22 +703,50 @@ pub(crate) async fn resolve_shared_handoff_command(
 pub(crate) fn reap_shared_browser_sessions(
     shared: SharedBrowserSessionHost,
 ) -> Result<ReapBrowserSessionsResult, String> {
-    let mut host = shared
-        .maintenance
-        .lock()
-        .map_err(|_| "browser_session_host_lock_poisoned")?;
+    let maintenance = || {
+        shared
+            .maintenance
+            .lock()
+            .map_err(|_| "browser_session_host_lock_poisoned".to_string())
+    };
+    let mut host = maintenance()?;
     // Initial launch recovery has no TTL requirement and must run for a vacant owner.
     let _ = super::browser_launch_custody_store::reap_initial_launch_claims();
-    reap_browser_session_host(&mut host, || {
-        // Keep one independent connection. A vacant owner needs only an
-        // index probe, and an active one loads its snapshot exactly once here.
-        let store = BrowserSessionSqliteStore::default_sqlite()?;
-        if !store.has_reap_candidates()? {
-            return Ok(None);
-        }
-        let store = SharedSessionStore::separate(store);
-        load_browser_session_host(store).map(Some)
-    })
+    if host.is_some() {
+        return reap_browser_session_host(&mut host, || Ok(None));
+    }
+    // Cold start may wait for a foreground operation to finish. Never hold
+    // both locks. Recheck ownership before installing the independent adapter.
+    drop(host);
+    let loaded = load_maintenance_host(&shared)?;
+    let mut host = maintenance()?;
+    reap_browser_session_host(&mut host, || Ok(loaded))
+}
+
+fn load_maintenance_host(
+    shared: &BrowserSessionHosts,
+) -> Result<Option<DefaultBrowserSessionHost>, String> {
+    use super::browser_session_store::task_store::file_identity;
+    let path = BrowserSessionSqliteStore::default_sqlite_path()?;
+    let identity = file_identity(&path).ok();
+    let store = BrowserSessionSqliteStore::default_sqlite()?;
+    if !store.has_reap_candidates()? {
+        return Ok(None);
+    }
+    // Copy only persisted state. A slow input must not force a second
+    // read of the history. Release the request lock before all SQLite and
+    // provider work. The first refresh also covers edits during setup.
+    let seed = identity
+        .filter(|id| cfg!(unix) && file_identity(&path).as_ref().ok() == Some(id))
+        .and_then(|id| {
+            let requests = shared.requests.lock().ok()?;
+            let owner = requests.as_ref()?;
+            if owner.selection_projection || !owner.persistence.owns_database(&id) {
+                return None;
+            }
+            Some((owner.change_cursor?, owner.persisted_state.clone()))
+        });
+    load_browser_session_host(SharedSessionStore::separate(store), seed).map(Some)
 }
 
 fn reap_browser_session_host<P: BrowserSessionPersistence, E: BrowserSessionEffects>(
@@ -736,11 +764,12 @@ fn reap_browser_session_host<P: BrowserSessionPersistence, E: BrowserSessionEffe
 
 /// Requests share this process's connection, so a page action finds it warm.
 pub(crate) fn load_default_browser_session_host() -> Result<DefaultBrowserSessionHost, String> {
-    load_browser_session_host(SharedSessionStore::default_sqlite()?)
+    load_browser_session_host(SharedSessionStore::default_sqlite()?, None)
 }
 
 fn load_browser_session_host(
     store: SharedSessionStore,
+    seed: Option<(i64, BrowserSessionState)>,
 ) -> Result<DefaultBrowserSessionHost, String> {
     let legacy_state_path = super::service_store::default_service_state_path()?;
     let session_idle_timeout_ms = configured_u64(
@@ -778,8 +807,9 @@ fn load_browser_session_host(
         BrowserSessionEffectAdapter::new(runtime),
         remote_view,
     )?;
-    let mut host = BrowserSessionHost::load(
+    let mut host = BrowserSessionHost::load_with_seed(
         store,
+        seed,
         effects,
         &legacy_state_path,
         BrowserSessionHostConfig {
@@ -1291,7 +1321,23 @@ pub(crate) struct BrowserSessionHost<P, E> {
 
 impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<P, E> {
     pub(crate) fn load(
+        persistence: P,
+        effects: E,
+        legacy_service_state_path: &Path,
+        config: BrowserSessionHostConfig,
+    ) -> Result<Self, String> {
+        Self::load_with_seed(
+            persistence,
+            None,
+            effects,
+            legacy_service_state_path,
+            config,
+        )
+    }
+
+    fn load_with_seed(
         mut persistence: P,
+        seed: Option<(i64, BrowserSessionState)>,
         effects: E,
         legacy_service_state_path: &Path,
         config: BrowserSessionHostConfig,
@@ -1299,7 +1345,14 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         // Sample before loading. Changes during startup are replayed by the
         // first refresh, including removals. A log gap still forces a reload.
         let change_cursor = persistence.change_cursor();
-        let previous = persistence.load_session_state()?;
+        let previous = if let Some((cursor, mut baseline)) = seed {
+            match persistence.changes_since(cursor)? {
+                Some(changes) if changes.apply(&mut baseline)? => baseline,
+                _ => persistence.load_session_state()?,
+            }
+        } else {
+            persistence.load_session_state()?
+        };
         let mut state = previous.clone();
         state.retention_policy.validate()?;
         for link in state.remote_view_tab_handoffs.values_mut() {
@@ -6743,6 +6796,84 @@ mod tests {
             .navigation_history
             .iter()
             .any(|row| { row.tab_id == restored.tab.id && row.url == destination }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn maintenance_startup_reuses_a_complete_foreground_snapshot() {
+        let directory = TempDirectory::new();
+        let env = crate::test_utils::EnvGuard::new(&[
+            "HOME",
+            "AGENT_BROWSER_HOME",
+            "AGENT_BROWSER_TEST_ALLOW_LIVE_HOME",
+        ]);
+        env.set("HOME", directory.0.to_str().unwrap());
+        env.set(
+            "AGENT_BROWSER_HOME",
+            directory.0.join(".agent-browser").to_str().unwrap(),
+        );
+        env.set("AGENT_BROWSER_TEST_ALLOW_LIVE_HOME", "1");
+        let store = BrowserSessionSqliteStore::default_sqlite().unwrap();
+        let mut state = store.load_session_state().unwrap();
+        state.browsers.insert(
+            "fixture".into(),
+            agent_browser_service_model::ManagedBrowserInstance {
+                id: "fixture".into(),
+                profile_id: "fixture".into(),
+                pid: 42,
+                cdp_endpoint: String::new(),
+                desktop: None,
+                active_session_ids: vec![],
+            },
+        );
+        store.save_session_state(&state).unwrap();
+        let shared = BrowserSessionHosts::default();
+        let owner = load_default_browser_session_host().unwrap();
+        *shared.requests.lock().unwrap() = Some(owner);
+        state.browsers.get_mut("fixture").unwrap().pid = 43;
+        store.save_session_state(&state).unwrap();
+        let before = super::super::browser_session_store::session_snapshot_read_count();
+        let mut maintenance = load_maintenance_host(&shared).unwrap().unwrap();
+        maintenance.refresh_before_ordinary_command().unwrap();
+        assert_eq!(maintenance.state(), &state);
+        assert_eq!(
+            super::super::browser_session_store::session_snapshot_read_count() - before,
+            0,
+            "maintenance reread retained history"
+        );
+        drop(maintenance);
+        // The first cleanup timer can fire during foreground input.
+        std::thread::scope(|scope| {
+            let (ready, wait) = std::sync::mpsc::channel();
+            let requests = &shared.requests;
+            scope.spawn(move || {
+                let _input = requests.lock().unwrap();
+                ready.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            });
+            wait.recv().unwrap();
+            let busy = load_maintenance_host(&shared).unwrap().unwrap();
+            assert_eq!(busy.state(), &state);
+            assert_eq!(
+                super::super::browser_session_store::session_snapshot_read_count() - before,
+                0,
+                "overlapping input caused a full reload"
+            );
+        });
+        // A partial view must never supply a full snapshot.
+        shared
+            .requests
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .selection_projection = true;
+        let fallback = load_maintenance_host(&shared).unwrap().unwrap();
+        assert_eq!(fallback.state(), &state);
+        assert_eq!(
+            super::super::browser_session_store::session_snapshot_read_count() - before,
+            1
+        );
     }
 
     #[test]

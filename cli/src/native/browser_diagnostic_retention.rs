@@ -333,11 +333,15 @@ struct Pins {
 
 fn read_pins(snapshot: &Value, now: &ServiceTimeOrigin) -> Result<Pins, String> {
     let mut pins = Pins::default();
-    if let Some(links) = snapshot["handoffs"].as_object() {
-        for raw in links.values() {
-            let link: RemoteViewTabHandoff = serde_json::from_value(raw.clone())
+    if let Some(links) = snapshot["handoffs"].as_array() {
+        for raw in links {
+            let link: RemoteViewTabHandoff = serde_json::from_value(raw["link"].clone())
                 .map_err(|_| "diagnostic_retention_handoff_invalid")?;
-            let usage = Usage::row(raw.to_string().len() as u64);
+            let usage = Usage::row(
+                raw["bytes"]
+                    .as_u64()
+                    .ok_or("diagnostic_retention_handoff_size_invalid")?,
+            );
             if !link.pins_history_at(now) {
                 pins.expired_links.add(usage);
                 continue;
@@ -349,7 +353,7 @@ fn read_pins(snapshot: &Value, now: &ServiceTimeOrigin) -> Result<Pins, String> 
                 pins.next_expiry = Some(pins.next_expiry.map_or(expiry, |prior| prior.min(expiry)));
             }
             pins.valid_links.add(usage);
-            if link.resume.as_ref().and_then(|v| v.url.as_ref()).is_none() {
+            if raw["hasUrl"] != 1 {
                 pins.fallback_urls.insert(link.tab_id.clone());
             }
             pins.sessions.insert(link.session_id);

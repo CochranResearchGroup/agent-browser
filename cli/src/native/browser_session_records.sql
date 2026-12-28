@@ -3,11 +3,21 @@
 CREATE TABLE session_records(
     id INTEGER PRIMARY KEY,
     collection TEXT NOT NULL, owner TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL,
+    -- Retention needs pin identity and expiry, not the URL or provider payload.
+    retention_pin TEXT GENERATED ALWAYS AS (CASE collection
+        WHEN 'remoteViewTabHandoffs' THEN json_object(
+            'link',json_object('id',json_extract(json,'$.id'),
+                'sessionId',json_extract(json,'$.sessionId'),'tabId',json_extract(json,'$.tabId'),
+                'expiresAtMs',json_extract(json,'$.expiresAtMs'),'retentionTime',json_extract(json,'$.retentionTime')),
+            'bytes',length(CAST(json AS BLOB)),
+            'hasUrl',json_extract(json,'$.resume.url') IS NOT NULL)
+        WHEN 'tabs' THEN json_object('sessionId',json_extract(json,'$.sessionId'),
+            'browserId',json_extract(json,'$.browserId')) END) VIRTUAL,
     UNIQUE(collection,owner,key));
 CREATE INDEX session_record_targets
     ON session_records(json_extract(json,'$.browserId'),json_extract(json,'$.targetId')) WHERE collection='tabs';
 CREATE INDEX session_record_links
-    ON session_records(json_extract(json,'$.tabId')) WHERE collection='remoteViewTabHandoffs';
+    ON session_records(json_extract(json,'$.tabId'),retention_pin) WHERE collection='remoteViewTabHandoffs';
 -- The schema and empty collection shapes are independent of record payloads.
 CREATE TABLE session_metadata(kind TEXT PRIMARY KEY, schema_version TEXT NOT NULL, shape TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE session_history_rows(

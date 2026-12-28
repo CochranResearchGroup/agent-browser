@@ -110,8 +110,8 @@ impl Active {
         now: &ServiceTimeOrigin,
     ) -> Result<Self, String> {
         let raw:String=db.query_row("SELECT json_object(
-            'handoffs',(SELECT json_group_object(key,json(json)) FROM session_records WHERE collection='remoteViewTabHandoffs'),
-            'tabs',(SELECT json_group_object(key,json(json)) FROM session_records WHERE collection='tabs'))",[],|r|r.get(0)).map_err(database_error)?;
+            'handoffs',(SELECT json_group_array(json(retention_pin)) FROM session_records INDEXED BY session_record_links WHERE collection='remoteViewTabHandoffs'),
+            'tabs',(SELECT json_group_object(key,json(retention_pin)) FROM session_records WHERE collection='tabs'))",[],|r|r.get(0)).map_err(database_error)?;
         let mut snapshot: Value =
             serde_json::from_str(&raw).map_err(|_| "diagnostic_retention_history_invalid")?;
         let mut stmt=db.prepare_cached("SELECT collection,facts

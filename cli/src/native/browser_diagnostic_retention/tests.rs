@@ -514,12 +514,12 @@ fn tab_activity_preserves_history_classification_but_reassignment_invalidates_it
 fn retention_classification_uses_history_metadata_without_payloads() {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     let db = fixture(
-        json!({"navigationHistory":[{"visitedAtMs":DAY,"url":"https://example.invalid/retained"}]}),
+        json!({"navigationHistory":[{"visitedAtMs":DAY,"url":"https://example.invalid/retained"}],"remoteViewTabHandoffs":{"link":{"id":"link","tabId":"t","sessionId":"s"}}}),
     );
     let revision = active::revision(&db).unwrap();
     db.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
         AuthAction::Read {
-            table_name: "session_history_rows",
+            table_name: "session_history_rows" | "session_records",
             column_name: "json",
         } => Authorization::Deny,
         _ => Authorization::Allow,
