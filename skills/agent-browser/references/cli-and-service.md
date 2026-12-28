@@ -5340,6 +5340,12 @@ After a reattached browser closes, the service retries exit observations for up 
 
 ## Supervised Sanitizer sessions
 
+Before changing versions, the owner can run
+`python3 scripts/sanitizer/upgrade.py --owner OWNER --inventory ABS_PRIVATE_FILE --reviewed-releases ABS_PRIVATE_FILE`
+from the package root to check the upgrade and rollback order for Agent Browser,
+Sanitizer and ASBA SDK. Each product owner applies its own step. Stop if the
+command returns no compatible sequence.
+
 In a supervisor-enrolled disposable task, run `agent-browser --json open URL`
 and retain the returned `taskId`. Use `agent-browser --json continue TASK_ID`
 to observe the same tab and `agent-browser --json close TASK_ID` to release it.
@@ -5389,8 +5395,15 @@ actual returned reference. Click consumes its reference. A runtime mode change
 requires a fresh snapshot. Form edits focus the original field and use browser
 input. Use `get title`,
 `get url` or `screenshot` for protected page information. Results are JSON.
-Screenshots contain an inline JPEG and metadata. File output, arbitrary
-evaluation and unsupported reads are withheld. Never repeat an uncertain action.
+Screenshots contain an inline JPEG and metadata. The protected session
+withholds file output, evaluation and unsupported reads. Never repeat an
+uncertain action.
+
+With integration disabled, evaluate on an admitted tab with `eval SCRIPT`
+or native MCP `browser_command` using `action: "evaluate"` and
+`params: {script: "..."}`. In a managed MCP task, also supply its `taskId`.
+The supervised MCP bridge accepts scripts up to 4096 bytes and applies the
+current policy at execution and delivery.
 
 When the supervisor connects a retained record's owner, run
 `agent-browser retained read ID` or call supervised MCP

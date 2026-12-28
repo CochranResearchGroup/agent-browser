@@ -9,6 +9,9 @@ from sanitizer.delivery import Refused
 
 def _activation(broker, user):
     with broker.lock:
+        # Broker restarts keep the rules and lazily establish a new delivery fence.
+        if user not in broker._activations:
+            broker._invalidate(user)
         revision = broker._activations[user]
         mode = broker._protection(user)["state"]
         return f"{revision}:{mode}"

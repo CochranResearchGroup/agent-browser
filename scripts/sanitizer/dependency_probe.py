@@ -1,9 +1,9 @@
 """Disposable wire probe for a staged Sanitizer revision and one consumer."""
 
 import json
-from pathlib import Path
 import sys
 from contextlib import closing
+from pathlib import Path
 
 
 def probe(release, store, endpoint, application):
@@ -13,7 +13,8 @@ def probe(release, store, endpoint, application):
     from sanitizer import __file__ as service_module
     from sanitizer.delivery import Broker, Identity
     from sanitizer.transport import serve
-    from sanitizer_client import __file__ as client_module, redeem
+    from sanitizer_client import __file__ as client_module
+    from sanitizer_client import redeem
 
     for module in (service_module, client_module):
         if not Path(module).resolve().is_relative_to(release.resolve()):
@@ -28,14 +29,24 @@ def probe(release, store, endpoint, application):
                  "rules": [{"search": "synthetic-customer", "replace": "[browser]"}]},
                 {"app": "scrapaper",
                  "rules": [{"search": "synthetic-customer", "replace": "[paper]"}]},
+                {"name": "Linked profiles", "link_id": "0" * 32, "context": "browser",
+                 "profile_scopes": {
+                     "agent-browser": {"include": ["browser-fixture"]},
+                     "scrapaper": {"include": ["paper-fixture"]},
+                 },
+                 "rules": [{"search": "shared-marker", "replace": "[shared]"}]},
             ])
         host = Identity("host", "synthetic-owner", application, "fixture-session")
         grant = broker.grant(Identity("agent", *host.binding))
+        profile = {"agent-browser": "browser-fixture", "scrapaper": "paper-fixture"}[application]
         with serve(broker, str(endpoint)):
-            reference = broker.capture(host, "synthetic-customer", page={
-                "url": "https://example.invalid/synthetic", "title": "Synthetic owner fixture",
-            })
-            return redeem(str(endpoint), grant, reference)
+            return [
+                redeem(str(endpoint), grant, broker.capture(
+                    host, "synthetic-customer shared-marker", context="browser", profile_id=profile_id,
+                    page={"url": "https://example.invalid/synthetic", "title": "Synthetic owner fixture"},
+                ))
+                for profile_id in (profile, "unlinked-profile")
+            ]
 
 
 if __name__ == "__main__":

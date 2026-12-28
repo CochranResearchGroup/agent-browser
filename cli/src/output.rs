@@ -7517,6 +7517,8 @@ A supervised disposable task uses the ordinary browser_open, browser_continue,
 and browser_close tools. Use the returned taskId for page tools and status.
 CLI equivalents in the enrolled runtime are open URL, continue TASK_ID, and
 close TASK_ID. Agent Browser discovers the supervisor connection.
+When Sanitizer integration is disabled, browser_command accepts action
+evaluate with params.script (up to 4096 bytes) for the admitted tab.
 
 Usage:
   agent-browser mcp serve
@@ -8567,6 +8569,10 @@ Environment:
   AGENT_BROWSER_CDP_BOOTSTRAP_MODE Local Chrome CDP bootstrap: eager (default) or experimental navigation_minimal
   AGENT_BROWSER_ALLOW_PROFILE_BROWSER_MISMATCH
                                  Force an unsafe launch when a runtime profile browserFamily does not match the resolved executable family
+  Owner upgrade and rollback order (package root, read only):
+    python3 scripts/sanitizer/upgrade.py --owner OWNER --inventory FILE --reviewed-releases FILE
+    Use absolute private paths. Each product owner applies its own step.
+
   AGENT_BROWSER_SANITIZER_JOB_SOCKET  Private supervisor listener for one scheduled worker.
   AGENT_BROWSER_SANITIZER_JOB_BINDING Canonical session ID for that worker.
   AGENT_BROWSER_SANITIZER_JOB_CLIENT  Enrolled CLI worker name. Inspect service jobs --id ID.

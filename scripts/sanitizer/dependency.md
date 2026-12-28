@@ -36,12 +36,13 @@ preserves collections and the previous release. Return a conflict on a snapshot
 mismatch, and use `OwnerUnavailable` when an outcome cannot be established.
 
 The isolated install, reuse, upgrade and rollback test archives Sanitizer
-commits `0f065c125a3ece06e673d7cf2561143eeaa4f8a3` and
-`0fdb29404f144832a261e99e66e126bd28186e0d`. Each probe loads the staged
-broker and restricted client, redeems a real Unix socket observation for each
-synthetic application identity and checks its application-specific replacement.
+commits `d517968f75b3a739593376fdf029b151f11dc24d` and
+`944f46e869be5e654fff7e6c94ef633dce1a6e8b`. Each probe loads the archived
+broker and restricted client and redeems real Unix socket observations for
+both synthetic applications. It verifies application-specific rules, a
+linked rule scoped to two profiles and the same marker on unlinked profiles.
 Active probes reopen the same synthetic owner state across the switch and
-rollback. Other tests use stand-ins to inject incompatibility and roster changes.
+rollback. Other tests inject protocol incompatibility and consumer changes.
 
 Sanitizer's checked-in hosted systemd target serves the editor. Managing an
 installed deployment requires a real owner adapter for delivery compatibility,
@@ -83,3 +84,75 @@ metadata does not describe the effective policy of a selected tab. Continue to
 use the separate session status endpoint for that selection. Compatibility here
 means a protocol match and authenticated diagnostics, while installed protected
 delivery is qualified through the actual consumer path.
+
+## Coordinated upgrade and rollback
+
+From the trusted operator host, use the packaged read-only offer command when
+planning a change to Agent Browser, Sanitizer and ASBA SDK.
+
+```sh
+python3 scripts/sanitizer/upgrade.py \
+  --owner "$owner" \
+  --inventory "$owner_inventory" \
+  --reviewed-releases "$reviewed_release_combinations"
+```
+
+Use the private owner inventory described in [operator host setup](host_setup.md#owner-inventory).
+Supply a separate private JSON file in an owner-only directory, with mode 0600
+and no symlinks. Its fields are `schema` (`agent-browser.sanitizer-upgrade.v1`),
+`owner`, `asbaApplication`, `ownerGeneration`, `current`, `candidate` and
+`qualified`. Record the owner generation whose consumer roster the review covers. Get the
+current revisions from the respective owners' deployed artifact readbacks.
+
+Each release combination in `current`, `candidate` and the `qualified` list
+has this shape.
+
+```json
+{
+  "agentBrowser": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "sanitizer": {
+    "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "protocol": 1
+  },
+  "asbaSdk": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+}
+```
+
+Use immutable source revisions or artifact digests bound to the reviewed
+packages. A display version can refer to multiple executable builds or Python
+wheels. Include only combinations with reviewed evidence of the SDK adapter's
+Agent Browser compatibility, working protected delivery where configured, and
+readability of the intended saved rules and settings. Qualify the current,
+candidate and each intermediate combination, including the state that would
+exist after rollback. Restrict the list to combinations of the retained and
+proposed revisions. Use the Sanitizer owner's active protocol and exact
+registered ASBA application for the current deployment.
+
+An `offered` result includes the owner inventory generation, current
+combination, ordered `upgrade` steps and reverse `rollback` steps. The
+command checks the live owner inventory and every reported consumer's protocol
+support before issuing an offer. An `incompatible`, `changed`, `unconfigured`
+or `unavailable` result leaves the offer empty. Qualify an intermediate release
+or recheck owner state before trying again.
+
+The offer only reads the reviewed release file and owner inventory. It grants
+no deployment authority. Each product owner selects and verifies its exact
+revision one step at a time. The Sanitizer owner stages and verifies the
+candidate and switches only under the current owner snapshot, using
+`SharedDependency.upgrade` or `SharedDependency.rollback` with explicit
+revisions. Recheck the inventory, retained revision, affected deliveries and
+persistent settings before proceeding to the next step. If the owner reports
+an uncertain activation, reconcile the active revision before issuing any
+further deployment action.
+
+Keep the Agent Browser preferences database and shared Sanitizer rule store in
+persistent state outside executable release directories. Retain the previous
+release until the planned rollback path can be exercised with that state.
+A failed upgrade can leave Agent Browser protection blocked. Use
+`agent-browser sanitizer settings master off --operator` through the trusted
+offline operator CLI, or the authorized Codex control, to restore ordinary
+Agent Browser automation while the owners validate the retained releases.
+The master switch affects Agent Browser integration. Unrelated consumers keep
+their shared Sanitizer service and rule policy. After validating recovery, use
+the same operator control to restore the intended master setting and verify
+fresh protected delivery.

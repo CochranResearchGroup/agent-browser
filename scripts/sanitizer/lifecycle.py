@@ -17,6 +17,7 @@ _REFUSED = {"refused": True}
 _ROUTE = "ab-san"
 _SOCKET = "task.sock"
 _DISPOSABLE = "disposable:"
+_EVALUATION_LIMIT = 4096
 
 _PAGE_TOOLS = {
     "browser_snapshot": ("snapshot",),
@@ -176,6 +177,12 @@ class Lifecycle:
         if name == "browser_open" and self.admission.matches_open(arguments):
             return self._open(deliver)
         task_id = arguments.get("taskId")
+        if name == "browser_command" and arguments.keys() == {"taskId", "action", "params"}:
+            params = arguments["params"]
+            if arguments["action"] == "evaluate" and type(params) is dict and params.keys() == {"script"}:
+                script = params["script"]
+                if type(script) is str and 0 < len(script) <= _EVALUATION_LIMIT:
+                    return self._page(task_id, ["eval", script], deliver)
         if name == "browser_close" and arguments.keys() <= {"taskId", "scope"}:
             if arguments.get("scope", "task") == "task":
                 return self._close(task_id, deliver)

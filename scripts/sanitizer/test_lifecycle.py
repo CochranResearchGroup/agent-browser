@@ -1,5 +1,7 @@
 """Exercise ordinary CLI and MCP entry points from a private enrolled seat."""
 
+import base64
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -20,6 +22,8 @@ def client_environment(root):
 
 class InstalledLifecycleTest(unittest.TestCase):
     def test_enrolled_seat_never_falls_back_if_lifecycle_socket_is_unavailable(self):
+        from test_clients import ClientParity, start_process
+
         with TemporaryDirectory(prefix="t") as directory:
             root = Path(directory)
             route = root / "ab-san"
@@ -40,6 +44,18 @@ class InstalledLifecycleTest(unittest.TestCase):
             reply = json.loads(run.stdout)
             self.assertEqual(reply["failure"]["code"], "sanitizer_withheld")
             self.assertNotIn("private-lifecycle-marker", run.stdout + run.stderr)
+            with start_process(client_environment(root), os.environ["P319_CLI"], "mcp", "serve") as mcp:
+                args = {
+                    "taskId": "closed-fixture",
+                    "action": "evaluate",
+                    "params": {"script": "private-lifecycle-marker"},
+                }
+                reply = ClientParity().rpc(mcp, "tools/call", {
+                    "name": "browser_command", "arguments": args,
+                })
+                self.assertEqual(reply["structuredContent"]["code"], "sanitizer_withheld")
+                self.assertTrue(reply["isError"])
+                self.assertNotIn("private-lifecycle-marker", json.dumps(reply))
             self.assertFalse((root / "agent-browser").exists())
 
     def exercise_disposable(self, *, mcp, enabled):
@@ -60,8 +76,12 @@ class InstalledLifecycleTest(unittest.TestCase):
         from settings import SettingsChange, SettingsStore
         from test_clients import start_process
 
-        url = "https://example.invalid/demo"
+        url = "https://example.invalid/demo/MarkerABC"
         profile = "disposable:p319-fixture"
+        expression = (
+            "window.evaluations = (window.evaluations || 0) + 1; "
+            "document.querySelector('p').textContent"
+        )
         retained_id = "7" * 32
         admission = Admission(
             "task-fixture", "local-fixture", "test-agent", "Disposable workflow", url, profile,
@@ -69,6 +89,7 @@ class InstalledLifecycleTest(unittest.TestCase):
         with TemporaryDirectory(prefix="t") as directory, ExitStack() as cleanup:
             root = Path(directory)
             env = client_environment(root)
+            self.assertFalse(any(key.startswith("AGENT_BROWSER_") for key in env))
             settings = SettingsStore(root / "settings.db", "demo")
             if enabled:
                 settings.change(SettingsChange("profile", "enabled", profile), source="cli")
@@ -82,11 +103,14 @@ class InstalledLifecycleTest(unittest.TestCase):
                 broker.activate("demo", [{
                     "name": "Disposable profile only", "app": "agent-browser",
                     "profile_ids": [profile], "context": "browser",
-                    "rules": [{"search": "MarkerABC", "replace": "Customer"}],
+                    "rules": [
+                        {"search": "MarkerABC", "replace": "Customer"},
+                        {"region": [200, 160, 280, 200], "action": "mask"},
+                    ],
                 }])
                 cleanup.enter_context(redeem(broker, endpoint))
             opened = []
-            clicks = []
+            effects = []
             wrong_target = Event()
 
             def launch(admitted):
@@ -99,8 +123,10 @@ class InstalledLifecycleTest(unittest.TestCase):
                     if route.request.url == url:
                         route.fulfill(
                             content_type="text/html", body="""<title>Demo MarkerABC</title>
-                            <p>MarkerABC</p>
-                            <button onclick="window.calls=(window.calls||0)+1">Public control</button>""",
+                            <section aria-label="Safe DOM"><p>MarkerABC</p></section>
+                            <button onclick="window.calls=(window.calls||0)+1">Public control</button>
+                            <div style="position:absolute;left:200px;top:160px;width:80px;
+                                height:40px;background:red"></div>""",
                         )
                     else:
                         route.abort()
@@ -123,16 +149,25 @@ class InstalledLifecycleTest(unittest.TestCase):
                 def ordinary(argv):
                     if argv == ["get", "url"]:
                         return page.url
+                    if argv == ["get", "title"]:
+                        return page.title()
                     if argv == ["get", "page"]:
                         return {"url": page.url, "title": page.title()}
                     if argv == ["snapshot"]:
-                        return {"snapshot": page.locator("body").aria_snapshot(),
-                                "refs": {"e1": {"role": "button", "name": "Public control"}}}
+                        return {"snapshot": page.locator("body").aria_snapshot(), "refs": {
+                            "e1": {"role": "button", "name": "Public control"},
+                            "e2": {"role": "region", "name": "Safe DOM"},
+                        }}
+                    if argv == ["get", "html", "@e2"]:
+                        return page.get_by_role("region", name="Safe DOM").inner_html()
+                    if argv == ["screenshot"]:
+                        return {"jpeg": base64.b64encode(page.screenshot(type="jpeg")).decode(),
+                                "metadata": {"url": page.url, "title": page.title()}}
                     if argv == ["click", "@e1"]:
                         page.get_by_role("button", name="Public control").click()
                         return {"clicked": True}
-                    if argv == ["eval", "window.calls"]:
-                        return page.evaluate("window.calls")
+                    if argv == ["eval", expression]:
+                        return page.evaluate(argv[1])
                     raise ValueError("unsupported browser command")
 
                 host = BrowserHost(
@@ -148,7 +183,7 @@ class InstalledLifecycleTest(unittest.TestCase):
                 session = Session(profile, ordinary, runtime=runtime, host=host, retained=source)
 
                 def close():
-                    clicks.append(page.evaluate("window.calls"))
+                    effects.append(page.evaluate("() => [window.calls, window.evaluations]"))
                     browser.close()
                     return not browser.is_connected()
 
@@ -213,6 +248,33 @@ class InstalledLifecycleTest(unittest.TestCase):
                             call("browser_open", {**payload, "profile": "other"}, ok=False)
                             first = call("browser_open", payload)
                             arguments = {"taskId": first["taskId"]}
+                            evaluate = {**arguments, "action": "evaluate", "params": {
+                                "script": expression,
+                            }}
+                            if enabled:
+                                call("browser_command", evaluate, ok=False)
+                            else:
+                                self.assertIn("browser_command", names)
+                                self.assertEqual(call("browser_command", evaluate), {"result": "MarkerABC"})
+                            self.check_page(
+                                call("browser_get_url", arguments)["url"],
+                                call("browser_get_title", arguments)["title"],
+                                call("browser_screenshot", arguments), url, enabled,
+                            )
+                            rows = call("browser_snapshot", arguments)["refs"]
+                            ref = next(key for key, value in rows.items() if value["name"] == "Safe DOM")
+                            self.assertEqual(call("browser_get_html", {
+                                **arguments, "selector": "@" + ref,
+                            })["html"], "<p>Customer</p>" if enabled else "<p>MarkerABC</p>")
+                            for tool in ("browser_console", "browser_errors", "browser_network",
+                                         "browser_download", "browser_artifact", "browser_history"):
+                                call(tool, arguments, ok=False)
+                            call("browser_screenshot", {**arguments, "path": "raw.jpg"}, ok=False)
+                            call("browser_command", {**evaluate, "taskId": "other"}, ok=False)
+                            call("browser_command", {**evaluate, "action": "diagnostics"}, ok=False)
+                            call("browser_command", {
+                                **evaluate, "params": {**evaluate["params"], "profileId": "other"},
+                            }, ok=False)
                             retained_args = {**arguments, "recordId": retained_id}
                             retained = call("browser_read_retained", retained_args)
                             self.assertEqual(retained["observation"], "Customer" if enabled else "MarkerABC")
@@ -240,6 +302,20 @@ class InstalledLifecycleTest(unittest.TestCase):
                     else:
                         cli("open", url + "/other", ok=False)
                         first = cli("open", url)
+                        if enabled:
+                            cli("eval", expression, ok=False)
+                        else:
+                            self.assertEqual(cli("eval", expression), {"result": "MarkerABC"})
+                        self.check_page(cli("get", "url")["url"], cli("get", "title")["title"],
+                                        cli("screenshot"), url, enabled)
+                        rows = cli("snapshot")["refs"]
+                        ref = next(key for key, value in rows.items() if value["name"] == "Safe DOM")
+                        self.assertEqual(cli("get", "html", "@" + ref)["html"],
+                                         "<p>Customer</p>" if enabled else "<p>MarkerABC</p>")
+                        for args in (["console"], ["errors"], ["network", "requests"],
+                                     ["download", "@e1"], ["artifact", "read", "previous"], ["history"],
+                                     ["screenshot", "raw.jpg"]):
+                            cli(*args, ok=False)
                         retained = cli("retained", "read", retained_id)
                         self.assertEqual(retained["observation"], "Customer" if enabled else "MarkerABC")
                         cli("retained", "read", "8" * 32, ok=False, code="retained_observation_withheld")
@@ -269,8 +345,25 @@ class InstalledLifecycleTest(unittest.TestCase):
                 serve(root, lifecycle, stop, ready=ready)
                 checked.result()
             self.assertEqual(len(opened), 1, "Open replay and mismatches cannot start another browser")
-            self.assertEqual(clicks, [1], "Continuation and refused requests cannot replay a click")
+            self.assertEqual(effects, [[1, None if enabled else 1]],
+                             "Only the admitted click and any permitted evaluation can execute")
             self.assertFalse((root / "agent-browser").exists(), "Managed clients never enter native fallback")
+
+    def check_page(self, actual_url, title, screenshot, original_url, enabled):
+        from PIL import Image
+
+        marker = "Customer" if enabled else "MarkerABC"
+        self.assertEqual(actual_url, original_url.replace("MarkerABC", marker))
+        self.assertEqual(title, f"Demo {marker}")
+        self.assertEqual(screenshot["metadata"], {"url": actual_url, "title": title})
+        with Image.open(BytesIO(base64.b64decode(screenshot["jpeg"], validate=True))) as image:
+            self.assertEqual(image.format, "JPEG")
+            red, green, blue = image.getpixel((240, 180))
+            if enabled:
+                self.assertLess(red + green + blue, 40)
+            else:
+                self.assertGreater(red, 230)
+                self.assertLess(green + blue, 25)
 
     def check_task(self, first, resume, observe, activate, status, close, mismatch, reopen, enabled):
         fields = ("taskId", "profileId", "browserId", "tabId", "targetId")

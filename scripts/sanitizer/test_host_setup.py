@@ -223,6 +223,11 @@ class HostSetup(unittest.TestCase):
             cli = subprocess.run([binary, "sanitizer", "status"], env=env, text=True,
                                  capture_output=True, check=True, timeout=20)
             status = json.loads(cli.stdout)["result"]
+            for args in (["--json", "sanitizer", "status"], ["sanitizer", "status", "--json"]):
+                with self.subTest(args=args):
+                    machine = subprocess.run([binary, *args], env=env, text=True,
+                                             capture_output=True, check=True, timeout=20)
+                    self.assertEqual(json.loads(machine.stdout), {"result": status})
             self.assertEqual(status["installation"], "absent")
             self.assertEqual(status["effectivePolicy"], "unresolved")
             self.assertEqual(set(status), {"installation", "effectivePolicy", "guidance"})
