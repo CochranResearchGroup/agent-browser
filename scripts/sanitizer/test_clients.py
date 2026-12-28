@@ -69,7 +69,7 @@ def start_process(env, *command):
 
 class ClientParity(unittest.TestCase):
     def run_fixture(self, check, *, disabled=False, disconnected=False, expected_clicks=5,
-                    settings=None, live_fixture=False, retained=None):
+                    settings=None, live_fixture=False, retained=None, expected_evaluations=None):
         available = True
         runtime = Runtime(isolated=lambda: True, settings=settings) if settings else None
         with (
@@ -149,6 +149,7 @@ class ClientParity(unittest.TestCase):
                 raise results[0]
             self.assertEqual(page.evaluate("window.calls"),
                              None if disabled or disconnected else expected_clicks)
+            self.assertEqual(page.evaluate("window.evaluations"), expected_evaluations)
 
     def cli(self, env, command, params):
         args = {
@@ -273,7 +274,8 @@ class ClientParity(unittest.TestCase):
                 names = {tool["name"] for tool in self.rpc(process, "tools/list", {})["tools"]}
                 self.assertIn("browser_snapshot", names)
                 self.assertNotIn("browser_console", names)
-                expression = {"action": "evaluate", "params": {"script": EXPRESSION}}
+                script = f"window.evaluations = (window.evaluations || 0) + 1; {EXPRESSION}"
+                expression = {"action": "evaluate", "params": {"script": script}}
                 self.assertEqual(native_call(process, "browser_command", expression)["code"],
                                  "sanitizer_withheld")
                 snapshot = native_call(process, "browser_snapshot", {})
@@ -304,7 +306,7 @@ class ClientParity(unittest.TestCase):
                 self.assertEqual(native_call(process, "browser_command", expression)["data"],
                                  {"result": MARKER})
                 self.assertEqual(native_call(process, "browser_command", {
-                    **expression, "params": {"script": EXPRESSION, "target": "other-task"},
+                    **expression, "params": {"script": script, "target": "other-task"},
                 })["code"], "sanitizer_withheld")
                 settings.change(SettingsChange("master", "on"), source="cli")
                 self.assertEqual(native_call(process, "browser_command", expression)["code"],
@@ -317,7 +319,7 @@ class ClientParity(unittest.TestCase):
             settings = SettingsStore(Path(directory) / "settings", "demo")
             settings.change(SettingsChange("global", "on"), source="cli")
             self.run_fixture(check, expected_clicks=1, settings=settings, live_fixture=True,
-                             retained=retained_fixture())
+                             retained=retained_fixture(), expected_evaluations=1)
 
     def test_dashboard_agent_exec_uses_bound_gateway(self):
         class Verifier(BaseHTTPRequestHandler):

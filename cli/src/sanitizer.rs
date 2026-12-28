@@ -206,10 +206,20 @@ fn read_installation() -> std::io::Result<&'static str> {
     })
 }
 
+/// Discovery already emits JSON. Consume its optional formatting flag before
+/// dispatch without changing any operator grant or browser command arguments.
+fn command_args() -> Vec<OsString> {
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args == ["--json", "sanitizer", "status"] || args == ["sanitizer", "status", "--json"] {
+        args.retain(|arg| arg != "--json");
+    }
+    args
+}
+
 /// Route the human CLI before any native browser launch, using the supervisor's
 /// inherited connected descriptor as the operator channel.
 pub fn run_local() -> Option<i32> {
-    let mut args = std::env::args_os().skip(1);
+    let mut args = command_args().into_iter();
     if args.next()?.as_os_str() != "sanitizer" {
         return None;
     }
@@ -286,8 +296,8 @@ fn print_reply(reply: Result<serde_json::Value, Box<dyn std::error::Error>>) -> 
 fn command(
     stream: std::os::unix::net::UnixStream,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    let args: Vec<_> = std::env::args_os()
-        .skip(1)
+    let args: Vec<_> = command_args()
+        .into_iter()
         .map(|s| s.into_string())
         .collect::<Result<_, _>>()
         .map_err(|_| "invalid argument")?;

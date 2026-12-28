@@ -78,6 +78,10 @@ class InstalledLifecycleTest(unittest.TestCase):
 
         url = "https://example.invalid/demo/MarkerABC"
         profile = "disposable:p319-fixture"
+        expression = (
+            "window.evaluations = (window.evaluations || 0) + 1; "
+            "document.querySelector('p').textContent"
+        )
         retained_id = "7" * 32
         admission = Admission(
             "task-fixture", "local-fixture", "test-agent", "Disposable workflow", url, profile,
@@ -106,7 +110,7 @@ class InstalledLifecycleTest(unittest.TestCase):
                 }])
                 cleanup.enter_context(redeem(broker, endpoint))
             opened = []
-            clicks = []
+            effects = []
             wrong_target = Event()
 
             def launch(admitted):
@@ -162,7 +166,7 @@ class InstalledLifecycleTest(unittest.TestCase):
                     if argv == ["click", "@e1"]:
                         page.get_by_role("button", name="Public control").click()
                         return {"clicked": True}
-                    if argv == ["eval", "document.querySelector('p').textContent"]:
+                    if argv == ["eval", expression]:
                         return page.evaluate(argv[1])
                     raise ValueError("unsupported browser command")
 
@@ -179,7 +183,7 @@ class InstalledLifecycleTest(unittest.TestCase):
                 session = Session(profile, ordinary, runtime=runtime, host=host, retained=source)
 
                 def close():
-                    clicks.append(page.evaluate("window.calls"))
+                    effects.append(page.evaluate("() => [window.calls, window.evaluations]"))
                     browser.close()
                     return not browser.is_connected()
 
@@ -245,7 +249,7 @@ class InstalledLifecycleTest(unittest.TestCase):
                             first = call("browser_open", payload)
                             arguments = {"taskId": first["taskId"]}
                             evaluate = {**arguments, "action": "evaluate", "params": {
-                                "script": "document.querySelector('p').textContent",
+                                "script": expression,
                             }}
                             if enabled:
                                 call("browser_command", evaluate, ok=False)
@@ -298,7 +302,6 @@ class InstalledLifecycleTest(unittest.TestCase):
                     else:
                         cli("open", url + "/other", ok=False)
                         first = cli("open", url)
-                        expression = "document.querySelector('p').textContent"
                         if enabled:
                             cli("eval", expression, ok=False)
                         else:
@@ -342,7 +345,8 @@ class InstalledLifecycleTest(unittest.TestCase):
                 serve(root, lifecycle, stop, ready=ready)
                 checked.result()
             self.assertEqual(len(opened), 1, "Open replay and mismatches cannot start another browser")
-            self.assertEqual(clicks, [1], "Continuation and refused requests cannot replay a click")
+            self.assertEqual(effects, [[1, None if enabled else 1]],
+                             "Only the admitted click and any permitted evaluation can execute")
             self.assertFalse((root / "agent-browser").exists(), "Managed clients never enter native fallback")
 
     def check_page(self, actual_url, title, screenshot, original_url, enabled):
