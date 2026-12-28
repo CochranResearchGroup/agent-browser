@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { setTimeout as pause } from 'node:timers/promises';
 import { createNoLaunchSmokeContext, createMcpStdioClient, runCli } from '../../scripts/smoke-utils.js';
 
 const binary = process.env.M1_BINARY;
@@ -25,26 +26,36 @@ context.env = {
 };
 mkdirSync(context.env.XDG_RUNTIME_DIR, { mode: 0o700 });
 const entry = fileURLToPath(new URL('./development.ts', import.meta.url));
-let client, task, session;
+let client, interruptedClient, task, session;
+const connectionFailures = [];
 async function connect(application) {
+  const route = application ? 'application' : 'native';
   context.env.AGENT_BROWSER_SMOKE_AGENT_BROWSER_CMD = application ? process.execPath : binary;
   session = undefined;
   client = createMcpStdioClient({
     context, args: [...(application ? [entry, binary, digest] : []), 'mcp', 'serve'],
-    onFatal: message => { throw new Error(message); },
+    onFatal: (message, stderr) => connectionFailures.push({ route, message, stderr }),
   });
-  await client.send('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'm1', version: '1' } });
-  client.notify('notifications/initialized');
-  const { tools } = await client.send('tools/list');
-  assert.ok(tools.some(tool => tool.name === 'browser_continue'));
+  try {
+    await client.send('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'm1', version: '1' } });
+    client.notify('notifications/initialized');
+    const { tools } = await client.send('tools/list');
+    assert.ok(tools.some(tool => tool.name === 'browser_continue'));
+  } catch (cause) {
+    throw new Error(`Could not open ${route} MCP connection. ${client.stderr()}`, { cause });
+  }
 }
-async function call(name, args) {
-  const result = await client.send('tools/call', { name, arguments: args });
+async function call(name, args, verifySession = true) {
+  const result = await client.send('tools/call', { name, arguments: args }).catch(cause => {
+    throw new Error(`MCP ${name} ${args.action ?? ''} failed. ${client.stderr()}`, { cause });
+  });
   const reply = JSON.parse(result.content[0].text);
   assert.equal(reply.success, true, JSON.stringify(reply));
   assert.ok(reply.session);
-  session ??= reply.session;
-  assert.equal(reply.session, session);
+  if (verifySession) {
+    session ??= reply.session;
+    assert.equal(reply.session, session);
+  }
   return reply.data;
 }
 // The public mode read identifies the Chrome root. Bind the signal to this
@@ -79,13 +90,13 @@ try {
   task = await call('browser_open', {
     profile: 'm1-local', profileMode: 'existing', mode: 'automation', taskKey: 'm1',
     serviceName: 'agent-browser-acceptance', agentName: 'm1', taskName: 'Continue synthetic task',
-    url: 'data:text/html,<title>Continue</title>',
+    url: 'data:text/html,<title>Continue</title><h1>Effect count: 0</h1>',
   });
   const { taskId } = task;
   await call('browser_command', { taskId, action: 'task_briefing', params: {} });
   const observed = await call('browser_continue', { taskId });
   assert.equal(observed.status, 'observed');
-  client.close();
+  interruptedClient = client;
   await connect(false);
   const direct = await call('browser_continue', { taskId });
   for (const key of ['taskId', 'browserId', 'tabId', 'targetId']) {
@@ -93,10 +104,59 @@ try {
     assert.equal(observed[key], direct[key]);
   }
   assert.equal(direct.status, observed.status);
+
+  const requestId = 'm1-interrupted-evaluate';
+  const readOriginal = async () => (await call('browser_command', {
+    taskId, action: 'task_operation', params: { requestId },
+  })).operation;
+  let replyArrived = false;
+  const pendingReply = interruptedClient.send('tools/call', {
+    name: 'browser_command',
+    arguments: {
+      taskId, requestId, action: 'evaluate',
+      params: { script: [
+        'new Promise(done => setTimeout(() => {',
+        'const count = document.querySelector("h1");',
+        'count.textContent = "Effect count: " + (Number(count.textContent.split(": ")[1]) + 1);',
+        'done(count.textContent);',
+        '}, 4000))',
+      ].join(' ') },
+    },
+  }).then(() => { replyArrived = true; }, error => error);
+  // Give the owner time to accept the request, then read the record on the
+  // other connection while the effect is still pending.
+  await pause(1000);
+  const abandoned = await readOriginal();
+  assert.equal(abandoned.state, 'pending');
+  assert.equal(abandoned.requestId, requestId);
+  for (const key of ['taskId', 'browserId', 'tabId', 'targetId']) {
+    assert.equal(abandoned[key], observed[key]);
+  }
+  assert.equal(replyArrived, false);
+  interruptedClient.rejectPending('Fixture client interrupted');
+  interruptedClient.close();
+  interruptedClient = undefined;
+  assert.equal((await pendingReply)?.message, 'Fixture client interrupted');
+
+  let original = abandoned;
+  for (let attempt = 0; attempt < 60 && original.state === 'pending'; attempt++) {
+    await pause(100);
+    original = await readOriginal();
+  }
+  assert.equal(original.state, 'owner_acknowledged');
+  assert.equal(original.requestId, requestId);
+  assert.equal(original.targetId, abandoned.targetId);
+  assert.equal(original.retryAllowed, false);
+  // A snapshot reports the resolved browser session; these status tools use
+  // the default envelope session and preserve identity in their data.
+  const snapshot = await call('browser_snapshot', { taskId }, false);
+  assert.match(JSON.stringify(snapshot), /Effect count: 1\b/);
+
   const mode = await call('browser_command', { taskId, action: 'mode' });
   assert.equal(mode.taskId, taskId);
   assert.equal(mode.browserId, observed.browserId);
   assert.equal(mode.mode, 'cdp');
+  assert.equal(mode.pid, original.processPid);
   stopFixtureChrome(mode.pid);
 
   client.close();
@@ -110,7 +170,11 @@ try {
   assert.equal(updated.modeEvidence.reason, 'process_unavailable');
   assert.deepEqual(updated.recovery.arguments, { taskId, operation: 'status' });
   assert.equal(updated.recovery.tool, 'browser_reconnect');
-  assert.match(updated.recovery.resumeCondition, /Check browser_reconnect.*operation status.*original browser process and target.*Do not replay uncertain operations/);
+  assert.match(updated.recovery.resumeCondition, /Check browser_reconnect.*operation status.*original browser process and target/);
+  assert.match(updated.recovery.resumeCondition, /Reconnect status cannot establish whether an earlier action completed/);
+  assert.match(updated.recovery.resumeCondition, /browser_command with action task_operation, the original taskId and its requestId in params/);
+  assert.match(updated.recovery.resumeCondition, /Browser-wide pending counts cannot establish the outcome. Do not replay uncertain operations/);
+  assert.deepEqual(await readOriginal(), original);
   assert.notEqual(updated.recovery.resumeCondition, rollback.recovery.resumeCondition);
   updated.recovery.resumeCondition = rollback.recovery.resumeCondition;
   // These independently observed timestamps may differ. All other evidence
@@ -118,13 +182,20 @@ try {
   delete updated.modeEvidence.observedAtMs;
   delete rollback.modeEvidence.observedAtMs;
   assert.deepEqual(updated, rollback);
-  console.log('Continue preserved the original target, explained process loss and rolled back on the same runtime');
 } finally {
+  interruptedClient?.rejectPending('Fixture client interrupted');
+  interruptedClient?.close();
+  client?.close();
   try {
-    if (task) await call('browser_close', { taskId: task.taskId });
+    if (task) {
+      await connect(false);
+      await call('browser_close', { taskId: task.taskId });
+    }
   } finally {
     client?.close();
-    await new Promise(resolve => setTimeout(resolve, 500));
+    await pause(500);
     context.cleanupTempHome();
   }
 }
+assert.deepEqual(connectionFailures, []);
+console.log('Continue preserved the interrupted operation and directed recovery to its original record');
