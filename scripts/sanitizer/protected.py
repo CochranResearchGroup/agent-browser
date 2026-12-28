@@ -41,6 +41,7 @@ class BrowserHost:
         self._restoration_pending = False
         self._inflight_epoch = None
         self._delivery_epoch = None
+        self._delivery_target = None
         self._delivery_resources = None
         self._recheck_observation = None
         self._observed = False
@@ -151,6 +152,7 @@ class BrowserHost:
             check()
             yield cdp, key, check
             if observation and self._delivery_resources is not None:
+                self._delivery_target = key
                 self._delivery_resources.enter_context(resources.pop_all())
                 self._recheck_observation = check
 
@@ -177,26 +179,68 @@ class BrowserHost:
         self._observed = True
         self._delivery_version = version
 
+    @contextmanager
+    def _publication(self, version, epoch):
+        with self.broker.lock:
+            if (not self.connected() or epoch != self._connection_epoch
+                    or version != _activation(self.broker, self.identity.user)):
+                raise Refused()
+            yield
+
+    def _reject_publication(self, deliver):
+        self.refs.clear()
+        self._reference_version = None
+        return deliver({"refused": True})
+
     def publish(self, result, deliver):
         """Serialize activation changes with the final agent handoff."""
-        version = self._delivery_version
-        with self.broker.lock:
+        return self._publish_current(result, lambda response, _: deliver(response), deliver,
+                                     record=True)
+
+    def retain_delivery(self, result, retain):
+        """Stage a result only as long as its original capture remains qualified."""
+        return self._publish_current(result, retain, lambda response: retain(response, None),
+                                     record=False)
+
+    def _publish_current(self, result, deliver, refuse, *, record):
+        version, epoch = self._delivery_version, self._delivery_epoch
+        with ExitStack() as locks:
             try:
-                if (not self.connected() or self._delivery_epoch != self._connection_epoch
-                        or version != _activation(self.broker, self.identity.user)):
-                    raise Refused()
+                locks.enter_context(self._publication(version, epoch))
                 if self._recheck_observation is not None:
                     self._recheck_observation()
                 timestamp = None
-                if self._observed and version.endswith(":" + ON):
+                if record and self._observed and version.endswith(":" + ON):
                     low, high = self.broker._now()
                     timestamp = (low + high) / 2
             except Exception:
-                self.refs.clear()
-                self._reference_version = None
-                return deliver({"refused": True})
+                return self._reject_publication(refuse)
+            response = deliver(result, (version, epoch, self._delivery_target, self._observed))
+            if record and self._observed and self._delivery_target is not None:
+                self._restoration_pending = False
+            if timestamp is not None:
+                self.last_delivery = timestamp
+            return response
+
+    def publish_retained(self, fence, result, deliver):
+        """Recheck the same processor activation and target before delayed delivery."""
+        version, epoch, target, observed = fence
+        with ExitStack() as locks:
+            try:
+                locks.enter_context(self._publication(version, epoch))
+                if target is not None:
+                    _, current, check = locks.enter_context(self.target(observation=False))
+                    if current != target:
+                        raise Refused()
+                    check()
+                timestamp = None
+                if observed and version.endswith(":" + ON):
+                    low, high = self.broker._now()
+                    timestamp = (low + high) / 2
+            except Exception:
+                return self._reject_publication(deliver)
             response = deliver(result)
-            if self._observed:
+            if observed and target is not None:
                 self._restoration_pending = False
             if timestamp is not None:
                 self.last_delivery = timestamp
@@ -274,6 +318,7 @@ class BrowserHost:
         if version != self._reference_version:
             self.refs.clear()
         self._delivery_version = version
+        self._delivery_target = None
         self._observed = False
         self._inflight_epoch = self._connection_epoch
         try:

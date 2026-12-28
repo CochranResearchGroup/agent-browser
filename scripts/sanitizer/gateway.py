@@ -257,10 +257,30 @@ class Session:
         with self.isolated_operation() as isolated:
             return isolated
 
+    @contextmanager
+    def scheduled_policy(self, identity_check):
+        """Serialize scheduled admission or retrieval with the effective policy."""
+        runtime = self._runtime
+        with runtime._lock, runtime._current_policy() as current:
+            enabled = self.enabled
+            generation = runtime._generation
+            temporary = runtime._temporary(self)
+            if (not current or self not in runtime._sessions
+                    or not runtime._available(require_isolation=True)
+                    or (temporary is not None
+                        and not runtime._settings_snapshot.override_clock_qualified)
+                    or not runtime._mode_agrees(self, enabled)
+                    or not _allowed(self._authorize, enabled)
+                    or not _allowed(identity_check)
+                    or generation != runtime._generation):
+                yield None
+            else:
+                yield (generation, enabled), self.host
+
     def command(self, argv):
         return self._command(argv, lambda response: response)
 
-    def _command(self, argv, deliver, *, identity_check=None):
+    def _command(self, argv, deliver, *, identity_check=None, stage=None):
         """Hold any additional owner binding through the same publication fence."""
         refused = {"refused": True}
         if type(argv) is not list or not argv or any(type(s) is not str for s in argv):
@@ -272,7 +292,8 @@ class Session:
         runtime = self._runtime
         with runtime._lock, runtime._current_policy() as current:
             enabled = self.enabled
-            requires_isolation = enabled or retained_read or runtime._temporary(self) is not None
+            requires_isolation = (enabled or retained_read or stage is not None
+                                  or runtime._temporary(self) is not None)
             if (not current or self not in runtime._sessions
                     or not runtime._available(require_isolation=requires_isolation)
                     or runtime._busy
@@ -284,7 +305,9 @@ class Session:
                 return deliver({"refused": "temporary_override_isolation_required"}
                                if runtime._temporary(self) is not None else refused)
             generation = runtime._generation
-            if not _allowed(self._authorize, enabled) or generation != runtime._generation:
+            if (not _allowed(self._authorize, enabled)
+                    or (identity_check is not None and not _allowed(identity_check))
+                    or generation != runtime._generation):
                 return deliver(refused)
             inherited, host = self.inherited, self.host
             fence = getattr(host, "fence_references", None)
@@ -321,6 +344,18 @@ class Session:
                             or not runtime._mode_agrees(self, enabled)):
                         result = refused
                     # Serialize and write while the generation is still current.
+                    if stage is not None and "result" in result:
+                        def retain(response, host_fence):
+                            if "result" not in response:
+                                return deliver(refused)
+                            return stage(response, (generation, enabled), host_fence)
+
+                        if not enabled:
+                            return retain(result, None)
+                        retain_delivery = getattr(host, "retain_delivery", None)
+                        if callable(retain_delivery):
+                            return retain_delivery(result, retain)
+                        return deliver(refused)
                     if (enabled and "result" in result and argv != ["sanitizer", "status"]
                             and hasattr(host, "publish")):
                         def publish(response):

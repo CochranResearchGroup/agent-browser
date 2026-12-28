@@ -2,7 +2,8 @@
 use std::ffi::OsStr;
 use std::io::{self, BufRead, Read, Write};
 
-use serde_json::{json, Map, Value};
+use crate::sanitizer::{supervised_reference as reference, supervised_snapshot as snapshot};
+use serde_json::{json, Value};
 
 const FRAME_LIMIT: u64 = 65_536;
 const SELECTOR_PATTERN: &str = "^@e[0-9]{1,20}$";
@@ -321,47 +322,4 @@ fn call(connection: Connection<'_>, params: &Value) -> Value {
         "isError": is_error,
         "structuredContent": reply,
     })
-}
-
-fn reference(selector: &str) -> Option<&str> {
-    let digits = selector.strip_prefix("@e")?;
-    (!digits.is_empty() && digits.len() <= 20 && digits.bytes().all(|byte| byte.is_ascii_digit()))
-        .then_some(&selector[1..])
-}
-
-fn snapshot(result: &Value) -> Option<Value> {
-    if let Some(text) = result.as_str() {
-        return Some(json!({"snapshot": text, "refs": {}}));
-    }
-    if result["snapshot"].is_string() && result["refs"].is_object() {
-        return Some(result.clone());
-    }
-    let mut refs = Map::new();
-    let mut lines = Vec::new();
-    for row in result.as_array()? {
-        let role = row["role"].as_str()?;
-        let name = row["name"].as_str().unwrap_or_default();
-        let role = if role
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        {
-            role.to_owned()
-        } else {
-            json!(role).to_string()
-        };
-        let mut line = format!("- {role}");
-        if !name.is_empty() {
-            line.push_str(&format!(" {}", json!(name)));
-        }
-        if let Some(reference) = row["ref"].as_str() {
-            let reference = self::reference(reference)?;
-            refs.insert(
-                reference.to_owned(),
-                json!({"role": row["role"], "name": name}),
-            );
-            line.push_str(&format!(" [ref={reference}]"));
-        }
-        lines.push(line);
-    }
-    Some(json!({"snapshot": lines.join("\n"), "refs": refs}))
 }

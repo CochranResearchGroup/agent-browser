@@ -812,6 +812,50 @@ fn status_fields(value: &serde_json::Value) -> Option<serde_json::Value> {
     Some(status)
 }
 
+pub(crate) fn supervised_reference(selector: &str) -> Option<&str> {
+    let digits = selector.strip_prefix("@e")?;
+    (!digits.is_empty() && digits.len() <= 20 && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .then_some(&selector[1..])
+}
+
+pub(crate) fn supervised_snapshot(result: &serde_json::Value) -> Option<serde_json::Value> {
+    use serde_json::{json, Map};
+    if let Some(text) = result.as_str() {
+        return Some(json!({"snapshot": text, "refs": {}}));
+    }
+    if result["snapshot"].is_string() && result["refs"].is_object() {
+        return Some(result.clone());
+    }
+    let mut refs = Map::new();
+    let mut lines = Vec::new();
+    for row in result.as_array()? {
+        let role = row["role"].as_str()?;
+        let name = row["name"].as_str().unwrap_or_default();
+        let role = if role
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            role.to_owned()
+        } else {
+            json!(role).to_string()
+        };
+        let mut line = format!("- {role}");
+        if !name.is_empty() {
+            line.push_str(&format!(" {}", json!(name)));
+        }
+        if let Some(reference) = row["ref"].as_str() {
+            let reference = supervised_reference(reference)?;
+            refs.insert(
+                reference.to_owned(),
+                json!({"role": row["role"], "name": name}),
+            );
+            line.push_str(&format!(" [ref={reference}]"));
+        }
+        lines.push(line);
+    }
+    Some(json!({"snapshot": lines.join("\n"), "refs": refs}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::status_fields;
