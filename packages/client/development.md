@@ -12,15 +12,19 @@ Use a short, private TMPDIR for disposable homes and Unix sockets.
 
 Run these checks from the root.
 
-    pnpm --dir packages/dashboard exec tsc --noEmit --strict --skipLibCheck --module nodenext --target es2022 --types node ../client/development.ts
+    pnpm --dir packages/dashboard exec tsc --noEmit --strict --skipLibCheck --module nodenext --target es2022 --types node --allowImportingTsExtensions ../client/development.ts
     node --test packages/client/development.test.mjs
     node packages/client/continue.smoke.mjs
 
 The smoke uses a local data URL. It opens a task through the application, reads
-the briefing, continues the original target, then reconnects directly through
-the same native generation and checks identity before closing the test task.
-This also exercises rollback. Rerun the smoke after an edit. No candidate build
-or runtime installation is involved.
+the briefing and continues the original target through both the application and
+the native generation. It then stops the fixture Chrome and verifies that
+Continue advises checking reconnect status for the same task. Continue requires
+fresh evidence of the original browser process and target before resuming.
+Uncertain operations remain pending and must never be replayed. To exercise
+rollback, the smoke opens a direct connection to the same native generation and
+reads the retained task before closing it. Rerun the smoke after an edit.
+No candidate build or runtime installation is involved.
 
 The entry expects the caller to supply an isolated development environment,
 including a disposable HOME, application home and socket directory. The
