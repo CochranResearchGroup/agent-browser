@@ -391,7 +391,8 @@ class ClientParity(unittest.TestCase):
         with TemporaryDirectory() as directory:
             settings = SettingsStore(Path(directory) / "settings", "demo")
             settings.change(SettingsChange("global", "on"), source="cli")
-            self.run_fixture(check, expected_clicks=1, settings=settings, live_fixture=True)
+            self.run_fixture(check, expected_clicks=1, settings=settings, live_fixture=True,
+                             retained=retained_fixture())
 
     def assert_image(self, reply):
         self.assertNotIn(MARKER, json.dumps(reply))
