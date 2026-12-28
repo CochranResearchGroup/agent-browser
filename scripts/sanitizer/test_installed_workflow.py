@@ -82,7 +82,7 @@ def process_generation(pid):
 
 
 @contextmanager
-def operator_editor(management, path):
+def operator_editor(case, management, path):
     """The fixture's editor host authenticates its real Unix peer and local human session."""
     identity = Identity("human", OWNER, "editor", secrets.token_hex(16))
 
@@ -103,11 +103,11 @@ def operator_editor(management, path):
         client = Client(str(path), os.geteuid(), identity.user)
         app = standalone_editor(client, principal, environment="production")
         with TestClient(app, base_url=ORIGIN) as http:
-            assert http.get("/editor").status_code == 403
+            case.assertEqual(http.get("/editor").status_code, 403)
             http.cookies.set("fixture_operator", ticket)
             http.cookies.set("sanitizer_csrf", csrf)
-            assert http.get("/editor").status_code == 200
-            assert http.post("/editor/read", json={}).status_code == 403
+            case.assertEqual(http.get("/editor").status_code, 200)
+            case.assertEqual(http.post("/editor/read", json={}).status_code, 403)
 
             def request(operation, **body):
                 reply = http.post(f"/editor/{operation}", json=body, headers={
@@ -154,8 +154,8 @@ class InstalledWorkflow(unittest.TestCase):
             draft = Broker(root / "d", stable_time_bounds)
             lifetime.callback(active.db.close)
             lifetime.callback(draft.db.close)
-            editor = lifetime.enter_context(operator_editor(Management(draft, active, secrets.token_bytes(32)),
-                                                             root / "manage"))
+            management = Management(draft, active, secrets.token_bytes(32))
+            editor = lifetime.enter_context(operator_editor(self, management, root / "manage"))
             baseline = editor("read")["revision"]
             initial = editor("save", revision=baseline,
                              lists=rule_list("CobaltA", [FIRST_REGION]))["revision"]
@@ -174,7 +174,7 @@ class InstalledWorkflow(unittest.TestCase):
             admission = Admission("installed-workflow", "synthetic-service", "synthetic-agent",
                                   "Installed workflow", URL, PROFILE)
             journal = DelegationStore(root / "journal")
-            deadline = stable_time_bounds()[1] + 120
+            deadline = stable_time_bounds()[1] + 180
             operator = lifetime.enter_context(OperatorPeer(OWNER, pid=os.getpid(), uid=os.geteuid()))
             frontends = []
             live = Event()

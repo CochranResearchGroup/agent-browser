@@ -483,6 +483,21 @@ process's accessible filesystem and process namespace. The only tool path is
 the frontend's checked App Server stdio callback. The verified installed CLI
 runs separately against the task listener with the exact host-issued command.
 
+#### Enrolled disposable tasks
+
+The browser owner can return `BrowserTask(..., authority=frontend.task)`
+from its trusted launch callback. Construct the frontend around that exact
+`Session`. Its delegation binding uses the admission's agent and task key
+and the returned task ID as the session ID. Set
+`Lifecycle(..., spawn_agent=launcher)` to the supervisor's isolated process
+launcher. It starts the reviewed executable in the same private
+`XDG_RUNTIME_DIR` as the admitted client. Lifecycle validates the session
+and activates the existing claim on its one listener. Use the separate
+authenticated operator channel for grants. The managed CLI redeems the
+issued status, settings or override command. Ordinary MCP on the same task
+observes the effective policy. Lifecycle close withdraws the host's authority
+and restores task overrides. Delegated originals use their private host path.
+
 #### Direct operator input
 
 After the supervisor independently authenticates the operator and admits their
@@ -527,9 +542,10 @@ and profile. Supply the real UTC expiry in seconds.
 {"owner":"operator","status":[{"agent":"codex","profile":"work","expiresAt":1800000000}]}
 ```
 
-Start `frontend.task.serve()` on the owning browser thread. On its trusted
-admission callback, call `frontend.run_standing_on_admission()` from the
-supervisor's task launcher. The earliest qualified task or enrollment deadline
+Start the enrolled lifecycle on the owning browser thread, or use
+`frontend.task.serve()` for an independently supervised session. On the
+trusted admission callback, call `frontend.run_standing_on_admission()`
+from the supervisor's task launcher. The earliest qualified task or enrollment deadline
 wins. Each exact admission issues the standing request once. Use
 `operator=None` for a standing-only launch. When the task finishes, stop its
 operator listener and close the hosted task with the actual completion or
@@ -543,3 +559,17 @@ exercises exact tool and turn checks, kernel peer authentication, status
 redemption and standing enrollment without provider calls. For real local
 Codex protocol qualification, use a disposable Codex state and a loopback
 model fixture in an isolated network namespace.
+
+For the isolated installed operator workflow, use a private offline pnpm
+installation, Bubblewrap, Chromium, the matching Sanitizer and ASBA SDK
+modules, and the host's qualified StableTime client. Set
+`P319_INSTALLED_PACKAGE` to the pnpm installation directory,
+`P319_WORKFLOW_ROOT` to a short private fixture directory, and
+`P319_WORKFLOW_CODEX` to the absolute reviewed Codex executable. Run
+`python3 -m unittest -v test_installed_workflow` from the installed package's
+`scripts/sanitizer` directory. Optional `P319_CHROME` selects the absolute
+Chromium executable. The fixture creates its own editor, settings, Chromium
+task and isolated seat. It checks installed CLI and MCP delivery through rule
+edits, rollback, restricted listener loss and recovery, and a task override.
+Production ingress, native viewing and an unbriefed installed agent require
+separate acceptance under #1042.
