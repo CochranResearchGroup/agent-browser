@@ -142,8 +142,10 @@ class HostSetup(unittest.TestCase):
             try:
                 for _ in range(100):
                     try:
-                        with socket.socket(socket.AF_UNIX) as readiness:
-                            readiness.connect(str(operator_socket))
+                        # The kernel can queue connections before discovery
+                        # starts. The worker serves settings only after both
+                        # listeners are ready.
+                        self.assertIn("result", request(action="settings"))
                         break
                     except (FileNotFoundError, ConnectionRefusedError):
                         if worker.poll() is not None:
