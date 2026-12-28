@@ -357,8 +357,14 @@ class ClientParity(unittest.TestCase):
         connection = UnixHTTP(path)
         try:
             data = {"operation": command, "arguments": params} if command else {"action": "snapshot"}
-            connection.request("POST", route, body=json.dumps(data),
-                               headers={"Content-Type": "application/json"})
+            try:
+                connection.request("POST", route, body=json.dumps(data),
+                                   headers={"Content-Type": "application/json"})
+            except BrokenPipeError:
+                # Unsupported routes can send 403 and close after reading just
+                # the headers. Still require the complete refusal below.
+                if route == "/protected":
+                    raise
             response = connection.getresponse()
             self.assertEqual(response.getheader("Cache-Control"), "no-store")
             reply = json.loads(response.read())
