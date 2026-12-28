@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from gateway import Session, _allowed, serve as serve_commands
 from retained import WITHHELD, record_id
 from settings import identifier
+from trusted_host import HostedTask
 
 _REFUSED = {"refused": True}
 _ROUTE = "ab-san"
@@ -111,29 +112,34 @@ class BrowserTask:
 
     verify must return fresh owner evidence or refuse. close returns True only
     after verifying the original disposable task was released. Both callbacks
-    run on the owner browser thread.
+    run on the owner browser thread. An optional HostedTask already owns
+    the same Session claim and can use this lifecycle's enrolled route.
     """
 
     identity: TaskIdentity
     session: Session
     verify: Callable[[], TaskIdentity]
     close: Callable[[], bool]
+    authority: HostedTask | None = None
 
     def __post_init__(self):
         if (not isinstance(self.identity, TaskIdentity) or not isinstance(self.session, Session)
-                or not callable(self.verify) or not callable(self.close)):
+                or not callable(self.verify) or not callable(self.close)
+                or (self.authority is not None and not isinstance(self.authority, HostedTask))):
             raise ValueError("invalid browser owner binding")
 
 
 class Lifecycle:
     """Retain one admitted task for this private seat, without retrying launch or close."""
 
-    def __init__(self, admission, *, launch, isolated):
-        if not isinstance(admission, Admission) or not callable(launch) or not callable(isolated):
+    def __init__(self, admission, *, launch, isolated, spawn_agent=None):
+        if (not isinstance(admission, Admission) or not callable(launch) or not callable(isolated)
+                or (spawn_agent is not None and not callable(spawn_agent))):
             raise ValueError("trusted lifecycle admission required")
         self.admission = admission
         self._launch = launch
         self._isolated = isolated
+        self._spawn_agent = spawn_agent
         self._launch_attempted = False
         self._close_attempted = False
         self._closed = False
@@ -166,6 +172,8 @@ class Lifecycle:
                 return self._close(task_id, deliver)
             case ["retained", "read", retained] if record_id(retained):
                 return self._retained_read(self._implicit_task(), retained, deliver)
+            case ["sanitizer", *_, "--delegation-id", _grant]:
+                return self._delegated(argv, deliver)
             case ["eval", _]:
                 return self._page(self._implicit_task(), argv, deliver)
         if (tuple(argv) in _PAGE_TOOLS.values()
@@ -211,7 +219,13 @@ class Lifecycle:
                 if (not isinstance(task, BrowserTask) or task.identity.profile_id != self.admission.profile
                         or task.session.profile != self.admission.profile or task.verify() != task.identity):
                     return deliver(_REFUSED)
-                task.session.claim_hosted_admission()
+                if task.authority is None:
+                    task.session.claim_hosted_admission()
+                else:
+                    task.authority.bind_lifecycle(
+                        task.session, agent=self.admission.agent, task=self.admission.task_key,
+                        session_id=task.identity.task_id, spawn=self._spawn_agent,
+                    )
             except Exception:
                 return deliver(_REFUSED)
             self._task = task
@@ -259,14 +273,31 @@ class Lifecycle:
         # the Session's existing policy and document fences.
         return self._task.session._command(argv, deliver, identity_check=lambda: self._verified(task_id))
 
-    def _close(self, task_id, deliver):
+    def _delegated(self, argv, deliver):
+        task_id = self._implicit_task()
+        if (self._close_attempted or not self._verified(task_id) or self._task.authority is None):
+            return deliver(_REFUSED)
+
+        def publish(response):
+            return deliver(response if self._verified(task_id) else _REFUSED)
+
+        return self._task.authority.redeem_lifecycle(argv, publish)
+
+    def _close(self, task_id, deliver, *, outcome="completed"):
         if not isinstance(task_id, str) or task_id != self._implicit_task():
             return deliver(_REFUSED)
         if not self._close_attempted:
             if not self._verified(task_id):
                 return deliver(_REFUSED)
             self._close_attempted = True
-            self._task.session.close()
+            try:
+                if self._task.authority is None:
+                    self._task.session.close()
+                else:
+                    self._task.authority.close(outcome)
+            except Exception:
+                _allowed(self._task.close)
+                return deliver(_REFUSED)
             self._closed = _allowed(self._task.close)
         if not self._closed:
             return deliver(_REFUSED)
@@ -294,5 +325,10 @@ def serve(runtime_directory, lifecycle, stop, *, ready=None):
         serve_commands(path, lifecycle, stop, ready=ready, on_ready=lambda: path.chmod(0o600))
     finally:
         if lifecycle._task is not None:
-            lifecycle._close(lifecycle._implicit_task(), lambda _: None)
-            lifecycle._task.session.close()
+            try:
+                lifecycle._close(lifecycle._implicit_task(), lambda _: None, outcome="cancelled")
+            finally:
+                task = lifecycle._task
+                if task.authority is not None:
+                    task.authority.close("cancelled")
+                task.session.close()
