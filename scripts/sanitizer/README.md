@@ -112,6 +112,9 @@ tracked in #1042.
 
 ## Bind delegated status to the trusted host
 
+For the dedicated Codex App Server integration, follow the
+[Codex status host guide](codex-host.md).
+
 A trusted front end can construct `HostedTask` from `trusted_host` with the
 journal, verified binding, isolated session, absolute installed binary path
 and qualified task deadline. Supply only operator-enrolled standing policy.

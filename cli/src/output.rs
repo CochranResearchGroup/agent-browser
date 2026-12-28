@@ -8565,6 +8565,7 @@ Environment:
   AGENT_BROWSER_SANITIZER_SOCKET  Supervised Unix socket. Use sanitizer status,
                                   snapshot, click @e1 or screenshot (inline JSON).
                                   Use sanitizer status --delegation-id ID for a host-issued grant.
+                                  The Codex status host redeems direct and standing grants privately.
                                   The trusted operator host supplies a connected input descriptor
                                   for sanitizer status, settings and overrides with --operator.
                                   Settings commands: master on|off, global on|off,

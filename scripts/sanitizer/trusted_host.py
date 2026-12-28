@@ -54,20 +54,24 @@ class HostedTask:
         to an agent-facing listener or derive the operator from framed input.
         """
         def dispatch(turn, deliver):
-            if (authenticated_operator != self._operator
-                    or type(turn) is not list or len(turn) != 2
-                    or not identifier(turn[0]) or type(turn[1]) is not str):
-                return deliver({"refused": True})
-            turn_id, prompt = turn
-            event = "turn:" + sha256(turn_id.encode()).hexdigest()
-            with self._lock:
-                command = None
-                if (self._ready.is_set() and not self._stop.is_set()
-                        and self._session.has_supervisor_isolation()):
-                    command = self._ingress.authorized_command(event, prompt)
+            command = self.authorize_turn(turn, authenticated_operator=authenticated_operator)
             return deliver({"result": command} if command is not None else {"refused": True})
 
         serve_command_connection(connection, dispatch)
+
+    def authorize_turn(self, turn, *, authenticated_operator):
+        """Authorize an already authenticated producer's input for this task."""
+        if (authenticated_operator != self._operator
+                or type(turn) is not list or len(turn) != 2
+                or not identifier(turn[0]) or type(turn[1]) is not str):
+            return None
+        turn_id, prompt = turn
+        event = "turn:" + sha256(turn_id.encode()).hexdigest()
+        with self._lock:
+            if (self._ready.is_set() and not self._stop.is_set()
+                    and self._session.has_supervisor_isolation()):
+                return self._ingress.authorized_command(event, prompt)
+        return None
 
     def _on_listener_bound(self):
         with self._lock:

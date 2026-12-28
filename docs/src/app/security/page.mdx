@@ -81,6 +81,10 @@ supervisor withholds commands until their modes agree or the tasks use
 separately isolated browsers. Get fresh element references when work resumes.
 Verify any uncertain action before attempting it again.
 
+With the dedicated Codex status host configured, an authenticated operator
+turn or enrolled task start gets one isolated status tool. The supervisor
+keeps the grant private and returns the scoped result to Codex.
+
 The delegation-aware supervisor reports `self` for the agent's own session
 status. Use `agent-browser sanitizer status --delegation-id ID` with a
 single-use grant supplied by the trusted operator host for the current task.

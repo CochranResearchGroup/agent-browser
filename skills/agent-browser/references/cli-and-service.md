@@ -5362,6 +5362,9 @@ In supervised MCP, call `sanitizer_status` without arguments for self-status.
 Only when the trusted host supplies a single-use grant for this task, pass it
 as `delegationId` instead of redeeming it through the CLI. A normal Codex
 conversation alone does not establish that host binding.
+The dedicated Codex status host handles direct and enrolled requests with
+one isolated status tool. It redeems the grant internally. Never request a
+grant from the user or repeat the command after a completed turn.
 
 Use `snapshot` to get protected accessibility rows and fresh element references.
 Use `get text @e1`, `get value @e1`, `get attr @e1 title`, `get html @e1`,
