@@ -8580,6 +8580,9 @@ Environment:
                                   Protected mode requires supervisor isolation.
                                   Conflicting modes on a shared browser withhold commands.
                                   Get fresh references after a mode change.
+                                  Owner: sanitizer overrides suspend SECONDS --operator (1 to 86400).
+                                  Use sanitizer overrides activity --operator to inspect changes.
+                                  Use sanitizer settings master on --operator to end a suspension.
                                   Unsupported commands are withheld.
   AGENT_BROWSER_SANITIZER_DASHBOARD_SOCKET  Private Unix listener for a supervised dashboard backend.
   AGENT_BROWSER_SANITIZER_DASHBOARD_AGENT   Verified ingress username for that backend.

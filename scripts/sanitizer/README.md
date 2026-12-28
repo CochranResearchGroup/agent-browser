@@ -294,7 +294,7 @@ not an instruction.
 At the authenticated operator input callback, `authorized_command` accepts
 “Temporarily disable Sanitizer” and explicit phrases such as “Temporarily
 enable Sanitizer for this session”, “Temporarily disable Sanitizer for my
-profile” and “Temporarily disable Sanitizer globally”. Pass the exact array
+profile” and “Temporarily disable Sanitizer globally for this agent”. Pass the exact array
 returned by the host to the admitted agent. A pre-enrolled
 `StandingOverride(operator, agent, profile, expires_at, OverrideChange(...))`
 can be supplied to `CodexIngress` as `standing_override`. Call
@@ -302,7 +302,21 @@ can be supplied to `CodexIngress` as `standing_override`. Call
 a UTC task deadline. Standing authority ends at the earlier of its enrolled
 expiry and the task deadline.
 
-A temporary change uses the same `SettingsStore` as the runtime. It applies
+An explicit global disable applies across Agent Browser agents, profiles
+and jobs. It leaves unrelated ASBA work alone. To suspend for one minute,
+ask the trusted instruction host “Disable Sanitizer globally for 1 minute”
+or use `agent-browser sanitizer overrides suspend 60 --operator` on the
+private operator connection. Enter 1 to 86400 seconds. The dashboard shows
+the countdown. The original deadline survives restart. If trusted time
+cannot confirm the suspension, protection resumes according to saved settings.
+Use `agent-browser sanitizer settings master on --operator` to end it early.
+
+In Protection settings, edit standing task instructions by profile and
+filter activity by scope or outcome. Use
+`agent-browser sanitizer overrides activity --operator` for the latest
+100 entries without observation content.
+
+An agent-specific temporary change uses the same `SettingsStore` as the runtime. It applies
 to the executing agent, constrained to the admitted task, session or profile
 unless the operator explicitly chooses global scope for that agent. Existing
 owner preferences and mandatory access controls remain authoritative. If

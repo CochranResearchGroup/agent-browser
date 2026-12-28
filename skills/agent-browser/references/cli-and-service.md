@@ -5444,6 +5444,21 @@ current task and restore current preferences on task completion, cancellation,
 deadline or revocation. The authenticated operator can list and revoke them
 in Protection settings or through `sanitizer overrides --operator` and
 `sanitizer overrides revoke ID --operator` on the private owner connection.
+
+An explicit global disable applies across Agent Browser agents, profiles
+and jobs. It leaves unrelated ASBA work alone. To suspend for one minute,
+ask the trusted instruction host “Disable Sanitizer globally for 1 minute”
+or use `agent-browser sanitizer overrides suspend 60 --operator` on the
+private operator connection. Enter 1 to 86400 seconds. The dashboard shows
+the countdown. The original deadline survives restart. If trusted time
+cannot confirm the suspension, protection resumes according to saved settings.
+Use `agent-browser sanitizer settings master on --operator` to end it early.
+
+In Protection settings, edit standing task instructions by profile and
+filter activity by scope or outcome. Use
+`agent-browser sanitizer overrides activity --operator` for the latest
+100 entries without observation content.
+
 If the shared service disconnects, protected observations are withheld. On
 recovery, take a fresh observation on the same tab without replaying an
 uncertain interaction.

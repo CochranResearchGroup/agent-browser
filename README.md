@@ -3607,10 +3607,25 @@ single-use settings grant from the trusted operator front end. For example,
 has no independent settings authority. Refresh element references after a
 change.
 
-Tell the trusted Codex host “Temporarily disable Sanitizer” for the current
-task, or explicitly request session, profile or global scope. The host
-issues one exact `sanitizer override on|off SCOPE --delegation-id ID`
-command. Every scope stays bound to the executing agent. A conflicting
+“Temporarily disable Sanitizer” defaults to the current task. Ask the
+trusted instruction host for a session or profile exception to change that
+scope. “Temporarily disable Sanitizer globally for this agent” applies
+across that agent's profiles. Redeem only the exact host-issued command.
+An explicit global disable applies across Agent Browser agents, profiles
+and jobs. It leaves unrelated ASBA work alone. To suspend for one minute,
+ask the trusted instruction host “Disable Sanitizer globally for 1 minute”
+or use `agent-browser sanitizer overrides suspend 60 --operator` on the
+private operator connection. Enter 1 to 86400 seconds. The dashboard shows
+the countdown. The original deadline survives restart. If trusted time
+cannot confirm the suspension, protection resumes according to saved settings.
+Use `agent-browser sanitizer settings master on --operator` to end it early.
+
+In Protection settings, edit standing task instructions by profile and
+filter activity by scope or outcome. Use
+`agent-browser sanitizer overrides activity --operator` for the latest
+100 entries without observation content.
+
+A conflicting
 override needs an isolated browser runtime before it can affect delivery.
 Completion, cancellation, expiry and revocation restore the current
 preferences, including subsequent settings changes.
