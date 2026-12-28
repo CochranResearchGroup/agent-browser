@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
@@ -17,6 +17,10 @@ context.env = {
   PATH: process.env.PATH, HOME: tempHome, AGENT_BROWSER_HOME: agentHome,
   AGENT_BROWSER_SOCKET_DIR: socketDir, AGENT_BROWSER_RUNTIME_HOST: '1',
   AGENT_BROWSER_RUNTIME_ENVIRONMENT: 'development',
+  // Isolate browser state without looking for the clock client in the empty fixture home.
+  AGENT_BROWSER_STABLE_TIME_CLIENT: process.env.AGENT_BROWSER_STABLE_TIME_CLIENT
+    || join(process.env.HOME, '.local/share/stable-time/client.json'),
+  AGENT_BROWSER_STABLE_TIME_BINARY: process.env.AGENT_BROWSER_STABLE_TIME_BINARY || 'stable-time',
   AGENT_BROWSER_FIXTURE_RUN_ID: context.env.AGENT_BROWSER_FIXTURE_RUN_ID,
   AGENT_BROWSER_EXECUTABLE_PATH: chrome, AGENT_BROWSER_SMOKE_AGENT_BROWSER_CMD: nativeBinary,
   AGENT_BROWSER_ARGS: '--no-sandbox,--disable-background-networking',
@@ -73,30 +77,36 @@ async function connect(route) {
   };
 }
 
-// The public mode read identifies the Chrome root. Bind the signal to this
-// process and require its profile beneath the disposable home.
-function stopFixtureChrome(pid) {
+// Bind termination to a pidfd and prove ownership using the disposable profile
+// for Chrome or the fixture nonce for its runtime host.
+function stopFixtureProcess(pid, executable) {
   assert.ok(Number.isSafeInteger(pid) && pid > 1);
-  execFileSync('/usr/bin/python3', ['-I', '-c', `
+  execFileSync('/usr/bin/python3', ['-I', '-c', String.raw`
 import os, select, signal, sys
 from pathlib import Path
 
-pid, chrome, home = sys.argv[1:]
+pid, executable, home, nonce = sys.argv[1:]
 with os.fdopen(os.pidfd_open(int(pid)), 'rb') as process:
     proc = Path('/proc') / pid
-    assert proc.joinpath('exe').resolve(strict=True) == Path(chrome).resolve(strict=True)
-    args = [os.fsdecode(arg) for arg in proc.joinpath('cmdline').read_bytes().split(b'\\0')]
-    assert not any(arg.startswith('--type=') for arg in args)
-    assert any(
-        arg.startswith('--user-data-dir=') and
-        Path(arg.split('=', 1)[1]).resolve(strict=True).is_relative_to(Path(home).resolve(strict=True))
-        for arg in args
-    ), 'Chrome root does not own a fixture profile'
+    assert proc.joinpath('exe').resolve(strict=True) == Path(executable).resolve(strict=True)
+    if nonce:
+        env = proc.joinpath('environ').read_bytes().split(b'\0')
+        assert os.fsencode('HOME=' + home) in env
+        assert os.fsencode('AGENT_BROWSER_FIXTURE_RUN_ID=' + nonce) in env
+    else:
+        args = [os.fsdecode(arg) for arg in proc.joinpath('cmdline').read_bytes().split(b'\0')]
+        assert not any(arg.startswith('--type=') for arg in args)
+        assert any(
+            arg.startswith('--user-data-dir=') and
+            Path(arg.split('=', 1)[1]).resolve(strict=True).is_relative_to(Path(home).resolve(strict=True))
+            for arg in args
+        ), 'Chrome root does not own a fixture profile'
     signal.pidfd_send_signal(process.fileno(), signal.SIGTERM)
     stopped = select.poll()
     stopped.register(process.fileno(), select.POLLIN)
-    assert stopped.poll(5000), 'Fixture Chrome did not exit'
-`, String(pid), chrome, tempHome], { timeout: 10000 });
+    assert stopped.poll(5000), 'Fixture process did not exit'
+`, String(pid), executable, tempHome,
+    executable === nativeBinary ? context.env.AGENT_BROWSER_FIXTURE_RUN_ID : ''], { timeout: 10000 });
 }
 
 async function openTask(connection, profile) {
@@ -203,7 +213,7 @@ try {
   assert.equal(mode.browserId, observed.browserId);
   assert.equal(mode.mode, 'cdp');
   assert.equal(mode.pid, original.processPid);
-  stopFixtureChrome(mode.pid);
+  stopFixtureProcess(mode.pid, chrome);
 
   client.close();
   client = await connect('application');
@@ -229,7 +239,7 @@ try {
   assert.equal(peerMode.browserId, peerObserved.browserId);
   assert.equal(peerMode.mode, 'cdp');
   assert.notEqual(peerMode.pid, mode.pid);
-  stopFixtureChrome(peerMode.pid);
+  stopFixtureProcess(peerMode.pid, chrome);
   const peerLoss = await nativeClient.call('browser_continue', { taskId: peerTaskId });
   for (const key of ['status', 'reason', 'nextAction', 'transientPageState']) {
     assert.equal(peerLoss[key], updated[key]);
@@ -273,6 +283,11 @@ try {
     }
   } finally {
     client?.close();
+    // Let the host release its persistent clock helper before the nonce census.
+    const hostPid = join(socketDir, 'runtime-host.pid');
+    if (existsSync(hostPid)) {
+      stopFixtureProcess(Number(readFileSync(hostPid, 'utf8').trim()), nativeBinary);
+    }
     await pause(500);
     context.cleanupTempHome();
   }

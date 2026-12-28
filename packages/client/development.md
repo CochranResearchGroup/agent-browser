@@ -8,7 +8,9 @@ From the repository root, set M1_BINARY to the absolute canonical path of the
 generation's native agent-browser executable and M1_DIGEST to its full SHA-256
 from the trusted development installation receipt. Set
 AGENT_BROWSER_SMOKE_BROWSER_EXECUTABLE to an absolute Chrome executable.
-Use a short, private TMPDIR for disposable homes and Unix sockets.
+Use a short, private TMPDIR for disposable homes and Unix sockets. The smoke
+uses the configured StableTime client from the calling environment so a
+disposable browser home does not hide its clock configuration.
 
 Run these checks from the root.
 
