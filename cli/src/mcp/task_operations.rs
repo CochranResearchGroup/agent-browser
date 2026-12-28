@@ -1,6 +1,8 @@
 //! Read original task operations without starting a daemon or browser.
 use super::{required_string_argument, JsonRpcError};
-use crate::native::browser_session_store::BrowserSessionSqliteStore;
+use crate::native::browser_session_store::{
+    task_store::SharedSessionStore, BrowserSessionSqliteStore,
+};
 use agent_browser_service_model::BrowserTaskOperation;
 use serde_json::{json, Value};
 
@@ -105,8 +107,7 @@ pub(super) fn lookup(task_id: &str, request_id: &str) -> Result<Value, String> {
 }
 
 fn issue_request_id() -> Result<String, String> {
-    BrowserSessionSqliteStore::open_read_only(&BrowserSessionSqliteStore::default_sqlite_path()?)?
-        .new_task_request_id()
+    SharedSessionStore::existing()?.with(|store| store.new_task_request_id())
 }
 
 pub(super) fn call(arguments: &Value, session: &str) -> Result<Value, JsonRpcError> {
@@ -472,13 +473,7 @@ pub(super) fn transport_with_latency(
     let result = (|| {
         use crate::native::browser_task_operations::{self as operations, Admission};
         let context = REQUEST_CONTEXT.with(|context| context.borrow().clone());
-        let Some(context) = context.filter(|_| {
-            operations::eligible_action(command["action"].as_str().unwrap_or_default())
-                || operations::eligible_native(
-                    command["action"].as_str().unwrap_or_default(),
-                    &command,
-                )
-        }) else {
+        let Some(context) = context.filter(|_| recorded(&command)) else {
             if command["action"] == "native_input" && command.get("ownerTimeoutMs").is_some() {
                 command["_nativeOwnerAdmittedServiceTime"] =
                     serde_json::to_value(crate::connection::stable_time::native_now()?)
@@ -487,16 +482,10 @@ pub(super) fn transport_with_latency(
             return run(command);
         };
         let supplied_request = context.request_id.is_some();
-        let fresh_ordinary = context.request_id.is_none()
-            && !operations::eligible_native(
-                command["action"].as_str().unwrap_or_default(),
-                &command,
-            );
-        if let Some(id) = context.request_id {
-            command["id"] = json!(id);
-        } else if !fresh_ordinary {
-            command["id"] = json!(issue_request_id()?);
-        }
+        command["id"] = json!(match context.request_id {
+            Some(id) => id,
+            None => issue_request_id()?,
+        });
         if command["action"] == "native_input"
             && operations::eligible_native("native_input", &command)
         {
@@ -547,50 +536,24 @@ pub(super) fn transport_with_latency(
             }
             return Err(error);
         }
-        let admitted = if operations::eligible_native(
-            command["action"].as_str().unwrap_or_default(),
-            &command,
-        ) {
-            operations::begin_native(&context.task_id, &mut command)?
-        } else if fresh_ordinary {
-            operations::begin_fresh(&context.task_id, &mut command)?
-        } else {
-            operations::begin(&context.task_id, &mut command)?
-        };
+        if !operations::eligible_native(command["action"].as_str().unwrap_or_default(), &command) {
+            // Only a caller's own request ID can already be known. Its original
+            // answers without a host; the host checks again on arrival.
+            if supplied_request {
+                if let Some(original) = operations::supplied_original(&context.task_id, &command)? {
+                    return Ok(existing_response(&original));
+                }
+            }
+            return run_recorded_by_owner(&context.task_id, command, run, &mut samples);
+        }
+        let admitted = operations::begin_native(&context.task_id, &mut command)?;
         match admitted {
             Admission::Existing(original) => Ok(existing_response(&original)),
             Admission::Dispatch(original) => match run(command) {
-                Ok(mut response) => {
-                    let persistence =
-                        crate::connection::latency::PhaseCapture::start("persistence");
-                    let completed = operations::finish(&original, Some(&response));
-                    crate::connection::latency::finish(
-                        persistence,
-                        "task operation completion store transaction",
-                        &mut samples,
-                    );
-                    let completed = completed.map_err(|error| {
-                        let cause = completion_failure_cause(&error);
-                        if original.action == "download" {
-                            return download_warning(&original, cause);
-                        }
-                        let clock = completion_failure_clock(&error)
-                            .map(|value| format!(";observationClock={value}"))
-                            .unwrap_or_default();
-                        format!("browser_task_operation_completion_unavailable:{}:inspect original; no retry;cause={cause}{clock}", original.request_id)
-                    })?;
-                    response_data(&mut response, &completed, false);
-                    Ok(response)
-                }
+                Ok(response) => finish_response(&original, response, &mut samples),
                 Err(error) => {
                     let _ = operations::finish(&original, None);
-                    if original.action == "download" {
-                        return Err(download_warning(&original, transport_failure_cause(&error)));
-                    }
-                    Err(format!(
-                            "browser_task_operation_uncertain:{}:inspect original; no retry;cause={}; taskId={}; use browser_command task_operation with original requestId, then browser_reconnect status on the same task through an initialized or fresh facade",
-                            original.request_id, transport_failure_cause(&error), original.task_id
-                        ))
+                    Err(lost_reply(&original, &error))
                 }
             },
         }
@@ -598,20 +561,145 @@ pub(super) fn transport_with_latency(
     (result, samples)
 }
 
-pub(super) fn send(mut command: Value, route: &str) -> Result<crate::connection::Response, String> {
-    let context = REQUEST_CONTEXT.with(|context| context.borrow().clone());
-    let task_id = context
-        .as_ref()
-        .map(|context| context.task_id.as_str())
-        .or_else(|| route.starts_with("session:").then_some(route));
-    let lane = if let Some(task_id) = task_id {
-        super::workflow::address_task_command(&mut command, task_id)?
-    } else {
-        route.into()
+/// Settle the original from the reply it produced.
+fn finish_response(
+    original: &BrowserTaskOperation,
+    mut response: crate::connection::Response,
+    samples: &mut Vec<Value>,
+) -> Result<crate::connection::Response, String> {
+    let persistence = crate::connection::latency::PhaseCapture::start("persistence");
+    let completed = crate::native::browser_task_operations::finish(original, Some(&response));
+    crate::connection::latency::finish(
+        persistence,
+        "task operation completion store transaction",
+        samples,
+    );
+    let completed = completed.map_err(|error| {
+        let cause = completion_failure_cause(&error);
+        if original.action == "download" {
+            return download_warning(original, cause);
+        }
+        let clock = completion_failure_clock(&error)
+            .map(|value| format!(";observationClock={value}"))
+            .unwrap_or_default();
+        format!("browser_task_operation_completion_unavailable:{}:inspect original; no retry;cause={cause}{clock}", original.request_id)
+    })?;
+    response_data(&mut response, &completed, false);
+    Ok(response)
+}
+
+fn lost_reply(original: &BrowserTaskOperation, error: &str) -> String {
+    if original.action == "download" {
+        return download_warning(original, transport_failure_cause(error));
+    }
+    uncertain(&original.request_id, &original.task_id, error)
+}
+
+fn uncertain(request_id: &str, task_id: &str, error: &str) -> String {
+    format!(
+        "browser_task_operation_uncertain:{request_id}:inspect original; no retry;cause={}; taskId={task_id}; use browser_command task_operation with original requestId, then browser_reconnect status on the same task through an initialized or fresh facade",
+        transport_failure_cause(error)
+    )
+}
+
+/// Send one page action. The runtime host records it on arrival and settles it
+/// before replying, so a delivered reply needs no read or write here.
+fn run_recorded_by_owner(
+    task_id: &str,
+    command: Value,
+    run: impl FnOnce(Value) -> Result<crate::connection::Response, String>,
+    samples: &mut Vec<Value>,
+) -> Result<crate::connection::Response, String> {
+    use crate::native::browser_task_operations::{self as operations, Admission, OwnerReceipt};
+    let mut sent = command.clone();
+    operations::request_owner_admission(&mut sent, task_id);
+    let mut response = match run(sent) {
+        Ok(response) => response,
+        Err(error) => {
+            // The request may still arrive. Recording it here as uncertain makes
+            // a late arrival a repeat, so the action cannot run after this.
+            let mut command = command;
+            let request = command["id"].as_str().unwrap_or_default().to_owned();
+            return Err(match operations::begin(task_id, &mut command) {
+                Ok(Admission::Dispatch(original) | Admission::Existing(original)) => {
+                    if original.state
+                        == agent_browser_service_model::BrowserTaskOperationState::Pending
+                    {
+                        let _ = operations::finish(&original, None);
+                    }
+                    lost_reply(&original, &error)
+                }
+                Err(_) => uncertain(&request, task_id, &error),
+            });
+        }
     };
+    let receipt = response
+        .task_operation
+        .take()
+        .map(serde_json::from_value::<OwnerReceipt>)
+        .transpose()
+        .map_err(|_| "browser_task_operation_receipt_invalid: inspect original; no retry")?;
+    match receipt {
+        Some(OwnerReceipt::Refused) => Err(response
+            .error
+            .unwrap_or_else(|| "browser_task_operation_admission_failed".into())),
+        Some(OwnerReceipt::Existing(original)) => Ok(existing_response(&original)),
+        Some(OwnerReceipt::Recorded(original))
+            if original.state
+                != agent_browser_service_model::BrowserTaskOperationState::Pending =>
+        {
+            response_data(&mut response, &original, false);
+            Ok(response)
+        }
+        Some(OwnerReceipt::Recorded(original)) => finish_response(&original, response, samples),
+        None => {
+            let request = command["id"].as_str().unwrap_or_default();
+            match operations::exact_original(task_id, request)? {
+                Some(original) => finish_response(&original, response, samples),
+                // An older host refuses the marker before it records or acts.
+                None if !response.success => Ok(response),
+                None => Err(
+                    "browser_task_operation_original_missing: inspect the current page; no retry"
+                        .into(),
+                ),
+            }
+        }
+    }
+}
+
+pub(super) fn send(mut command: Value, route: &str) -> Result<crate::connection::Response, String> {
+    let task_id = REQUEST_CONTEXT
+        .with(|context| {
+            context
+                .borrow()
+                .as_ref()
+                .map(|context| context.task_id.clone())
+        })
+        .or_else(|| route.starts_with("session:").then(|| route.to_owned()));
+    let addressed = task_id.is_some();
+    if let Some(task_id) = task_id.filter(|_| !recorded(&command)) {
+        super::workflow::address_task_command(&mut command, &task_id)?;
+    }
     transport(command, |command| {
+        // A recorded action is addressed once, where it gets its identity.
+        let lane = if addressed {
+            command["sessionName"]
+                .as_str()
+                .ok_or("browser_task_transport_lane_missing")?
+                .to_owned()
+        } else {
+            route.into()
+        };
         crate::connection::send_addressed_page_command(command, &lane, || {
             super::workflow::ensure_transport(&lane, &mut Vec::new())
         })
     })
+}
+
+/// Whether `transport` will record this command under the current task.
+fn recorded(command: &Value) -> bool {
+    use crate::native::browser_task_operations as operations;
+    let action = command["action"].as_str().unwrap_or_default();
+    REQUEST_CONTEXT.with(|context| context.borrow().is_some())
+        && (operations::eligible_action(action) || operations::eligible_native(action, command))
 }

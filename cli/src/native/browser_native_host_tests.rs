@@ -117,6 +117,7 @@ fn disabled_owner(action: &str) -> (Result<Value, String>, usize) {
         native_use_cursor: 0,
         selection_projection: false,
         refreshed_revision: None,
+        change_cursor: None,
     };
     let original = RecordedProcessIdentity {
         pid: if action == "native_window_wrong_process" {

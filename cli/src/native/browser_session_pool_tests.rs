@@ -3402,7 +3402,9 @@ async fn queued_handoff_maintenance_fixture(block_maintenance: bool) {
         })
         .unwrap();
         BrowserSessionHost::load(
-            fixture.store(false),
+            crate::native::browser_session_store::task_store::SharedSessionStore::separate(
+                fixture.store(false),
+            ),
             RuntimeSessionEffects::Remote(Box::new(effects)),
             &fixture.root.join("unused.json"),
             BrowserSessionHostConfig {

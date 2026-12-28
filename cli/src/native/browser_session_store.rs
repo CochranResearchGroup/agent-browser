@@ -53,6 +53,8 @@ const BROWSER_SESSION_STATE_FILENAME: &str = "browser-session-state.json";
 pub(super) mod selection_index;
 #[path = "browser_session_records.rs"]
 pub(super) mod session_records;
+#[path = "browser_session_task_store.rs"]
+pub(crate) mod task_store;
 const BROWSER_PROFILE_CATALOG_FILENAME: &str = "browser-profile-catalog.json";
 const BROWSER_RUNTIME_DATABASE_FILENAME: &str = "runtime.sqlite3";
 include!("browser_runtime_schema.rs");
@@ -335,6 +337,30 @@ impl BrowserSessionSqliteStore {
                 return Self::read_selected_live_target(&path, browser, target).map(Some);
             }
         }
+        // An addressed task needs its own live records only. The two retained
+        // handoff checks also compare other tasks, so they keep the full read.
+        if let Some(task) = command["sessionId"].as_str().filter(|_| {
+            command["sessionName"].is_string()
+                && command.get("hostControlReopen").is_none()
+                && command.get("hostControlReturnObservation").is_none()
+        }) {
+            if !Self::default_sqlite_path()?
+                .try_exists()
+                .map_err(|e| format!("browser_runtime_database_inspect_failed:{e}"))?
+            {
+                return Ok(None);
+            }
+            let LiveSessionState(scope) = task_store::SharedSessionStore::existing()?
+                .with(|store| store.load_task_scope(task))?;
+            // Any other selector could name a different task. Read them all then.
+            if scope.sessions.get(task).is_some_and(|session| {
+                command["sessionName"] == session.name
+                    && (command["browserId"].is_null()
+                        || command["browserId"] == session.browser_id)
+            }) {
+                return Ok(Some(scope));
+            }
+        }
         Self::default_session_state_read_only()
     }
 
@@ -362,7 +388,7 @@ impl BrowserSessionSqliteStore {
             &agent_browser_service_model::ManagedBrowserInstance,
         ) -> serde_json::Value,
     ) -> Result<serde_json::Value, String> {
-        let live = self.load_mode_state()?;
+        let live = self.load_task_identity(task_id)?;
         let state = live.view();
         let task = state
             .sessions
@@ -374,7 +400,7 @@ impl BrowserSessionSqliteStore {
             .filter(|browser| browser.profile_id == task.profile_id)
             .ok_or("browser_task_owner_unavailable:refresh inventory")?;
         let mut inspection = inspect(state, browser);
-        let live = self.load_mode_state()?;
+        let live = self.load_task_identity(task_id)?;
         let current = live.view();
         if !current.sessions.get(task_id).is_some_and(|current_task| {
             current_task.id == task.id
@@ -506,6 +532,15 @@ impl BrowserSessionSqliteStore {
         state: &BrowserSessionState,
         browser: &agent_browser_service_model::ManagedBrowserInstance,
     ) -> Option<agent_browser_service_model::RecordedProcessIdentity> {
+        Self::recorded_browser_identity(&self.connection, state, browser)
+    }
+
+    /// The same inside a caller's transaction.
+    pub(crate) fn recorded_browser_identity(
+        connection: &Connection,
+        state: &BrowserSessionState,
+        browser: &agent_browser_service_model::ManagedBrowserInstance,
+    ) -> Option<agent_browser_service_model::RecordedProcessIdentity> {
         let attached = state.app_browser_attachments.get(&browser.id);
         let primary = if let Some(attached) = attached {
             (attached.profile_id == browser.profile_id
@@ -514,12 +549,9 @@ impl BrowserSessionSqliteStore {
                 && browser.desktop.as_ref() == Some(&attached.desktop))
             .then(|| attached.request.process.clone())
         } else {
-            super::browser_launch_custody_store::published_process_identity(
-                &self.connection,
-                browser,
-            )
-            .ok()
-            .flatten()
+            super::browser_launch_custody_store::published_process_identity(connection, browser)
+                .ok()
+                .flatten()
         };
         let adopted = state.adopted_browser_process_identities.get(&browser.id);
         if attached.is_some() && primary.is_none()
@@ -564,13 +596,7 @@ impl BrowserSessionSqliteStore {
         browser: &agent_browser_service_model::ManagedBrowserInstance,
     ) -> serde_json::Value {
         let mut result = self.observed_mode(state, browser);
-        if self
-            .load_mode_state()
-            .ok()
-            .and_then(|current| current.view().browsers.get(&browser.id).cloned())
-            .as_ref()
-            != Some(browser)
-        {
+        if self.stored_browser(&browser.id).ok().flatten().as_ref() != Some(browser) {
             result["mode"] = serde_json::json!("unverified");
             result["reason"] = serde_json::json!("owner_changed_during_observation");
             result["capabilities"]["debugging"] = serde_json::json!("unverified");

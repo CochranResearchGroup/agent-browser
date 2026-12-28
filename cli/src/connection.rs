@@ -62,6 +62,9 @@ pub struct Response {
         skip_serializing_if = "Option::is_none"
     )]
     pub terminal_outcome: Option<Value>,
+    /// Private to the client and host. The client projects it before replying.
+    #[serde(default, rename = "taskOperation", skip_serializing)]
+    pub task_operation: Option<Value>,
 }
 
 #[allow(dead_code)]

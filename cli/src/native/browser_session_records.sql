@@ -1,6 +1,9 @@
+-- New rows append to the table and the index holds names only, so storing one
+-- record seldom moves its neighbours.
 CREATE TABLE session_records(
+    id INTEGER PRIMARY KEY,
     collection TEXT NOT NULL, owner TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL,
-    PRIMARY KEY(collection,owner,key)) WITHOUT ROWID;
+    UNIQUE(collection,owner,key));
 CREATE INDEX session_record_targets
     ON session_records(json_extract(json,'$.browserId'),json_extract(json,'$.targetId')) WHERE collection='tabs';
 CREATE INDEX session_record_links
@@ -17,3 +20,50 @@ CREATE VIEW selection_live AS SELECT kind,schema_version,
     FROM state_documents WHERE kind='browser_session_state';
 CREATE VIEW selection_links AS SELECT key AS id,json_extract(json,'$.tabId') AS tab_id,json AS record
     FROM session_records WHERE collection='remoteViewTabHandoffs';
+-- Which records changed, in order. A long-lived reader applies only these.
+-- Rows at the end are never deleted, so a new number is always the largest.
+-- A stored record is named by its id, which keeps this log small. A removed
+-- record or a document has no row to name it, so its names are kept.
+CREATE TABLE session_changes(
+    seq INTEGER PRIMARY KEY, record INTEGER, collection TEXT, owner TEXT, key TEXT);
+CREATE TRIGGER session_change_insert AFTER INSERT ON session_records
+    BEGIN INSERT INTO session_changes(record) VALUES(NEW.id); END;
+CREATE TRIGGER session_change_update AFTER UPDATE ON session_records
+    BEGIN INSERT INTO session_changes(record) VALUES(NEW.id); END;
+CREATE TRIGGER session_change_delete AFTER DELETE ON session_records
+    BEGIN INSERT INTO session_changes(collection,owner,key) VALUES(OLD.collection,OLD.owner,OLD.key); END;
+CREATE TRIGGER session_change_document_insert AFTER INSERT ON state_documents
+    WHEN NEW.kind IN('browser_session_state','browser_profile_catalog')
+    BEGIN INSERT INTO session_changes(collection,owner,key) VALUES('document','',NEW.kind); END;
+CREATE TRIGGER session_change_document_update AFTER UPDATE ON state_documents
+    WHEN NEW.kind IN('browser_session_state','browser_profile_catalog')
+    BEGIN INSERT INTO session_changes(collection,owner,key) VALUES('document','',NEW.kind); END;
+CREATE TRIGGER session_change_document_delete AFTER DELETE ON state_documents
+    WHEN OLD.kind IN('browser_session_state','browser_profile_catalog')
+    BEGIN INSERT INTO session_changes(collection,owner,key) VALUES('document','',OLD.kind); END;
+CREATE TRIGGER session_change_prune AFTER INSERT ON session_changes WHEN NEW.seq%1024=0
+    BEGIN DELETE FROM session_changes WHERE seq<=NEW.seq-4096; END;
+-- Unfinished browser retirements, so a small save need not read their ledger.
+CREATE TABLE open_retirements(id TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TRIGGER open_retirement_insert AFTER INSERT ON state_documents WHEN NEW.kind='browser_idle_retirement_custody'
+    BEGIN INSERT OR IGNORE INTO open_retirements SELECT key FROM json_each(NEW.json,'$.records')
+        WHERE coalesce(json_extract(value,'$.deferred'),0)=0 AND json_extract(value,'$.completed') IS NULL; END;
+CREATE TRIGGER open_retirement_update AFTER UPDATE ON state_documents WHEN NEW.kind='browser_idle_retirement_custody'
+    BEGIN DELETE FROM open_retirements;
+        INSERT OR IGNORE INTO open_retirements SELECT key FROM json_each(NEW.json,'$.records')
+        WHERE coalesce(json_extract(value,'$.deferred'),0)=0 AND json_extract(value,'$.completed') IS NULL; END;
+CREATE TRIGGER open_retirement_delete AFTER DELETE ON state_documents WHEN OLD.kind='browser_idle_retirement_custody'
+    BEGIN DELETE FROM open_retirements; END;
+
+-- Only unresolved lifetime updates live here. Log pruning cannot lose an
+-- outcome. Multiple changes before the next sweep still cost one lookup.
+CREATE TABLE task_receipt_dirty(task TEXT, request TEXT, PRIMARY KEY(task,request)) WITHOUT ROWID;
+CREATE TRIGGER task_receipt_new AFTER INSERT ON session_records
+    WHEN NEW.collection='taskOperations' AND NEW.key<>''
+    BEGIN INSERT INTO task_receipt_dirty VALUES(NEW.owner,NEW.key) ON CONFLICT DO NOTHING; END;
+CREATE TRIGGER task_receipt_changed AFTER UPDATE ON session_records
+    WHEN NEW.collection='taskOperations' AND NEW.key<>''
+    BEGIN INSERT INTO task_receipt_dirty VALUES(NEW.owner,NEW.key) ON CONFLICT DO NOTHING; END;
+CREATE TRIGGER task_receipt_removed AFTER DELETE ON session_records
+    WHEN OLD.collection='taskOperations' AND OLD.key<>''
+    BEGIN DELETE FROM task_receipt_dirty WHERE task=OLD.owner AND request=OLD.key; END;

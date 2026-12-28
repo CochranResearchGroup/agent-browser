@@ -493,3 +493,18 @@ fn pending_archive_work_survives_an_independent_receipt_failure() {
     drop(store);
     crate::test_utils::remove_owned_fixture_dir(&home).unwrap();
 }
+
+#[test]
+fn tab_activity_preserves_history_classification_but_reassignment_invalidates_it() {
+    let db = fixture(json!({"tabs":{"t":{"id":"t","sessionId":"s","browserId":"b"}}}));
+    let before = active::revision(&db).unwrap();
+    let update = |session: &str, browser: &str| {
+        let tab = json!({"id":"t","sessionId":session,"browserId":browser,"lastActivityAtMs":42});
+        session_records::put_record(&db, "tabs", "t", &tab).unwrap();
+        active::revision(&db).unwrap()
+    };
+    assert_eq!(update("s", "b"), before);
+    let moved = update("other", "b");
+    assert_ne!(moved, before);
+    assert_ne!(update("other", "new"), moved);
+}

@@ -218,6 +218,25 @@ pub(crate) fn make_room(
     if rows.len() < capacity {
         return Ok(());
     }
+    archive_completed(connection, task, rows)?;
+    let (policy, _) = config.effective(task);
+    while rows.len() >= capacity && capacity < policy.maximum_capacity {
+        capacity = capacity
+            .saturating_add(policy.extension_increment)
+            .min(policy.maximum_capacity);
+    }
+    if rows.len() >= capacity {
+        return Err(format!("browser_task_operation_capacity_reached: activeCount={};capacity={capacity};maximumCapacity={}; pending and uncertain originals retained; call browser_command action=task_operation params={{\"operation\":\"capacity\"}} for this task, reconcile unresolved originals or raise its maximumCapacity with the same capacity operation and policy; no new effect dispatched",rows.len(),policy.maximum_capacity));
+    }
+    config.capacities.insert(task.into(), capacity);
+    save_document(connection, POLICY_DOCUMENT, POLICY_SCHEMA, &config)
+}
+/// Move finished originals out of the active rows, each with its lifetime.
+fn archive_completed(
+    connection: &Connection,
+    task: &str,
+    rows: &mut BTreeMap<String, BrowserTaskOperation>,
+) -> Result<(), String> {
     let completed: Vec<String> = rows
         .iter()
         .filter(|(_, row)| {
@@ -237,21 +256,69 @@ pub(crate) fn make_room(
             if archived(connection, task, &request)?.as_ref() != Some(row) {
                 return Err("browser_task_operation_archive_identity_conflict: inspect the original operation; no replay".into());
             }
+            crate::native::browser_task_operation_retention::record(connection, row)?;
             rows.remove(&request);
         }
     }
-    let (policy, _) = config.effective(task);
-    while rows.len() >= capacity && capacity < policy.maximum_capacity {
-        capacity = capacity
-            .saturating_add(policy.extension_increment)
-            .min(policy.maximum_capacity);
-    }
-    if rows.len() >= capacity {
-        return Err(format!("browser_task_operation_capacity_reached: activeCount={};capacity={capacity};maximumCapacity={}; pending and uncertain originals retained; call browser_command action=task_operation params={{\"operation\":\"capacity\"}} for this task, reconcile unresolved originals or raise its maximumCapacity with the same capacity operation and policy; no new effect dispatched",rows.len(),policy.maximum_capacity));
-    }
-    config.capacities.insert(task.into(), capacity);
-    save_document(connection, POLICY_DOCUMENT, POLICY_SCHEMA, &config)
+    Ok(())
 }
+/// `make_room` against the stored rows. A task below its capacity needs only
+/// the number of its actions; a full one also reads and archives them.
+pub(crate) fn make_room_in_records(connection: &Connection, task: &str) -> Result<(), String> {
+    let config = configuration(connection)?;
+    let (policy, _) = config.effective(task);
+    policy.validate()?;
+    if active_count(connection, task)? < config.capacity(task, policy) {
+        return Ok(());
+    }
+    rewrite_actions(connection, task, |state| make_room(connection, state, task))
+}
+
+/// Archive in the background once a task is half full, so an action seldom
+/// finds its task at capacity and has to read all of them.
+pub(crate) fn archive_early(connection: &Connection, task: &str) -> Result<(), String> {
+    let config = configuration(connection)?;
+    let (policy, _) = config.effective(task);
+    if active_count(connection, task)? < config.capacity(task, policy).div_ceil(2) {
+        return Ok(());
+    }
+    rewrite_actions(connection, task, |state| {
+        let rows = state.task_operations.entry(task.into()).or_default();
+        archive_completed(connection, task, rows)
+    })
+}
+
+fn active_count(connection: &Connection, task: &str) -> Result<usize, String> {
+    connection
+        .prepare_cached("SELECT count(*) FROM session_records WHERE collection='taskOperations' AND owner=?1 AND key<>''")
+        .and_then(|mut query| query.query_row([task], |row| row.get::<_, i64>(0)))
+        .map(|count| count as usize)
+        .map_err(|_| "browser_task_operation_read_failed".into())
+}
+
+/// Load one task's actions, change them, and delete the rows that were dropped.
+fn rewrite_actions(
+    connection: &Connection,
+    task: &str,
+    change: impl FnOnce(&mut BrowserSessionState) -> Result<(), String>,
+) -> Result<(), String> {
+    let actions = super::session_records::task_actions(connection, task)?;
+    let requests: Vec<String> = actions.keys().cloned().collect();
+    let mut state = BrowserSessionState::default();
+    state.task_operations.insert(task.into(), actions);
+    change(&mut state)?;
+    let kept = &state.task_operations[task];
+    for request in requests.iter().filter(|id| !kept.contains_key(*id)) {
+        connection
+            .execute(
+                "DELETE FROM session_records WHERE collection='taskOperations' AND owner=?1 AND key=?2",
+                params![task, request],
+            )
+            .map_err(|_| "browser_task_operation_read_failed")?;
+    }
+    Ok(())
+}
+
 /// Prevent an older resident host snapshot from reintroducing archived originals.
 pub(super) fn strip_archived(connection: &Connection, value: &mut Value) -> Result<(), String> {
     let archived = has_archive(connection)?;

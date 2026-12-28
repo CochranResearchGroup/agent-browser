@@ -27,6 +27,7 @@ for (const [file, job] of [
   ['scripts/measure-click-history-cost.mjs', 'repositoryTooling'],
   ['scripts/lib/synthetic-session-history.mjs', 'repositoryTooling'],
   ['scripts/lib/click-store-trace.mjs', 'repositoryTooling'],
+  ['scripts/test-click-store-trace.mjs', 'repositoryTooling'],
   ['scripts/lib/viewer-input-presentation.js', 'serviceClient'],
   ['scripts/lib/p237_managed_operator_fixture.py', 'serviceClient'],
   ['scripts/lib/p904_mode_relaunch_fixture.py', 'serviceClient'],

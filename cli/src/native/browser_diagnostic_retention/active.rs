@@ -6,12 +6,24 @@ use super::*;
 pub(super) const REVISION: &str = "diagnostic_retention_revision";
 
 pub(super) fn revision(db: &Connection) -> Result<String, String> {
-    if let Some(id) = metadata(db, REVISION)? {
+    // Older stores invalidate the entire history on every activity timestamp.
+    // Replace that trigger atomically before the first cached read.
+    if let Some(id) = db
+        .query_row(
+            "SELECT value FROM runtime_metadata WHERE key=?1 AND EXISTS(
+                SELECT 1 FROM sqlite_schema WHERE name='diagnostic_pin_update' AND type='trigger')",
+            [REVISION],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(database_error)?
+    {
         return Ok(id);
     }
     // History lives in state_documents; tabs and links pin it from their rows.
     // Invalidation adds a fixed-size change token, with no foreground JSON walk.
-    db.execute_batch("CREATE TRIGGER IF NOT EXISTS diagnostic_doc_insert AFTER INSERT ON state_documents WHEN NEW.kind='browser_session_state'
+    let install = db.unchecked_transaction().map_err(database_error)?;
+    install.execute_batch("CREATE TRIGGER IF NOT EXISTS diagnostic_doc_insert AFTER INSERT ON state_documents WHEN NEW.kind='browser_session_state'
             BEGIN UPDATE runtime_metadata SET value=lower(hex(randomblob(16))) WHERE key='diagnostic_retention_revision'; END;
         CREATE TRIGGER IF NOT EXISTS diagnostic_doc_update AFTER UPDATE ON state_documents WHEN NEW.kind='browser_session_state'
             BEGIN UPDATE runtime_metadata SET value=lower(hex(randomblob(16))) WHERE key='diagnostic_retention_revision'; END;
@@ -19,7 +31,13 @@ pub(super) fn revision(db: &Connection) -> Result<String, String> {
             BEGIN UPDATE runtime_metadata SET value=lower(hex(randomblob(16))) WHERE key='diagnostic_retention_revision'; END;
         CREATE TRIGGER IF NOT EXISTS diagnostic_record_insert AFTER INSERT ON session_records WHEN NEW.collection IN('tabs','remoteViewTabHandoffs')
             BEGIN UPDATE runtime_metadata SET value=lower(hex(randomblob(16))) WHERE key='diagnostic_retention_revision'; END;
-        CREATE TRIGGER IF NOT EXISTS diagnostic_record_update AFTER UPDATE ON session_records WHEN NEW.collection IN('tabs','remoteViewTabHandoffs')
+        DROP TRIGGER IF EXISTS diagnostic_record_update;
+        CREATE TRIGGER IF NOT EXISTS diagnostic_pin_update AFTER UPDATE ON session_records
+        WHEN OLD.collection='remoteViewTabHandoffs' OR NEW.collection='remoteViewTabHandoffs'
+          OR ((OLD.collection='tabs' OR NEW.collection='tabs') AND (
+              OLD.collection<>NEW.collection OR OLD.key<>NEW.key
+              OR json_extract(OLD.json,'$.sessionId') IS NOT json_extract(NEW.json,'$.sessionId')
+              OR json_extract(OLD.json,'$.browserId') IS NOT json_extract(NEW.json,'$.browserId')))
             BEGIN UPDATE runtime_metadata SET value=lower(hex(randomblob(16))) WHERE key='diagnostic_retention_revision'; END;
         CREATE TRIGGER IF NOT EXISTS diagnostic_record_delete AFTER DELETE ON session_records WHEN OLD.collection IN('tabs','remoteViewTabHandoffs')
             BEGIN UPDATE runtime_metadata SET value=lower(hex(randomblob(16))) WHERE key='diagnostic_retention_revision'; END;
@@ -30,6 +48,7 @@ pub(super) fn revision(db: &Connection) -> Result<String, String> {
         CREATE TRIGGER IF NOT EXISTS diagnostic_change_update AFTER UPDATE ON terminal_history_archive
             BEGIN UPDATE runtime_metadata SET value=lower(hex(randomblob(16))) WHERE key='diagnostic_retention_revision'; END;
         INSERT OR IGNORE INTO runtime_metadata VALUES('diagnostic_retention_revision',lower(hex(randomblob(16))));").map_err(database_error)?;
+    install.commit().map_err(database_error)?;
     metadata(db, REVISION)?.ok_or_else(|| "diagnostic_retention_revision_missing".into())
 }
 

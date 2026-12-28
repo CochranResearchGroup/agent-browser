@@ -10,7 +10,9 @@ use crate::connection::{ensure_daemon_with_latency, send_command, DaemonOptions}
 use crate::native::browser_launch_custody_store::{
     initial_open_readback, pending_initial_open_outcome, InitialOpenAdmission, InitialOpenOutcome,
 };
-use crate::native::browser_session_store::BrowserSessionSqliteStore;
+use crate::native::browser_session_store::{
+    task_store::SharedSessionStore, BrowserSessionSqliteStore,
+};
 use crate::native::service_model::ServiceState;
 use crate::native::service_store::load_default_service_state_snapshot;
 
@@ -400,13 +402,10 @@ pub(super) fn inspect_briefing(task_id: &str) -> Result<Value, String> {
 
 /// An opaque task identity resolves through the existing durable session state.
 pub(super) fn task_session(task_id: &str) -> Result<String, JsonRpcError> {
-    let path = BrowserSessionSqliteStore::default_sqlite_path().map_err(issue)?;
-    let store = BrowserSessionSqliteStore::open_read_only(&path).map_err(issue)?;
-    let state = store.load_session_state().map_err(issue)?;
-    state
-        .sessions
-        .get(task_id)
-        .map(|task| task.name.clone())
+    SharedSessionStore::existing()
+        .and_then(|store| store.with(|store| store.task_address(task_id)))
+        .map_err(issue)?
+        .map(|(name, _)| name)
         .ok_or_else(|| issue(format!("browser_task_not_found:{task_id}")))
 }
 
@@ -454,23 +453,16 @@ fn address_task_command_impl(
     let capture = samples
         .as_ref()
         .map(|_| crate::connection::latency::PhaseCapture::start("state_read"));
-    let state = (|| {
-        let path = BrowserSessionSqliteStore::default_sqlite_path()?;
-        BrowserSessionSqliteStore::open_read_only(&path)?.load_mode_state()
-    })();
+    let address = SharedSessionStore::existing()
+        .and_then(|store| store.with(|store| store.task_address(task_id)));
     if let (Some(capture), Some(samples)) = (capture, samples) {
         crate::connection::latency::finish(capture, "addressed task live state read", samples);
     }
-    let live = state?;
-    let state = live.view();
-    let task = state
-        .sessions
-        .get(task_id)
-        .ok_or_else(|| format!("browser_task_not_found:{task_id}"))?;
-    command["sessionId"] = json!(task.id);
-    command["sessionName"] = json!(task.name);
-    command["profileId"] = json!(task.profile_id);
-    Ok(task.name.clone())
+    let (name, profile) = address?.ok_or_else(|| format!("browser_task_not_found:{task_id}"))?;
+    command["sessionId"] = json!(task_id);
+    command["sessionName"] = json!(name);
+    command["profileId"] = json!(profile);
+    Ok(name)
 }
 
 /// Read posture and positive copy publication without creating a runtime profile.

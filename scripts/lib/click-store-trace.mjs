@@ -2,7 +2,7 @@
  * strace reports each call with its file, so this covers SQLite pages, the
  * write-ahead log and plain JSON files, whichever thread touches them.
  */
-import { readFileSync, statSync } from 'node:fs';
+import { createReadStream, statSync } from 'node:fs';
 import { basename } from 'node:path';
 
 const CALLS = 'read,pread64,readv,preadv,preadv2,write,pwrite64,writev,pwritev,pwritev2';
@@ -48,5 +48,20 @@ export const traceArguments = (file, command) => ['-f', '-y', '-s', '0', '--secc
 export async function storedBytesDuring(file, root, action) {
   const start = statSync(file).size;
   await action();
-  return storedBytes(readFileSync(file).subarray(start).toString('utf8'), root);
+  const end = statSync(file).size;
+  if (end < start) throw new Error('Click trace was truncated during measurement');
+  if (end === start) return storedBytes('', root);
+  const chunks = createReadStream(file, { start, end: end - 1, encoding: 'utf8' });
+  let trace = '';
+  for await (const chunk of chunks) trace += chunk;
+  return storedBytes(trace, root);
+}
+
+/** Budget misses are diagnostic. Missing action samples invalidate the run. */
+export function clickCostResult(arms) {
+  const actions = arms.flatMap((arm) => Object.entries(arm.storedBytesPerAction)
+    .map(([name, cost]) => ({ name, cost, scale: arm.historyScale })));
+  const overGoal = actions.filter(({ cost }) => cost.actions && !cost.goalMet)
+    .map(({ name, cost, scale }) => `${name} at history ${scale}: read ${cost.read.max}, wrote ${cost.maxWithoutCheckpointCopy}`);
+  return { overGoal, exitCode: actions.length && actions.every(({ cost }) => cost.actions > 0) ? 0 : 1 };
 }

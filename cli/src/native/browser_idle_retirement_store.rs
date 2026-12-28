@@ -257,6 +257,18 @@ pub(super) fn reject_retirement_publication(
     )
 }
 
+/// Timestamp-only updates cannot replace browser ownership or shared status.
+/// Check the projected session and tab rows against every active retirement.
+pub(super) fn check_activity_rows(
+    connection: &Connection,
+    before: &BrowserSessionState,
+    after: &BrowserSessionState,
+) -> Result<()> {
+    let mut records = operation_ledger(connection)?;
+    records.activities.clear();
+    check_retirement_publication(&records, before, after, &[], &[])
+}
+
 fn check_retirement_publication(
     records: &Ledger,
     before: &BrowserSessionState,

@@ -96,14 +96,14 @@ export function addSyntheticHistory(path, scale) {
       }));
     }
     const lifetime = db.prepare(`INSERT INTO task_receipt_lifetimes(task_id,request_id,issued,ended,window_ms,exhausted,needs_investigation,native_input)
-      SELECT ?,?,issued,ended,window_ms,exhausted,needs_investigation,native_input FROM task_receipt_lifetimes LIMIT 1`);
+      VALUES(?,?,1,1,?,0,0,0)`);
     for (let i = 0; i < count('operations'); i++) {
       const session = Math.floor(i / 7) % sessions.length;
       const tab = tabs[session % tabs.length];
       const requestId = `r1~1~${randomUUID()}`;
       const at = start + i * 60_000;
       record.run('taskOperations', sessions[session], requestId, canonical({ ...template, ...owner(session), requestId, taskId: sessions[session], tabId: tab, targetId: tab, createdAtMs: at, completedAtMs: at + 3000, fingerprint: hex(32) }));
-      assert.equal(lifetime.run(sessions[session], requestId).changes, 1, 'Operation lifetime template missing');
+      lifetime.run(sessions[session], requestId, 7 * 24 * HOUR_MS);
     }
     db.prepare("UPDATE state_documents SET json=? WHERE kind='browser_session_state'").run(canonical(state));
     db.exec('COMMIT');

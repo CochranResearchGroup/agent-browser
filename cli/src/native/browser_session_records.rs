@@ -28,7 +28,7 @@ const HISTORY: [&str; 6] = [
 /// columns, but are views. Nothing is stored twice.
 const SCHEMA: &str = include_str!("browser_session_records.sql");
 
-type Identity = (String, String, String);
+pub(crate) type Identity = (String, String, String);
 type Rows = BTreeMap<Identity, String>;
 
 pub(crate) fn install(connection: &Connection) -> Result<(), String> {
@@ -151,6 +151,114 @@ fn assemble(connection: &Connection, history: &str) -> Result<Value, String> {
     Ok(Value::Object(state))
 }
 
+#[cfg(test)]
+pub(super) fn is_history(field: &str) -> bool {
+    HISTORY.contains(&field)
+}
+
+fn read_failed(error: rusqlite::Error) -> String {
+    format!("browser_session_records_read_failed:{error}")
+}
+
+/// One record's stored JSON.
+pub(super) fn get(
+    connection: &Connection,
+    collection: &str,
+    owner: &str,
+    key: &str,
+) -> Result<Option<String>, String> {
+    connection
+        .prepare_cached(
+            "SELECT json FROM session_records WHERE collection=?1 AND owner=?2 AND key=?3",
+        )
+        .and_then(|mut query| {
+            query
+                .query_row([collection, owner, key], |row| row.get(0))
+                .optional()
+        })
+        .map_err(read_failed)
+}
+
+fn keyed(connection: &Connection, sql: &str, value: &str) -> Result<Vec<(String, String)>, String> {
+    connection
+        .prepare_cached(sql)
+        .map_err(read_failed)?
+        .query_map([value], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(read_failed)?
+        .collect::<Result<_, _>>()
+        .map_err(read_failed)
+}
+
+/// Every tab of one browser, through the target index.
+pub(super) fn browser_tabs(
+    connection: &Connection,
+    browser: &str,
+) -> Result<Vec<(String, String)>, String> {
+    keyed(connection, "SELECT key,json FROM session_records WHERE collection='tabs' AND json_extract(json,'$.browserId')=?1", browser)
+}
+
+/// Every handoff link of one tab, through the link index.
+pub(super) fn tab_links(
+    connection: &Connection,
+    tab: &str,
+) -> Result<Vec<(String, String)>, String> {
+    keyed(connection, "SELECT key,json FROM session_records WHERE collection='remoteViewTabHandoffs' AND json_extract(json,'$.tabId')=?1", tab)
+}
+
+/// One whole collection as it appears in the state.
+pub(super) fn collection(connection: &Connection, name: &str) -> Result<Option<Value>, String> {
+    let rows: Vec<(String, String, String)> = connection
+        .prepare_cached("SELECT owner,key,json FROM session_records WHERE collection=?1")
+        .map_err(read_failed)?
+        .query_map([name], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .map_err(read_failed)?
+        .collect::<Result<_, _>>()
+        .map_err(read_failed)?;
+    let mut state = Map::new();
+    for (owner, key, json) in rows {
+        insert(&mut state, (name.into(), owner, key), &json)?;
+    }
+    Ok(state.remove(name))
+}
+
+/// The number of the latest change.
+pub(crate) fn cursor(connection: &Connection) -> Result<i64, String> {
+    connection
+        .prepare_cached("SELECT coalesce(max(seq),0) FROM session_changes")
+        .and_then(|mut query| query.query_row([], |row| row.get(0)))
+        .map_err(read_failed)
+}
+
+/// Records changed after `after`, each once. `None` when the log was pruned
+/// past it. The caller holds one read transaction.
+pub(crate) fn changed(
+    connection: &Connection,
+    after: i64,
+) -> Result<Option<(i64, std::collections::BTreeSet<Identity>)>, String> {
+    let latest = cursor(connection)?;
+    // A record that is gone by now also has a later entry with its names.
+    let rows: Vec<Option<Identity>> = connection
+        .prepare_cached(
+            "SELECT coalesce(c.collection,r.collection),coalesce(c.owner,r.owner),coalesce(c.key,r.key)
+             FROM session_changes c LEFT JOIN session_records r ON r.id=c.record WHERE c.seq>?1",
+        )
+        .map_err(read_failed)?
+        .query_map([after], |row| {
+            let Some(collection) = row.get(0)? else {
+                return Ok(None);
+            };
+            Ok(Some((collection, row.get(1)?, row.get(2)?)))
+        })
+        .map_err(read_failed)?
+        .collect::<Result<_, _>>()
+        .map_err(read_failed)?;
+    // Numbers have no gaps, so a missing one means it was pruned.
+    if latest < after || rows.len() as i64 != latest - after {
+        return Ok(None);
+    }
+    Ok(Some((latest, rows.into_iter().flatten().collect())))
+}
+
 /// Handoff links pin the history they refer to.
 pub(crate) fn links(connection: &Connection) -> Result<Value, String> {
     let json: String = connection
@@ -232,11 +340,11 @@ pub(crate) fn put(
     json: &str,
 ) -> Result<(), String> {
     connection
-        .execute(
+        .prepare_cached(
             "INSERT INTO session_records(collection,owner,key,json) VALUES(?1,?2,?3,?4)
              ON CONFLICT(collection,owner,key) DO UPDATE SET json=excluded.json",
-            params![collection, owner, key, json],
         )
+        .and_then(|mut statement| statement.execute(params![collection, owner, key, json]))
         .map(|_| ())
         .map_err(|error| format!("browser_session_record_write_failed:{error}"))
 }
@@ -275,16 +383,20 @@ mod tests {
         save(&db, "v1", value.clone()).unwrap();
         assert_eq!(load(&db), value);
 
-        let before = db.total_changes();
+        let before = cursor(&db).unwrap();
         save(&db, "v1", value.clone()).unwrap();
-        assert_eq!(db.total_changes(), before, "an unchanged save wrote rows");
+        assert_eq!(cursor(&db).unwrap(), before, "an unchanged save wrote rows");
 
         value["tabs"]["t"]["at"] = json!(2);
         value["taskOperations"]["s"]["two"] = json!({"state":"pending"});
         value["hostPolicies"]["taskOverrides"]["s"]["mode"] = json!("c");
         value["browsers"].as_object_mut().unwrap().clear();
         save(&db, "v1", value.clone()).unwrap();
-        assert_eq!(db.total_changes() - before, 4, "one row per changed record");
+        assert_eq!(
+            cursor(&db).unwrap() - before,
+            4,
+            "one row per changed record"
+        );
         value.as_object_mut().unwrap().remove("browsers");
         assert_eq!(load(&db), value);
     }

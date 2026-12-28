@@ -2801,6 +2801,7 @@ fn main() {
                 id: None,
                 failure: None,
                 terminal_outcome: None,
+                task_operation: None,
                 success: true,
                 data: Some(data),
                 error: None,
@@ -2810,6 +2811,7 @@ fn main() {
                 id: None,
                 failure: None,
                 terminal_outcome: None,
+                task_operation: None,
                 success: false,
                 data: None,
                 error: Some(e),
@@ -2864,6 +2866,7 @@ fn main() {
                     id: None,
                     failure: None,
                     terminal_outcome: None,
+                    task_operation: None,
                     success,
                     data: serde_json::to_value(receipt).ok(),
                     error,
@@ -2874,6 +2877,7 @@ fn main() {
                 id: None,
                 failure: None,
                 terminal_outcome: None,
+                task_operation: None,
                 success: false,
                 data: None,
                 error: Some(error),
@@ -2907,6 +2911,7 @@ fn main() {
                 .map(str::to_string),
             failure: raw.get("failure").cloned(),
             terminal_outcome: raw.get("terminalOutcome").cloned(),
+            task_operation: None,
             success: raw
                 .get("success")
                 .and_then(|value| value.as_bool())
@@ -2936,6 +2941,7 @@ fn main() {
                     id: None,
                     failure: None,
                     terminal_outcome: None,
+                    task_operation: None,
                     success: true,
                     data: Some(json!({
                         "closed": true,
@@ -2981,6 +2987,7 @@ fn main() {
                                 id: None,
                                 failure: None,
                                 terminal_outcome: None,
+                                task_operation: None,
                                 success: true,
                                 data: Some(json!({
                                     "closed": true,
@@ -3031,6 +3038,7 @@ fn main() {
                                 id: None,
                                 failure: None,
                                 terminal_outcome: None,
+                                task_operation: None,
                                 success: true,
                                 data: Some(json!({
                                     "closed": true,

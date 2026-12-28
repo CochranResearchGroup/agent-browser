@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Real public MCP task recovery on a disposable synthetic HTTPS application. */
+import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
@@ -172,16 +173,31 @@ try {
  assert.equal(proxy.drops,4);receipt.droppedSuccessfulReplies=proxy.drops;
  await proxy.restore();proxy=null;
  receipt.phase='client_exit';console.log('Recovery fixture: end the client during a slow evaluate');
+ // Age only the fixture's activity clocks. Leave its actual expiry in the future.
+ const db=new DatabaseSync(join(context.agentHome,'service','runtime.sqlite3'));
+ const activity=()=>db.prepare(`SELECT json_extract(json,'$.lastActivityAtMs') AS time
+   FROM session_records WHERE (collection='sessions' AND key=?)
+   OR (collection='tabs' AND key=(SELECT json_extract(json,'$.currentTabId')
+   FROM session_records WHERE collection='sessions' AND key=?))`).all(alice.taskId,alice.taskId).map(row=>row.time);
+ try {
+ db.prepare(`UPDATE session_records SET json=json_set(json,'$.lastActivityAtMs',1)
+   WHERE (collection='sessions' AND key=?) OR (collection='tabs' AND json_extract(json,'$.sessionId')=?)`).run(alice.taskId,alice.taskId);
+ assert.deepEqual(activity(),[1,1]);
  raw('browser_command',{taskId:alice.taskId,action:'evaluate',requestId:'client-exit',params:{script:"new Promise(done=>setTimeout(()=>{event('evaluate');done(1)},2500))"}}).catch(()=>{});
  await pause(1000);client.close();client=await newClient();
  const readExit=()=>call('browser_command',{taskId:alice.taskId,action:'task_operation',params:{requestId:'client-exit'}});
  const abandoned=await readExit();assert.equal(abandoned.operation.state,'pending','The client must exit before the owner finishes');
+ assert.deepEqual(activity(),[1,1],'Pending evaluation published activity before its outcome');
  let settled=abandoned;
  for(let i=0;i<60 && settled.operation.state==='pending';i++){await pause(100);settled=await readExit();}
  assert.equal(settled.operation.state,'owner_acknowledged','The owner must settle work whose client exited');
  assert.equal(settled.operation.targetId,abandoned.operation.targetId);assert.equal(settled.operation.retryAllowed,false);
  assert.equal((await readCounts())['alice:evaluate'],1);
  receipt.checks.push({kind:'client_exit',originalState:settled.operation.state,count:1});
+ const completed=activity();
+ assert.equal(completed.length,2);
+ assert(completed.every(time=>time>1),'Missing settled session or tab activity');
+ } finally {db.close();}
  receipt.phase='owner_restart';
  client.close();client=null;
  const stopped=exactOwnedPid(runtimePid());process.kill(stopped,'SIGKILL');

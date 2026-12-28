@@ -8,6 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 
 mod active_import;
+mod pending_index;
 
 pub(crate) const RETRY_WINDOW_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 const BATCH: i64 = 64;
@@ -66,7 +67,11 @@ fn initialize(connection: &Connection) -> Result<(), String> {
         CREATE TABLE task_receipt_counts(id INTEGER PRIMARY KEY CHECK(id=1),rows INTEGER NOT NULL,
           identifier_bytes INTEGER NOT NULL,legacy_markers INTEGER NOT NULL,held INTEGER NOT NULL,reclaimed INTEGER NOT NULL);
         INSERT INTO task_receipt_counts VALUES(1,0,0,0,0,0);
+        CREATE TRIGGER task_receipt_indexed AFTER UPDATE OF ended ON task_receipt_lifetimes BEGIN
+          DELETE FROM task_receipt_dirty WHERE task=NEW.task_id AND request=NEW.request_id;
+        END;
         CREATE TRIGGER task_receipt_add AFTER INSERT ON task_receipt_lifetimes BEGIN
+          DELETE FROM task_receipt_dirty WHERE task=NEW.task_id AND request=NEW.request_id;
           UPDATE task_receipt_counts SET rows=rows+1,
              identifier_bytes=identifier_bytes+length(CAST(NEW.task_id AS BLOB))+length(CAST(NEW.request_id AS BLOB)),
              legacy_markers=legacy_markers+(NEW.expired AND NEW.issued IS NULL), held=held+NEW.held WHERE id=1;
@@ -84,16 +89,14 @@ fn initialize(connection: &Connection) -> Result<(), String> {
 }
 
 fn clock(connection: &Connection) -> Result<(i64, i64), String> {
-    if !has_table(connection, "task_receipt_clock")? {
-        return Ok((BOOTSTRAP, 0));
+    let read = connection
+        .prepare_cached("SELECT current,retired FROM task_receipt_clock WHERE id=1")
+        .and_then(|mut query| query.query_row([], |row| Ok((row.get(0)?, row.get(1)?))));
+    // The table almost always exists, so look for it only after a failure.
+    match read {
+        Err(_) if !has_table(connection, "task_receipt_clock")? => Ok((BOOTSTRAP, 0)),
+        read => read.map_err(|_| STORE_ERROR.into()),
     }
-    connection
-        .query_row(
-            "SELECT current,retired FROM task_receipt_clock WHERE id=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .map_err(|_| STORE_ERROR.into())
 }
 
 /// Mint a client-addressable ID without a reservation or provider operation.
@@ -167,6 +170,13 @@ pub(super) fn finish_client_migration(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| STORE_ERROR)?;
     initialize(&tx)?;
+    if !pending_index::index(&tx)? {
+        tx.commit().map_err(|_| STORE_ERROR)?;
+        return Err(
+            "browser_task_operation_legacy_import_pending: wait for background receipt indexing"
+                .into(),
+        );
+    }
     if !only_versioned(&tx, task)? {
         let indexed: bool = tx
             .query_row(
@@ -221,6 +231,26 @@ pub(super) const FORGOTTEN_ORIGINAL: &str = "(
       AND ((op.key LIKE 'r1~%' AND CAST(substr(op.key,4,instr(substr(op.key,4),'~')-1) AS INTEGER)
           <=(SELECT retired FROM task_receipt_clock WHERE id=1))
         OR EXISTS(SELECT 1 FROM task_receipt_versioned_tasks v WHERE v.task_id=task.key AND op.key NOT LIKE 'r1~%'))))";
+
+/// Called inside the transaction that records a pending ordinary page action.
+/// Its lifetime follows with its outcome or from `pending_index`.
+pub(crate) fn record_admission(connection: &Connection) -> Result<(), String> {
+    initialize(connection)
+}
+
+/// Called inside the transaction that settles an ordinary page action. Only an
+/// unclear outcome needs its lifetime now, because investigation looks it up
+/// there. `pending_index` adds the others before the clock can move. Until then
+/// the stored original itself refuses a repeat.
+pub(crate) fn record_outcome(
+    connection: &Connection,
+    row: &BrowserTaskOperation,
+) -> Result<(), String> {
+    if row.state == BrowserTaskOperationState::OwnerAcknowledged {
+        return Ok(());
+    }
+    record(connection, row)
+}
 
 /// Called inside the transaction that creates or settles the original. A
 /// background authority observation bounds completion. No time client or
@@ -436,6 +466,10 @@ pub(crate) fn cleanup_expired_receipts(
         import_history(&tx)?;
         protect_against_downgrade(&tx)?;
     }
+    // Before the clock moves, so no original can expire without a lifetime.
+    if !pending_index::index(&tx)? {
+        return tx.commit().map_err(|_| STORE_ERROR.into());
+    }
     let work: bool = tx
         .query_row(
             "SELECT rows>legacy_markers OR EXISTS(
@@ -623,6 +657,133 @@ mod tests {
             c,
             &ServiceTimeOrigin::new("fixture".into(), ms, ms).unwrap(),
         )
+    }
+
+    fn store_only(c: &Connection, row: &BrowserTaskOperation) {
+        let json = serde_json::to_value(row).unwrap().to_string();
+        session_records::put(
+            c,
+            session_records::ACTIONS,
+            &row.task_id,
+            &row.request_id,
+            &json,
+        )
+        .unwrap();
+    }
+
+    fn lifetimes(c: &Connection) -> i64 {
+        c.query_row("SELECT count(*) FROM task_receipt_lifetimes", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    }
+
+    /// A store whose older originals are already imported.
+    fn current_store() -> Connection {
+        let mut c = database();
+        put(
+            &c,
+            &original("r1~1~first", BrowserTaskOperationState::OwnerAcknowledged),
+        );
+        for pass in 1..4 {
+            sweep(&mut c, pass * 120_000).unwrap();
+        }
+        assert_eq!(lifetimes(&c), 1);
+        c
+    }
+
+    #[test]
+    fn background_pass_gives_a_settled_action_its_full_lifetime() {
+        let mut c = current_store();
+        let id = issue(&c).unwrap();
+        store_only(
+            &c,
+            &original(&id, BrowserTaskOperationState::OwnerAcknowledged),
+        );
+        assert_eq!(lifetimes(&c), 1, "the action itself writes no lifetime");
+        assert_eq!(check(&c, "task", &id, true), Ok(()));
+        sweep(&mut c, 600_000).unwrap();
+        assert_eq!(lifetimes(&c), 2);
+        sweep(&mut c, 600_000 + RETRY_WINDOW_MS / 2).unwrap();
+        assert_eq!(check(&c, "task", &id, true), Ok(()));
+        for pass in 1..4 {
+            sweep(&mut c, 600_000 + RETRY_WINDOW_MS * 2 + pass * 120_000).unwrap();
+        }
+        assert_eq!(check(&c, "task", &id, false), Err(EXPIRED.into()));
+    }
+
+    #[test]
+    fn background_pass_finds_actions_when_the_change_log_was_pruned() {
+        let mut c = current_store();
+        let id = issue(&c).unwrap();
+        store_only(&c, &original(&id, BrowserTaskOperationState::Pending));
+        c.execute("DELETE FROM session_changes WHERE record IS NOT NULL", [])
+            .unwrap();
+        c.execute(
+            "INSERT INTO session_changes(seq,collection,owner,key) VALUES(9000,'document','','x')",
+            [],
+        )
+        .unwrap();
+        sweep(&mut c, 600_000).unwrap();
+        assert_eq!(lifetimes(&c), 2);
+    }
+
+    #[test]
+    fn settlement_lost_from_the_change_log_still_expires_after_the_retry_window() {
+        let mut c = current_store();
+        let id = issue(&c).unwrap();
+        store_only(&c, &original(&id, BrowserTaskOperationState::Pending));
+        sweep(&mut c, 600_000).unwrap();
+        store_only(
+            &c,
+            &original(&id, BrowserTaskOperationState::OwnerAcknowledged),
+        );
+        c.execute(
+            "INSERT INTO session_changes(seq,collection,owner,key) VALUES(9000,'document','','x')",
+            [],
+        )
+        .unwrap();
+        sweep(&mut c, 720_000).unwrap();
+        // A later observation closes the settlement epoch before the retry window starts.
+        sweep(&mut c, 840_000).unwrap();
+        assert_eq!(check(&c, "task", &id, true), Ok(()));
+        for pass in 1..4 {
+            sweep(&mut c, 720_000 + RETRY_WINDOW_MS * 2 + pass * 120_000).unwrap();
+        }
+        assert!(!session_records::task_actions(&c, "task")
+            .unwrap()
+            .contains_key(&id));
+        assert_eq!(check(&c, "task", &id, false), Err(EXPIRED.into()));
+    }
+
+    #[test]
+    fn background_pass_archives_a_half_full_task_and_keeps_pending_actions() {
+        let mut c = current_store();
+        let pending = issue(&c).unwrap();
+        store_only(&c, &original(&pending, BrowserTaskOperationState::Pending));
+        let done: Vec<String> = (0..130).map(|_| issue(&c).unwrap()).collect();
+        for id in &done {
+            store_only(
+                &c,
+                &original(id, BrowserTaskOperationState::OwnerAcknowledged),
+            );
+        }
+        let before = lifetimes(&c);
+        sweep(&mut c, 360_000).unwrap();
+        assert_eq!(
+            lifetimes(&c) - before,
+            BATCH,
+            "a sweep bounds the lifetime backlog"
+        );
+        sweep(&mut c, 480_000).unwrap();
+        sweep(&mut c, 600_000).unwrap();
+        let active = session_records::task_actions(&c, "task").unwrap();
+        assert_eq!(active.keys().collect::<Vec<_>>(), [&pending]);
+        for id in &done {
+            use crate::native::browser_session_store::task_operation_archive::archived;
+            assert!(archived(&c, "task", id).unwrap().is_some());
+            assert_eq!(check(&c, "task", id, true), Ok(()));
+        }
     }
 
     /// Advance only the disposable private Chromium acceptance database. The

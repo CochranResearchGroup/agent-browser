@@ -1517,6 +1517,34 @@ async fn handle_connection<S>(
                     .get("action")
                     .and_then(|value| value.as_str())
                     .map(str::to_owned);
+                // Record a requested page action before it can wait behind other
+                // work, and before anything changes the command it describes.
+                let admitted = tokio::task::spawn_blocking(move || {
+                    let admitted = super::browser_task_operations::admit_on_receipt(&mut cmd);
+                    (cmd, admitted)
+                })
+                .await;
+                let owned_action = match admitted {
+                    Ok((command, Ok(owned))) => {
+                        cmd = command;
+                        owned
+                    }
+                    refused => {
+                        drop(gate);
+                        let response = match refused {
+                            Ok((_, Err(response))) => response,
+                            _ => {
+                                serde_json::json!({"success":false,"error":"browser_task_operation_admission_failed"})
+                            }
+                        };
+                        let mut serialized = serialize_daemon_response(response).await;
+                        serialized.push('\n');
+                        if writer.write_all(serialized.as_bytes()).await.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                };
                 // Managed routing needs the same native caller attribution as
                 // the fallback lane before it evaluates an installer claim.
                 if action
@@ -1615,7 +1643,7 @@ async fn handle_connection<S>(
                             let _ = tx.try_send(());
                         }
                         drop(gate);
-                        let mut serialized = serialize_daemon_response(response).await;
+                        let mut serialized = serialize_owned_response(owned_action, response).await;
                         serialized.push('\n');
                         if writer.write_all(serialized.as_bytes()).await.is_err() {
                             break;
@@ -1718,7 +1746,7 @@ async fn handle_connection<S>(
                 // A client may stall or disconnect while reading their reply.
                 drop(gate);
 
-                let mut resp = serialize_daemon_response(response).await;
+                let mut resp = serialize_owned_response(owned_action, response).await;
                 resp.push('\n');
                 if exits_daemon {
                     // Legacy daemons exit after a final bounded reply attempt.
@@ -1750,6 +1778,23 @@ async fn serialize_daemon_response(response: Value) -> String {
         .unwrap_or_else(|| {
             r#"{"success":false,"error":"Daemon response serialization failed"}"#.to_string()
         })
+}
+
+/// Attach the recorded outcome of an action this host admitted.
+async fn serialize_owned_response(
+    action: Option<super::browser_task_operations::OwnedAction>,
+    response: Value,
+) -> String {
+    let Some(action) = action else {
+        return serialize_daemon_response(response).await;
+    };
+    let fallback = response.clone();
+    let response = tokio::task::spawn_blocking(move || {
+        super::browser_task_operations::attach_receipt(&action, response)
+    })
+    .await
+    .unwrap_or(fallback);
+    serialize_daemon_response(response).await
 }
 
 // Only commands submitted to the control plane can bind profile children to

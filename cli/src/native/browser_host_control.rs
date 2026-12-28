@@ -899,6 +899,8 @@ pub(crate) struct Admission {
     path: PathBuf,
     id: String,
     observation_epoch: Option<u64>,
+    /// The runtime store holds this request's original and refuses a repeat.
+    recorded: bool,
 }
 impl Admission {
     pub(crate) fn undispatched(self) -> Result<(), String> {
@@ -931,6 +933,18 @@ impl Admission {
                 }
                 .into(),
             );
+            // A finished entry only refuses a repeat. Drop it when the stored
+            // original already does that, or this file grows with every action.
+            // Only recorded actions have versioned request IDs.
+            control.flights.retain(|id, state| {
+                state != "observed_completed"
+                    || !(self.recorded && *id == self.id
+                        || super::browser_task_operation_retention::generation(id).is_some())
+            });
+            let Control {
+                flights, owners, ..
+            } = control;
+            owners.retain(|id, _| flights.contains_key(id));
             Ok(())
         })
     }
@@ -959,6 +973,7 @@ pub(crate) fn admit(browser_id: &str, action: &str, id: &str) -> Result<Option<A
                 path: path(browser_id)?,
                 id: String::new(),
                 observation_epoch: Some(control.epoch),
+                recorded: false,
             }));
         }
         return Ok(None);
@@ -1024,6 +1039,7 @@ fn admit_mutation(
         path,
         id,
         observation_epoch: None,
+        recorded: false,
     }))
 }
 
@@ -1038,7 +1054,8 @@ pub(crate) fn guarded(
     addressed["browserId"] = json!(browser_id);
     let admission = admit_command_at(None, None, &addressed, false, cdp_input(&addressed))?;
     let result = run();
-    if let Some(admission) = admission {
+    if let Some(mut admission) = admission {
+        admission.recorded = command.get("taskOperationExpected").is_some();
         if result
             .as_ref()
             .is_ok_and(|value| value["data"]["confirmation_required"] == true)
@@ -1340,6 +1357,29 @@ mod integration_tests {
                 super::super::browser_session_store::session_snapshot_read_count(),
                 before
             );
+        });
+    }
+
+    #[test]
+    fn finished_recorded_actions_leave_no_entry_and_others_still_refuse_a_repeat() {
+        fixture(|| {
+            let run = |id: &str, recorded: bool, success: bool| {
+                let mut admission = admit("browser", "click", id).unwrap().unwrap();
+                admission.recorded = recorded;
+                admission.finish(success).unwrap();
+            };
+            run("caller-id", true, true);
+            run("unrecorded", false, true);
+            run("r1~1~failed", true, false);
+            run("r1~1~finished", true, true);
+            let control = read("browser").unwrap();
+            assert_eq!(
+                control.flights.keys().collect::<Vec<_>>(),
+                ["r1~1~failed", "unrecorded"]
+            );
+            assert!(control.owners.keys().eq(control.flights.keys()));
+            assert!(admit("browser", "click", "unrecorded").is_err());
+            assert!(admit("browser", "click", "r1~1~failed").is_err());
         });
     }
 

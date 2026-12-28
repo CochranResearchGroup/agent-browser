@@ -16,6 +16,9 @@ use super::browser_session_runtime::{
     BrowserManagerRuntime, BrowserManagerRuntimeConfig, BrowserSessionEffectAdapter,
     ManagedBrowserCommandEffects,
 };
+use super::browser_session_store::task_store::{
+    stored_json, RowEdit, SharedSessionStore, StateChanges,
+};
 #[cfg(test)]
 use super::browser_session_store::BrowserSessionJsonStore;
 use super::browser_session_store::{BrowserProfileCatalogLoad, BrowserSessionSqliteStore};
@@ -44,7 +47,7 @@ const DEFAULT_DISPOSABLE_CLEANUP_DELAY_MS: u64 = 300_000;
 const DEFAULT_DISPOSABLE_POLICY_ID: &str = "default";
 
 pub(crate) type DefaultBrowserSessionHost = BrowserSessionHost<
-    BrowserSessionSqliteStore,
+    SharedSessionStore,
     super::browser_session_remote_view::RuntimeSessionEffects,
 >;
 
@@ -257,14 +260,18 @@ pub(crate) async fn execute_shared_remote_view_open(
             && host.effects.pending_idle_retirement_ids().is_empty()
             && host.effects.pending_browser_activity_ids().is_empty()
         {
-            let (current, catalog) = host.persistence.load_selection_snapshot(
-                required_string(&command, "browserId")?, required_string(&command, "targetId")?,
-            )?;
+            let (current, catalog) = host.persistence.with(|store| {
+                store.load_selection_snapshot(
+                    required_string(&command, "browserId")?,
+                    required_string(&command, "targetId")?,
+                )
+            })?;
             current.retention_policy.validate()?;
             let addressed_tabs = current.tabs.values()
                 .filter(|tab| command["browserId"] == tab.browser_id && command["targetId"] == tab.target_id)
                 .map(|tab| tab.id.clone()).collect::<std::collections::BTreeSet<_>>();
             host.refreshed_revision = None;
+            host.change_cursor = None;
             let old_baseline = std::mem::replace(&mut host.persisted_state, current.clone());
             let old_state = std::mem::replace(&mut host.state, current);
             host.catalog = catalog;
@@ -302,9 +309,9 @@ pub(crate) async fn execute_shared_remote_view_open(
             let fingerprint = required_string(&command, "initialOpenIntentFingerprint")?;
             let owner_request_id = required_string(&command, "id")?;
             // Ordinary Open policy checks above also apply to original readback.
-            match host.persistence.admit_initial_open_request(
-                scope, request_id, fingerprint, Some(owner_request_id),
-            )? {
+            match host.persistence.with(|store| {
+                store.admit_initial_open_request(scope, request_id, fingerprint, Some(owner_request_id))
+            })? {
                 InitialOpenAdmission::New(_) => Some((scope.to_owned(), request_id.to_owned(), fingerprint.to_owned())),
                 InitialOpenAdmission::Existing { owner_request_id, outcome } => {
                     return Ok(Some(serde_json::json!({
@@ -384,7 +391,9 @@ pub(crate) async fn execute_shared_remote_view_open(
                 Ok(None) => None,
             };
             if let Some(outcome) = outcome {
-                host.persistence.record_initial_open_outcome(&scope, &request_id, &fingerprint, outcome)?;
+                host.persistence.with(|store| {
+                    store.record_initial_open_outcome(&scope, &request_id, &fingerprint, outcome)
+                })?;
             }
         }
         let mut response = response?;
@@ -463,9 +472,12 @@ pub(crate) async fn execute_shared_managed_command(
         return result;
     }
     tokio::task::spawn_blocking(move || {
-        // Record on this thread: the awaiting caller may already be gone.
+        // Recorded on this thread: the awaiting caller may already be gone.
         let result = run_shared_managed_command(&shared, &name, &command);
-        record_managed_outcome(&command, &result);
+        if result.is_err() {
+            // A host that never ran the command has not recorded it either.
+            record_managed_outcome(&command, &result);
+        }
         result
     })
     .await
@@ -507,8 +519,84 @@ fn run_shared_managed_command(
         }
         *host = Some(load_default_browser_session_host()?);
     }
+    // An idle task could expire during input. Wait for an existing pass
+    // outside the request mutex, then refresh and recheck all selectors.
+    // Recent tasks can proceed even if maintenance is waiting on a provider.
+    let page_action = command.get("taskOperationExpected").is_some()
+        && matches!(
+            command["action"].as_str(),
+            Some("click" | "fill" | "evaluate")
+        );
+    let _maintenance;
+    if page_action {
+        let current = host.as_mut().ok_or("browser_session_host_missing")?;
+        current.refresh_before_ordinary_command()?;
+        let task = command["taskOperationExpected"]["context"]["taskId"]
+            .as_str()
+            .unwrap_or_default();
+        if !current.activity_can_wait(task, current_unix_ms()) {
+            drop(host);
+            _maintenance = shared
+                .maintenance
+                .lock()
+                .map_err(|_| "browser_session_host_lock_poisoned")?;
+            host = shared
+                .requests
+                .lock()
+                .map_err(|_| "browser_session_host_lock_poisoned")?;
+        }
+    }
     let host = host.as_mut().ok_or("browser_session_host_missing")?;
-    host.execute_managed_command(name, command)
+    let mut activity = Vec::new();
+    let result = host.execute_with_activity(name, command, page_action.then_some(&mut activity));
+    if activity.is_empty() {
+        settle_or_record(host, command, &result);
+    } else {
+        let refused = serde_json::json!({"success":false});
+        let response = result
+            .as_ref()
+            .ok()
+            .and_then(|value| value.as_ref())
+            .unwrap_or(&refused);
+        // Activity was staged outside the cache. The next refresh reads
+        // committed rows, even if the owner lost the commit response.
+        host.refreshed_revision = None;
+        if !host
+            .persistence
+            .settle_task_operation(command, response, &activity)?
+        {
+            return Err("browser_task_operation_uncertain:inspect the original request before further input".into());
+        }
+    }
+    result
+}
+
+/// Settle while the host is still held, so activity times join the outcome.
+/// Failed joint page writes leave the original operation uncertain.
+fn settle_or_record<P: BrowserSessionPersistence, E: BrowserSessionEffects>(
+    host: &mut BrowserSessionHost<P, E>,
+    command: &serde_json::Value,
+    result: &Result<Option<serde_json::Value>, String>,
+) {
+    let refused = serde_json::json!({"success":false});
+    let response = match result {
+        Ok(Some(response)) => response,
+        Ok(None) => return,
+        Err(_) => &refused,
+    };
+    if host.settle_managed_command(command, response) == Ok(true) {
+        return;
+    }
+    super::browser_task_operations::record_owner_outcome(command, response);
+    if let Err(error) = host.publish_pending_activity() {
+        use std::io::Write;
+        // The next command publishes it again; the reply must still go out.
+        let _ = writeln!(
+            std::io::stderr(),
+            "Could not publish session activity: {}",
+            error.split(':').next().unwrap_or("unknown")
+        );
+    }
 }
 
 /// Explicit managed closure never falls back to a different daemon or launches
@@ -626,7 +714,9 @@ pub(crate) fn reap_shared_browser_sessions(
         if state.browsers.is_empty() && state.disposable_profiles.is_empty() {
             return Ok(None);
         }
-        load_default_browser_session_host().map(Some)
+        // Maintenance keeps its own connection.
+        let store = SharedSessionStore::separate(BrowserSessionSqliteStore::default_sqlite()?);
+        load_browser_session_host(store).map(Some)
     })
 }
 
@@ -643,9 +733,15 @@ fn reap_browser_session_host<P: BrowserSessionPersistence, E: BrowserSessionEffe
     }
 }
 
+/// Requests share this process's connection, so a page action finds it warm.
 pub(crate) fn load_default_browser_session_host() -> Result<DefaultBrowserSessionHost, String> {
+    load_browser_session_host(SharedSessionStore::default_sqlite()?)
+}
+
+fn load_browser_session_host(
+    store: SharedSessionStore,
+) -> Result<DefaultBrowserSessionHost, String> {
     let legacy_state_path = super::service_store::default_service_state_path()?;
-    let store = BrowserSessionSqliteStore::default_sqlite()?;
     let session_idle_timeout_ms = configured_u64(
         "AGENT_BROWSER_SESSION_IDLE_TIMEOUT_MS",
         DEFAULT_SESSION_IDLE_TIMEOUT_MS,
@@ -734,6 +830,33 @@ type OwnerRevision = Option<(i64, u64)>;
 pub(crate) trait BrowserSessionPersistence {
     fn owner_revision(&self) -> OwnerRevision {
         None
+    }
+
+    /// Number of the latest stored change, sampled before a full read.
+    /// `None` when the store keeps no change log.
+    fn change_cursor(&self) -> Option<i64> {
+        None
+    }
+
+    /// Rows changed since a full read. `None` requires another full read.
+    fn changes_since(&self, _cursor: i64) -> Result<Option<StateChanges>, String> {
+        Ok(None)
+    }
+
+    /// Replace a few unchanged records. `false` leaves the store untouched and
+    /// sends the caller through the ordinary merge.
+    fn publish_rows(&mut self, _edits: &[RowEdit]) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    /// Record an action's outcome and its activity times in one commit.
+    fn settle_task_operation(
+        &mut self,
+        _command: &serde_json::Value,
+        _response: &serde_json::Value,
+        _activity: &[RowEdit],
+    ) -> Result<bool, String> {
+        Ok(false)
     }
 
     fn reconnect_request_limit(&self, _task: &str) -> Result<usize, String> {
@@ -841,6 +964,27 @@ pub(crate) trait BrowserSessionPersistence {
 impl BrowserSessionPersistence for BrowserSessionSqliteStore {
     fn owner_revision(&self) -> OwnerRevision {
         self.connection_revision()
+    }
+
+    fn change_cursor(&self) -> Option<i64> {
+        BrowserSessionSqliteStore::change_cursor(self).ok()
+    }
+
+    fn changes_since(&self, cursor: i64) -> Result<Option<StateChanges>, String> {
+        BrowserSessionSqliteStore::changes_since(self, cursor)
+    }
+
+    fn publish_rows(&mut self, edits: &[RowEdit]) -> Result<bool, String> {
+        BrowserSessionSqliteStore::publish_rows(self, edits)
+    }
+
+    fn settle_task_operation(
+        &mut self,
+        command: &serde_json::Value,
+        response: &serde_json::Value,
+        activity: &[RowEdit],
+    ) -> Result<bool, String> {
+        super::browser_task_operations::settle(self, command, response, activity)
     }
 
     fn publish_selection_links(
@@ -958,6 +1102,140 @@ impl BrowserSessionPersistence for BrowserSessionSqliteStore {
     }
 }
 
+/// Delegation only. Each call holds the shared connection for that call.
+impl BrowserSessionPersistence for SharedSessionStore {
+    fn owner_revision(&self) -> OwnerRevision {
+        self.with(|store| Ok(BrowserSessionPersistence::owner_revision(store)))
+            .ok()
+            .flatten()
+    }
+    fn change_cursor(&self) -> Option<i64> {
+        self.with(|store| Ok(BrowserSessionPersistence::change_cursor(store)))
+            .ok()
+            .flatten()
+    }
+    fn changes_since(&self, cursor: i64) -> Result<Option<StateChanges>, String> {
+        self.with(|store| BrowserSessionPersistence::changes_since(store, cursor))
+    }
+    fn publish_rows(&mut self, edits: &[RowEdit]) -> Result<bool, String> {
+        self.with(|store| BrowserSessionPersistence::publish_rows(store, edits))
+    }
+    fn settle_task_operation(
+        &mut self,
+        command: &serde_json::Value,
+        response: &serde_json::Value,
+        activity: &[RowEdit],
+    ) -> Result<bool, String> {
+        self.with(|store| {
+            BrowserSessionPersistence::settle_task_operation(store, command, response, activity)
+        })
+    }
+    fn publish_selection_links(
+        &mut self,
+        before: &BrowserSessionState,
+        after: &BrowserSessionState,
+    ) -> Result<bool, String> {
+        self.with(|store| BrowserSessionPersistence::publish_selection_links(store, before, after))
+    }
+    fn handoff_selection(&self, id: &str) -> Result<BrowserSessionState, String> {
+        self.with(|store| BrowserSessionPersistence::handoff_selection(store, id))
+    }
+    fn focus_ownership(&self) -> Result<BrowserSessionState, String> {
+        self.with(|store| BrowserSessionPersistence::focus_ownership(store))
+    }
+    fn reconnect_request_limit(&self, task: &str) -> Result<usize, String> {
+        self.with(|store| BrowserSessionPersistence::reconnect_request_limit(store, task))
+    }
+    fn session_admission_limits(&self, task: &str) -> Result<(usize, usize, &'static str), String> {
+        self.with(|store| BrowserSessionPersistence::session_admission_limits(store, task))
+    }
+    fn runtime_database_path(&self) -> Result<PathBuf, String> {
+        self.with(|store| BrowserSessionPersistence::runtime_database_path(store))
+    }
+    fn publish_app_attachment(
+        &mut self,
+        expected: &BrowserSessionState,
+        next: &BrowserSessionState,
+        expected_catalog: &BrowserProfileCatalog,
+        next_catalog: &BrowserProfileCatalog,
+    ) -> Result<(), String> {
+        self.with(|store| {
+            BrowserSessionPersistence::publish_app_attachment(
+                store,
+                expected,
+                next,
+                expected_catalog,
+                next_catalog,
+            )
+        })
+    }
+    fn load_owner_snapshot(&self) -> Result<(BrowserSessionState, BrowserProfileCatalog), String> {
+        self.with(|store| BrowserSessionPersistence::load_owner_snapshot(store))
+    }
+    fn publish_profile_catalog(
+        &self,
+        expected: &BrowserProfileCatalog,
+        next: &BrowserProfileCatalog,
+    ) -> Result<(), String> {
+        self.with(|store| BrowserSessionPersistence::publish_profile_catalog(store, expected, next))
+    }
+    fn publish_session_effects(
+        &mut self,
+        expected: &BrowserSessionState,
+        state: &BrowserSessionState,
+        intent: Option<&BrowserLaunchIntent>,
+        retirement_ids: &[String],
+        activity_ids: &[String],
+    ) -> Result<(), String> {
+        self.with(|store| {
+            BrowserSessionPersistence::publish_session_effects(
+                store,
+                expected,
+                state,
+                intent,
+                retirement_ids,
+                activity_ids,
+            )
+        })
+    }
+    fn publish_session_state(
+        &mut self,
+        expected: &BrowserSessionState,
+        state: &BrowserSessionState,
+        intent: Option<&BrowserLaunchIntent>,
+    ) -> Result<(), String> {
+        self.with(|store| {
+            BrowserSessionPersistence::publish_session_state(store, expected, state, intent)
+        })
+    }
+    fn load_session_state(&self) -> Result<BrowserSessionState, String> {
+        self.with(|store| BrowserSessionPersistence::load_session_state(store))
+    }
+    fn compare_and_save_session_state(
+        &mut self,
+        expected: &BrowserSessionState,
+        state: &BrowserSessionState,
+    ) -> Result<(), String> {
+        self.with(|store| {
+            BrowserSessionPersistence::compare_and_save_session_state(store, expected, state)
+        })
+    }
+    fn load_or_import_profile_catalog(
+        &self,
+        legacy_service_state_path: &Path,
+    ) -> Result<BrowserProfileCatalogLoad, String> {
+        self.with(|store| {
+            BrowserSessionPersistence::load_or_import_profile_catalog(
+                store,
+                legacy_service_state_path,
+            )
+        })
+    }
+    fn save_profile_catalog(&self, catalog: &BrowserProfileCatalog) -> Result<(), String> {
+        self.with(|store| BrowserSessionPersistence::save_profile_catalog(store, catalog))
+    }
+}
+
 #[cfg(test)]
 impl BrowserSessionPersistence for super::browser_session_store::BrowserSessionJsonStore {
     fn load_session_state(&self) -> Result<BrowserSessionState, String> {
@@ -1006,6 +1284,8 @@ pub(crate) struct BrowserSessionHost<P, E> {
     selection_projection: bool,
     /// Store revision whose session and catalog this host already holds.
     refreshed_revision: OwnerRevision,
+    /// Changes up to this number are in `state`. `None` requires a full read.
+    change_cursor: Option<i64>,
 }
 
 impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<P, E> {
@@ -1060,6 +1340,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             native_use_cursor: 0,
             selection_projection: false,
             refreshed_revision: None,
+            change_cursor: None,
         })
     }
 
@@ -2085,6 +2366,15 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         super::browser_session_reaper::timing::stage("qualifyExpiry");
         let current = crate::connection::stable_time::authority_now()?.service_origin()?;
         self.state.observe_expiry_sources(&current);
+        // Publish while the observation is fresh. Otherwise a click between
+        // phases forces refresh to merge a dirty snapshot of the entire store.
+        if !self.selection_projection
+            && self.effects.pending_launch_intent().is_none()
+            && self.effects.pending_idle_retirement_ids().is_empty()
+            && self.effects.pending_browser_activity_ids().is_empty()
+        {
+            self.publish_expiry_observations()?;
+        }
         self.reap_at(current.earliest_utc_ms, true, revision)
     }
 
@@ -2916,10 +3206,17 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             return Ok(());
         }
         self.refreshed_revision = None;
+        if self.apply_stored_changes()? {
+            self.refreshed_revision = revision;
+            return Ok(());
+        }
+        self.change_cursor = None;
+        let cursor = self.persistence.change_cursor();
         let (current, catalog) = self.persistence.load_owner_snapshot()?;
         if current == self.persisted_state {
             self.catalog = catalog;
             self.refreshed_revision = revision;
+            self.change_cursor = cursor.filter(|_| !self.selection_projection);
             return Ok(());
         }
         if self.state == self.persisted_state && self.effects.pending_launch_intent().is_some() {
@@ -2951,7 +3248,160 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         self.state = current.clone();
         self.persisted_state = current;
         self.refreshed_revision = revision;
+        self.change_cursor = cursor;
         Ok(())
+    }
+
+    /// Bring the state up to date from the rows that changed since it was read.
+    /// `false` needs the full read, which also settles any unpublished work.
+    fn apply_stored_changes(&mut self) -> Result<bool, String> {
+        let Some(cursor) = self.change_cursor else {
+            return Ok(false);
+        };
+        if self.selection_projection
+            || self.effects.pending_launch_intent().is_some()
+            || !self.effects.pending_idle_retirement_ids().is_empty()
+            || self.state != self.persisted_state
+        {
+            return Ok(false);
+        }
+        let Some(changes) = self.persistence.changes_since(cursor)? else {
+            return Ok(false);
+        };
+        // A partly applied state is never kept: the full read replaces both.
+        self.change_cursor = None;
+        if !changes.apply(&mut self.state)? || !changes.apply(&mut self.persisted_state)? {
+            return Ok(false);
+        }
+        self.state.retention_policy.validate()?;
+        if let Some(catalog) = changes.catalog {
+            self.catalog = catalog;
+        }
+        self.change_cursor = Some(changes.cursor);
+        Ok(true)
+    }
+
+    /// The stored rows to replace when only activity times differ from the
+    /// published state. `None` when anything else differs.
+    fn activity_edits(&mut self) -> Result<Option<Vec<RowEdit>>, String> {
+        use std::mem::take;
+        // Compare everything else without cloning the state.
+        let (sessions, tabs) = (take(&mut self.state.sessions), take(&mut self.state.tabs));
+        let stored = (
+            take(&mut self.persisted_state.sessions),
+            take(&mut self.persisted_state.tabs),
+        );
+        let unchanged = self.state == self.persisted_state;
+        self.state.sessions = sessions;
+        self.state.tabs = tabs;
+        (self.persisted_state.sessions, self.persisted_state.tabs) = stored;
+        let (after, before) = (&self.state, &self.persisted_state);
+        if !unchanged
+            || !after.sessions.keys().eq(before.sessions.keys())
+            || !after.tabs.keys().eq(before.tabs.keys())
+        {
+            return Ok(None);
+        }
+        let mut edits = Vec::new();
+        for (next, previous) in after.sessions.values().zip(before.sessions.values()) {
+            if next == previous {
+                continue;
+            }
+            let mut only_times = previous.clone();
+            only_times.last_activity_at_ms = next.last_activity_at_ms;
+            only_times.expires_at_ms = next.expires_at_ms;
+            if only_times != *next {
+                return Ok(None);
+            }
+            edits.push(RowEdit {
+                collection: "sessions",
+                key: next.id.clone(),
+                expected: Some(stored_json(previous)?),
+                next: stored_json(next)?,
+            });
+        }
+        for (next, previous) in after.tabs.values().zip(before.tabs.values()) {
+            if next == previous {
+                continue;
+            }
+            let mut only_times = previous.clone();
+            only_times.last_activity_at_ms = next.last_activity_at_ms;
+            if only_times != *next {
+                return Ok(None);
+            }
+            edits.push(RowEdit {
+                collection: "tabs",
+                key: next.id.clone(),
+                expected: Some(stored_json(previous)?),
+                next: stored_json(next)?,
+            });
+        }
+        Ok(Some(edits))
+    }
+
+    fn publish_pending_activity(&mut self) -> Result<(), String> {
+        if self.state == self.persisted_state {
+            return Ok(());
+        }
+        self.commit_state()
+    }
+
+    /// Record the action's outcome with the activity times it caused. The
+    /// ordinary paths still finish both when this cannot.
+    fn settle_managed_command(
+        &mut self,
+        command: &serde_json::Value,
+        response: &serde_json::Value,
+    ) -> Result<bool, String> {
+        if command.get("taskOperationExpected").is_none()
+            || self.selection_projection
+            || self.effects.pending_launch_intent().is_some()
+            || !self.effects.pending_idle_retirement_ids().is_empty()
+        {
+            return Ok(false);
+        }
+        let Some(edits) = self.activity_edits()? else {
+            return Ok(false);
+        };
+        if !self
+            .persistence
+            .settle_task_operation(command, response, &edits)?
+        {
+            return Ok(false);
+        }
+        self.persisted_state
+            .sessions
+            .clone_from(&self.state.sessions);
+        self.persisted_state.tabs.clone_from(&self.state.tabs);
+        Ok(true)
+    }
+
+    /// Activity can wait for the outcome unless maintenance might meanwhile
+    /// find the task idle. Half of its shortest lifetime leaves enough time.
+    fn activity_can_wait(&self, session_id: &str, now_ms: u64) -> bool {
+        let Some(session) = self.state.sessions.get(session_id) else {
+            return false;
+        };
+        let Some(tab) = session
+            .current_tab_id
+            .as_ref()
+            .and_then(|id| self.state.tabs.get(id))
+        else {
+            return false;
+        };
+        let shortest = self
+            .state
+            .tab_lifetimes
+            .get(&tab.id)
+            .into_iter()
+            .flat_map(|lifetime| [lifetime.inactivity_ms, lifetime.pressure_inactivity_ms])
+            .flatten()
+            .chain([self.manager_config.session_idle_timeout_ms])
+            .min()
+            .unwrap_or_default();
+        [session.last_activity_at_ms, tab.last_activity_at_ms]
+            .iter()
+            .all(|at| now_ms >= *at && now_ms - at < shortest / 2)
     }
 
     fn reaper_manager(
@@ -3150,6 +3600,74 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         self.publish_state(true)
     }
 
+    /// A reaper observing recent input changes only the expiry clocks. Check
+    /// the source rows in the same transaction so a peer click cannot be
+    /// paired with an observation of an earlier activity generation.
+    fn publish_expiry_observations(&mut self) -> Result<(), String> {
+        if self.state.expiry_observations == self.persisted_state.expiry_observations {
+            return Ok(());
+        }
+        let next = std::mem::take(&mut self.state.expiry_observations);
+        let previous = std::mem::take(&mut self.persisted_state.expiry_observations);
+        let only_observations = self.state == self.persisted_state;
+        self.persisted_state.expiry_observations = previous;
+        self.state.expiry_observations = next;
+        let before = &self.persisted_state;
+        let after = &self.state.expiry_observations;
+        if !only_observations
+            || before
+                .expiry_observations
+                .keys()
+                .any(|key| !after.contains_key(key))
+        {
+            return Ok(());
+        }
+        let mut edits = Vec::new();
+        for (key, observation) in after {
+            let old = before.expiry_observations.get(key);
+            if old == Some(observation) {
+                continue;
+            }
+            let Some((scope, id)) = key.split_once(':') else {
+                return Ok(());
+            };
+            let (collection, expected) = match scope {
+                "session" if before.sessions.contains_key(id) => {
+                    ("sessions", stored_json(&before.sessions[id])?)
+                }
+                "tab" if before.tabs.contains_key(id) => ("tabs", stored_json(&before.tabs[id])?),
+                _ => return Ok(()),
+            };
+            edits.push(RowEdit {
+                collection,
+                key: id.to_owned(),
+                next: expected.clone(),
+                expected: Some(expected),
+            });
+            edits.push(RowEdit {
+                collection: "expiryObservations",
+                key: key.clone(),
+                expected: old.map(stored_json).transpose()?,
+                next: stored_json(observation)?,
+            });
+        }
+        if self.persistence.publish_rows(&edits)? {
+            self.persisted_state.expiry_observations.clone_from(after);
+        } else if self.change_cursor.is_some()
+            && self.persistence.change_cursor() != self.change_cursor
+        {
+            // A peer changed the source. Discard only the uncommitted clocks,
+            // then refresh before considering expiry. A missing or mismatched
+            // observation cannot expire a task.
+            self.state
+                .expiry_observations
+                .clone_from(&before.expiry_observations);
+            self.refreshed_revision = None;
+            self.refresh_before_ordinary_command()?;
+        }
+        Ok(())
+    }
+
     fn publish_state(&mut self, skip_empty_reap: bool) -> Result<(), String> {
         self.state
             .host_policies
@@ -3178,6 +3696,17 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
             self.persisted_state.clone_from(&self.state);
             return Ok(());
         }
+        if no_lifecycle_effects && activity_ids.is_empty() && !self.selection_projection {
+            if let Some(edits) = self.activity_edits()? {
+                if self.persistence.publish_rows(&edits)? {
+                    self.persisted_state
+                        .sessions
+                        .clone_from(&self.state.sessions);
+                    self.persisted_state.tabs.clone_from(&self.state.tabs);
+                    return Ok(());
+                }
+            }
+        }
         // Activity publication updates its separate custody document. With no
         // session or lifecycle change, the in-memory baseline stays valid.
         let activity_only =
@@ -3192,6 +3721,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         // Publication may move completed history into the same durable archive.
         // Adopt its exact active projection so the next CAS sees the same state.
         if !activity_only {
+            self.change_cursor = self.persistence.change_cursor();
             self.state = self.persistence.load_session_state()?;
             self.selection_projection = false;
             self.persisted_state = self.state.clone();
@@ -4010,6 +4540,60 @@ where
         session_name: &str,
         command: &serde_json::Value,
     ) -> Result<Option<serde_json::Value>, String> {
+        self.execute_with_activity(session_name, command, None)
+    }
+
+    /// A sealed page action already has a current tab. Keep its two
+    /// timestamps outside the cache until settlement, including across
+    /// unrelated metadata and handoff commits before input.
+    fn stage_page_activity(
+        &mut self,
+        id: &str,
+        now_ms: u64,
+        edits: &mut Vec<RowEdit>,
+    ) -> Result<String, String> {
+        self.session_manager(id)?;
+        let session = self
+            .state
+            .sessions
+            .get(id)
+            .ok_or("browser_session_missing_during_tab_refresh")?;
+        let tab = session
+            .current_tab_id
+            .as_ref()
+            .and_then(|key| self.state.tabs.get(key))
+            .ok_or("browser_session_current_tab_missing")?;
+        let mut updated = session.clone();
+        updated.last_activity_at_ms = now_ms;
+        updated.expires_at_ms = now_ms
+            .checked_add(self.manager_config.session_idle_timeout_ms)
+            .ok_or("browser_session_expiry_exhausted")?;
+        let mut touched = tab.clone();
+        touched.last_activity_at_ms = now_ms;
+        let rows = [
+            RowEdit {
+                collection: "sessions",
+                key: id.into(),
+                expected: Some(stored_json(session)?),
+                next: stored_json(&updated)?,
+            },
+            RowEdit {
+                collection: "tabs",
+                key: tab.id.clone(),
+                expected: Some(stored_json(tab)?),
+                next: stored_json(&touched)?,
+            },
+        ];
+        edits.extend(rows);
+        Ok(tab.id.clone())
+    }
+
+    fn execute_with_activity(
+        &mut self,
+        session_name: &str,
+        command: &serde_json::Value,
+        activity: Option<&mut Vec<RowEdit>>,
+    ) -> Result<Option<serde_json::Value>, String> {
         self.refresh_before_ordinary_command()?;
         let mut prepared = command.clone();
         super::browser_host_policy::prepare_command(&self.state, session_name, &mut prepared)?;
@@ -4187,7 +4771,17 @@ where
         }
         self.recover_browser_for_command(&browser_id, command)?;
         self.apply_leave_open_choice(&session_id, command)?;
-        let tab = self.tab_for_navigation(&session_id, now_ms)?;
+        let tab_id = if let Some(edits) = activity {
+            self.stage_page_activity(&session_id, now_ms, edits)?
+        } else if command.get("taskOperationExpected").is_some()
+            && self.activity_can_wait(&session_id, now_ms)
+        {
+            self.session_manager(&session_id)?
+                .tab_for_navigation(&session_id, now_ms)?
+                .tab_id
+        } else {
+            self.tab_for_navigation(&session_id, now_ms)?.tab_id
+        };
         let session = self
             .state
             .sessions
@@ -4203,7 +4797,7 @@ where
         let tab = self
             .state
             .tabs
-            .get(&tab.tab_id)
+            .get(&tab_id)
             .cloned()
             .ok_or_else(|| "browser_session_current_tab_missing".to_string())?;
         // Capture original context once; later polling and navigation do not
@@ -5252,6 +5846,7 @@ mod tests {
                     native_use_cursor: host.native_use_cursor,
                     selection_projection: host.selection_projection,
                     refreshed_revision: None,
+                    change_cursor: None,
                 },
                 Some(listener),
             )
@@ -5805,6 +6400,7 @@ mod tests {
             native_use_cursor: 0,
             selection_projection: false,
             refreshed_revision: None,
+            change_cursor: None,
         };
         host.state.browsers.insert(
             launch.browser_id.clone(),
@@ -5993,6 +6589,7 @@ mod tests {
                 native_use_cursor: 0,
                 selection_projection: false,
                 refreshed_revision: None,
+                change_cursor: None,
             };
             let binding = BrowserHostBinding {
                 version: 1,
@@ -6230,8 +6827,8 @@ mod tests {
             .expect("an idle pass must preserve unchanged history");
         assert_eq!(
             super::super::browser_session_store::session_snapshot_read_count() - before,
-            1,
-            "idle reaper phases must share one current history read"
+            0,
+            "an unchanged idle pass must not read the whole session"
         );
         db.execute_batch(
             "DROP TRIGGER reject_idle_reaper_rewrite; DROP TRIGGER reject_idle_reaper_record",

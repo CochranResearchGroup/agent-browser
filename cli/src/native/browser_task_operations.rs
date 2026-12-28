@@ -17,7 +17,10 @@ use sha2::{Digest, Sha256};
 #[path = "browser_task_investigation.rs"]
 pub(crate) mod investigation;
 
-use super::browser_session_store::BrowserSessionSqliteStore;
+use super::browser_session_store::{
+    task_store::{self, SharedSessionStore},
+    BrowserSessionSqliteStore,
+};
 
 /// Native budgets include archived originals, while ordinary task reads keep a
 /// bounded active working set. Archival never renews an attempt or login budget.
@@ -150,7 +153,7 @@ pub(crate) fn begin_native(task_id: &str, command: &mut Value) -> Result<Admissi
         } else {
             login_target_request(command)?;
         }
-        return begin_inner(task_id, command, true, false);
+        return begin_inner(task_id, command);
     }
     let action_id = if command["action"] == "native_capture" {
         if command["classifyChallenges"] != true {
@@ -183,7 +186,7 @@ pub(crate) fn begin_native(task_id: &str, command: &mut Value) -> Result<Admissi
     }) {
         return Err("browser_native_registered_action_invalid".into());
     }
-    begin_inner(task_id, command, true, false)
+    begin_inner(task_id, command)
 }
 
 fn now_ms() -> Result<u64, String> {
@@ -194,6 +197,22 @@ fn now_ms() -> Result<u64, String> {
 }
 
 fn context(state: &BrowserSessionState, task_id: &str) -> Result<RetainedContext, String> {
+    context_with(state, task_id, |browser| {
+        SharedSessionStore::existing()?
+            .with(|store| Ok(store.original_browser_identity(state, browser)))
+    })
+}
+
+fn context_with(
+    state: &BrowserSessionState,
+    task_id: &str,
+    identity: impl FnOnce(
+        &agent_browser_service_model::ManagedBrowserInstance,
+    ) -> Result<
+        Option<agent_browser_service_model::RecordedProcessIdentity>,
+        String,
+    >,
+) -> Result<RetainedContext, String> {
     let task = state
         .sessions
         .get(task_id)
@@ -216,10 +235,7 @@ fn context(state: &BrowserSessionState, task_id: &str) -> Result<RetainedContext
         target_id: tab.target_id.clone(),
         process_pid: browser.pid,
         control_epoch: epoch,
-        process_identity: BrowserSessionSqliteStore::open_read_only(
-            &BrowserSessionSqliteStore::default_sqlite_path()?,
-        )?
-        .original_browser_identity(state, browser),
+        process_identity: identity(browser)?,
     })
 }
 
@@ -557,26 +573,9 @@ pub(crate) fn original_no_effect_failure(original: &BrowserTaskOperation) -> Opt
     })
 }
 
-/// Admit once against exact current logical/physical scope before daemon ensure.
+/// Record one ordinary page action before it can run. Returns the original
+/// instead when this request is already known.
 pub(crate) fn begin(task_id: &str, command: &mut Value) -> Result<Admission, String> {
-    begin_inner(task_id, command, false, false)
-}
-
-pub(crate) fn begin_fresh(task_id: &str, command: &mut Value) -> Result<Admission, String> {
-    begin_inner(task_id, command, false, true)
-}
-
-fn begin_inner(
-    task_id: &str,
-    command: &mut Value,
-    native: bool,
-    allocate_id: bool,
-) -> Result<Admission, String> {
-    let path = BrowserSessionSqliteStore::default_sqlite_path()?;
-    let reader = BrowserSessionSqliteStore::open_read_only(&path)?;
-    if allocate_id {
-        command["id"] = json!(reader.new_task_request_id()?);
-    }
     let request_id = command["id"]
         .as_str()
         .filter(|id| valid_request_id(id))
@@ -584,7 +583,311 @@ fn begin_inner(
         .to_owned();
     let action = command["action"]
         .as_str()
-        .filter(|action| eligible_action(action) || native && eligible_native(action, command))
+        .filter(|action| eligible_action(action))
+        .ok_or("browser_task_operation_action_invalid")?
+        .to_owned();
+    let (admitted, expected, key) = SharedSessionStore::existing()?.with(|store| {
+        let existing = |original: BrowserTaskOperation, secret: &[u8; 32]| {
+            same_request(secret, command, &original)?;
+            if original.state == BrowserTaskOperationState::OwnerRefusedNoEffect {
+                verified_no_effect(&original, secret)?;
+            }
+            Ok::<_, String>(original)
+        };
+        // Only a missing key consults history: retained originals forbid a new one.
+        let has_history = key_path()?.exists() || store.has_task_operations()?;
+        if let Some(original) = store.recorded_task_operation(task_id, &request_id)? {
+            let secret = key(true)?;
+            let original = existing(original, &secret)?;
+            return Ok((Admission::Existing(original), None, secret));
+        }
+        let scope = store.load_task_identity(task_id)?;
+        let expected = context_with(scope.view(), task_id, |browser| {
+            Ok(store.original_browser_identity(scope.view(), browser))
+        })?;
+        refuse_unverified(&store.inspect_task_mode(task_id)?)?;
+        let secret = key(has_history)?;
+        let original = BrowserTaskOperation {
+            request_id: request_id.clone(),
+            task_id: task_id.into(),
+            profile_id: expected.profile_id.clone(),
+            browser_id: expected.browser_id.clone(),
+            tab_id: expected.tab_id.clone(),
+            target_id: expected.target_id.clone(),
+            process_pid: expected.process_pid,
+            process_identity: expected.process_identity.clone(),
+            control_epoch: expected.control_epoch,
+            action,
+            fingerprint: hex::encode(mac(&secret, command)?.finalize().into_bytes()),
+            state: BrowserTaskOperationState::Pending,
+            created_at_ms: now_ms()?,
+            completed_at_ms: None,
+            evidence_references: command["_taskOperationCallerFingerprint"]
+                .as_str()
+                .map(|tag| ("callerCommandFingerprint".into(), tag.into()))
+                .into_iter()
+                .collect(),
+        };
+        let mut prior = None;
+        store.write_rows(|db| {
+            // Another caller may have recorded the same request meanwhile.
+            prior = task_store::recorded_action(db, task_id, &request_id)?;
+            if prior.is_some() {
+                return Ok(false);
+            }
+            let current = task_store::task_identity(db, task_id)?;
+            let current = context_with(&current, task_id, |browser| {
+                Ok(BrowserSessionSqliteStore::recorded_browser_identity(
+                    db, &current, browser,
+                ))
+            })?;
+            if current != expected {
+                return Err("browser_task_operation_context_changed".into());
+            }
+            super::browser_session_store::task_operation_archive::make_room_in_records(
+                db, task_id,
+            )?;
+            super::browser_task_operation_retention::record_admission(db)?;
+            task_store::put_action(db, &original)?;
+            Ok(true)
+        })?;
+        Ok(match prior {
+            Some(prior) => (Admission::Existing(existing(prior, &secret)?), None, secret),
+            None => (Admission::Dispatch(original), Some(expected), secret),
+        })
+    })?;
+    if let (Admission::Dispatch(original), Some(expected)) = (&admitted, expected) {
+        authorize_dispatch(command, original, &expected, &key)?;
+    }
+    Ok(admitted)
+}
+
+/// Bind the command to its recorded original, so only this dispatch can run
+/// under it and only its own result can settle it.
+fn authorize_dispatch(
+    command: &mut Value,
+    original: &BrowserTaskOperation,
+    expected: &RetainedContext,
+    key: &[u8; 32],
+) -> Result<(), String> {
+    let seal = hex::encode(mac(key, &dispatch_scope(original))?.finalize().into_bytes());
+    command["taskOperationExpected"] =
+        json!({"requestId":original.request_id,"context":expected,"dispatchSeal":seal});
+    command["retainedTaskOnly"] = json!(true);
+    command["noTransportReplay"] = json!(true);
+    Ok(())
+}
+
+/// The recorded original of a request ID the caller supplied, without a host.
+/// A changed instruction, an expired receipt or a missing key is refused.
+pub(crate) fn supplied_original(
+    task_id: &str,
+    command: &Value,
+) -> Result<Option<BrowserTaskOperation>, String> {
+    let request_id = command["id"]
+        .as_str()
+        .filter(|id| valid_request_id(id))
+        .ok_or("browser_task_operation_request_id_invalid")?;
+    let original = SharedSessionStore::existing()?
+        .with(|store| store.recorded_task_operation(task_id, request_id))?;
+    if let Some(original) = &original {
+        let secret = key(true)?;
+        same_request(&secret, command, original)?;
+        if original.state == BrowserTaskOperationState::OwnerRefusedNoEffect {
+            verified_no_effect(original, &secret)?;
+        }
+    }
+    Ok(original)
+}
+
+const OWNER_ADMISSION: &str = "owner";
+
+/// Ask the runtime host to record this action when the request arrives. An
+/// older host finds no context in the marker and refuses without acting.
+pub(crate) fn request_owner_admission(command: &mut Value, task_id: &str) {
+    command["taskOperationExpected"] = json!({
+        "requestId":command["id"],"taskId":task_id,"admission":OWNER_ADMISSION});
+    command["noTransportReplay"] = json!(true);
+}
+
+/// What the host tells the client about the recorded action, beside the reply.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum OwnerReceipt {
+    /// Nothing was recorded and nothing ran. The reply holds the reason.
+    Refused,
+    /// The request was already known. Nothing ran again.
+    Existing(Box<BrowserTaskOperation>),
+    /// This request ran. The record is as it stood when the host replied.
+    Recorded(Box<BrowserTaskOperation>),
+}
+
+/// Identity of an action this host recorded for the request it is serving.
+pub(crate) struct OwnedAction {
+    task_id: String,
+    request_id: String,
+}
+
+fn with_receipt(mut response: Value, receipt: &OwnerReceipt) -> Value {
+    response["taskOperation"] = json!(receipt);
+    response
+}
+
+/// Record a requested action as soon as its request arrives and before it
+/// waits for its turn. A lookup then never misses an action that can still
+/// run. `Err` is the finished reply.
+pub(crate) fn admit_on_receipt(command: &mut Value) -> Result<Option<OwnedAction>, Value> {
+    if command["taskOperationExpected"]["admission"] != OWNER_ADMISSION {
+        return Ok(None);
+    }
+    let id = command["id"].clone();
+    let refused = |error: String| {
+        with_receipt(
+            json!({"id":id,"success":false,"error":error}),
+            &OwnerReceipt::Refused,
+        )
+    };
+    let task = command["taskOperationExpected"]["taskId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    // The fingerprint covers exactly the command the client described.
+    if let Some(fields) = command.as_object_mut() {
+        fields.remove("taskOperationExpected");
+        fields.remove("noTransportReplay");
+    }
+    if task.is_empty() || command["sessionId"] != task {
+        return Err(refused("browser_task_operation_context_invalid".into()));
+    }
+    match begin(&task, command) {
+        Ok(Admission::Dispatch(original)) => Ok(Some(OwnedAction {
+            task_id: original.task_id,
+            request_id: original.request_id,
+        })),
+        Ok(Admission::Existing(original)) => Err(with_receipt(
+            json!({"id":id,"success":false}),
+            &OwnerReceipt::Existing(Box::new(original)),
+        )),
+        Err(error) => Err(refused(error)),
+    }
+}
+
+/// Attach the record as it now stands, so the client need not read it back.
+pub(crate) fn attach_receipt(action: &OwnedAction, response: Value) -> Value {
+    let row = SharedSessionStore::existing().and_then(|store| {
+        store.with(|store| store.recorded_task_operation(&action.task_id, &action.request_id))
+    });
+    match row {
+        Ok(Some(row)) => with_receipt(response, &OwnerReceipt::Recorded(Box::new(row))),
+        // The client then settles the original itself.
+        _ => response,
+    }
+}
+
+/// The recorded original of a sealed dispatch, or why it does not match.
+fn verify_dispatch(
+    original: &BrowserTaskOperation,
+    command: &Value,
+    secret: &[u8; 32],
+) -> Result<(), String> {
+    let expected = &command["taskOperationExpected"];
+    let seal = expected["dispatchSeal"]
+        .as_str()
+        .and_then(|seal| hex::decode(seal).ok())
+        .ok_or("browser_task_operation_seal_invalid")?;
+    mac(secret, &dispatch_scope(original))?
+        .verify_slice(&seal)
+        .map_err(|_| "browser_task_operation_seal_invalid")?;
+    if expected["context"] != json!(RetainedContext::from_operation(original))
+        || command["action"] != original.action
+    {
+        return Err("browser_task_operation_context_changed".into());
+    }
+    Ok(())
+}
+
+/// Record a pending ordinary action's outcome and the activity times it caused
+/// in one commit. `false` changes nothing: `finish_from_owner` handles late,
+/// archived, refused and artifact outcomes.
+pub(crate) fn settle(
+    store: &mut BrowserSessionSqliteStore,
+    command: &Value,
+    response: &Value,
+    activity: &[task_store::RowEdit],
+) -> Result<bool, String> {
+    let action = command["action"].as_str().unwrap_or_default();
+    let expected = &command["taskOperationExpected"];
+    let (Some(task), Some(request)) = (
+        expected["context"]["taskId"].as_str(),
+        expected["requestId"].as_str(),
+    ) else {
+        return Ok(false);
+    };
+    if !eligible_action(action) || action == "screenshot" {
+        return Ok(false);
+    }
+    let secret = key(true)?;
+    let completed = now_ms()?;
+    store.write_rows(|db| {
+        let Some(mut row) = task_store::active_action(db, task, request)? else {
+            return Ok(false);
+        };
+        verify_dispatch(&row, command, &secret)?;
+        if row.evidence_references.contains_key(NO_EFFECT_PROOF) {
+            return Ok(false);
+        }
+        match row.state {
+            BrowserTaskOperationState::Pending => {}
+            // A timeout may beat the sealed owner's success. Reconcile it
+            // here so activity and new evidence still share a transaction.
+            BrowserTaskOperationState::Uncertain if response["success"] == true => {
+                investigation::new_evidence(&mut row);
+            }
+            _ => return Ok(false),
+        }
+        row.state = if response["success"] == true {
+            BrowserTaskOperationState::OwnerAcknowledged
+        } else {
+            BrowserTaskOperationState::Uncertain
+        };
+        row.completed_at_ms = Some(completed);
+        row.evidence_references
+            .insert(COMPLETION_SOURCE.into(), OWNER_COMPLETION.into());
+        super::browser_task_operation_retention::record_outcome(db, &row)?;
+        task_store::put_action(db, &row)?;
+        task_store::replace_activity(db, activity)
+    })
+}
+
+fn refuse_unverified(mode: &Value) -> Result<(), String> {
+    if mode["mode"] != "unverified" {
+        return Ok(());
+    }
+    let reason = match mode["reason"].as_str() {
+        Some("original_identity_unavailable") => "original_identity_unavailable",
+        Some("process_unavailable") => "process_unavailable",
+        Some("process_identity_changed") => "process_identity_changed",
+        Some("command_line_unavailable") => "command_line_unavailable",
+        Some("not_browser_root") => "not_browser_root",
+        Some("process_changed_during_observation") => "process_changed_during_observation",
+        Some("owner_changed_during_observation") => "owner_changed_during_observation",
+        Some("retained_debugger_endpoint") => "retained_debugger_endpoint",
+        _ => "observation_unavailable",
+    };
+    Err(format!("browser_task_operation_process_unverified: reason={reason}; no new effect dispatched; inspect browser_command action=mode for this task, then inspect task_briefing and original operations; missing original proof requires supported explicit mode_convert prepare/confirm recovery, never implicit adoption or replay"))
+}
+
+fn begin_inner(task_id: &str, command: &mut Value) -> Result<Admission, String> {
+    let path = BrowserSessionSqliteStore::default_sqlite_path()?;
+    let reader = BrowserSessionSqliteStore::open_read_only(&path)?;
+    let request_id = command["id"]
+        .as_str()
+        .filter(|id| valid_request_id(id))
+        .ok_or("browser_task_operation_request_id_invalid")?
+        .to_owned();
+    let action = command["action"]
+        .as_str()
+        .filter(|action| eligible_native(action, command))
         .ok_or("browser_task_operation_action_invalid")?
         .to_owned();
     let (snapshot, original) = reader.task_operation_snapshot(task_id, &request_id)?;
@@ -604,14 +907,14 @@ fn begin_inner(
     }
     // Observe once before acquiring any writer lock. This is admission evidence,
     // never a substitute for the Native owner's later physical-input check.
-    let native_time = if native && action == "native_input" {
+    let native_time = if action == "native_input" {
         Some(crate::connection::stable_time::native_now()?)
     } else {
         None
     };
     // Resolve an original capture before transport or process recovery. Missing
     // evidence is never replaced by a caller timestamp or guessed coordinates.
-    let observation = if native && action == "native_input" {
+    let observation = if action == "native_input" {
         if command.get("loginTarget").is_some() {
             original_login_observation(state, task_id, command)?;
             login_episode_step(state, task_id, command, None, native_time.as_ref())?;
@@ -646,21 +949,7 @@ fn begin_inner(
         image_attempt_budget(state, task_id, command)?;
     }
     let expected = context(state, task_id)?;
-    let mode = reader.inspect_task_mode(task_id)?;
-    if mode["mode"] == "unverified" {
-        let reason = match mode["reason"].as_str() {
-            Some("original_identity_unavailable") => "original_identity_unavailable",
-            Some("process_unavailable") => "process_unavailable",
-            Some("process_identity_changed") => "process_identity_changed",
-            Some("command_line_unavailable") => "command_line_unavailable",
-            Some("not_browser_root") => "not_browser_root",
-            Some("process_changed_during_observation") => "process_changed_during_observation",
-            Some("owner_changed_during_observation") => "owner_changed_during_observation",
-            Some("retained_debugger_endpoint") => "retained_debugger_endpoint",
-            _ => "observation_unavailable",
-        };
-        return Err(format!("browser_task_operation_process_unverified: reason={reason}; no new effect dispatched; inspect browser_command action=mode for this task, then inspect task_briefing and original operations; missing original proof requires supported explicit mode_convert prepare/confirm recovery, never implicit adoption or replay"));
-    }
+    refuse_unverified(&reader.inspect_task_mode(task_id)?)?;
     let key = key(has_history)?;
     let fingerprint = hex::encode(mac(&key, command)?.finalize().into_bytes());
     let mut original = BrowserTaskOperation {
@@ -808,16 +1097,8 @@ fn begin_inner(
         Ok(Admission::Dispatch(admitted))
     })?;
     if let Admission::Dispatch(ref original) = admitted {
-        let dispatch_seal = hex::encode(
-            mac(&key, &dispatch_scope(original))?
-                .finalize()
-                .into_bytes(),
-        );
-        command["taskOperationExpected"] = json!({"requestId":original.request_id,"context":expected,"dispatchSeal":dispatch_seal});
-        command["retainedTaskOnly"] = json!(true);
-        command["noTransportReplay"] = json!(true);
-        if native && command["action"] == "native_input" && command.get("ownerTimeoutMs").is_some()
-        {
+        authorize_dispatch(command, original, &expected, &key)?;
+        if command["action"] == "native_input" && command.get("ownerTimeoutMs").is_some() {
             // The original MAC and durable admission above exclude this private
             // observation. Reuse this boundary's qualified observation; the
             // physical owner still samples fresh time immediately before input.
@@ -1482,16 +1763,7 @@ pub(crate) fn finish_from_owner(command: &Value, response: &Value) -> Result<(),
     )?
     .task_operation_snapshot(&scope.task_id, request)?;
     let original = original.ok_or("browser_task_operation_original_missing")?;
-    let seal = expected["dispatchSeal"]
-        .as_str()
-        .and_then(|seal| hex::decode(seal).ok())
-        .ok_or("browser_task_operation_seal_invalid")?;
-    mac(&key(true)?, &dispatch_scope(&original))?
-        .verify_slice(&seal)
-        .map_err(|_| "browser_task_operation_seal_invalid")?;
-    if RetainedContext::from_operation(&original) != scope || command["action"] != original.action {
-        return Err("browser_task_operation_context_changed".into());
-    }
+    verify_dispatch(&original, command, &key(true)?)?;
     // Page results can be large and private. Completion reads data only for these.
     let needs_data = matches!(
         original.action.as_str(),
@@ -1522,6 +1794,12 @@ pub(crate) fn finish_from_owner(command: &Value, response: &Value) -> Result<(),
 /// The reply still goes out when recording fails; the client can then record it.
 /// A detached owner may have no error stream, so a failed write is ignored.
 pub(crate) fn record_owner_outcome(command: &Value, response: &Value) {
+    // The ordinary outcome needs one row. The full path decides everything else.
+    let settled = SharedSessionStore::existing()
+        .and_then(|store| store.with(|store| settle(store, command, response, &[])));
+    if settled == Ok(true) {
+        return;
+    }
     if let Err(error) = finish_from_owner(command, response) {
         let _ = writeln!(
             std::io::stderr(),
