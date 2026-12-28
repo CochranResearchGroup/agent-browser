@@ -2044,6 +2044,77 @@ fn owner_completion_after_a_lost_reply_replaces_the_unknown_outcome() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn activity_write_failure_keeps_the_click_uncertain_and_replay_fenced() {
+    use crate::native::{
+        browser_session_store::{
+            task_store::{stored_json, RowEdit},
+            BrowserSessionSqliteStore,
+        },
+        browser_task_operations::{record_owner_outcome, settle},
+    };
+
+    with_task_transport_fixture(|| {
+        let command = dispatch_click_and_lose_client("activity-write-failure");
+        let original = || task_operations::lookup("task", "activity-write-failure").unwrap();
+        assert_eq!(original()["operation"]["state"], "pending");
+        assert_click_never_replays("activity-write-failure");
+
+        let mut store = BrowserSessionSqliteStore::default_sqlite().unwrap();
+        let before = store.load_session_state().unwrap();
+        let mut session = before.sessions["task"].clone();
+        let mut tab = before.tabs["tab"].clone();
+        session.last_activity_at_ms += 1;
+        tab.last_activity_at_ms += 1;
+        let activity = [
+            RowEdit {
+                collection: "sessions",
+                key: "task".into(),
+                expected: Some(stored_json(&before.sessions["task"]).unwrap()),
+                next: stored_json(&session).unwrap(),
+            },
+            RowEdit {
+                collection: "tabs",
+                key: "tab".into(),
+                expected: Some(stored_json(&before.tabs["tab"]).unwrap()),
+                next: stored_json(&tab).unwrap(),
+            },
+        ];
+        store
+            .write_rows(|db| {
+                db.execute_batch(
+                    "CREATE TRIGGER fail_tab_activity BEFORE UPDATE ON session_records
+                     WHEN NEW.collection = 'tabs' AND NEW.key = 'tab'
+                     BEGIN SELECT RAISE(ABORT, 'fixture tab activity write failed'); END;",
+                )
+                .map_err(|error| error.to_string())?;
+                Ok(true)
+            })
+            .unwrap();
+
+        // A successful browser reply reached the owner, but the second activity
+        // write fails after the outcome and first activity write were staged.
+        let failed = settle(&mut store, &command, &json!({"success":true}), &activity).unwrap_err();
+        assert!(
+            failed.contains("fixture tab activity write failed"),
+            "{failed}"
+        );
+        drop(store);
+
+        let reopened = BrowserSessionSqliteStore::default_sqlite().unwrap();
+        let after = reopened.load_session_state().unwrap();
+        assert_eq!(after.sessions["task"], before.sessions["task"]);
+        assert_eq!(after.tabs["tab"], before.tabs["tab"]);
+        assert_eq!(original()["operation"]["state"], "pending");
+
+        // The owner reports an unknown result when its joint commit fails.
+        record_owner_outcome(&command, &json!({"success":false}));
+        assert_eq!(original()["operation"]["state"], "uncertain");
+        assert_click_never_replays("activity-write-failure");
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn lost_owner_and_client_become_an_unknown_outcome_only_after_the_reply_allowance() {
     use crate::native::browser_session_store::BrowserSessionSqliteStore;
     with_task_transport_fixture(|| {

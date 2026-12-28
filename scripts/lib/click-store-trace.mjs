@@ -63,5 +63,5 @@ export function clickCostResult(arms) {
     .map(([name, cost]) => ({ name, cost, scale: arm.historyScale })));
   const overGoal = actions.filter(({ cost }) => cost.actions && !cost.goalMet)
     .map(({ name, cost, scale }) => `${name} at history ${scale}: read ${cost.read.max}, wrote ${cost.maxWithoutCheckpointCopy}`);
-  return { overGoal, exitCode: actions.length && actions.every(({ cost }) => cost.actions > 0) ? 0 : 1 };
+  return { overGoal, exitCode: actions.length && actions.every(({ cost }) => cost.actions > 0 && (cost.read.max > 0 || cost.maxWithoutCheckpointCopy > 0)) ? 0 : 1 };
 }

@@ -398,6 +398,14 @@ fn native_policy_focus_cases(image: bool) {
             BrowserSessionSqliteStore::default_sqlite_path().unwrap(),
             fixture.root.join("runtime.sqlite3")
         );
+        // The shared reader opens during an owner write. Match the runtime
+        // journal mode before taking that lock, so opening a peer never has
+        // to switch the database from rollback journaling inside the write.
+        fixture
+            .store(false)
+            .remote_view_mutation_connection()
+            .pragma_update(None, "journal_mode", "WAL")
+            .unwrap();
         let provider = Rc::new(RefCell::new(Provider::default()));
         let calls = Rc::new(Cell::new(0));
         let mut consumer = host(&fixture, provider.clone(), calls.clone());
@@ -426,10 +434,12 @@ fn native_policy_focus_cases(image: bool) {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as u64;
-        let mut observation = serde_json::json!({"desktopId":"viewing","generation":9,"windowId":7,"window":{"x":0,"y":0,"width":320,"height":200},"displayWidth":320,"displayHeight":200,"region":{"x":0,"y":0,"width":320,"height":200},"frameSha256":"a".repeat(64),"nativeControlEpoch":4,"observedAtMs":now,"registeredActionId":"hcaptcha-checkbox-p181-v2","family":"hcaptcha","candidateSha256":"b".repeat(64),"x":50,"y":50});
+        let captured = crate::connection::stable_time::fixture_stamp(now);
+        let _clock = crate::connection::stable_time::Fixture::set(Ok(captured.clone()));
+        let mut observation = serde_json::json!({"desktopId":"viewing","generation":9,"windowId":7,"window":{"x":0,"y":0,"width":320,"height":200},"displayWidth":320,"displayHeight":200,"region":{"x":0,"y":0,"width":320,"height":200},"frameSha256":"a".repeat(64),"nativeControlEpoch":4,"observedAtMs":now,"serviceTime":captured,"registeredActionId":"hcaptcha-checkbox-p181-v2","family":"hcaptcha","candidateSha256":"b".repeat(64),"x":50,"y":50});
         if image {
             let candidates=(0..9).map(|index|serde_json::json!({"candidateId":format!("tile:{}:{}",index+1,"a".repeat(16)),"bounds":{"x":100+(index%3)*66,"y":200+(index/3)*66,"width":64,"height":64}})).collect::<Vec<_>>();
-            observation = serde_json::json!({"desktopId":"viewing","generation":9,"windowId":7,"processDigest":"b".repeat(64),"window":{"x":0,"y":0,"width":640,"height":480},"displayWidth":640,"displayHeight":480,"region":{"x":0,"y":0,"width":640,"height":480},"frameSha256":"a".repeat(64),"nativeControlEpoch":4,"observedAtMs":now,"registeredActionId":super::super::browser_native_image::PROFILE_ID,"puzzleSha256":"","candidates":candidates,"verify":{"x":100,"y":414,"width":80,"height":30}});
+            observation = serde_json::json!({"desktopId":"viewing","generation":9,"windowId":7,"processDigest":"b".repeat(64),"window":{"x":0,"y":0,"width":640,"height":480},"displayWidth":640,"displayHeight":480,"region":{"x":0,"y":0,"width":640,"height":480},"frameSha256":"a".repeat(64),"nativeControlEpoch":4,"observedAtMs":now,"serviceTime":captured,"registeredActionId":super::super::browser_native_image::PROFILE_ID,"puzzleSha256":"","candidates":candidates,"verify":{"x":100,"y":414,"width":80,"height":30}});
             observation["puzzleSha256"] =
                 serde_json::json!(super::super::browser_native_image::digest(&(
                     &observation["frameSha256"],
@@ -9430,7 +9440,7 @@ fn activity_publication_receipts_preserve_unknown_and_current_identity_fences() 
     let json: String = store
         .remote_view_mutation_connection()
         .query_row(
-            "SELECT json FROM state_documents WHERE kind='browser_activity_publications'",
+            "SELECT json_group_array(json(receipt)) FROM (SELECT receipt FROM browser_activity_receipts ORDER BY sequence)",
             [],
             |row| row.get(0),
         )
@@ -9539,23 +9549,24 @@ fn activity_publication_receipt_window_and_atomic_failure_keep_exact_evidence() 
     let json: String = store
         .remote_view_mutation_connection()
         .query_row(
-            "SELECT json FROM state_documents WHERE kind='browser_activity_publications'",
+            "SELECT json_group_array(json(receipt)) FROM (SELECT receipt FROM browser_activity_receipts ORDER BY sequence)",
             [],
             |row| row.get(0),
         )
         .unwrap();
     let mut receipts: Vec<BrowserActivityRecord> = serde_json::from_str(&json).unwrap();
     let oldest = receipts[0].id.clone();
+    let original_len = receipts.len();
     while receipts.len() < 4096 {
         let mut receipt = receipts[0].clone();
         receipt.id = uuid::Uuid::new_v4().to_string();
         receipts.push(receipt);
     }
-    let seeded = serde_json::to_string(&receipts).unwrap();
+    let seeded = serde_json::to_string(&receipts[original_len..]).unwrap();
     store
         .remote_view_mutation_connection()
         .execute(
-            "UPDATE state_documents SET json=?1 WHERE kind='browser_activity_publications'",
+            "INSERT INTO browser_activity_receipts(receipt) SELECT value FROM json_each(?1) ORDER BY key",
             [&seeded],
         )
         .unwrap();
@@ -9567,8 +9578,14 @@ fn activity_publication_receipt_window_and_atomic_failure_keep_exact_evidence() 
     store
         .remote_view_mutation_connection()
         .execute_batch(
-            "CREATE TRIGGER fail_activity_receipt BEFORE INSERT ON state_documents
-         WHEN NEW.kind='browser_activity_publications'
+            "CREATE TEMP TABLE receipt_writes(kind TEXT);
+         CREATE TEMP TRIGGER count_receipt_insert AFTER INSERT ON browser_activity_receipts
+            BEGIN INSERT INTO receipt_writes VALUES('insert'); END;
+         CREATE TEMP TRIGGER count_receipt_delete AFTER DELETE ON browser_activity_receipts
+            BEGIN INSERT INTO receipt_writes VALUES('delete'); END;
+         CREATE TEMP TRIGGER count_receipt_update AFTER UPDATE ON browser_activity_receipts
+            BEGIN INSERT INTO receipt_writes VALUES('update'); END;
+         CREATE TRIGGER fail_activity_receipt BEFORE INSERT ON browser_activity_receipts
          BEGIN SELECT RAISE(ABORT, 'fixture receipt failure'); END;",
         )
         .unwrap();
@@ -9612,7 +9629,7 @@ fn activity_publication_receipt_window_and_atomic_failure_keep_exact_evidence() 
     let json: String = store
         .remote_view_mutation_connection()
         .query_row(
-            "SELECT json FROM state_documents WHERE kind='browser_activity_publications'",
+            "SELECT json_group_array(json(receipt)) FROM (SELECT receipt FROM browser_activity_receipts ORDER BY sequence)",
             [],
             |row| row.get(0),
         )
@@ -9643,6 +9660,18 @@ fn activity_publication_receipt_window_and_atomic_failure_keep_exact_evidence() 
         &[next],
     )
     .unwrap();
+    let writes: String = store
+        .remote_view_mutation_connection()
+        .query_row(
+            "SELECT group_concat(kind) FROM (SELECT kind FROM receipt_writes ORDER BY kind)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        writes, "delete,insert",
+        "one eviction and one append across rollback, publish and retry"
+    );
 }
 
 #[test]
@@ -10337,34 +10366,8 @@ fn activity_readback_observes_each_exact_scope_once_per_operation() {
     // A retained original generation with the same PID/browser is a distinct
     // observation scope. This fixture edit never changes the published launch.
     let connection = rusqlite::Connection::open(fixture.root.join("runtime.sqlite3")).unwrap();
-    let source: String = connection
-        .query_row(
-            "SELECT json FROM state_documents WHERE kind='browser_idle_retirement_custody'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let mut ledger: Value = serde_json::from_str(&source).unwrap();
-    let first = ledger["activities"]
-        .as_object_mut()
-        .unwrap()
-        .values_mut()
-        .next()
-        .unwrap();
-    first["processIdentity"]["startToken"] = "synthetic-other-original".into();
-    let second = ledger["activities"]
-        .as_object_mut()
-        .unwrap()
-        .values_mut()
-        .nth(1)
-        .unwrap();
-    second.as_object_mut().unwrap().remove("processIdentity");
-    connection
-        .execute(
-            "UPDATE state_documents SET json=?1 WHERE kind='browser_idle_retirement_custody'",
-            [ledger.to_string()],
-        )
-        .unwrap();
+    connection.execute_batch("UPDATE activity_reservations SET record=json_set(record,'$.processIdentity.startToken','synthetic-other-original') WHERE id=(SELECT id FROM activity_reservations ORDER BY id LIMIT 1);
+    UPDATE activity_reservations SET record=json_remove(record,'$.processIdentity') WHERE id=(SELECT id FROM activity_reservations ORDER BY id LIMIT 1 OFFSET 1);").unwrap();
     drop(connection);
     let count_path = fixture.root.join("activity-observation-count");
     std::fs::write(&count_path, "0").unwrap();
@@ -10418,7 +10421,7 @@ fn activity_readback_observes_each_exact_scope_once_per_operation() {
     std::fs::remove_file(fixture.root.join("activity-count-readback-unavailable")).unwrap();
     std::fs::write(fixture.root.join("idle-process-absent"), "absent").unwrap();
     let connection = rusqlite::Connection::open(fixture.root.join("runtime.sqlite3")).unwrap();
-    connection.execute_batch("CREATE TRIGGER fail_activity_settlement BEFORE UPDATE OF json ON state_documents WHEN NEW.kind='browser_idle_retirement_custody' BEGIN SELECT RAISE(ABORT, 'synthetic settlement unavailable'); END;").unwrap();
+    connection.execute_batch("CREATE TRIGGER fail_activity_settlement BEFORE UPDATE OF record ON activity_reservations BEGIN SELECT RAISE(ABORT, 'synthetic settlement unavailable'); END;").unwrap();
     assert_eq!(
         effects.begin_operation(&baseline).unwrap_err(),
         "browser_session_activity_readback_unavailable"

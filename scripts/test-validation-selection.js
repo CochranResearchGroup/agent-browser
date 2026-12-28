@@ -25,6 +25,7 @@ for (const [file, job] of [
   ['scripts/smoke-service-incident-summary-http.js', 'serviceClient'],
   ['scripts/measure-command-latency.mjs', 'repositoryTooling'],
   ['scripts/measure-click-history-cost.mjs', 'repositoryTooling'],
+  ['scripts/measure-desktop-custody-cost.mjs', 'repositoryTooling'],
   ['scripts/lib/synthetic-session-history.mjs', 'repositoryTooling'],
   ['scripts/lib/click-store-trace.mjs', 'repositoryTooling'],
   ['scripts/test-click-store-trace.mjs', 'repositoryTooling'],

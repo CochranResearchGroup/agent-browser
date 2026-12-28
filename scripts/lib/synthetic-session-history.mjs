@@ -3,7 +3,9 @@
  * Every name, address and identifier here is generated.
  */
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const HOUR_MS = 3_600_000;
@@ -34,6 +36,36 @@ export function sessionRecordSizes(path) {
       UNION ALL SELECT kind, 1, length(CAST(json AS BLOB)), length(CAST(json AS BLOB)) FROM state_documents
       UNION ALL SELECT 'field:' || key, 1, length(CAST(json AS BLOB)), length(CAST(json AS BLOB)) FROM session_records WHERE collection='field'`)
       .all().map(({ collection, ...size }) => [collection, size]));
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Size the click's control inputs without reading their content. Host policy
+ * is the persisted collection reconstructed for a hosted dispatch.
+ */
+export function clickInputRecordSizes(path, taskId) {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const input = db.prepare(`SELECT json_extract(s.json, '$.browserId') AS browserId,
+      length(CAST(b.json AS BLOB)) AS hostBindingBytes
+      FROM session_records s LEFT JOIN session_records b
+        ON b.collection='hostBindings' AND b.owner='' AND b.key=s.key
+      WHERE s.collection='sessions' AND s.owner='' AND s.key=?`).get(taskId);
+    assert(typeof input?.browserId === 'string' && input.browserId, 'No browser for measured task');
+    const hostPolicy = db.prepare(`SELECT count(*) AS records, coalesce(sum(length(CAST(json AS BLOB))), 0) AS bytes
+      FROM session_records WHERE collection='hostPolicies'`).get();
+    const browserHash = createHash('sha256').update(input.browserId).digest('hex');
+    const header = db.prepare('SELECT length(CAST(header AS BLOB)) AS bytes FROM browser_control WHERE browser=?')
+      .get(`host-control-${browserHash}`);
+    const control = statSync(join(dirname(path), `host-control-${browserHash}.json`), { throwIfNoEntry: false });
+    return {
+      hostPolicy: { records: hostPolicy.records, bytes: hostPolicy.bytes },
+      hostBindingBytes: input.hostBindingBytes,
+      controlHeaderBytes: header?.bytes ?? null,
+      controlFileBytes: control?.size ?? null,
+    };
   } finally {
     db.close();
   }

@@ -44,26 +44,46 @@ CREATE TRIGGER session_change_document_delete AFTER DELETE ON state_documents
 CREATE TRIGGER session_change_prune AFTER INSERT ON session_changes WHEN NEW.seq%1024=0
     BEGIN DELETE FROM session_changes WHERE seq<=NEW.seq-4096; END;
 -- Unfinished browser retirements, so a small save need not read their ledger.
-CREATE TABLE open_retirements(id TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE activity_reservations(id TEXT PRIMARY KEY, record TEXT NOT NULL) WITHOUT ROWID;
+CREATE INDEX active_reservations ON activity_reservations(json_extract(record,'$.browser.profileId'),id)
+    WHERE coalesce(json_extract(record,'$.originalEnded'),0)=0;
+CREATE TABLE open_retirements(id TEXT PRIMARY KEY,record TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE retiring_profiles(profile TEXT, id TEXT, PRIMARY KEY(profile,id)) WITHOUT ROWID;
+CREATE TRIGGER retirement_profiles_insert AFTER INSERT ON open_retirements BEGIN
+    INSERT OR IGNORE INTO retiring_profiles SELECT json_extract(value,'$.browser.profileId'),NEW.id
+        FROM json_each(NEW.record,'$.intent.scopes');
+END;
+CREATE TRIGGER retirement_profiles_delete AFTER DELETE ON open_retirements BEGIN
+    DELETE FROM retiring_profiles WHERE id=OLD.id;
+END;
 CREATE TRIGGER open_retirement_insert AFTER INSERT ON state_documents WHEN NEW.kind='browser_idle_retirement_custody'
-    BEGIN INSERT OR IGNORE INTO open_retirements SELECT key FROM json_each(NEW.json,'$.records')
+    BEGIN INSERT OR IGNORE INTO open_retirements SELECT key,value FROM json_each(NEW.json,'$.records')
         WHERE coalesce(json_extract(value,'$.deferred'),0)=0 AND json_extract(value,'$.completed') IS NULL; END;
 CREATE TRIGGER open_retirement_update AFTER UPDATE ON state_documents WHEN NEW.kind='browser_idle_retirement_custody'
     BEGIN DELETE FROM open_retirements;
-        INSERT OR IGNORE INTO open_retirements SELECT key FROM json_each(NEW.json,'$.records')
+        INSERT OR IGNORE INTO open_retirements SELECT key,value FROM json_each(NEW.json,'$.records')
         WHERE coalesce(json_extract(value,'$.deferred'),0)=0 AND json_extract(value,'$.completed') IS NULL; END;
 CREATE TRIGGER open_retirement_delete AFTER DELETE ON state_documents WHEN OLD.kind='browser_idle_retirement_custody'
     BEGIN DELETE FROM open_retirements; END;
 
 -- Only unresolved lifetime updates live here. Log pruning cannot lose an
 -- outcome. Multiple changes before the next sweep still cost one lookup.
-CREATE TABLE task_receipt_dirty(task TEXT, request TEXT, PRIMARY KEY(task,request)) WITHOUT ROWID;
+CREATE TABLE task_receipt_dirty(task TEXT, request TEXT, ended INTEGER, window_ms INTEGER, PRIMARY KEY(task,request)) WITHOUT ROWID;
 CREATE TRIGGER task_receipt_new AFTER INSERT ON session_records
     WHEN NEW.collection='taskOperations' AND NEW.key<>''
-    BEGIN INSERT INTO task_receipt_dirty VALUES(NEW.owner,NEW.key) ON CONFLICT DO NOTHING; END;
+    BEGIN INSERT INTO task_receipt_dirty(task,request) VALUES(NEW.owner,NEW.key) ON CONFLICT DO NOTHING; END;
 CREATE TRIGGER task_receipt_changed AFTER UPDATE ON session_records
     WHEN NEW.collection='taskOperations' AND NEW.key<>''
-    BEGIN INSERT INTO task_receipt_dirty VALUES(NEW.owner,NEW.key) ON CONFLICT DO NOTHING; END;
+    BEGIN INSERT INTO task_receipt_dirty(task,request) VALUES(NEW.owner,NEW.key) ON CONFLICT DO NOTHING; END;
 CREATE TRIGGER task_receipt_removed AFTER DELETE ON session_records
     WHEN OLD.collection='taskOperations' AND OLD.key<>''
     BEGIN DELETE FROM task_receipt_dirty WHERE task=OLD.owner AND request=OLD.key; END;
+
+-- Browser control and each dispatch are independent records. The browser key
+-- is the existing control file stem so legacy records can be imported exactly.
+-- A WITHOUT ROWID lookup can read overflow pages even for a projected column.
+-- Keep the audit trail out of the permission check's B-tree.
+CREATE TABLE browser_control(browser TEXT PRIMARY KEY, header TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE browser_control_audit(browser TEXT PRIMARY KEY REFERENCES browser_control(browser), audit TEXT NOT NULL);
+CREATE TABLE browser_flights(browser TEXT NOT NULL, request TEXT NOT NULL, state TEXT, owner TEXT,
+    PRIMARY KEY(browser,request), FOREIGN KEY(browser) REFERENCES browser_control(browser)) WITHOUT ROWID;

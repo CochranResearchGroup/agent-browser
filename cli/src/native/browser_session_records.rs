@@ -74,6 +74,34 @@ fn split(value: Value) -> Result<(Map<String, Value>, Rows), String> {
     Ok((history, rows))
 }
 
+/// Check direct snapshot edits by the same identities that save() uses.
+/// A resident publishing a completed browser effect reconciles separately.
+pub(super) fn reject_overlapping_edits(
+    expected: &agent_browser_service_model::BrowserSessionState,
+    proposed: &agent_browser_service_model::BrowserSessionState,
+    current: &agent_browser_service_model::BrowserSessionState,
+) -> Result<(), String> {
+    if expected == current || expected == proposed {
+        return Ok(());
+    }
+    let rows = |state: &agent_browser_service_model::BrowserSessionState| {
+        split(serde_json::to_value(state).map_err(|_| "browser_session_records_invalid")?)
+            .map(|(_, rows)| rows)
+    };
+    let base = rows(expected)?;
+    let next = rows(proposed)?;
+    let actual = rows(current)?;
+    for key in base.keys().chain(next.keys()) {
+        if base.get(key) != next.get(key)
+            && base.get(key) != actual.get(key)
+            && next.get(key) != actual.get(key)
+        {
+            return Err("browser_session_record_conflict".into());
+        }
+    }
+    Ok(())
+}
+
 fn insert(state: &mut Map<String, Value>, id: Identity, json: &str) -> Result<(), String> {
     let (collection, owner, key) = id;
     let value: Value = serde_json::from_str(json)

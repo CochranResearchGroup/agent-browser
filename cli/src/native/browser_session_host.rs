@@ -1075,7 +1075,7 @@ impl BrowserSessionPersistence for BrowserSessionSqliteStore {
             self.publish_launch_intent(intent, expected, state)
                 .map_err(|_| "browser_session_launch_publication_conflict".to_string())
         } else {
-            self.compare_and_save_session_state(expected, state)
+            self.reconcile_session_effects(expected, state)
         }
     }
     fn load_session_state(&self) -> Result<BrowserSessionState, String> {

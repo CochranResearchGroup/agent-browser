@@ -20,7 +20,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { createMcpStdioClient, createSmokeContext, parseJsonOutput, runCli } from './smoke-utils.js';
-import { addSyntheticHistory, sessionRecordSizes, sessionStateBytes } from './lib/synthetic-session-history.mjs';
+import { addSyntheticHistory, clickInputRecordSizes, sessionRecordSizes, sessionStateBytes } from './lib/synthetic-session-history.mjs';
 import { clickCostResult, storedBytesDuring, traceArguments } from './lib/click-store-trace.mjs';
 
 assert.equal(process.platform, 'linux', 'This benchmark reads Linux process accounting');
@@ -161,11 +161,14 @@ class Arm {
       fill: () => this.call('browser_command', { taskId: this.task.taskId, action: 'fill', params: { selector: '#text', value: 'sample' } }),
       evaluate: () => this.call('browser_command', { taskId: this.task.taskId, action: 'evaluate', params: { script: 'window.clicks' } }),
     };
+    // strace resolves descriptor paths even when a short socket directory
+    // alias was used to launch the runtime.
+    const service = realpathSync(join(this.context.agentHome, 'service')) + '/';
     const measured = {};
     for (const [name, run] of Object.entries(actions)) {
       const samples = [];
       for (let i = 0; i < tracedClicks && !interrupted; i++) {
-        samples.push(await storedBytesDuring(file, join(this.context.agentHome, 'service'), run));
+        samples.push(await storedBytesDuring(file, service, run));
       }
       measured[name] = summarize(samples);
     }
@@ -173,7 +176,7 @@ class Arm {
     for (let i = 0; i < longUseClicks && !interrupted; i++) await this.click();
     const later = [];
     for (let i = 0; i < tracedClicks && !interrupted; i++) {
-      later.push(await storedBytesDuring(file, join(this.context.agentHome, 'service'), actions.click));
+      later.push(await storedBytesDuring(file, service, actions.click));
     }
     measured.clickAfterLongUse = summarize(later);
     return measured;
@@ -210,7 +213,7 @@ const receipt = {
   binarySha256: createHash('sha256').update(readFileSync(binary)).digest('hex'),
   browser: realpathSync(browser),
   clock: 'StableTime monotonic counter',
-  limitation: 'Synthetic history and a headless browser. Desktop browsers also rewrite their activity log. Elapsed time includes one clock request.',
+  limitation: 'Synthetic history and a headless browser. Desktop custody costs are measured separately. Elapsed time includes one clock request.',
   storedByteGoal, loadAverage: [], arms: [],
 };
 const load = () => receipt.loadAverage.push(readFileSync('/proc/loadavg', 'utf8').trim());
@@ -261,6 +264,7 @@ try {
       elapsedMs: { p50: quantile(elapsed, 0.5), p90: quantile(elapsed, 0.9), max: quantile(elapsed, 1) },
       medianPerClick: { cpuMs: cost('cpuMs'), bytesRead: cost('bytesRead'), bytesWritten: cost('bytesWritten') },
       storedBytesPerAction: arm.stored, recordSizes: sessionRecordSizes(arm.store),
+      clickInputRecordSizes: clickInputRecordSizes(arm.store, arm.task.taskId),
     });
   }
   const [fresh] = receipt.arms;

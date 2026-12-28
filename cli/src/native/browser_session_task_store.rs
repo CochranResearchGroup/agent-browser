@@ -406,7 +406,7 @@ fn host_policies(
     }
 }
 
-fn load_row(
+pub(in crate::native) fn load_row(
     db: &Connection,
     state: &mut BrowserSessionState,
     collection: &str,
@@ -526,13 +526,13 @@ fn task_scope(db: &Connection, task: &str) -> Result<BrowserSessionState, String
 #[derive(Clone)]
 pub(crate) struct SharedSessionStore(Arc<Mutex<BrowserSessionSqliteStore>>);
 
-type FileIdentity = (PathBuf, u64, u64);
+pub(in crate::native) type FileIdentity = (PathBuf, u64, u64);
 static SHARED: Mutex<Option<(FileIdentity, SharedSessionStore)>> = Mutex::new(None);
 thread_local! {
     static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn file_identity(path: &Path) -> Result<FileIdentity, String> {
+pub(in crate::native) fn file_identity(path: &Path) -> Result<FileIdentity, String> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|error| format!("browser_runtime_database_read_only_unavailable:{error}"))?;
     if !metadata.file_type().is_file() {
@@ -549,6 +549,33 @@ fn file_identity(path: &Path) -> Result<FileIdentity, String> {
 }
 
 impl SharedSessionStore {
+    /// Reuse the actor's page cache for a control check or dispatch. The
+    /// caller may hold the control lock, so never wait for the session mutex.
+    pub(in crate::native) fn try_cached_control<T>(
+        identity: &FileIdentity,
+        run: &mut Option<impl FnOnce(&mut Connection) -> Result<T, String>>,
+    ) -> Result<Option<T>, String> {
+        if HELD.get() {
+            return Ok(None);
+        }
+        let Some(shared) = SHARED.try_lock().ok().and_then(|cache| {
+            cache
+                .as_ref()
+                .filter(|(key, _)| key == identity)
+                .map(|(_, owner)| owner.clone())
+        }) else {
+            return Ok(None);
+        };
+        let Ok(mut store) = shared.0.try_lock() else {
+            return Ok(None);
+        };
+        let db = store.remote_view_mutation_connection();
+        if !db.is_autocommit() {
+            return Ok(None);
+        }
+        run.take().ok_or("browser_control_update_missing")?(db).map(Some)
+    }
+
     /// The default runtime database, which must exist. A replaced file gets a
     /// new connection.
     pub(crate) fn existing() -> Result<Self, String> {

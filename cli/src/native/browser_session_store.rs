@@ -1094,13 +1094,30 @@ impl BrowserSessionSqliteStore {
         )
     }
 
-    /// Reconcile against the current snapshot under the SQLite writer lock.
-    /// A concurrent retention/session writer is preserved without replaying
-    /// browser effects; actual resource release and retirement fences still apply.
+    /// Direct edits compare every changed row with its expected value.
     pub(crate) fn compare_and_save_session_state(
         &mut self,
         expected: &BrowserSessionState,
         state: &BrowserSessionState,
+    ) -> Result<(), String> {
+        self.save_snapshot(expected, state, true)
+    }
+
+    /// After an external effect, preserve concurrent observations without
+    /// asking a browser worker to perform the effect again.
+    pub(crate) fn reconcile_session_effects(
+        &mut self,
+        expected: &BrowserSessionState,
+        state: &BrowserSessionState,
+    ) -> Result<(), String> {
+        self.save_snapshot(expected, state, false)
+    }
+
+    fn save_snapshot(
+        &mut self,
+        expected: &BrowserSessionState,
+        state: &BrowserSessionState,
+        compare: bool,
     ) -> Result<(), String> {
         if state.schema_version != BROWSER_SESSION_STATE_SCHEMA_V1 {
             return Err("browser_session_state_schema_unsupported".into());
@@ -1114,6 +1131,9 @@ impl BrowserSessionSqliteStore {
             SESSION_STATE_DOCUMENT,
             BROWSER_SESSION_STATE_SCHEMA_V1,
         )?;
+        if compare {
+            session_records::reject_overlapping_edits(expected, state, &current)?;
+        }
         let merged = super::browser_session_host::reconciliation::reconcile_and_record(
             &transaction,
             expected,
@@ -3537,6 +3557,41 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_save_refuses_a_competing_edit_to_the_same_profile_row() {
+        let directory = TempDirectory::new("session-row-conflict");
+        let path = directory.0.join("runtime.sqlite3");
+        let mut store = BrowserSessionSqliteStore::launch_custody_fixture(
+            Connection::open(&path).unwrap(),
+            true,
+        )
+        .unwrap();
+        let mut peer = BrowserSessionSqliteStore::launch_custody_fixture(
+            Connection::open(&path).unwrap(),
+            false,
+        )
+        .unwrap();
+        let base = store.load_session_state().unwrap();
+        let mut first = base.clone();
+        first
+            .profile_executables
+            .insert("p".into(), "/first".into());
+        let mut second = base.clone();
+        second
+            .profile_executables
+            .insert("p".into(), "/second".into());
+        second
+            .profile_executables
+            .insert("other".into(), "/other".into());
+        store.compare_and_save_session_state(&base, &first).unwrap();
+        assert_eq!(
+            peer.compare_and_save_session_state(&base, &second)
+                .unwrap_err(),
+            "browser_session_record_conflict"
+        );
+        assert_eq!(store.load_session_state().unwrap(), first);
+    }
+
+    #[test]
     fn sqlite_session_publication_reconciles_stale_snapshot_without_losing_peer_changes() {
         let directory = TempDirectory::new("session-publication");
         let database_path = directory.0.join("runtime.sqlite3");
@@ -3550,9 +3605,7 @@ mod tests {
         store.save_session_state(&initial).unwrap();
         let mut current = initial.clone();
         current.next_session_sequence = 7;
-        store
-            .compare_and_save_session_state(&initial, &current)
-            .unwrap();
+        store.reconcile_session_effects(&initial, &current).unwrap();
         let mut stale = initial.clone();
         stale.next_session_sequence = 99;
         current
@@ -3566,8 +3619,7 @@ mod tests {
             "local publications invalidate a reaper read"
         );
         assert_eq!(Some(after_write), store.connection_revision());
-        peer.compare_and_save_session_state(&initial, &stale)
-            .unwrap();
+        peer.reconcile_session_effects(&initial, &stale).unwrap();
         assert_ne!(
             Some(after_write),
             store.connection_revision(),
@@ -3576,9 +3628,7 @@ mod tests {
         let merged = store.load_session_state().unwrap();
         assert_eq!(merged.next_session_sequence, 99);
         assert_eq!(merged.profile_executables, current.profile_executables);
-        store
-            .compare_and_save_session_state(&current, &stale)
-            .unwrap();
+        store.reconcile_session_effects(&current, &stale).unwrap();
         assert_eq!(store.load_session_state().unwrap(), stale);
     }
 

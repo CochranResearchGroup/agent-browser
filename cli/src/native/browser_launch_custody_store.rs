@@ -817,7 +817,7 @@ pub(super) fn published_process_identity(
     if browser.desktop.is_none() {
         return published_headless_process(connection, browser);
     }
-    Ok(published_launch_record(connection, browser)?.observed_process_identity)
+    Ok(indexed_presentation_record(connection, browser)?.observed_process_identity)
 }
 
 fn published_launch_record(
@@ -870,16 +870,25 @@ fn selected_launch_browser(
 }
 
 /// The presentation path joins one retained launch with release evidence for
-/// that assignment or desktop. Mutation and process custody use the full ledger.
+/// that assignment or desktop. Process identity uses this same lookup.
 fn indexed_presentation_assignment(
     connection: &Connection,
     browser: &agent_browser_service_model::ManagedBrowserInstance,
 ) -> Result<agent_browser_service_model::RemoteViewAssignmentRecord, LaunchCustodyStoreError> {
+    Ok(indexed_presentation_record(connection, browser)?
+        .intent
+        .assignment)
+}
+
+fn indexed_presentation_record(
+    connection: &Connection,
+    browser: &agent_browser_service_model::ManagedBrowserInstance,
+) -> Result<BrowserLaunchCustodyRecord, LaunchCustodyStoreError> {
     use LaunchCustodyStoreError as Error;
     if !super::browser_session_store::selection_index::presentation_installed(connection)
         .map_err(|_| Error::Unavailable)?
     {
-        return published_assignment(connection, browser);
+        return published_launch_record(connection, browser);
     }
     let read = |db: &Connection| {
         let state = selected_launch_browser(db, browser)?;
@@ -894,9 +903,7 @@ fn indexed_presentation_assignment(
             db,
             serde_json::from_str(&selected).map_err(|_| Error::InvalidRecord)?,
         )?;
-        Ok(published_launch_record_in(&state, &records, browser)?
-            .intent
-            .assignment)
+        published_launch_record_in(&state, &records, browser)
     };
     if !connection.is_autocommit() {
         return read(connection);

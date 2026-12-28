@@ -238,15 +238,24 @@ pub(crate) fn record_admission(connection: &Connection) -> Result<(), String> {
     initialize(connection)
 }
 
-/// Called inside the transaction that settles an ordinary page action. Only an
-/// unclear outcome needs its lifetime now, because investigation looks it up
-/// there. `pending_index` adds the others before the clock can move. Until then
-/// the stored original itself refuses a repeat.
+/// Record the lifetime inside the settlement transaction so a subsequent policy
+/// change cannot shorten or extend a known outcome's retry window. The action
+/// write queues the task for background archiving. Reindexing preserves the
+/// settlement epoch and window already recorded here.
 pub(crate) fn record_outcome(
     connection: &Connection,
     row: &BrowserTaskOperation,
 ) -> Result<(), String> {
     if row.state == BrowserTaskOperationState::OwnerAcknowledged {
+        let window = super::browser_session_store::task_operation_archive::retry_window_ms(
+            connection,
+            &row.task_id,
+        )?;
+        // Freeze the settlement evidence on the already queued key. Building
+        // the expiry indexes can wait for the bounded background pass.
+        connection.execute("INSERT INTO task_receipt_dirty(task,request,ended,window_ms) VALUES(?1,?2,?3,?4)
+            ON CONFLICT(task,request) DO UPDATE SET ended=excluded.ended,window_ms=excluded.window_ms
+            WHERE task_receipt_dirty.ended IS NULL",params![row.task_id,row.request_id,clock(connection)?.0,window as i64]).map_err(|_|STORE_ERROR)?;
         return Ok(());
     }
     record(connection, row)
@@ -282,11 +291,21 @@ fn record_at(
     let issued = generation(&row.request_id);
     // Only a known outcome starts the result window. An exhausted unknown
     // stays recoverable until its request namespace independently blocks replay.
-    let ended = row.state.is_terminal().then_some(current);
-    let window = super::browser_session_store::task_operation_archive::retry_window_ms(
-        connection,
-        &row.task_id,
-    )?;
+    let frozen: Option<(i64, i64)> = if row.state == BrowserTaskOperationState::OwnerAcknowledged {
+        connection.query_row("SELECT ended,window_ms FROM task_receipt_dirty WHERE task=?1 AND request=?2 AND ended IS NOT NULL",params![row.task_id,row.request_id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|STORE_ERROR)?
+    } else {
+        None
+    };
+    let (ended, window) = match frozen {
+        Some((ended, window)) => (Some(ended), window),
+        None => (
+            row.state.is_terminal().then_some(current),
+            super::browser_session_store::task_operation_archive::retry_window_ms(
+                connection,
+                &row.task_id,
+            )? as i64,
+        ),
+    };
     let input = row.action == "native_input"
         && row.state != BrowserTaskOperationState::OwnerRefusedNoEffect;
     let observation = row
@@ -304,7 +323,7 @@ fn record_at(
          window_ms=CASE WHEN task_receipt_lifetimes.ended IS NOT NULL AND excluded.ended IS NOT NULL
                         THEN task_receipt_lifetimes.window_ms ELSE excluded.window_ms END,
          needs_investigation=excluded.needs_investigation,exhausted=excluded.exhausted,native_input=excluded.native_input,observation_id=excluded.observation_id",
-        params![row.task_id,row.request_id,issued,ended,window as i64,exhausted,input,observation,needs_investigation]).map_err(|_|STORE_ERROR)?;
+        params![row.task_id,row.request_id,issued,ended,window,exhausted,input,observation,needs_investigation]).map_err(|_|STORE_ERROR)?;
     Ok(())
 }
 
@@ -690,6 +709,50 @@ mod tests {
         }
         assert_eq!(lifetimes(&c), 1);
         c
+    }
+
+    #[test]
+    fn ordinary_owner_outcome_keeps_its_retry_window_when_policy_changes_before_sweep() {
+        let mut c = current_store();
+        let id = issue(&c).unwrap();
+        let short_window = 60_000_i64;
+        let config = json!({"taskOverrides":{"task":{
+            "initialCapacity":8,"extensionIncrement":8,"maximumCapacity":16,
+            "retryWindowMs":short_window
+        }}});
+        c.execute(
+            "INSERT INTO state_documents VALUES('task_operation_capacity', 'agent-browser.task-operation-capacity.v1', ?1)",
+            [config.to_string()],
+        )
+        .unwrap();
+
+        let pending = original(&id, BrowserTaskOperationState::Pending);
+        let settled = original(&id, BrowserTaskOperationState::OwnerAcknowledged);
+        let transaction = c.transaction().unwrap();
+        record_admission(&transaction).unwrap();
+        store_only(&transaction, &pending);
+        transaction.commit().unwrap();
+
+        let transaction = c.transaction().unwrap();
+        record_outcome(&transaction, &settled).unwrap();
+        store_only(&transaction, &settled);
+        transaction.commit().unwrap();
+
+        c.execute(
+            "DELETE FROM state_documents WHERE kind='task_operation_capacity'",
+            [],
+        )
+        .unwrap();
+        sweep(&mut c, 600_000).unwrap();
+
+        let stored_window: i64 = c
+            .query_row(
+                "SELECT window_ms FROM task_receipt_lifetimes WHERE task_id='task' AND request_id=?1",
+                [&id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_window, short_window);
     }
 
     #[test]
