@@ -26,7 +26,8 @@ NOW = "2026-01-01T00:00:00Z"
 
 class HostSetup(unittest.TestCase):
     def setUp(self):
-        directory = TemporaryDirectory(prefix="su-")
+        # Keep the discovery socket within the Unix path limit even in deep CI workspaces.
+        directory = TemporaryDirectory(prefix="su-", dir="/tmp")
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.path = self.root / "inventory.json"
