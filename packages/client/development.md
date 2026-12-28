@@ -18,13 +18,19 @@ Run these checks from the root.
 
 The smoke uses a local data URL. It opens a task through the application, reads
 the briefing and continues the original target through both the application and
-the native generation. It then stops the fixture Chrome and verifies that
-Continue advises checking reconnect status for the same task. Continue requires
-fresh evidence of the original browser process and target before resuming.
-Uncertain operations remain pending and must never be replayed. To exercise
-rollback, the smoke opens a direct connection to the same native generation and
-reads the retained task before closing it. Rerun the smoke after an edit.
-No candidate build or runtime installation is involved.
+the native generation. It disconnects a client during an operation, checks the
+owner's original record and verifies one effect on the page. It then stops the
+fixture Chrome and verifies Continue's recovery advice on the retained task.
+
+Reconnect status can verify the original browser process and target. To decide
+what to do about an earlier action, look up the original operation using
+`browser_command` with action `task_operation`, the same `taskId` and the
+original `params.requestId`. Browser-wide pending counts cannot establish an
+individual operation's outcome. Do not replay an uncertain action.
+
+The smoke compares the same retained task and operation through a direct native
+connection to verify rollback. It runs against the pinned generation without a
+candidate build or runtime installation.
 
 The entry expects the caller to supply an isolated development environment,
 including a disposable HOME, application home and socket directory. The
