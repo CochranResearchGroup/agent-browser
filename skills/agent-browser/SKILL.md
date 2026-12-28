@@ -1,6 +1,6 @@
 ---
 name: agent-browser
-description: Browser task workflows through Agent Browser MCP, with CLI fallback. Use for website navigation, forms, login, extraction, screenshots, testing and browser automation.
+description: Browser automation via MCP or CLI for navigation, forms, login, extraction, screenshots and testing.
 allowed-tools: Bash(agent-browser:*)
 ---
 
@@ -12,8 +12,8 @@ For signed-in work, [select an existing profile](references/service-troubleshoot
 
 ## Working with browsers
 
-- To develop or repair a SiteGuide, explore an app or report a defect, read [SiteGuide testing](references/siteguide-testing.md).
-- To inspect an authorized Electron app, read [Electron](references/electron.md).
+- For SiteGuides, exploration and defects, read [SiteGuide testing](references/siteguide-testing.md).
+- For authorized Electron inspection, read [Electron](references/electron.md).
 
 Warn about possible duplicate downloads and help locate the first copy in browser Downloads or at the destination. Honor retries immediately even if completion remains uncertain. Omit `requestId` or use a fresh one. Retry only the download.
 
@@ -86,15 +86,15 @@ Read [Service recovery and shared workspaces](references/cli-and-service.md#serv
 
 If browser_open is absent, report missing MCP integration and read [CLI fallback](references/cli-and-service.md#cli-fallback).
 
-Read [Preserving workstation reapply](references/cli-and-service.md#preserving-workstation-reapply).
+Check `candidate status` and `coordinationLedger`. Run `candidate inspect` before authorized `candidate install` with `--input-closure` and `--sealed-artifact`.
+See [Preserving workstation reapply](references/cli-and-service.md#preserving-workstation-reapply).
 
 ## Application capability discovery
 
-For a requested application and outcome, use the local catalog through
-[family discovery](references/family-discovery.md). Resolve identity ambiguity
-with [identity routing](references/family-identity.md), then follow
+Use the local catalog via
+[family discovery](references/family-discovery.md). Disambiguate via [identity routing](references/family-identity.md), then follow
 [method selection](references/family-method.md). Confirm the actual account
-and workspace before acting. If coverage is missing, use the
+and workspace before acting. For gaps use
 [family development workflow](references/developing-automation-families.md)
 and [inventory](references/family-inventory.md) to propose a candidate.
 For grouped failures or schedule changes, follow [family maintenance](references/family-maintenance.md).
