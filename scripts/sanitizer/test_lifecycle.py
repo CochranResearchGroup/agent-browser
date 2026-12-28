@@ -273,7 +273,8 @@ class InstalledLifecycleTest(unittest.TestCase):
         self.assertIn("Customer" if enabled else "MarkerABC", snapshot["snapshot"])
         if enabled:
             self.assertNotIn("MarkerABC", json.dumps(snapshot))
-        public = next(key for key, ref in snapshot["refs"].items() if ref["name"] == "Public control")
+        public = next(key for key, ref in snapshot["refs"].items()
+                      if ref["role"] == "button" and ref["name"] == "Public control")
         self.assertEqual(activate("@" + public)["clicked"], "@" + public)
         mismatch()
         continued = resume()
