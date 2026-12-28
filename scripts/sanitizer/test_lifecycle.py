@@ -29,6 +29,11 @@ class InstalledLifecycleTest(unittest.TestCase):
             with socket.socket(socket.AF_UNIX) as stopped:
                 stopped.bind(str(route / "task.sock"))
                 (route / "task.sock").chmod(0o600)
+            for args, text in ((["mcp", "--help"], "continue TASK_ID"), (["--version"], "agent-browser")):
+                info = subprocess.run([os.environ["P319_CLI"], *args], env=client_environment(root),
+                                      capture_output=True, timeout=10, text=True)
+                self.assertEqual(info.returncode, 0, info.stderr)
+                self.assertIn(text, info.stdout)
             run = subprocess.run(
                 [os.environ["P319_CLI"], "--json", "open", "https://example.invalid/demo"],
                 env=client_environment(root), capture_output=True, timeout=40, text=True,

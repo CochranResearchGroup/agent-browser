@@ -49,6 +49,26 @@ pub fn managed_socket() -> Option<Result<OsString, ()>> {
 pub fn run_managed(socket: Result<&OsStr, &()>) -> i32 {
     let (json_flags, args): (Vec<_>, Vec<_>) =
         std::env::args_os().skip(1).partition(|arg| arg == "--json");
+    let help = |arg: &OsString| matches!(arg.to_str(), Some("--help" | "-h"));
+    match args.as_slice() {
+        [arg] if arg == "--version" || arg == "-V" => {
+            crate::output::print_version();
+            return 0;
+        }
+        [] => {
+            crate::output::print_help();
+            return 0;
+        }
+        [arg] if help(arg) => {
+            crate::output::print_help();
+            return 0;
+        }
+        [command, arg] if command == "mcp" && help(arg) => {
+            crate::output::print_command_help("mcp");
+            return 0;
+        }
+        _ => (),
+    }
     if args.as_slice() == ["mcp", "serve"] {
         return crate::mcp::run_managed_stdio(socket.ok());
     }
