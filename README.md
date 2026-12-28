@@ -3488,6 +3488,12 @@ This is useful for multimodal AI models that can reason about visual layout, unl
 
 ## Supervised Sanitizer sessions
 
+Before changing versions, the owner can run
+`python3 scripts/sanitizer/upgrade.py --owner OWNER --inventory ABS_PRIVATE_FILE --reviewed-releases ABS_PRIVATE_FILE`
+from the package root to check the upgrade and rollback order for Agent Browser,
+Sanitizer and ASBA SDK. Each product owner applies its own step. Stop if the
+command returns no compatible sequence.
+
 Outside an enrolled disposable runtime, run `agent-browser sanitizer status` or
 call `browser_discover` with only `category: "sanitizer"` before opening a tab. Ordinary clients need
 no socket argument. The result reports shared installation availability and

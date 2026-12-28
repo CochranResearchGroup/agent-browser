@@ -5340,6 +5340,12 @@ After a reattached browser closes, the service retries exit observations for up 
 
 ## Supervised Sanitizer sessions
 
+Before changing versions, the owner can run
+`python3 scripts/sanitizer/upgrade.py --owner OWNER --inventory ABS_PRIVATE_FILE --reviewed-releases ABS_PRIVATE_FILE`
+from the package root to check the upgrade and rollback order for Agent Browser,
+Sanitizer and ASBA SDK. Each product owner applies its own step. Stop if the
+command returns no compatible sequence.
+
 In a supervisor-enrolled disposable task, run `agent-browser --json open URL`
 and retain the returned `taskId`. Use `agent-browser --json continue TASK_ID`
 to observe the same tab and `agent-browser --json close TASK_ID` to release it.
