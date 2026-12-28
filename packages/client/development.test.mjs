@@ -87,3 +87,77 @@ test('MCP shutdown by signal stays visible to the caller', { timeout: 15000 }, a
   child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }) + '\n');
   assert.deepEqual(await exited, { code: null, signal: 'SIGTERM' });
 });
+
+test('ordinary MCP preserves notifications, JSON-RPC errors, exact IDs and EOF', () => {
+  const input = [
+    '{"jsonrpc":"2.0","method":"notifications/initialized"}',
+    '{"jsonrpc":"2.0","id":18446744073709551615,"method":"ping"}',
+    '{"jsonrpc":"2.0","id":"catalog","method":"tools/list"}',
+    '{"jsonrpc":"2.0","id":"delegated-error","method":"absent"}',
+  ].join('\n') + '\n';
+  const actual = run(['mcp', 'serve'], { input });
+  const direct = spawnSync(binary, ['mcp', 'serve'], { input, env: isolated, encoding: 'utf8', timeout: 15000 });
+  assert.equal(actual.status, 0, actual.stderr);
+  assert.equal(actual.status, direct.status);
+  assert.equal(actual.stdout, direct.stdout);
+  assert.match(actual.stdout, /"id":18446744073709551615,/);
+  assert.equal(actual.stdout.trimEnd().split('\n').length, 3);
+});
+
+test('a caller closing stdout observes the same SIGPIPE as native MCP', () => {
+  const compare = spawnSync('/usr/bin/python3', ['-I', '-c', `
+import os, signal, subprocess, sys
+
+node, entry, native, pin = sys.argv[1:]
+for command in ([native], [node, entry, native, pin]):
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    with os.fdopen(write_end, 'wb') as output:
+        result = subprocess.run(
+            [*command, 'mcp', 'serve'], stdout=output, stderr=subprocess.PIPE,
+            input=b'{"jsonrpc":"2.0","id":1,"method":"ping"}\\n', timeout=10,
+        )
+    assert result.returncode == -signal.SIGPIPE, (result.returncode, result.stderr)
+`, process.execPath, entry, binary, digest], { env: isolated, encoding: 'utf8', timeout: 15000 });
+  assert.equal(compare.status, 0, compare.stderr);
+});
+
+test('Continue changes only the successful original-process intervention guidance', async () => {
+  const { formatContinueReply } = await import('./continue-guidance.ts');
+  const data = {
+    taskId: 'fixture',
+    status: 'intervention_required',
+    reason: 'original_process_unverified_or_lost',
+    nextAction: 'inspect_original_operations_and_choose_explicit_recovery_without_replay',
+    recovery: {
+      arguments: { operation: 'status', taskId: 'fixture' },
+      tool: 'browser_reconnect',
+      resumeCondition: 'native guidance',
+      freshFacadeCommand: { executable: 'agent-browser', args: ['--json', 'mcp', 'host-reconnect', 'fixture', 'status'] },
+    },
+  };
+  function response(payload, isError = false) {
+    const text = JSON.stringify(payload, null, 2).replace('"operationRef": 0', '"operationRef": 18446744073709551615');
+    return JSON.stringify({
+      jsonrpc: '2.0', id: 0, result: { content: [{ type: 'text', text }], isError },
+    }).replace('"id":0', '"id":18446744073709551615');
+  }
+  const payload = { tool: 'browser_continue', success: true, data, trace: { operationRef: 0 } };
+  const before = response(payload);
+  const advice = 'Check browser_reconnect using operation status and the task ID in recovery.arguments. Resume only after fresh evidence verifies the original browser process and target. Do not replay uncertain operations.';
+  assert.equal(formatContinueReply(before), before.replace('native guidance', advice));
+  for (const [variant, isError] of [
+    [{ ...payload, data: { ...data, status: 'observed' } }],
+    [{ ...payload, data: { ...data, status: 'retained_context' } }],
+    [{ ...payload, data: { ...data, reason: 'retained_context_changed_during_observation' } }],
+    [{ ...payload, tool: 'browser_open' }],
+    [{ ...payload, success: false }],
+    [payload, true],
+  ]) {
+    const line = response(variant, isError);
+    assert.equal(formatContinueReply(line), line);
+  }
+  for (const line of ['{"jsonrpc":"2.0","id":1,"error":{"code":-32002}}', 'malformed reply']) {
+    assert.equal(formatContinueReply(line), line);
+  }
+});

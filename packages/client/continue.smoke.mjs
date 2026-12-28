@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,6 +47,32 @@ async function call(name, args) {
   assert.equal(reply.session, session);
   return reply.data;
 }
+// The public mode read identifies the Chrome root. Bind the signal to this
+// process and require its profile beneath the disposable home.
+function stopFixtureChrome(pid) {
+  assert.ok(Number.isSafeInteger(pid) && pid > 1);
+  execFileSync('/usr/bin/python3', ['-I', '-c', `
+import os, select, signal, sys
+from pathlib import Path
+
+pid, chrome, home = sys.argv[1:]
+with os.fdopen(os.pidfd_open(int(pid)), 'rb') as process:
+    proc = Path('/proc') / pid
+    assert proc.joinpath('exe').resolve(strict=True) == Path(chrome).resolve(strict=True)
+    args = [os.fsdecode(arg) for arg in proc.joinpath('cmdline').read_bytes().split(b'\\0')]
+    assert not any(arg.startswith('--type=') for arg in args)
+    assert any(
+        arg.startswith('--user-data-dir=') and
+        Path(arg.split('=', 1)[1]).resolve(strict=True).is_relative_to(Path(home).resolve(strict=True))
+        for arg in args
+    ), 'Chrome root does not own a fixture profile'
+    signal.pidfd_send_signal(process.fileno(), signal.SIGTERM)
+    stopped = select.poll()
+    stopped.register(process.fileno(), select.POLLIN)
+    assert stopped.poll(5000), 'Fixture Chrome did not exit'
+`, String(pid), chrome, tempHome], { timeout: 10000 });
+}
+
 try {
   await runCli(context, ['--json', 'runtime', 'create', 'm1-local', '--browser-family', 'chrome']);
   await connect(true);
@@ -66,7 +93,32 @@ try {
     assert.equal(observed[key], direct[key]);
   }
   assert.equal(direct.status, observed.status);
-  console.log('Continue and native rollback preserved the original task and target');
+  const mode = await call('browser_command', { taskId, action: 'mode' });
+  assert.equal(mode.taskId, taskId);
+  assert.equal(mode.browserId, observed.browserId);
+  assert.equal(mode.mode, 'cdp');
+  stopFixtureChrome(mode.pid);
+
+  client.close();
+  await connect(true);
+  const updated = await call('browser_continue', { taskId });
+  client.close();
+  await connect(false);
+  const rollback = await call('browser_continue', { taskId });
+  assert.equal(updated.status, 'intervention_required');
+  assert.equal(updated.reason, 'original_process_unverified_or_lost');
+  assert.equal(updated.modeEvidence.reason, 'process_unavailable');
+  assert.deepEqual(updated.recovery.arguments, { taskId, operation: 'status' });
+  assert.equal(updated.recovery.tool, 'browser_reconnect');
+  assert.match(updated.recovery.resumeCondition, /Check browser_reconnect.*operation status.*original browser process and target.*Do not replay uncertain operations/);
+  assert.notEqual(updated.recovery.resumeCondition, rollback.recovery.resumeCondition);
+  updated.recovery.resumeCondition = rollback.recovery.resumeCondition;
+  // These independently observed timestamps may differ. All other evidence
+  // must agree, including the original task and mode references.
+  delete updated.modeEvidence.observedAtMs;
+  delete rollback.modeEvidence.observedAtMs;
+  assert.deepEqual(updated, rollback);
+  console.log('Continue preserved the original target, explained process loss and rolled back on the same runtime');
 } finally {
   try {
     if (task) await call('browser_close', { taskId: task.taskId });
