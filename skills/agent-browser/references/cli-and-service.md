@@ -5389,8 +5389,15 @@ actual returned reference. Click consumes its reference. A runtime mode change
 requires a fresh snapshot. Form edits focus the original field and use browser
 input. Use `get title`,
 `get url` or `screenshot` for protected page information. Results are JSON.
-Screenshots contain an inline JPEG and metadata. File output, arbitrary
-evaluation and unsupported reads are withheld. Never repeat an uncertain action.
+Screenshots contain an inline JPEG and metadata. The protected session
+withholds file output, evaluation and unsupported reads. Never repeat an
+uncertain action.
+
+With integration disabled, evaluate on an admitted tab with `eval SCRIPT`
+or native MCP `browser_command` using `action: "evaluate"` and
+`params: {script: "..."}`. In a managed MCP task, also supply its `taskId`.
+The supervised MCP bridge accepts scripts up to 4096 bytes and applies the
+current policy at execution and delivery.
 
 When the supervisor connects a retained record's owner, run
 `agent-browser retained read ID` or call supervised MCP

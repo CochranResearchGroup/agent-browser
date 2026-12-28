@@ -73,8 +73,12 @@ the continuation identity. For MCP, use the existing `browser_open` with the
 enrolled disposable request, then `browser_continue` and `browser_close` with its
 `taskId`. Use the same `taskId` on snapshots, text, markup, screenshots, clicks
 and `sanitizer_status`. The managed tool catalog is limited to these approved
-task operations and other bounded page reads. Capture references are fresh and
-task-bound. A refusal cannot resolve an earlier action's outcome.
+task operations and other bounded page reads. Use `browser_command` with
+`action: "evaluate"`, `params: {script: "..."}` and the enrolled `taskId` to
+evaluate while integration is off. The same MCP tool works in an already
+admitted supervised session without a task ID. The gateway checks current
+policy before execution and again at delivery. Capture references are fresh
+and task-bound. A refusal cannot resolve an earlier action's outcome.
 
 For local qualification, set `P319_CLI` to the exact offline-installed launcher
 and import the supervisor modules from the same package. Run
@@ -418,6 +422,8 @@ is historical. Use the persistent master switch on the trusted operator CLI
 or in Codex to restore ordinary automation while offline.
 
 ## Local qualification
+
+See [P319 channel coverage](coverage-matrix.md) for the client fixtures and remaining installed checks.
 
 Use an isolated home and a short private temporary directory. Provide a
 synthetic Python environment with the pinned Sanitizer host, restricted client,

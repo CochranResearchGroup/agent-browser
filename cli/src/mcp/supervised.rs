@@ -6,6 +6,7 @@ use crate::sanitizer::{supervised_reference as reference, supervised_snapshot as
 use serde_json::{json, Value};
 
 const FRAME_LIMIT: u64 = 65_536;
+const EVALUATION_LIMIT: usize = 4096;
 const SELECTOR_PATTERN: &str = "^@e[0-9]{1,20}$";
 const RETAINED_PATTERN: &str = "^[0-9a-f]{32}$";
 const DELEGATION_PATTERN: &str = "^[0-9a-f]{32}$";
@@ -116,7 +117,7 @@ fn dispatch(connection: Connection<'_>, message: &Value) -> Option<Value> {
 }
 
 fn tool_catalog() -> Vec<Value> {
-    TOOLS
+    let mut tools: Vec<_> = TOOLS
         .iter()
         .map(|(name, _, parameter)| {
             let (properties, required) = match parameter {
@@ -143,7 +144,24 @@ fn tool_catalog() -> Vec<Value> {
                 "additionalProperties": false,
             }})
         })
-        .collect()
+        .collect();
+    tools.push(json!({
+        "name": "browser_command",
+        "description": "Evaluate JavaScript when Sanitizer integration is disabled for this task.",
+        "inputSchema": {"type": "object", "additionalProperties": false,
+            "properties": {
+                "action": {"const": "evaluate"},
+                "params": {"type": "object", "additionalProperties": false,
+                    "properties": {"script": {
+                        "type": "string", "minLength": 1, "maxLength": EVALUATION_LIMIT,
+                    }},
+                    "required": ["script"],
+                },
+            },
+            "required": ["action", "params"],
+        },
+    }));
+    tools
 }
 
 fn managed_catalog() -> Vec<Value> {
@@ -200,6 +218,13 @@ fn managed_request(socket: &OsStr, name: &str, params: &Value) -> Option<Value> 
         return None;
     }
     let arguments = params.get("arguments")?.as_object()?;
+    if name == "browser_command" {
+        if arguments.len() != 3 {
+            return None;
+        }
+        arguments.get("taskId")?.as_str()?;
+        evaluation_script(arguments)?;
+    }
     let request = serde_json::to_string(arguments).ok()?;
     let reply =
         crate::sanitizer::supervised_request(socket, &["lifecycle", "mcp", name, &request])?;
@@ -221,6 +246,16 @@ fn request(socket: &OsStr, name: &str, params: &Value) -> Option<Value> {
         .any(|key| !matches!(key.as_str(), "name" | "arguments"))
     {
         return None;
+    }
+    if name == "browser_command" {
+        let arguments = params.get("arguments")?.as_object()?;
+        if arguments.len() != 2 {
+            return None;
+        }
+        let script = evaluation_script(arguments)?;
+        // The gateway rechecks effective policy at execution and delivery.
+        let reply = crate::sanitizer::supervised_request(socket, &["eval", script])?;
+        return project_result(name, reply.get("result")?, None);
     }
     let (_, prefix, parameter) = TOOLS.iter().find(|(tool, _, _)| *tool == name)?;
     let arguments = params.get("arguments").map(Value::as_object);
@@ -260,6 +295,18 @@ fn request(socket: &OsStr, name: &str, params: &Value) -> Option<Value> {
     )
 }
 
+fn evaluation_script(arguments: &serde_json::Map<String, Value>) -> Option<&str> {
+    if arguments.get("action")?.as_str()? != "evaluate" {
+        return None;
+    }
+    let params = arguments.get("params")?.as_object()?;
+    if params.len() != 1 {
+        return None;
+    }
+    let script = params.get("script")?.as_str()?;
+    (!script.is_empty() && script.len() <= EVALUATION_LIMIT).then_some(script)
+}
+
 /// Project the existing managed page reply into the normal CLI data object.
 pub(crate) fn managed_cli_data(argv: &[&str], result: Value) -> Option<Value> {
     let (tool, selector) = match argv {
@@ -281,6 +328,7 @@ pub(crate) fn managed_cli_data(argv: &[&str], result: Value) -> Option<Value> {
 fn project_result(name: &str, result: &Value, selector: Option<&str>) -> Option<Value> {
     match name {
         "browser_snapshot" => snapshot(result),
+        "browser_command" => Some(json!({"result": result})),
         "browser_get_title" => Some(json!({"title": result.as_str()?})),
         "browser_get_url" => Some(json!({"url": result.as_str()?})),
         "browser_get_text" => Some(json!({"text": result.as_str()?})),

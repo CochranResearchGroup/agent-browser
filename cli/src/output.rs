@@ -7517,6 +7517,8 @@ A supervised disposable task uses the ordinary browser_open, browser_continue,
 and browser_close tools. Use the returned taskId for page tools and status.
 CLI equivalents in the enrolled runtime are open URL, continue TASK_ID, and
 close TASK_ID. Agent Browser discovers the supervisor connection.
+When Sanitizer integration is disabled, browser_command accepts action
+evaluate with params.script (up to 4096 bytes) for the admitted tab.
 
 Usage:
   agent-browser mcp serve
