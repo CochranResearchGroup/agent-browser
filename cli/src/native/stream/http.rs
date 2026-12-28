@@ -5217,6 +5217,70 @@ mod tests {
     }
 
     #[test]
+    fn service_profile_lookup_explicit_account_beats_other_session() {
+        let mut state = ServiceState::default();
+        for (id, account, authenticated) in [("wanted", "b", false), ("other", "a", true)] {
+            state.profiles.insert(
+                id.into(),
+                BrowserProfile {
+                    id: id.into(),
+                    name: id.into(),
+                    account_ids: vec![account.into()],
+                    target_service_ids: vec!["chatgpt".into()],
+                    authenticated_service_ids: if authenticated {
+                        vec!["chatgpt".into()]
+                    } else {
+                        vec![]
+                    },
+                    persistent: true,
+                    ..Default::default()
+                },
+            );
+        }
+        let lookup = |state: &ServiceState, query: &str| {
+            service_profile_lookup_response_for_state(Some(query), state).unwrap()
+        };
+        let query = "account-id=b&target-service-id=chatgpt";
+        let response = lookup(&state, query);
+        assert_eq!(response["query"]["accountIds"][0], "b");
+        assert_eq!(response["selectedProfile"]["id"], "wanted");
+        assert_eq!(response["rankedProfiles"].as_array().unwrap().len(), 1);
+        assert_eq!(response["rankedProfiles"][0]["profileId"], "wanted");
+        assert_eq!(
+            response["selectedProfileMatch"]["matchedField"],
+            "accountIds"
+        );
+        assert_eq!(response["selectedProfileMatch"]["reason"], "account_match");
+        assert_eq!(
+            lookup(&state, "target-service-id=chatgpt")["selectedProfile"]["id"],
+            "other"
+        );
+        let missing = lookup(&state, "account-id=absent&target-service-id=chatgpt");
+        assert_eq!(missing["status"], "not_found");
+        assert!(missing["selectedProfile"].is_null());
+        state.profiles.get_mut("other").unwrap().account_ids.clear();
+        assert_eq!(lookup(&state, query)["selectedProfile"]["id"], "wanted");
+        state
+            .profiles
+            .get_mut("wanted")
+            .unwrap()
+            .account_labels
+            .push("work".into());
+        let by_label = lookup(&state, "account-id=work&target-service-id=chatgpt");
+        assert_eq!(
+            by_label["selectedProfileMatch"]["matchedField"],
+            "accountLabels"
+        );
+        state
+            .profiles
+            .get_mut("other")
+            .unwrap()
+            .account_ids
+            .push("b".into());
+        assert_eq!(lookup(&state, query)["selectedProfile"]["id"], "other");
+    }
+
+    #[test]
     fn service_profile_lookup_response_prefers_authenticated_target_profile() {
         let mut service_state = ServiceState::default();
         service_state.profiles.insert(

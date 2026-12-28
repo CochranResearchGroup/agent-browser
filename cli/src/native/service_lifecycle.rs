@@ -138,6 +138,17 @@ pub(crate) fn rank_service_profiles_for_request(
         .filter_map(|(id, profile)| {
             let rank =
                 profile_selection_rank(profile, &effective_request, &normalized_target_service_ids);
+            // A new identity may use an unassigned launch default, but never
+            // inherit a different account's session through a service match.
+            if !effective_request.account_ids.is_empty() && rank.account_matches == 0 {
+                return (include_browser_build_default && rank.browser_build_default).then(|| {
+                    (
+                        rank,
+                        id.clone(),
+                        ProfileSelectionReason::BrowserBuildDefault,
+                    )
+                });
+            }
             rank.reason()
                 .filter(|reason| {
                     include_browser_build_default
@@ -460,15 +471,22 @@ fn profile_catalog_rank(
             .map(String::as_str)
             .collect::<Vec<_>>(),
     );
-    let account_match = first_case_insensitive_match(
-        &selection_request.account_ids,
-        &profile
-            .account_ids
-            .iter()
-            .chain(profile.account_labels.iter())
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
-    );
+    // Account eligibility precedes ranking, including authenticated targets.
+    let account_match = [
+        ("accountIds", &profile.account_ids),
+        ("accountLabels", &profile.account_labels),
+    ]
+    .into_iter()
+    .find_map(|(field, values)| {
+        first_case_insensitive_match(
+            &selection_request.account_ids,
+            &values.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+        .map(|value| (field, value))
+    });
+    if !selection_request.account_ids.is_empty() && account_match.is_none() {
+        return None;
+    }
     let authenticated_match = first_case_insensitive_match(
         target_service_ids,
         &profile
@@ -507,8 +525,8 @@ fn profile_catalog_rank(
             "authenticatedServiceIds",
             value.clone(),
         )
-    } else if let Some(value) = account_match.as_ref() {
-        ("account_match", "accountLabels", value.clone())
+    } else if let Some((field, value)) = account_match.as_ref() {
+        ("account_match", *field, value.clone())
     } else if let Some(value) = exact_profile_id.as_ref() {
         ("profile_id", "id", value.clone())
     } else if let Some(value) = exact_profile_name.as_ref() {
@@ -691,6 +709,7 @@ fn profile_selection_rank(
         && profile.target_service_ids.is_empty()
         && profile.authenticated_service_ids.is_empty()
         && profile.account_ids.is_empty()
+        && profile.account_labels.is_empty()
         && profile.site_policy_ids.is_empty();
 
     ProfileSelectionRank {

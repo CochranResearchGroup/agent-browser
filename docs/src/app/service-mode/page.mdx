@@ -526,6 +526,8 @@ agent-browser --json service access-plan \
   --account-id soylei
 ```
 
+Profile lookup with `--account-id` limits results to profiles matching the requested ID or label. A signed-in session for another account cannot replace a missing match. Check readiness on the selected profile before continuing.
+
 ## What service mode provides
 
 - A queued worker path for browser-control actions so concurrent clients are dispatched in order instead of competing directly for CDP.
