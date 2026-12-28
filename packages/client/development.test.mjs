@@ -145,7 +145,7 @@ test('Continue changes only the successful original-process intervention guidanc
   const payload = { tool: 'browser_continue', success: true, data, trace: { operationRef: 0 } };
   const before = response(payload);
   const advice = 'Check browser_reconnect using operation status and the task ID in recovery.arguments. '
-    + 'Resume browser work only after fresh evidence verifies the original browser process and target. '
+    + 'Status reads retained task metadata. Resume browser work only after fresh evidence verifies the original browser process and target. '
     + 'Reconnect status cannot establish whether an earlier action completed. Before deciding what to do about that action, '
     + 'call browser_command with action task_operation, the original taskId and its requestId in params. '
     + 'Browser-wide pending counts cannot establish the outcome. Do not replay uncertain operations.';
