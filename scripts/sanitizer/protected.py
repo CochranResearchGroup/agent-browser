@@ -8,7 +8,7 @@ from pathlib import Path
 from playwright.sync_api import Error as PlaywrightError
 from sanitizer import delivery
 from sanitizer.agent_browser import _identity
-from sanitizer.delivery import Identity, ON, Refused
+from sanitizer.delivery import BLOCKED, Identity, ON, Refused
 from sanitizer_client import redeem
 from forms import form
 from markup import markup
@@ -38,6 +38,7 @@ class BrowserHost:
         self._delivery_version = None
         self._endpoint_identity = None
         self._connection_epoch = 0
+        self._restoration_pending = False
         self._inflight_epoch = None
         self._delivery_epoch = None
         self._delivery_resources = None
@@ -64,6 +65,9 @@ class BrowserHost:
             endpoint = None
             if self.broker.grants.get(self.grant) == self.agent and not self.page.is_closed():
                 endpoint = self._probe_endpoint()
+            if endpoint is None or (self._endpoint_identity is not None
+                                    and endpoint != self._endpoint_identity):
+                self._restoration_pending = True
             if endpoint != self._endpoint_identity:
                 self._endpoint_identity = endpoint
                 self._connection_epoch += 1
@@ -100,7 +104,10 @@ class BrowserHost:
 
     def status(self):
         with self.broker.lock:
-            state = self.broker._protection(self.identity.user)["state"]
+            # Probe success proves responsiveness. Only a fresh delivery can
+            # confirm that this tab's broker binding works after the outage.
+            state = (BLOCKED if self._restoration_pending
+                     else self.broker._protection(self.identity.user)["state"])
             return {"lastDelivery": self.last_delivery, "protection": state}
 
     @contextmanager
@@ -189,6 +196,8 @@ class BrowserHost:
                 self._reference_version = None
                 return deliver({"refused": True})
             response = deliver(result)
+            if self._observed:
+                self._restoration_pending = False
             if timestamp is not None:
                 self.last_delivery = timestamp
             return response
