@@ -3978,7 +3978,7 @@ mod tests {
 
     #[test]
     fn service_access_plan_uses_url_derived_target_and_account_match() {
-        let state = ServiceState {
+        let mut state = ServiceState {
             profiles: BTreeMap::from([(
                 "canva-work".to_string(),
                 BrowserProfile {
@@ -3991,6 +3991,16 @@ mod tests {
             )]),
             ..ServiceState::default()
         };
+
+        state.profiles.insert(
+            "other".into(),
+            BrowserProfile {
+                id: "other".into(),
+                account_ids: vec!["other@example.com".into()],
+                authenticated_service_ids: vec!["canva".into()],
+                ..Default::default()
+            },
+        );
 
         let plan = service_access_plan_for_state(
             &state,
