@@ -25,7 +25,7 @@ Read [Profile startup, recovery and handoff context](references/cli-and-service.
 
 ## MCP task workflow
 
-Only the runtime host upgrades an older Browser Runtime database to schema 10. It verifies a separate backup of the database and control files before converting records. If a client reports that migration is required, arrange an authorized host upgrade. Reconnect MCP with the current executable afterward. Preserve the upgraded store and its action receipts. Restoring an older backup could repeat a completed action.
+Reconnect MCP after a host upgrade.
 
 Read [Chromium popup handling](references/cli-and-service.md#chromium-popup-handling).
 
