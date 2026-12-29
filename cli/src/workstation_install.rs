@@ -10432,6 +10432,87 @@ fn capture_selected_runtime_host_before_transfer(
     let repository = crate::runtime_host_ingress::RuntimeHostIngressRepository::new(
         crate::runtime_host_ingress::RuntimeHostIngressRepository::default_path(),
     );
+    capture_selected_runtime_host_in(
+        transaction,
+        &repository,
+        &crate::native::browser_session_store::BrowserSessionSqliteStore::default_sqlite_path()?,
+    )
+}
+
+/// A graceful host exit removes the socket and ownership files. During a
+/// record migration the old executable must stay stopped, so asking it to
+/// republish those files would prevent the new host from starting.
+fn stopped_record_migration_source(
+    transaction: &crate::runtime_adoption::UpgradeTransaction,
+    registry: &crate::runtime_host_ingress::RuntimeHostIngressRegistry,
+    database: &Path,
+) -> Result<bool, String> {
+    use crate::native::browser_session_store::BROWSER_RUNTIME_DATABASE_RECORD_SCHEMA;
+    use crate::process_identity::{observe_process, BootEpochStatus, ProcessObservation};
+    use rusqlite::{Connection, OpenFlags};
+
+    let selected = registry.selected_backend();
+    if registry.boot_epoch_status() != BootEpochStatus::Current
+        || registry.active_transaction_id.is_some()
+        || registry.candidate_backend().is_some()
+        || registry.fallback_backend().is_some()
+        || transaction.old_generation_id.as_ref() != Some(&selected.generation_id)
+        || !matches!(observe_process(selected.pid), ProcessObservation::Missing)
+    {
+        return Ok(false);
+    }
+    // A replacement can use a different socket in this namespace. Leave
+    // discovery and identity qualification to the normal refresh path.
+    let root = selected
+        .socket_dir
+        .parent()
+        .ok_or("runtime_host_ingress_selected_socket_root_missing")?;
+    let entries = fs::read_dir(root).map_err(display_io("read runtime host socket root", root))?;
+    for entry in entries {
+        let entry = entry.map_err(display_io("read runtime host entry", root))?;
+        let kind = entry
+            .file_type()
+            .map_err(display_io("inspect runtime host entry", root))?;
+        if kind.is_symlink() {
+            return Ok(false);
+        }
+        if !kind.is_dir() {
+            continue;
+        }
+        for name in [
+            "runtime-host.sock",
+            "runtime-host.pid",
+            "runtime-host.identity.json",
+            "runtime-host.json",
+        ] {
+            match fs::symlink_metadata(entry.path().join(name)) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return Ok(false),
+            }
+        }
+    }
+    if !database
+        .try_exists()
+        .map_err(display_io("inspect browser runtime database", database))?
+    {
+        return Ok(false);
+    }
+    let db = Connection::open_with_flags(
+        database,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|error| format!("runtime_host_store_inspection_failed:{error}"))?;
+    let version: i64 = db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(|error| format!("runtime_host_store_version_failed:{error}"))?;
+    Ok((1..BROWSER_RUNTIME_DATABASE_RECORD_SCHEMA).contains(&version))
+}
+
+fn capture_selected_runtime_host_in(
+    transaction: &mut crate::runtime_adoption::UpgradeTransaction,
+    repository: &crate::runtime_host_ingress::RuntimeHostIngressRepository,
+    database: &Path,
+) -> Result<(), String> {
     let registry = match repository.load() {
         Ok(registry) => registry,
         Err(error) if error.contains("Unable to read runtime host ingress state") => return Ok(()),
@@ -10461,6 +10542,16 @@ fn capture_selected_runtime_host_before_transfer(
         return Ok(());
     }
     if capture_action == SelectedRuntimeHostCaptureAction::RefreshIdentity {
+        if selected_host_absent
+            && stopped_record_migration_source(transaction, &registry, database)?
+        {
+            // No live owner to retire. Keep ingress unchanged. Candidate
+            // startup independently checks all host PIDs before migrating.
+            if repository.load()? != registry {
+                return Err("runtime_host_ingress_selected_identity_changed".into());
+            }
+            return Ok(());
+        }
         let expected_selected = selected.clone();
         let selected_capture = capture_runtime_host_identity(
             &selected.socket_dir,
@@ -15280,6 +15371,72 @@ mod tests {
         )
         .is_err());
         fs::remove_dir_all(fixture).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stopped_schema_nine_host_can_transfer_without_recapturing_a_dead_endpoint() {
+        use crate::runtime_host_ingress::{
+            RuntimeHostBackend, RuntimeHostIngressRepository, RuntimeHostTopology,
+        };
+        let root = env::temp_dir().join(format!("ab-stopped-host-{}", uuid::Uuid::new_v4()));
+        let socket_dir = root.join("hosts/selected");
+        fs::create_dir_all(&socket_dir).unwrap();
+        let mut child = std::process::Command::new("/bin/true").spawn().unwrap();
+        let pid = child.id();
+        assert!(child.wait().unwrap().success());
+        let repository = RuntimeHostIngressRepository::new(root.join("ingress.json"));
+        let backend = RuntimeHostBackend {
+            generation_id: "previous".into(),
+            topology: RuntimeHostTopology::SingleHost,
+            socket_dir: socket_dir.clone(),
+            binary_sha256: "c".repeat(64),
+            pid,
+            host_id: "selected".into(),
+            socket_identity: "original".into(),
+        };
+        let registry = repository.initialize(backend.clone()).unwrap();
+        let path = root.join("runtime.sqlite3");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.pragma_update(None, "user_version", 9).unwrap();
+        drop(db);
+        let mut tx = new_upgrade_transaction(
+            &install_paths(&root),
+            "next".into(),
+            "a".repeat(64),
+            "b".repeat(64),
+        );
+        tx.old_generation_id = Some("previous".into());
+        capture_selected_runtime_host_in(&mut tx, &repository, &path).unwrap();
+        assert!(!source_runtime_host_retirement_is_recorded(&tx));
+        assert_eq!(repository.load().unwrap(), registry);
+        let db = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            9
+        );
+        let peer = root.join("hosts/replacement");
+        fs::create_dir(&peer).unwrap();
+        fs::write(
+            peer.join("runtime-host.pid"),
+            std::process::id().to_string(),
+        )
+        .unwrap();
+        assert!(!stopped_record_migration_source(&tx, &registry, &path).unwrap());
+        fs::remove_file(peer.join("runtime-host.pid")).unwrap();
+        tx.old_generation_id = Some("different".into());
+        assert!(!stopped_record_migration_source(&tx, &registry, &path).unwrap());
+        tx.old_generation_id = Some("previous".into());
+        let mut live = backend;
+        live.pid = std::process::id();
+        let live_registry =
+            crate::runtime_host_ingress::RuntimeHostIngressRegistry::new(live).unwrap();
+        assert!(!stopped_record_migration_source(&tx, &live_registry, &path).unwrap());
+        db.pragma_update(None, "user_version", 10).unwrap();
+        assert!(!stopped_record_migration_source(&tx, &registry, &path).unwrap());
+        drop(db);
+        crate::test_utils::remove_owned_fixture_dir(&root).unwrap();
     }
 
     #[test]
