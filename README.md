@@ -5219,6 +5219,8 @@ never persisted into Service State.
 
 Use `service status` to inspect the service-mode control plane and configured service entities without launching a browser. `service runtime-backup status` verifies the current Browser Runtime SQLite backup without changing it. `service runtime-backup create` performs one online backup, validates its SQLite integrity and digest, and retains at most one previous backup. These backup commands never restore data and do not modify the separate Service State store.
 
+Only the runtime host upgrades an older Browser Runtime database to schema 10. It verifies a separate backup of the database and control files before converting records. If a client reports that migration is required, arrange an authorized host upgrade. Reconnect MCP with the current executable afterward. Preserve the upgraded store and its action receipts. Restoring an older backup could repeat a completed action.
+
 Browser Runtime reads database schemas 1 through 5. The first native idle-retirement
 custody claim atomically promotes schema 1 to schema 2 with its durable record.
 Command-activity reservations require at least schema 3. Original-process

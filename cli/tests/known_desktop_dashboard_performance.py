@@ -6,6 +6,7 @@ import sqlite3
 import time
 
 from profile_duplicate_public import main
+from session_state_store import load_state, save_state
 
 
 def add_history(state):
@@ -76,19 +77,17 @@ class DashboardSelections:
         results = {}
         for workload in ('small', 'historical'):
             with sqlite3.connect(db_path) as db:
-                state = json.loads(db.execute(
-                    "select json from state_documents where kind='browser_session_state'"
-                ).fetchone()[0])
+                state = load_state(db)
                 if workload == 'historical':
                     add_history(state)
-                    db.execute("update state_documents set json=? where kind='browser_session_state'",
-                               (json.dumps(state, separators=(',', ':')),))
+                    save_state(db, state)
             def history_shape():
                 with sqlite3.connect(db_path) as db:
                     return db.execute(
                         "select coalesce(json_array_length(s.json,'$.navigationHistory'),0), "
-                        "(select count(*) from json_each(s.json,'$.taskOperations')), "
-                        "length(cast(s.json as blob)) from state_documents as s "
+                        "(select count(distinct owner) from session_records where collection='taskOperations'), "
+                        "length(cast(s.json as blob)) + "
+                        "(select sum(length(cast(json as blob))) from session_records) from state_documents as s "
                         "where kind='browser_session_state'"
                     ).fetchone()
             navigation_before, operations_before, bytes_before = history_shape()

@@ -30,7 +30,7 @@ try{
  assert.deepEqual(reconnect.operation.enum,['status','disconnect','reconnect','rebind','configure','reopen']);
  assert.deepEqual(reconnect.lossPolicy.enum,['report_only','reopen']);
  const policy=tools.find(tool=>tool.name==='browser_policy').inputSchema.properties;
- assert.deepEqual(policy.operation.enum,['status','set_app','set_task','clear_app','clear_task','override']);
+ assert.deepEqual(policy.operation.enum,['status','set_app','set_task','clear_app','clear_task','override','override_capacity','override_lookup']);
  assert.equal(policy.policy.properties.version.const,1);
  const artifact=tools.find(tool=>tool.name==='browser_artifact').inputSchema.properties;
  assert.deepEqual(artifact.kind.enum,['screenshot','download']);

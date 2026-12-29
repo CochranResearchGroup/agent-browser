@@ -65,30 +65,36 @@ fn lock_with(path: &Path, allow_reconciled: bool) -> Result<RetirementGuard, Str
     // Non-blocking: a concurrent owner keeps retirement held rather than hanging
     // while another path could need the SQLite writer. Caller can inspect later.
     lock.try_lock().map_err(|_| held())?;
-    let mut state = File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|_| held())?;
-    let metadata = state.metadata().map_err(|_| held())?;
-    if !metadata.is_file()
-        || metadata.uid() != uid
-        || metadata.mode() & 0o077 != 0
-        || metadata.nlink() != 1
-        || metadata.len() > 4 * 1024 * 1024
+    let control = if let Some(row) =
+        super::control_rows::read_at(path, super::Scope::Full).map_err(|_| held())?
     {
-        return Err(held());
-    }
-    let mut raw = Vec::new();
-    state
-        .by_ref()
-        .take(4 * 1024 * 1024 + 1)
-        .read_to_end(&mut raw)
-        .map_err(|_| held())?;
-    if raw.len() > 4 * 1024 * 1024 {
-        return Err(held());
-    }
-    let control: Control = serde_json::from_slice(&raw).map_err(|_| held())?;
+        row
+    } else {
+        let mut state = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|_| held())?;
+        let metadata = state.metadata().map_err(|_| held())?;
+        if !metadata.is_file()
+            || metadata.uid() != uid
+            || metadata.mode() & 0o077 != 0
+            || metadata.nlink() != 1
+            || metadata.len() > 4 * 1024 * 1024
+        {
+            return Err(held());
+        }
+        let mut raw = Vec::new();
+        state
+            .by_ref()
+            .take(4 * 1024 * 1024 + 1)
+            .read_to_end(&mut raw)
+            .map_err(|_| held())?;
+        if raw.len() > 4 * 1024 * 1024 {
+            return Err(held());
+        }
+        serde_json::from_slice::<Control>(&raw).map_err(|_| held())?
+    };
     if control.human
         || control.awaiting_observation
         || control.flights.values().any(|state| match state.as_str() {

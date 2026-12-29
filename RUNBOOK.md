@@ -1,4 +1,4 @@
-[P320 session records](docs/dev/plans/0320-2026-12-26-session-records.md) is active under #1062. #1067 and the #1068 stopgap are merged. #1069 is next: store live records and actions as rows, so a click can stay within 64 KB read and 64 KB written.
+[P320 session records](docs/dev/plans/0320-2026-12-26-session-records.md) is active under #1062. #1067 and the #1068 stopgap are merged. #1069 through #1072 cover row storage, migration and recovery. Aim for fast clicks with about 64 KB each of reads and writes. Installed validation remains separate under #1073.
 
 [P319 Sanitizer controls](docs/dev/plans/0319-2026-12-24-sanitizer-controls.md) tracks local fixture validation and the remaining installed acceptance under spec #1030.
 

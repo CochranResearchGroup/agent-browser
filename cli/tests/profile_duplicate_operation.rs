@@ -2,8 +2,12 @@
 mod native {
     pub mod browser_session_store {
         include!("../src/native/browser_runtime_schema.rs");
+        pub(crate) use crate::session_records;
     }
 }
+#[allow(dead_code)]
+#[path = "../src/native/browser_session_records.rs"]
+mod session_records;
 
 // The retained pre-adapter intent is a separate compatibility fixture.
 #[allow(dead_code)]
@@ -657,7 +661,8 @@ fn qualified_graceful_source_custody_fences_launch_writes_and_publishes_on_its_c
         std::fs::create_dir(root.join("duplicate")).unwrap();
         let database = root.join("runtime.sqlite3");
         let db = Connection::open(&database).unwrap();
-        db.execute_batch("CREATE TABLE state_documents(kind TEXT PRIMARY KEY,schema_version TEXT NOT NULL,json TEXT NOT NULL);PRAGMA user_version=2;").unwrap();
+        db.execute_batch("CREATE TABLE state_documents(kind TEXT PRIMARY KEY,schema_version TEXT NOT NULL,json TEXT NOT NULL);PRAGMA user_version=10;").unwrap();
+        session_records::install(&db).unwrap();
         let source = copy::SourceProfile {
             id: "source".into(),
             name: "Source".into(),
@@ -695,12 +700,6 @@ fn qualified_graceful_source_custody_fences_launch_writes_and_publishes_on_its_c
                 catalog,
             ),
             (
-                "browser_session_state",
-                "agent-browser.browser-session-state.v1",
-                serde_json::to_value(agent_browser_service_model::BrowserSessionState::default())
-                    .unwrap(),
-            ),
-            (
                 "browser_launch_custody",
                 "agent-browser.browser-launch-custody.v1",
                 serde_json::json!({"records":{record.intent.intent_id.clone():record},"reconciled_absent":[]}),
@@ -712,6 +711,11 @@ fn qualified_graceful_source_custody_fences_launch_writes_and_publishes_on_its_c
             )
             .unwrap();
         }
+        custody::save_session(
+            &db,
+            &agent_browser_service_model::BrowserSessionState::default(),
+        )
+        .unwrap();
         let evidence = custody::BackendGracefulCloseEvidence {
             owner_operation_id: "actual-native-close-operation".into(),
             source_profile_id: "source".into(),
@@ -779,14 +783,7 @@ fn qualified_graceful_source_custody_fences_launch_writes_and_publishes_on_its_c
             catalog["profiles"]["source"]["manualLoginUrl"], "https://synthetic.invalid/login",
             "Destination mode must not change source mode"
         );
-        let state: String = db
-            .query_row(
-                "SELECT json FROM state_documents WHERE kind='browser_session_state'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        let state: serde_json::Value = serde_json::from_str(&state).unwrap();
+        let (_, state) = session_records::load(&db).unwrap().unwrap();
         assert_eq!(
             state["profileExecutables"]["duplicate"],
             if selected {
@@ -841,11 +838,7 @@ fn qualified_graceful_source_custody_fences_launch_writes_and_publishes_on_its_c
             serde_json::to_value(agent_browser_service_model::BrowserSessionState::default())
                 .unwrap();
         state["browsers"]["reopened-source"] = serde_json::json!({"id":"reopened-source","profileId":"source","pid":43,"cdpEndpoint":"ws://synthetic-source","desktop":null,"activeSessionIds":[]});
-        db.execute(
-            "UPDATE state_documents SET json=?1 WHERE kind='browser_session_state'",
-            [state.to_string()],
-        )
-        .unwrap();
+        session_records::save(&db, "agent-browser.browser-session-state.v1", state).unwrap();
         let operation = copy::Operation {
             request: copy::DuplicateRequest {
                 operation_id: "dup-op".into(),
@@ -942,29 +935,24 @@ fn owner_confirmed_borrowed_source_preserves_exact_preclose_anchor_under_copy_cu
             .unwrap();
     let database = root.join("runtime.sqlite3");
     let db = Connection::open(&database).unwrap();
-    db.execute_batch("CREATE TABLE state_documents(kind TEXT PRIMARY KEY,schema_version TEXT NOT NULL,json TEXT NOT NULL);PRAGMA user_version=2;").unwrap();
+    db.execute_batch("CREATE TABLE state_documents(kind TEXT PRIMARY KEY,schema_version TEXT NOT NULL,json TEXT NOT NULL);PRAGMA user_version=10;").unwrap();
+    session_records::install(&db).unwrap();
     let mut stopped = BrowserSessionState::default();
     stopped
         .profile_operation_ids
         .insert(source.id.clone(), "owner-copy".into());
-    for (kind, schema, value) in [
-        (
-            "browser_session_state",
-            "agent-browser.browser-session-state.v1",
-            serde_json::to_value(&stopped).unwrap(),
-        ),
-        (
-            "browser_profile_catalog",
-            "agent-browser.browser-profile-catalog.v1",
-            serde_json::json!({"schemaVersion":"agent-browser.browser-profile-catalog.v1","profiles":{source.id.clone():{"id":source.id,"name":source.name,"userDataDir":source.user_data_dir,"kind":"named"}},"disposablePolicies":{}}),
-        ),
-    ] {
+    for (kind, schema, value) in [(
+        "browser_profile_catalog",
+        "agent-browser.browser-profile-catalog.v1",
+        serde_json::json!({"schemaVersion":"agent-browser.browser-profile-catalog.v1","profiles":{source.id.clone():{"id":source.id,"name":source.name,"userDataDir":source.user_data_dir,"kind":"named"}},"disposablePolicies":{}}),
+    )] {
         db.execute(
             "INSERT INTO state_documents VALUES(?1,?2,?3)",
             params![kind, schema, value.to_string()],
         )
         .unwrap();
     }
+    custody::save_session(&db, &stopped).unwrap();
     let evidence = custody::BackendGracefulCloseEvidence {
         owner_operation_id: "owner-copy".into(),
         source_profile_id: source.id.clone(),

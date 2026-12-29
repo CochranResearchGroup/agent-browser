@@ -721,7 +721,14 @@ impl<
         // journal. It must not poison another task through process-local state.
         // Current profile reconciliation can join that observation again.
         self.pending = None;
-        let custody = self.store.browser_operation_custody()?;
+        // A lost publication reply can leave IDs from another profile.
+        // Resolve those against a complete snapshot before narrowing again.
+        let custody = match operation_profile {
+            Some(profile) if self.activities.is_empty() => {
+                self.store.profile_operation_custody(profile)?
+            }
+            _ => self.store.browser_operation_custody()?,
+        };
         let activities = custody.activities;
         let mut retirements = custody.retirements;
         let mut refresh_after_settlement = false;

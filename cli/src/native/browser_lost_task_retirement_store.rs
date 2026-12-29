@@ -664,8 +664,8 @@ mod tests {
         let (_fixture, mut store, owner) = fixture();
         let request = request(&store, &owner);
         let before = store.load_session_state().unwrap();
-        // SQLite rejects the document write after model transition, before commit.
-        store.connection.execute_batch("CREATE TEMP TRIGGER reject_retirement_write BEFORE UPDATE ON state_documents BEGIN SELECT RAISE(ABORT, 'synthetic-write-refusal'); END;").unwrap();
+        // SQLite rejects the task's removal after model transition, before commit.
+        store.connection.execute_batch("CREATE TEMP TRIGGER reject_retirement_write BEFORE DELETE ON session_records BEGIN SELECT RAISE(ABORT, 'synthetic-write-refusal'); END;").unwrap();
         assert!(store.retire_lost_task_with(&request, 100, &owner).is_err());
         assert_eq!(store.load_session_state().unwrap(), before);
         store

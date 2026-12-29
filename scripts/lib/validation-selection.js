@@ -144,6 +144,13 @@ function isServiceClient(file) {
     'scripts/lib/fixture-handoff-admission.js',
     'scripts/lib/fixture-reply-loss.js',
     'scripts/smoke-task-operation-recovery.mjs',
+    'scripts/test-host-browser-guidance.mjs',
+    'scripts/smoke-hosted-browser-attachment.mjs',
+    'scripts/smoke-hosted-browser-restart-runner.mjs',
+    'scripts/smoke-mcp-manual-login.py',
+    'scripts/smoke-mcp-workflow-download.js',
+    'scripts/smoke-siteguide-verification.js',
+    'scripts/test-mcp-task-routing.py',
   ].includes(file)) return true;
   if (['scripts/test-login-playbook.js', 'scripts/test-login-playbook-hosted.js', 'scripts/test-native-receiving-browser.js'].includes(file)) return true;
   if (['scripts/test-taught-guide-discovery.mjs', 'scripts/test-native-image-challenge.js', 'scripts/test-task-briefing-client.js', 'scripts/test-teaching-draft.js', 'scripts/test-teaching-evidence.js', 'scripts/test-teaching-review.js', 'scripts/test-workspace-siteguides.mjs'].includes(file)) return true;
@@ -178,6 +185,7 @@ function isRepositoryTooling(file) {
   if (['scripts/postinstall.js', 'scripts/test-route-confusion-gates.js',
     'scripts/ci/rust-tests.sh', 'scripts/test-rust-dashboard-prerequisite.js', 'scripts/test-cargo-safe-capacity.js'].includes(file)) return true;
   if (['scripts/measure-command-latency.mjs', 'scripts/measure-click-history-cost.mjs', 'scripts/lib/synthetic-session-history.mjs'].includes(file)) return true;
+  if (['scripts/measure-desktop-custody-cost.mjs', 'scripts/lib/click-store-trace.mjs', 'scripts/test-click-store-trace.mjs'].includes(file)) return true;
   if (['scripts/dev/check-login-workflow.mjs', 'scripts/test-login-validation.mjs', '.husky/pre-push'].includes(file)) return true;
   return file === 'scripts/dev/run-validation.js' || file === 'scripts/dev/validation-plan.mjs' || file === 'scripts/dev/assess-validation.mjs' || file === 'scripts/lib/local-validation.mjs' || file === 'scripts/test-local-validation.mjs' || file === 'scripts/test-validation-runner.js' || file === 'scripts/candidate-build.js' || file.startsWith('scripts/lib/candidate-build-') || file.startsWith('scripts/test-candidate-build-') || file === 'scripts/dev/worktree-closeout.js' || file.startsWith('scripts/lib/worktree-closeout') || file === 'scripts/test-worktree-closeout.js';
 }

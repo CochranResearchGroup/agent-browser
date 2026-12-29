@@ -11,6 +11,7 @@ import tempfile
 import time
 
 from profile_duplicate_public import main
+from session_state_store import load_state, save_state
 
 
 def fixture_clock():
@@ -77,12 +78,12 @@ class DiagnosticRetention:
         # current browser/tab/profile and every live operation as originally issued.
         with sqlite3.connect(database) as db:
             db.execute('BEGIN IMMEDIATE')
-            state = json.loads(db.execute("SELECT json FROM state_documents WHERE kind='browser_session_state'").fetchone()[0])
+            state = load_state(db)
             for i in range(1024):
                 state['navigationHistory'].append(dict(profileId='ended', sessionId='ended', browserId='ended',
                     tabId=f'ended-{i}', targetId='synthetic', url=f'https://example.invalid/navigation/{i}',
                     visitedAtMs=now_ms - 2000 + i))
-            db.execute("UPDATE state_documents SET json=? WHERE kind='browser_session_state'", (json.dumps(state),))
+            save_state(db, state)
 
         first = wait_for(lambda: (r if (r := batch()).get('moreEligible') else None),
                          105, 'runtime owner did not automatically start cleanup')

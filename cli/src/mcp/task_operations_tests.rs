@@ -1,11 +1,42 @@
 use super::*;
 
+/// What the runtime host does around one request: record it on arrival, run it,
+/// record the outcome and attach the record. `run` returning `Err` is a lost
+/// reply, so nothing is recorded after it.
+pub(super) fn owned(
+    run: impl FnOnce(Value) -> Result<crate::connection::Response, String>,
+) -> impl FnOnce(Value) -> Result<crate::connection::Response, String> {
+    use crate::native::browser_task_operations as operations;
+    |mut command| {
+        let action = match operations::admit_on_receipt(&mut command) {
+            Ok(action) => action,
+            Err(reply) => return serde_json::from_value(reply).map_err(|e| e.to_string()),
+        };
+        let mut response = run(command.clone())?;
+        if let Some(action) = action {
+            let reply = json!({"success":response.success,"data":response.data});
+            operations::record_owner_outcome(&command, &reply);
+            response.task_operation = operations::attach_receipt(&action, json!({}))
+                .get("taskOperation")
+                .cloned();
+        }
+        Ok(response)
+    }
+}
+
+fn transport(
+    command: Value,
+    run: impl FnOnce(Value) -> Result<crate::connection::Response, String>,
+) -> Result<crate::connection::Response, String> {
+    task_operations::transport(command, owned(run))
+}
+
 #[test]
 fn native_owner_allowance_uses_private_service_admission_only_for_input() {
     use crate::connection::stable_time::{fixture_stamp, Fixture};
     let stamp = fixture_stamp(123_000);
     let _time = Fixture::set(Ok(stamp.clone()));
-    task_operations::transport(
+    transport(
         json!({"action":"native_input","ownerTimeoutMs":1000,
         "_nativeOwnerAdmittedServiceTime":{"forged":true},"_nativeOwnerAdmittedAtMs":0}),
         |command| {
@@ -22,7 +53,7 @@ fn native_owner_allowance_uses_private_service_admission_only_for_input() {
     )
     .unwrap();
     let _outage = Fixture::set(Err("stable_time_client_start_failed".into()));
-    task_operations::transport(
+    transport(
         json!({"action":"native_capture","ownerTimeoutMs":1000}),
         |command| {
             assert!(command.get("_nativeOwnerAdmittedServiceTime").is_none());
@@ -33,7 +64,7 @@ fn native_owner_allowance_uses_private_service_admission_only_for_input() {
         },
     )
     .unwrap();
-    assert!(task_operations::transport(
+    assert!(transport(
         json!({"action":"native_input","ownerTimeoutMs":1000}),
         |_| { panic!("Unqualified input allowance cannot dispatch") }
     )
@@ -194,16 +225,13 @@ fn download_lost_reply_warns_and_a_fresh_attempt_dispatches_once() {
         let command =
             json!({"action":"download","selector":"#report","path":"/private/report.csv"});
         task_operations::with_context(Some(&args), || {
-            let error = task_operations::transport(command.clone(), |_| {
-                Err("transport closed: private".into())
-            })
-            .err()
-            .unwrap();
+            let error = transport(command.clone(), |_| Err("transport closed: private".into()))
+                .err()
+                .unwrap();
             assert!(error.contains("retry the download now"));
             assert!(!error.contains("private"));
             let readback =
-                task_operations::transport(command.clone(), |_| panic!("redelivery is readback"))
-                    .unwrap();
+                transport(command.clone(), |_| panic!("redelivery is readback")).unwrap();
             assert!(readback.error.unwrap().contains("fresh"));
             assert_eq!(readback.data.unwrap()["dispatchAttempted"], false);
             Ok(Value::Null)
@@ -216,7 +244,7 @@ fn download_lost_reply_warns_and_a_fresh_attempt_dispatches_once() {
         assert!(!first.to_string().contains("report.csv"));
         let retry = json!({"name":"browser_command","arguments":{"taskId":"task","action":"download","requestId":"second"}});
         task_operations::with_context(Some(&retry), || {
-            let response = task_operations::transport(command, |sent| {
+            let response = transport(command, |sent| {
                 assert_eq!(sent["id"], "second");
                 assert_eq!(sent["action"], "download");
                 Ok(crate::connection::Response {
@@ -242,7 +270,7 @@ fn check_native_capture_completion_failure() {
     let mut failure = None;
     task_operations::with_context(Some(&params), || {
         failure = Some(
-            task_operations::transport(command.clone(), |_| {
+            transport(command.clone(), |_| {
                 dispatched += 1;
                 Ok(crate::connection::Response {
                     success: true,
@@ -265,7 +293,7 @@ fn check_native_capture_completion_failure() {
     assert!(!failure.contains("canary"));
     let lost_params = json!({"name":"browser_command","arguments":{"taskId":"task","action":"native_capture","requestId":"lost-transport-capture","params":{"classifyChallenges":true,"registeredActionId":"hcaptcha-checkbox-p181-v2"}}});
     task_operations::with_context(Some(&lost_params), || {
-        let failure = task_operations::transport(command.clone(), |_| {
+        let failure = transport(command.clone(), |_| {
             Err("Transport closed: https://private.invalid/?token=never-publish".into())
         })
         .err()
@@ -276,7 +304,7 @@ fn check_native_capture_completion_failure() {
         let original = task_operations::lookup("task", "lost-transport-capture").unwrap();
         assert_eq!(original["operation"]["state"], "uncertain");
         assert_eq!(original["operation"]["retryAllowed"], false);
-        let replay = task_operations::transport(command.clone(), |_| {
+        let replay = transport(command.clone(), |_| {
             panic!("lost acknowledgement must never redispatch")
         })
         .unwrap();
@@ -288,7 +316,7 @@ fn check_native_capture_completion_failure() {
     assert_eq!(readback["operation"]["state"], "pending");
     assert_eq!(readback["operation"]["retryAllowed"], false);
     task_operations::with_context(Some(&params), || {
-        let replay = task_operations::transport(command, |_| {
+        let replay = transport(command, |_| {
             dispatched += 1;
             panic!("Original capture replayed")
         })
@@ -532,7 +560,7 @@ fn native_image_public_completion_case(
             .unwrap()
         };
         task_operations::with_context(Some(&capture_params), || {
-            let completed = task_operations::transport(json!({"action":"native_capture","classifyChallenges":true,"registeredActionId":profile}), |_| Ok(crate::connection::Response { success:true, data:Some(json!({"nativeImageObservation":observation})), ..Default::default() })).unwrap();
+            let completed = transport(json!({"action":"native_capture","classifyChallenges":true,"registeredActionId":profile}), |_| Ok(crate::connection::Response { success:true, data:Some(json!({"nativeImageObservation":observation})), ..Default::default() })).unwrap();
             assert!(completed.success, "Late age must not discard an acknowledged capture");
             Ok(Value::Null)
         }).unwrap();
@@ -543,7 +571,7 @@ fn native_image_public_completion_case(
         let stale_input = json!({"action":"native_input","imageAttempt":{"observationRequestId":"image-observation","selectedCandidateIds":[format!("tile:1:{}","a".repeat(16))]}});
         let params = json!({"name":"browser_command","arguments":{"taskId":"task","action":"native_input","requestId":"stale-image-input","params":stale_input}});
         task_operations::with_context(Some(&params), || {
-            let error = task_operations::transport(stale_input.clone(), |_| {
+            let error = transport(stale_input.clone(), |_| {
                 panic!("Unqualified age must never dispatch input")
             })
             .err()
@@ -559,7 +587,7 @@ fn native_image_public_completion_case(
         return;
     }
     task_operations::with_context(Some(&capture_params),||{
-        let response=task_operations::transport(json!({"action":"native_capture","classifyChallenges":true,"registeredActionId":profile}),|_|Ok(crate::connection::Response{success:true,data:Some(json!({"nativeImageObservation":observation})),..Default::default()})).expect("public image observation must complete");
+        let response=transport(json!({"action":"native_capture","classifyChallenges":true,"registeredActionId":profile}),|_|Ok(crate::connection::Response{success:true,data:Some(json!({"nativeImageObservation":observation})),..Default::default()})).expect("public image observation must complete");
         assert!(response.success);Ok(Value::Null)
     }).unwrap();
     let mut input = json!({"action":"native_input","imageAttempt":{"observationRequestId":"image-observation","selectedCandidateIds":[format!("tile:1:{}","a".repeat(16)),format!("tile:3:{}","a".repeat(16))]}});
@@ -581,12 +609,10 @@ fn native_image_public_completion_case(
     }
     let wrong_profile_params = json!({"name":"browser_command","arguments":{"taskId":"task","action":"native_input","requestId":"image-attempt","params":wrong_profile_envelope}});
     task_operations::with_context(Some(&wrong_profile_params), || {
-        assert!(
-            task_operations::transport(wrong_profile_envelope.clone(), |_| panic!(
-                "profile authority crossed envelope boundary"
-            ))
-            .is_err()
-        );
+        assert!(transport(wrong_profile_envelope.clone(), |_| panic!(
+            "profile authority crossed envelope boundary"
+        ))
+        .is_err());
         Ok(Value::Null)
     })
     .unwrap();
@@ -595,7 +621,7 @@ fn native_image_public_completion_case(
     let mut admission_detail = String::new();
     let mut delayed_proof = None;
     task_operations::with_context(Some(&params), || {
-        let response = task_operations::transport(input.clone(), |command| {
+        let response = transport(input.clone(), |command| {
             dispatched += 1;
             if matches!(round_fault, Some("no_effect" | "no_effect_bootstrap")) {
                 assert_eq!(command["_nativeOwnerAdmittedServiceTime"],
@@ -786,7 +812,7 @@ fn native_image_public_completion_case(
         assert_eq!(settled["data"]["currentContext"], "changed_or_missing");
         assert!(!settled.to_string().contains("fingerprint"));
         task_operations::with_context(Some(&params), || {
-            let replay = task_operations::transport(input.clone(), |_| {
+            let replay = transport(input.clone(), |_| {
                 panic!("Settled failed original must never replay")
             })
             .unwrap();
@@ -799,7 +825,7 @@ fn native_image_public_completion_case(
         let mut changed = input.clone();
         changed["imageAttempt"]["selectedCandidateIds"] = json!(["different-intent"]);
         task_operations::with_context(Some(&params), || {
-            assert!(task_operations::transport(changed, |_| panic!(
+            assert!(transport(changed, |_| panic!(
                 "Changed original arguments cannot dispatch"
             ))
             .err()
@@ -846,7 +872,7 @@ fn native_image_public_completion_case(
         let mut fresh_params = capture_params.clone();
         fresh_params["arguments"]["requestId"] = json!("fresh-after-no-effect");
         task_operations::with_context(Some(&fresh_params), || {
-            task_operations::transport(json!({"action":"native_capture","classifyChallenges":true,"registeredActionId":profile}), |_| Ok(crate::connection::Response { success:true,
+            transport(json!({"action":"native_capture","classifyChallenges":true,"registeredActionId":profile}), |_| Ok(crate::connection::Response { success:true,
                 data:Some(json!({"nativeImageObservation":observation})), ..Default::default() })).unwrap(); Ok(Value::Null)
         }).unwrap();
         fresh_control.finish(true).unwrap();
@@ -855,15 +881,6 @@ fn native_image_public_completion_case(
                 .unwrap()
                 .epoch,
             returned
-        );
-        let db =
-            rusqlite::Connection::open(BrowserSessionSqliteStore::default_sqlite_path().unwrap())
-                .unwrap();
-        assert_eq!(
-            db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
-                .unwrap(),
-            if round_fault == Some("no_effect_bootstrap") { 8 } else { 7 },
-            "Original no-effect settlement and archival cannot downgrade a newer finite-retention reader guard"
         );
         assert_eq!(
             reopened
@@ -877,7 +894,7 @@ fn native_image_public_completion_case(
         next["imageAttempt"]["observationRequestId"] = json!("fresh-after-no-effect");
         let next_params = json!({"name":"browser_command","arguments":{"taskId":"task","action":"native_input","requestId":"new-explicit-intent","params":next}});
         task_operations::with_context(Some(&next_params), || {
-            let response = task_operations::transport(next.clone(), |command| {
+            let response = transport(next.clone(), |command| {
                 let binding = crate::native::browser_task_operations::native_site_policy(
                     &command,
                     "https://owned.example.test",
@@ -901,7 +918,7 @@ fn native_image_public_completion_case(
         })
         .unwrap();
         task_operations::with_context(Some(&params), || {
-            let replay = task_operations::transport(input.clone(), |_| {
+            let replay = transport(input.clone(), |_| {
                 panic!("Archived failed original must never replay")
             })
             .unwrap();
@@ -1037,7 +1054,7 @@ fn native_image_public_completion_case(
     );
     assert_eq!(readback["operation"]["retryAllowed"], false);
     task_operations::with_context(Some(&params), || {
-        let replay = task_operations::transport(input.clone(), |_| {
+        let replay = transport(input.clone(), |_| {
             dispatched += 1;
             panic!("image original replayed")
         })
@@ -1099,7 +1116,7 @@ fn native_image_public_completion_case(
         let mut second_capture = capture_params.clone();
         second_capture["arguments"]["requestId"] = json!("image-observation-2");
         task_operations::with_context(Some(&second_capture), || {
-            let response = task_operations::transport(json!({"action":"native_capture","classifyChallenges":true,"registeredActionId":profile}), |_| Ok(crate::connection::Response { success:true, data:Some(json!({"nativeImageObservation":fresh})), ..Default::default() })).unwrap();
+            let response = transport(json!({"action":"native_capture","classifyChallenges":true,"registeredActionId":profile}), |_| Ok(crate::connection::Response { success:true, data:Some(json!({"nativeImageObservation":fresh})), ..Default::default() })).unwrap();
             assert!(response.success);
             Ok(Value::Null)
         }).unwrap();
@@ -1113,7 +1130,7 @@ fn native_image_public_completion_case(
         }
         let second_params = json!({"name":"browser_command","arguments":{"taskId":"task","action":"native_input","requestId":"image-attempt-2","params":second_input}});
         task_operations::with_context(Some(&second_params), || {
-            let response = task_operations::transport(second_input.clone(), |command| {
+            let response = transport(second_input.clone(), |command| {
                 let binding = crate::native::browser_task_operations::native_site_policy(
                     &command,
                     "https://owned.example.test",
@@ -1177,10 +1194,8 @@ fn native_image_public_completion_case(
         assert_eq!(second_round["snapshot"]["totalSelections"], 3);
         assert_eq!(second_round["deadlineAtMs"], round["deadlineAtMs"]);
         task_operations::with_context(Some(&second_params), || {
-            let replay = task_operations::transport(second_input.clone(), |_| {
-                panic!("second round replayed")
-            })
-            .unwrap();
+            let replay =
+                transport(second_input.clone(), |_| panic!("second round replayed")).unwrap();
             assert_eq!(replay.data.unwrap()["dispatchAttempted"], false);
             Ok(Value::Null)
         })
@@ -1189,10 +1204,9 @@ fn native_image_public_completion_case(
     let mut another = params.clone();
     another["arguments"]["requestId"] = json!("new-image-attempt");
     task_operations::with_context(Some(&another), || {
-        let failure =
-            task_operations::transport(input.clone(), |_| panic!("taskwide image budget reset"))
-                .err()
-                .unwrap();
+        let failure = transport(input.clone(), |_| panic!("taskwide image budget reset"))
+            .err()
+            .unwrap();
         assert!(failure.contains("attempt_budget_exhausted"), "{failure}");
         Ok(Value::Null)
     })
@@ -1456,14 +1470,13 @@ fn public_task_history_archives_and_originals_still_replay_after_restart() {
     for index in 0..260 {
         let params = json!({"name":"browser_click","arguments":{"taskId":"task","requestId":format!("step-{index}"),"selector":"#next"}});
         task_operations::with_context(Some(&params), || {
-            let reply =
-                task_operations::transport(json!({"action":"click","selector":"#next"}), |_| {
-                    Ok(crate::connection::Response {
-                        success: true,
-                        ..Default::default()
-                    })
+            let reply = transport(json!({"action":"click","selector":"#next"}), |_| {
+                Ok(crate::connection::Response {
+                    success: true,
+                    ..Default::default()
                 })
-                .unwrap();
+            })
+            .unwrap();
             assert!(reply.success);
             Ok(Value::Null)
         })
@@ -1478,12 +1491,11 @@ fn public_task_history_archives_and_originals_still_replay_after_restart() {
     archive_sink.execute_batch("CREATE TRIGGER refuse_archive_fixture BEFORE INSERT ON task_operation_archive BEGIN SELECT RAISE(ABORT, 'synthetic storage refusal'); END;").unwrap();
     let failed_archive = json!({"name":"browser_click","arguments":{"taskId":"task","requestId":"archive-refused","selector":"#next"}});
     task_operations::with_context(Some(&failed_archive), || {
-        let failure =
-            task_operations::transport(json!({"action":"click","selector":"#next"}), |_| {
-                panic!("Failed archival must not dispatch an effect")
-            })
-            .err()
-            .unwrap();
+        let failure = transport(json!({"action":"click","selector":"#next"}), |_| {
+            panic!("Failed archival must not dispatch an effect")
+        })
+        .err()
+        .unwrap();
         assert!(
             failure.contains("browser_task_operation_archive_write_failed"),
             "{failure}"
@@ -1503,10 +1515,9 @@ fn public_task_history_archives_and_originals_still_replay_after_restart() {
     for index in 0..4 {
         let params = json!({"name":"browser_click","arguments":{"taskId":"task","requestId":format!("unresolved-{index}"),"selector":"#next"}});
         task_operations::with_context(Some(&params), || {
-            let outcome =
-                task_operations::transport(json!({"action":"click","selector":"#next"}), |_| {
-                    Err("transport lost".into())
-                });
+            let outcome = transport(json!({"action":"click","selector":"#next"}), |_| {
+                Err("transport lost".into())
+            });
             assert!(outcome.err().unwrap().contains("uncertain"));
             Ok(Value::Null)
         })
@@ -1514,10 +1525,9 @@ fn public_task_history_archives_and_originals_still_replay_after_restart() {
     }
     let full = json!({"name":"browser_click","arguments":{"taskId":"task","requestId":"after-ceiling","selector":"#next"}});
     task_operations::with_context(Some(&full), || {
-        let outcome =
-            task_operations::transport(json!({"action":"click","selector":"#next"}), |_| {
-                panic!("Capacity exhaustion dispatched an effect")
-            });
+        let outcome = transport(json!({"action":"click","selector":"#next"}), |_| {
+            panic!("Capacity exhaustion dispatched an effect")
+        });
         let message = outcome.err().unwrap();
         assert!(message.contains("capacity_reached"));
         assert!(message.contains("maximumCapacity"));
@@ -1526,14 +1536,13 @@ fn public_task_history_archives_and_originals_still_replay_after_restart() {
     .unwrap();
     task_operations::call(&json!({"taskId":"task","params":{"operation":"capacity","policy":{"initialCapacity":2,"extensionIncrement":2,"maximumCapacity":6}}}), "unused").unwrap();
     task_operations::with_context(Some(&full), || {
-        let outcome =
-            task_operations::transport(json!({"action":"click","selector":"#next"}), |_| {
-                Ok(crate::connection::Response {
-                    success: true,
-                    ..Default::default()
-                })
+        let outcome = transport(json!({"action":"click","selector":"#next"}), |_| {
+            Ok(crate::connection::Response {
+                success: true,
+                ..Default::default()
             })
-            .unwrap();
+        })
+        .unwrap();
         assert!(outcome.success);
         Ok(Value::Null)
     })
@@ -1550,17 +1559,15 @@ fn public_task_history_archives_and_originals_still_replay_after_restart() {
     assert!(payload["data"]["archivedCount"].as_u64().unwrap() > 0);
     let params = json!({"name":"browser_click","arguments":{"taskId":"task","requestId":"step-0","selector":"#next"}});
     task_operations::with_context(Some(&params), || {
-        let reply =
-            task_operations::transport(json!({"action":"click","selector":"#next"}), |_| {
-                panic!("Archived original redispatched")
-            })
-            .unwrap();
+        let reply = transport(json!({"action":"click","selector":"#next"}), |_| {
+            panic!("Archived original redispatched")
+        })
+        .unwrap();
         assert!(reply.success);
         assert_eq!(reply.data.unwrap()["dispatchAttempted"], false);
-        let conflict =
-            task_operations::transport(json!({"action":"click","selector":"#changed"}), |_| {
-                panic!("Conflicting original redispatched")
-            });
+        let conflict = transport(json!({"action":"click","selector":"#changed"}), |_| {
+            panic!("Conflicting original redispatched")
+        });
         assert!(conflict.err().unwrap().contains("request_conflict"));
         Ok(Value::Null)
     })
@@ -1662,7 +1669,7 @@ fn retry_window_expired_click_never_dispatches_after_restart_and_fresh_identical
         let mut outcome = None;
         task_operations::with_context(Some(&args), || {
             outcome = Some(
-                task_operations::transport(
+                transport(
                     json!({"id":"incoming-command", "action":"click","selector":"#submit"}),
                     |_| {
                         calls.set(calls.get() + 1);
@@ -1730,10 +1737,6 @@ fn retry_window_expired_click_never_dispatches_after_restart_and_fresh_identical
     assert!(!store.load_session_state().unwrap().task_operations["task"]
         .contains_key("original-legacy"));
     let conn = rusqlite::Connection::open(&db).unwrap();
-    let old_current: i64 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(old_current, 9);
     let receipt = crate::native::browser_task_operation_retention::stats(&conn).unwrap();
     assert_eq!(receipt["legacyReplayMarkers"], 1);
     assert!(
@@ -1904,11 +1907,10 @@ fn dispatch_click_and_lose_client(request_id: &str) -> Value {
     let mut dispatched = None;
     let lost = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         task_operations::with_context(Some(&params), || {
-            let _ =
-                task_operations::transport(json!({"action":"click","selector":"#submit"}), |c| {
-                    dispatched = Some(c);
-                    std::panic::resume_unwind(Box::new("client exited"))
-                });
+            let _ = transport(json!({"action":"click","selector":"#submit"}), |c| {
+                dispatched = Some(c);
+                std::panic::resume_unwind(Box::new("client exited"))
+            });
             Ok(Value::Null)
         })
     }));
@@ -1920,11 +1922,10 @@ fn dispatch_click_and_lose_client(request_id: &str) -> Value {
 fn assert_click_never_replays(request_id: &str) {
     let params = json!({"name":"browser_click","arguments":{"taskId":"task","selector":"#submit","requestId":request_id}});
     task_operations::with_context(Some(&params), || {
-        let replay =
-            task_operations::transport(json!({"action":"click","selector":"#submit"}), |_| {
-                panic!("The original click must never be sent again")
-            })
-            .unwrap();
+        let replay = transport(json!({"action":"click","selector":"#submit"}), |_| {
+            panic!("The original click must never be sent again")
+        })
+        .unwrap();
         assert_eq!(replay.data.unwrap()["dispatchAttempted"], false);
         Ok(Value::Null)
     })
@@ -1988,14 +1989,13 @@ fn owner_completion_after_a_lost_reply_replaces_the_unknown_outcome() {
         let params = json!({"name":"browser_click","arguments":{"taskId":"task","selector":"#submit","requestId":"late-reply"}});
         let mut dispatched = None;
         task_operations::with_context(Some(&params), || {
-            assert!(task_operations::transport(
-                json!({"action":"click","selector":"#submit"}),
-                |command| {
+            assert!(
+                transport(json!({"action":"click","selector":"#submit"}), |command| {
                     dispatched = Some(command);
                     Err("Failed to read: timed out".into())
-                }
-            )
-            .is_err());
+                })
+                .is_err()
+            );
             Ok(Value::Null)
         })
         .unwrap();
@@ -2009,11 +2009,107 @@ fn owner_completion_after_a_lost_reply_replaces_the_unknown_outcome() {
             task_operations::lookup("task", "late-reply").unwrap()["operation"]["state"],
             "uncertain"
         );
-        finish_from_owner(&command, &json!({"success":true})).unwrap();
+        use crate::native::browser_session_store::{
+            task_store::{stored_json, RowEdit},
+            BrowserSessionSqliteStore,
+        };
+        let mut store = BrowserSessionSqliteStore::default_sqlite().unwrap();
+        let state = store.load_session_state().unwrap();
+        let mut session = state.sessions["task"].clone();
+        let expected = Some(stored_json(&session).unwrap());
+        session.last_activity_at_ms += 1;
+        let activity = [RowEdit {
+            collection: "sessions",
+            key: "task".into(),
+            expected,
+            next: stored_json(&session).unwrap(),
+        }];
+        assert!(crate::native::browser_task_operations::settle(
+            &mut store,
+            &command,
+            &json!({"success":true}),
+            &activity
+        )
+        .unwrap());
+        assert_eq!(
+            store.load_session_state().unwrap().sessions["task"],
+            session
+        );
         let settled = task_operations::lookup("task", "late-reply").unwrap();
         assert_eq!(settled["operation"]["state"], "owner_acknowledged");
         assert!(settled["operation"]["investigation"].is_null());
         assert_click_never_replays("late-reply");
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn activity_write_failure_keeps_the_click_uncertain_and_replay_fenced() {
+    use crate::native::{
+        browser_session_store::{
+            task_store::{stored_json, RowEdit},
+            BrowserSessionSqliteStore,
+        },
+        browser_task_operations::{record_owner_outcome, settle},
+    };
+
+    with_task_transport_fixture(|| {
+        let command = dispatch_click_and_lose_client("activity-write-failure");
+        let original = || task_operations::lookup("task", "activity-write-failure").unwrap();
+        assert_eq!(original()["operation"]["state"], "pending");
+        assert_click_never_replays("activity-write-failure");
+
+        let mut store = BrowserSessionSqliteStore::default_sqlite().unwrap();
+        let before = store.load_session_state().unwrap();
+        let mut session = before.sessions["task"].clone();
+        let mut tab = before.tabs["tab"].clone();
+        session.last_activity_at_ms += 1;
+        tab.last_activity_at_ms += 1;
+        let activity = [
+            RowEdit {
+                collection: "sessions",
+                key: "task".into(),
+                expected: Some(stored_json(&before.sessions["task"]).unwrap()),
+                next: stored_json(&session).unwrap(),
+            },
+            RowEdit {
+                collection: "tabs",
+                key: "tab".into(),
+                expected: Some(stored_json(&before.tabs["tab"]).unwrap()),
+                next: stored_json(&tab).unwrap(),
+            },
+        ];
+        store
+            .write_rows(|db| {
+                db.execute_batch(
+                    "CREATE TRIGGER fail_tab_activity BEFORE UPDATE ON session_records
+                     WHEN NEW.collection = 'tabs' AND NEW.key = 'tab'
+                     BEGIN SELECT RAISE(ABORT, 'fixture tab activity write failed'); END;",
+                )
+                .map_err(|error| error.to_string())?;
+                Ok(true)
+            })
+            .unwrap();
+
+        // A successful browser reply reached the owner, but the second activity
+        // write fails after the outcome and first activity write were staged.
+        let failed = settle(&mut store, &command, &json!({"success":true}), &activity).unwrap_err();
+        assert!(
+            failed.contains("fixture tab activity write failed"),
+            "{failed}"
+        );
+        drop(store);
+
+        let reopened = BrowserSessionSqliteStore::default_sqlite().unwrap();
+        let after = reopened.load_session_state().unwrap();
+        assert_eq!(after.sessions["task"], before.sessions["task"]);
+        assert_eq!(after.tabs["tab"], before.tabs["tab"]);
+        assert_eq!(original()["operation"]["state"], "pending");
+
+        // The owner reports an unknown result when its joint commit fails.
+        record_owner_outcome(&command, &json!({"success":false}));
+        assert_eq!(original()["operation"]["state"], "uncertain");
+        assert_click_never_replays("activity-write-failure");
     });
 }
 
@@ -2141,5 +2237,157 @@ fn managed_owner_records_the_outcome_when_the_caller_disconnects() {
             "uncertain"
         );
         assert_click_never_replays("managed-click");
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_request_that_arrives_after_its_lost_reply_never_runs() {
+    use crate::native::browser_task_operations::admit_on_receipt;
+    with_task_transport_fixture(|| {
+        let params =
+            json!({"name":"browser_click","arguments":{"taskId":"task","selector":"#submit"}});
+        let mut late = None;
+        let error = task_operations::with_context(Some(&params), || {
+            // The request leaves the client but the connection fails first.
+            let error = task_operations::transport(
+                json!({"action":"click","selector":"#submit"}),
+                |command| {
+                    late = Some(command);
+                    Err("connection closed".into())
+                },
+            )
+            .err()
+            .unwrap();
+            Ok(json!(error))
+        })
+        .unwrap();
+        let mut late = late.unwrap();
+        let request = late["id"].as_str().unwrap().to_owned();
+        assert!(error.as_str().unwrap().contains(&request), "{error}");
+        let read = || task_operations::lookup("task", &request).unwrap();
+        assert_eq!(read()["operation"]["state"], "uncertain");
+        let reply = admit_on_receipt(&mut late)
+            .err()
+            .expect("a late copy is a repeat");
+        assert_eq!(reply["success"], false);
+        assert_eq!(reply["taskOperation"]["existing"]["state"], "uncertain");
+        assert_eq!(read()["operation"]["state"], "uncertain");
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_owner_records_a_click_on_arrival_and_runs_it_once() {
+    use crate::native::browser_task_operations::admit_on_receipt;
+    with_task_transport_fixture(|| {
+        let params =
+            json!({"name":"browser_click","arguments":{"taskId":"task","selector":"#submit"}});
+        task_operations::with_context(Some(&params), || {
+            transport_and_repeat_receipt();
+            Ok(Value::Null)
+        })
+        .unwrap();
+        fn transport_and_repeat_receipt() {
+            let _ = task_operations::transport(
+                json!({"action":"click","selector":"#submit"}),
+                |command| {
+                    let request = command["id"].as_str().unwrap().to_owned();
+                    let absent = task_operations::lookup("task", &request);
+                    assert!(absent.is_err(), "the client must not record it: {absent:?}");
+                    let mut first = command.clone();
+                    assert!(admit_on_receipt(&mut first).unwrap().is_some());
+                    // Nothing has run yet, and it is already on record.
+                    let pending = task_operations::lookup("task", &request).unwrap();
+                    assert_eq!(pending["operation"]["state"], "pending");
+                    let repeat = admit_on_receipt(&mut command.clone()).err().unwrap();
+                    assert_eq!(repeat["taskOperation"]["existing"]["state"], "pending");
+                    let mut changed = command.clone();
+                    changed["selector"] = json!("#other");
+                    let refused = admit_on_receipt(&mut changed).err().unwrap();
+                    assert_eq!(refused["taskOperation"], "refused");
+                    let mut wrong = command;
+                    wrong["sessionId"] = json!("another");
+                    let refused = admit_on_receipt(&mut wrong).err().unwrap();
+                    assert_eq!(refused["taskOperation"], "refused");
+                    Err("stop".into())
+                },
+            );
+        }
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn takeover_or_policy_after_the_first_check_still_stops_the_click() {
+    use crate::native::{
+        browser_host_control, browser_host_policy,
+        browser_session_store::BrowserSessionSqliteStore,
+        browser_task_operations::admit_on_receipt,
+    };
+    with_task_transport_fixture(|| {
+        let params =
+            json!({"name":"browser_click","arguments":{"taskId":"task","selector":"#submit"}});
+        let admitted = || {
+            let mut command = None;
+            task_operations::with_context(Some(&params), || {
+                let _ = task_operations::transport(
+                    json!({"action":"click","selector":"#submit"}),
+                    |mut sent| {
+                        admit_on_receipt(&mut sent).unwrap().expect("recorded");
+                        command = Some(sent);
+                        Err("stop".into())
+                    },
+                );
+                Ok(Value::Null)
+            })
+            .unwrap();
+            command.unwrap()
+        };
+        // These are the two checks the browser worker makes before input.
+        let worker = |command: &Value| {
+            let mut command = command.clone();
+            browser_host_policy::prepare_dispatch(None, None, &mut command)?;
+            browser_host_control::admit_command_at(None, None, &command, true, true).map(|_| ())
+        };
+        let click = admitted();
+        assert_eq!(worker(&click), Ok(()));
+        let mut store = BrowserSessionSqliteStore::default_sqlite().unwrap();
+        store
+            .mutate_session_state(|state| {
+                state.host_bindings.insert(
+                    "task".into(),
+                    serde_json::from_value(json!({
+                        "request":{"version":1,"hostId":"app","participantId":"task","sessionId":"app-task",
+                            "placement":agent_browser_service_model::BrowserPlacement::Required {
+                                desktop: agent_browser_service_model::BrowserDesktopBinding {
+                                    desktop_id: "desktop".into(), generation: 1 } }},
+                        "desktop":agent_browser_service_model::RemoteViewFixedDesktop {
+                            desktop_id: "desktop".into(), generation: 1,
+                            friendly_route_label: "Fixture".into() }
+                    }))
+                    .unwrap(),
+                );
+                state.host_policies.revision += 1;
+                state.host_policies.task_overrides.insert(
+                    "task".into(),
+                    agent_browser_service_model::BrowserTaskPolicy {
+                        denied_actions: ["click".to_string()].into(),
+                        ..Default::default()
+                    },
+                );
+                Ok(())
+            })
+            .unwrap();
+        assert!(worker(&click).unwrap_err().contains("policy"));
+        store
+            .mutate_session_state(|state| {
+                state.host_policies.task_overrides.clear();
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(worker(&click), Ok(()));
+        browser_host_control::takeover_fixture("browser");
+        assert!(worker(&click).unwrap_err().contains("control"));
     });
 }

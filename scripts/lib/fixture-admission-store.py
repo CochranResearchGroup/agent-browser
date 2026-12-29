@@ -16,37 +16,29 @@ with sqlite3.connect(Path(database).resolve().as_uri() + '?mode=rw', uri=True) a
     elif operation in ('change_generation', 'restore_generation'):
         # Present a different current desktop generation to the actual SQLite
         # admission check, without replacing the process, window, or owner record.
-        if operation == 'change_generation' and connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='selection_live'").fetchone() is None:
-            print(json.dumps({'coverage': 'installed_schema_predates_selection_projection'}))
-            sys.exit(0)
+        # selection_live is a view, so wrap it and leave every stored row alone.
         path = '$.browsers.' + json.dumps(browser_id) + '.desktop.generation'
-        def generation(table):
+        def generation():
             return connection.execute(
-                f"SELECT json_extract(json,?) FROM {table} WHERE kind='browser_session_state'",
+                "SELECT json_extract(json,?) FROM selection_live WHERE kind='browser_session_state'",
                 (path,)).fetchone()[0]
-        owner = generation('state_documents')
-        assert type(owner) is int and owner > 0
-        before, after = (owner, owner + 1) if operation == 'change_generation' else (owner + 1, owner)
+        def definition(name):
+            return connection.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name=?", (name,)).fetchone()[0]
         if operation == 'change_generation':
-            connection.execute('CREATE TABLE fixture_observation(path TEXT PRIMARY KEY, observed INTEGER NOT NULL)')
-            connection.execute('INSERT INTO fixture_observation VALUES(?,?)', (path, after))
-            connection.execute("""CREATE TRIGGER fixture_hold_generation AFTER UPDATE OF json ON selection_live
-                WHEN NEW.kind='browser_session_state'
-                AND json_extract(NEW.json,(SELECT path FROM fixture_observation)) != (SELECT observed FROM fixture_observation)
-                BEGIN UPDATE selection_live SET json=json_set(json,(SELECT path FROM fixture_observation),
-                (SELECT observed FROM fixture_observation)) WHERE kind=NEW.kind; END""")
+            owner = generation()
+            assert type(owner) is int and owner > 0
+            original = definition('selection_live').replace('VIEW selection_live', 'VIEW fixture_owner_live', 1)
+            held = "'" + path.replace("'", "''") + "'"
+            connection.executescript(f"""BEGIN IMMEDIATE; DROP VIEW selection_live; {original};
+                CREATE VIEW selection_live AS SELECT kind,schema_version,
+                    json_set(json,{held},{owner + 1}) AS json FROM fixture_owner_live; COMMIT;""")
+            assert generation() == owner + 1
         else:
-            connection.execute('DROP TRIGGER fixture_hold_generation')
-            connection.execute('DROP TABLE fixture_observation')
-        observed = generation('selection_live')
-        if observed != after:
-            assert observed == before, 'Unexpected desktop generation in the private fixture'
-            changed = connection.execute("""UPDATE selection_live SET json=json_set(json,?,?)
-                WHERE kind='browser_session_state' AND json_extract(json,?)=?""",
-                (path, after, path, before))
-            assert changed.rowcount == 1
+            original = definition('fixture_owner_live').replace('VIEW fixture_owner_live', 'VIEW selection_live', 1)
+            connection.executescript(f"""BEGIN IMMEDIATE; DROP VIEW selection_live; {original};
+                DROP VIEW fixture_owner_live; COMMIT;""")
+            owner = generation()
         print(json.dumps({'coverage': 'held_generation_observation', 'owner': owner,
-                          'observation': generation('selection_live')}))
+                          'observation': generation()}))
     else:
         raise ValueError(f'Unknown fixture action {operation}')

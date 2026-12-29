@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from profile_duplicate_public import main
+from session_state_store import load_state
 
 
 class ReceiptRetry:
@@ -99,7 +100,7 @@ class ReceiptRetry:
                     capture_output=True, text=True, timeout=30)
                 assert result.returncode == 0 and '1 passed' in result.stdout, (result.stdout, result.stderr)
                 with sqlite3.connect(f'file:{db}?mode=ro', uri=True) as c:
-                    state = json.loads(c.execute("SELECT json FROM state_documents WHERE kind='browser_session_state'").fetchone()[0])
+                    state = load_state(c)
                     assert identifier not in state.get('taskOperations', {}).get(task, {})
                     if c.execute("SELECT 1 FROM sqlite_schema WHERE name='task_operation_archive'").fetchone():
                         assert not c.execute('SELECT 1 FROM task_operation_archive WHERE task_id=? AND request_id=?',

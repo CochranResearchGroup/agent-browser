@@ -3773,7 +3773,7 @@ mod tests {
         env.set("HOME", root.to_str().unwrap());
         env.set("AGENT_BROWSER_TEST_ALLOW_LIVE_HOME", "1");
         let directory = root.join(".agent-browser/service");
-        let mut store = BrowserSessionSqliteStore::launch_custody_fixture(
+        let store = BrowserSessionSqliteStore::launch_custody_fixture(
             rusqlite::Connection::open(directory.join("runtime.sqlite3")).unwrap(),
             true,
         )
@@ -3799,10 +3799,6 @@ mod tests {
             .profile_operation_ids
             .insert(profile.id.clone(), "restore".into());
         store.save_session_state(&state).unwrap();
-        store
-            .remote_view_mutation_connection()
-            .pragma_update(None, "user_version", 2)
-            .unwrap();
         drop(store);
         let database = BrowserSessionSqliteStore::default_sqlite_path().unwrap();
         let connection =

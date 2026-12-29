@@ -166,16 +166,13 @@ def run_managed_operator_fixture(root, artifacts, sockets, browser, pages, foreg
         small = rail_sample()
         small.update(first_row())
         with sqlite3.connect(runtime_path) as db:
-            row = db.execute("SELECT json FROM state_documents WHERE kind='browser_session_state'").fetchone()
-            links = json.loads(row[0])['remoteViewTabHandoffs']
-            template = next(iter(links.values()))
-            archive = {**links, **{f'fixture-archived-{i}': dict(template, id=f'fixture-archived-{i}')
-                                   for i in range(1289)}}
-            def set_archive(records):
-                with db:
-                    db.execute("UPDATE state_documents SET json=json_set(json,'$.remoteViewTabHandoffs',json(?)) WHERE kind='browser_session_state'", (json.dumps(records),))
+            template = json.loads(db.execute('SELECT record FROM selection_links').fetchone()[0])
+            archive = [f'fixture-archived-{i}' for i in range(1289)]
             try:
-                set_archive(archive)
+                with db:
+                    db.executemany("INSERT INTO session_records VALUES('remoteViewTabHandoffs','',?,?)", [
+                        (id, json.dumps(dict(template, id=id), sort_keys=True, separators=(',', ':'), ensure_ascii=False))
+                        for id in archive])
                 large = rail_sample()
                 large.update(first_row())
                 started = time.perf_counter()
@@ -184,14 +181,13 @@ def run_managed_operator_fixture(root, artifacts, sockets, browser, pages, foreg
                 with_archive_ms = (time.perf_counter() - started) * 1000
                 assert code == 200 and archived_handoff.get('success'), 'handoff failed with archived links'
                 (artifacts / 'managed-handoff-archive-cost.json').write_text(json.dumps({
-                    'beforeMs': elapsed, 'afterMs': with_archive_ms, 'addedHandoffs': len(archive) - len(links),
+                    'beforeMs': elapsed, 'afterMs': with_archive_ms, 'addedHandoffs': len(archive),
                     'stages': archived_handoff['data'].get('selectionStagesMs'),
                     'dashboardStages': archived_handoff.get('dashboardStagesMs'),
                 }) + '\n')
             finally:
-                current = db.execute("SELECT json_extract(json,'$.remoteViewTabHandoffs') FROM state_documents WHERE kind='browser_session_state'").fetchone()
-                set_archive({key: link for key, link in json.loads(current[0]).items()
-                             if not key.startswith('fixture-archived-')})
+                with db:
+                    db.execute("DELETE FROM session_records WHERE collection='remoteViewTabHandoffs' AND key LIKE 'fixture-archived-%'")
         (artifacts / 'rail-history-cost.json').write_text(json.dumps({
             'addedHandoffs': 1289, 'before': small, 'after': large}) + '\n')
         assert large['handoffs'] == 0 and large['bytes'] < small['bytes'] + 8192, 'rail included historical handoffs'

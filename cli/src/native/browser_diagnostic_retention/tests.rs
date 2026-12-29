@@ -1,4 +1,5 @@
 use super::*;
+use crate::native::browser_session_store::session_records;
 use serde_json::json;
 
 const DAY: u64 = 86_400_000;
@@ -14,19 +15,17 @@ fn fixture(doc: Value) -> Connection {
          CREATE TABLE state_documents(kind TEXT PRIMARY KEY, schema_version TEXT, json TEXT NOT NULL);
          CREATE TABLE terminal_history_archive(sequence INTEGER PRIMARY KEY, kind TEXT NOT NULL,digest TEXT NOT NULL,json TEXT NOT NULL,UNIQUE(kind,digest));",
     ).unwrap();
-    db.execute(
-        "INSERT INTO state_documents VALUES ('browser_session_state','fixture',?1)",
-        [doc.to_string()],
-    )
-    .unwrap();
+    session_records::install(&db).unwrap();
+    store(&db, doc);
     db
 }
 
+fn store(db: &Connection, state: Value) {
+    session_records::save(db, "fixture", state).unwrap();
+}
+
 fn doc(db: &Connection) -> Value {
-    let raw: String = db
-        .query_row("SELECT json FROM state_documents", [], |row| row.get(0))
-        .unwrap();
-    serde_json::from_str(&raw).unwrap()
+    session_records::load(db).unwrap().unwrap().1
 }
 
 fn archive(db: &Connection, id: &str, ended: u64) {
@@ -292,22 +291,20 @@ fn foreground_writer_keeps_its_uncommitted_changes_and_cleanup_retries() {
         .unwrap();
     foreground.execute_batch(
         "CREATE TABLE runtime_metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-         CREATE TABLE state_documents(kind TEXT PRIMARY KEY, schema_version TEXT,json TEXT NOT NULL);
-         INSERT INTO state_documents VALUES ('browser_session_state','fixture','{}')"
+         CREATE TABLE state_documents(kind TEXT PRIMARY KEY, schema_version TEXT,json TEXT NOT NULL);"
     ).unwrap();
+    session_records::install(&foreground).unwrap();
+    store(&foreground, json!({}));
     until_idle(&mut foreground, &clock(35));
     let mut background = Connection::open(&path).unwrap();
     background.busy_timeout(std::time::Duration::ZERO).unwrap();
     let tx = foreground
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .unwrap();
-    tx.execute(
-        "UPDATE state_documents SET json=?1",
-        [json!({"sessions":{"live":{"id":"live"}},
-        "tabHistory":[{"id":"old","closedAtMs":DAY}]})
-        .to_string()],
-    )
-    .unwrap();
+    store(
+        &tx,
+        json!({"sessions":{"live":{"id":"live"}},"tabHistory":[{"id":"old","closedAtMs":DAY}]}),
+    );
     assert_eq!(
         run_batch(&mut background, &clock(35)).unwrap_err(),
         "diagnostic_retention_yielded_to_writer"
@@ -338,8 +335,7 @@ fn steady_publication_stays_within_the_shared_budget_across_sixty_days() {
         state["tabHistory"].as_array_mut().unwrap().push(json!({
             "id":format!("tab-{day}"),"closedAtMs":day*DAY
         }));
-        db.execute("UPDATE state_documents SET json=?1", [state.to_string()])
-            .unwrap();
+        store(&db, state);
         archive(&db, &format!("session-{day}"), day * DAY);
         until_idle(&mut db, &clock(day));
         let report = status(&db).unwrap();
@@ -421,9 +417,10 @@ fn idle_cache_wakes_for_age_and_reclassifies_foreground_history_before_deleting(
     // The foreground writer puts a different row at the old ordinal and moves
     // the original to ordinal one while the background worker is idle.
     let newer = json!({"url":"new","visitedAtMs":16*DAY});
-    db.execute(
-        "UPDATE state_documents SET json=json_set(json,'$.navigationHistory',json(?1))",
-        [json!([newer,{"url":"old","visitedAtMs":10*DAY}]).to_string()],
+    session_records::save(
+        &db,
+        "fixture",
+        json!({"navigationHistory":[newer,{"url":"old","visitedAtMs":10*DAY}]}),
     )
     .unwrap();
     assert!(!run_batch_cached(&mut db, &clock(16), &mut cache).unwrap());
@@ -496,4 +493,37 @@ fn pending_archive_work_survives_an_independent_receipt_failure() {
     );
     drop(store);
     crate::test_utils::remove_owned_fixture_dir(&home).unwrap();
+}
+
+#[test]
+fn tab_activity_preserves_history_classification_but_reassignment_invalidates_it() {
+    let db = fixture(json!({"tabs":{"t":{"id":"t","sessionId":"s","browserId":"b"}}}));
+    let before = active::revision(&db).unwrap();
+    let update = |session: &str, browser: &str| {
+        let tab = json!({"id":"t","sessionId":session,"browserId":browser,"lastActivityAtMs":42});
+        session_records::put_record(&db, "tabs", "t", &tab).unwrap();
+        active::revision(&db).unwrap()
+    };
+    assert_eq!(update("s", "b"), before);
+    let moved = update("other", "b");
+    assert_ne!(moved, before);
+    assert_ne!(update("other", "new"), moved);
+}
+
+#[test]
+fn retention_classification_uses_history_metadata_without_payloads() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let db = fixture(
+        json!({"navigationHistory":[{"visitedAtMs":DAY,"url":"https://example.invalid/retained"}],"remoteViewTabHandoffs":{"link":{"id":"link","tabId":"t","sessionId":"s"}}}),
+    );
+    let revision = active::revision(&db).unwrap();
+    db.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Read {
+            table_name: "session_history_rows" | "session_records",
+            column_name: "json",
+        } => Authorization::Deny,
+        _ => Authorization::Allow,
+    }))
+    .unwrap();
+    active::Active::load(&db, revision, &clock(3)).unwrap();
 }

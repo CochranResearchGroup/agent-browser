@@ -3628,6 +3628,10 @@ fn parse_command_inner(args: &[String], flags: &Flags) -> Result<Value, ParseErr
                 (Some("create"), 2) => {
                     Ok(json!({"id": id, "action": "service_runtime_backup_create"}))
                 }
+                (Some("restore"), _) => Err(ParseError::InvalidValue {
+                    message: "Browser Runtime backup restore is disabled. Retain the recorded action outcomes and repair forward.".to_string(),
+                    usage: "service runtime-backup <status|create>",
+                }),
                 _ => Err(ParseError::InvalidValue {
                     message: "Expected runtime-backup status or create".to_string(),
                     usage: "service runtime-backup <status|create>",

@@ -5,12 +5,9 @@ use crate::native::browser_session_store::{
 };
 use agent_browser_service_model::BrowserSessionState;
 
-// Current cost, not a target. Lower these with each P320 cutover; the last
-// ticket sets both to zero. Never raise them.
-//
-// One read for each of the two saves.
-const CLIENT_READS_PER_CLICK: usize = 2;
-const CLIENT_WRITES_PER_CLICK: usize = 2;
+// A page action reads and writes only its own rows. Never raise these.
+const CLIENT_READS_PER_CLICK: usize = 0;
+const CLIENT_WRITES_PER_CLICK: usize = 0;
 
 struct OwnedProcess(std::process::Child);
 impl Drop for OwnedProcess {
@@ -62,15 +59,20 @@ fn click_does_not_add_whole_session_reads_or_writes_in_the_client() {
             session_snapshot_write_count(),
         );
         task_operations::with_context(Some(&args), || {
+            // The tool call resolves its task before the action is sent.
+            assert_eq!(workflow::task_session("task").unwrap(), "cost");
             let mut command = json!({"action":"click","selector":"#go"});
             workflow::address_task_command(&mut command, "task").unwrap();
-            let response = task_operations::transport(command, |sent| {
-                assert_eq!(sent["action"], "click");
-                Ok(crate::connection::Response {
-                    success: true,
-                    ..Default::default()
-                })
-            })
+            let response = task_operations::transport(
+                command,
+                task_operations_tests::owned(|sent| {
+                    assert_eq!(sent["action"], "click");
+                    Ok(crate::connection::Response {
+                        success: true,
+                        ..Default::default()
+                    })
+                }),
+            )
             .unwrap();
             assert_eq!(response.data.unwrap()["dispatchAttempted"], true);
             Ok(Value::Null)
@@ -88,12 +90,12 @@ fn click_does_not_add_whole_session_reads_or_writes_in_the_client() {
         "any task's original must stop a missing key from being replaced"
     );
     let (peer, original) = store.task_operation_snapshot("peer", "absent").unwrap();
-    assert!(original.is_none() && peer.task_operations.is_empty());
-    assert!(peer.sessions.contains_key("task"));
+    assert!(original.is_none() && peer.view().task_operations.is_empty());
+    assert!(peer.view().sessions.contains_key("task"));
     assert_eq!(
         click(),
         (CLIENT_READS_PER_CLICK, CLIENT_WRITES_PER_CLICK),
-        "(whole-session reads, writes) for one click; lower the ceiling if this fell"
+        "(whole-session reads, writes) for one click"
     );
     drop((store, child, env));
     crate::test_utils::remove_owned_fixture_dir(&root).unwrap();

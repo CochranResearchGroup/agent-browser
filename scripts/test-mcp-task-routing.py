@@ -17,9 +17,13 @@ with tempfile.TemporaryDirectory(prefix="ab365-task-") as directory:
             expiresAtMs=9999999999999, currentTabId=None)
     schema = "agent-browser.browser-session-state.v1"
     connection = sqlite3.connect(service / "runtime.sqlite3")
-    connection.executescript("PRAGMA user_version=1; CREATE TABLE state_documents(kind TEXT PRIMARY KEY, schema_version TEXT NOT NULL, json TEXT NOT NULL);")
-    connection.execute("INSERT INTO state_documents VALUES (?,?,?)",
-        ("browser_session_state", schema, json.dumps(dict(schemaVersion=schema, sessions=tasks))))
+    # Schema 10 keeps history in the document and each live record in its own row.
+    records = Path(__file__).resolve().parents[1] / "cli/src/native/browser_session_records.sql"
+    connection.executescript("PRAGMA user_version=10; CREATE TABLE state_documents(kind TEXT PRIMARY KEY, schema_version TEXT NOT NULL, json TEXT NOT NULL);" + records.read_text())
+    connection.execute("INSERT INTO state_documents VALUES (?,?,?)", ("browser_session_state", schema, "{}"))
+    connection.execute("INSERT INTO session_records VALUES ('field','','schemaVersion',?)", (json.dumps(schema),))
+    connection.executemany("INSERT INTO session_records VALUES ('sessions','',?,?)",
+        [(id, json.dumps(task)) for id, task in tasks.items()])
     connection.commit()
     connection.close()
     listener = socket.socket(socket.AF_UNIX)

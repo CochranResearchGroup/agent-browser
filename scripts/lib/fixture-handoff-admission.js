@@ -67,15 +67,11 @@ export async function exerciseHandoffAdmission({ task, call, context, probe }) {
   } finally {
     store('restore_activity_write');
   }
-  const generations = JSON.parse(store('change_generation'));
-  if (generations.coverage === 'held_generation_observation') {
-    try {
-      await inspectRefusal('current_desktop_changed');
-    } finally {
-      store('restore_generation');
-    }
-  } else {
-    assert.equal(generations.coverage, 'installed_schema_predates_selection_projection');
+  store('change_generation');
+  try {
+    await inspectRefusal('current_desktop_changed');
+  } finally {
+    store('restore_generation');
   }
   console.log('Admission fixture reconnecting the original retained task');
   const reconnect = await call('browser_reconnect', {...address, operation: 'reconnect'});

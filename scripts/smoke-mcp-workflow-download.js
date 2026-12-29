@@ -81,7 +81,7 @@ try {
   const browserPid = Number(execFileSync('python3', ['-c', `
 import json, sqlite3, sys
 connection = sqlite3.connect(sys.argv[1])
-state = json.loads(connection.execute("SELECT json FROM state_documents WHERE kind='browser_session_state'").fetchone()[0])
+state = json.loads(connection.execute("SELECT json FROM selection_live WHERE kind='browser_session_state'").fetchone()[0])
 print(state['browsers'][sys.argv[2]]['pid'])
 `, join(context.agentHome, 'service', 'runtime.sqlite3'), task.browserId]).toString().trim());
   const processStart = () => {
@@ -100,7 +100,7 @@ print(state['browsers'][sys.argv[2]]['pid'])
     const observedPid = Number(execFileSync('python3', ['-c', `
 import json, sqlite3, sys, uuid
 connection = sqlite3.connect(sys.argv[1])
-state = json.loads(connection.execute("SELECT json FROM state_documents WHERE kind='browser_session_state'").fetchone()[0])
+state = json.loads(connection.execute("SELECT json FROM selection_live WHERE kind='browser_session_state'").fetchone()[0])
 browser = state['browsers'][sys.argv[2]]
 assignment = dict(assignmentId='synthetic-assignment', registrationId='synthetic-registration',
     poolId='synthetic-pool', desktopId=str(uuid.uuid4()), generation=1, state='active')

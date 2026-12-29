@@ -7160,6 +7160,10 @@ Handoff-link deletion wins concurrent lifetime edits without closing the target.
 Use service --help or service -h for local help without starting a browser
 or rewriting Service State. Unsupported subcommands remain typed errors.
 
+Only the runtime host migrates older stores to schema 10 after verifying a
+backup. Reconnect MCP with the current executable after upgrade. Keep the
+new action receipts. Restoring older data could repeat completed actions.
+
 
 Usage:
   agent-browser service recover [--restore] --json

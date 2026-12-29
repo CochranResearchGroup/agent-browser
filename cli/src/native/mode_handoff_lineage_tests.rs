@@ -104,11 +104,6 @@ impl Fixture {
             })
             .unwrap();
         record.confirm_publication(&state).unwrap();
-        // Qualified process observations use the runtime's custody schema.
-        store
-            .remote_view_mutation_connection()
-            .pragma_update(None, "user_version", 2)
-            .unwrap();
         let ledger = json!({"records":{record.intent.intent_id.clone():record}});
         store.remote_view_mutation_connection().execute("INSERT INTO state_documents(kind,schema_version,json)VALUES('browser_launch_custody','agent-browser.browser-launch-custody.v1',?1)",[ledger.to_string()]).unwrap();
         assert_eq!(

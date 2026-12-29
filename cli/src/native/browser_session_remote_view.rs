@@ -347,8 +347,8 @@ pub(crate) fn replenish_configured_remote_view_pool() -> Result<(), String> {
         return Ok(());
     };
     let mut store = BrowserSessionSqliteStore::default_sqlite()?;
-    let state = store.load_mode_state()?;
-    maintain_only_standalone_pool(false, &state, || {
+    let live = store.load_mode_state()?;
+    maintain_only_standalone_pool(false, live.view(), || {
         super::browser_session_pool_maintenance::maintain_pool(
             &mut context.adapter,
             &mut store,

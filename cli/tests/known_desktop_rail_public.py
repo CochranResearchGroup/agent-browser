@@ -4,6 +4,7 @@ import sqlite3
 import time
 
 from profile_duplicate_public import main
+from session_state_store import load_state, save_state
 
 
 class KnownDesktop:
@@ -22,9 +23,7 @@ class KnownDesktop:
         self.operations.append(operation)
         if self.peer_db and operation == 'observe_native_handoff_use':
             with sqlite3.connect(self.peer_db) as db:
-                state = json.loads(db.execute(
-                    "select json from state_documents where kind='browser_session_state'"
-                ).fetchone()[0])
+                state = load_state(db)
                 if self.changed_link:
                     state['remoteViewTabHandoffs'][self.changed_link]['targetExpired'] = True
                 else:
@@ -36,8 +35,7 @@ class KnownDesktop:
                     session['lastActivityAtMs'] = tab['lastActivityAtMs']
                     session['expiresAtMs'] += 1200
                     self.renewal = (session['id'], session['expiresAtMs'])
-                db.execute("update state_documents set json=? where kind='browser_session_state'",
-                           (json.dumps(state),))
+                save_state(db, state)
             self.peer_db = None
         return False
 
@@ -47,7 +45,7 @@ class KnownDesktop:
         self.tab_id = task['tabId']
         db_path = root / '.agent-browser/service/runtime.sqlite3'
         with sqlite3.connect(db_path) as db:
-            snapshot = json.loads(db.execute("select json from state_documents where kind='browser_session_state'").fetchone()[0])
+            snapshot = load_state(db)
         name = snapshot['sessions'][task['taskId']]['name']
         selection = dict(action='remote_view_open', browserId=task['browserId'], sessionName=name,
                          serviceName='agent-browser-dashboard', agentName='operator', taskName='Select native browser task',
@@ -66,9 +64,7 @@ class KnownDesktop:
         # Their subsequent checks still observe the current native assignment.
         assert self.operations.count('observe_assignment') <= 7, self.operations
         with sqlite3.connect(db_path) as db:
-            state = json.loads(db.execute(
-                "select json from state_documents where kind='browser_session_state'"
-            ).fetchone()[0])
+            state = load_state(db)
         assert self.sequence == state['nextSessionSequence'], self.operations
         session_id, expiry = self.renewal
         assert state['sessions'][session_id]['expiresAtMs'] == expiry

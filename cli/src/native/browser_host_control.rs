@@ -21,8 +21,12 @@ use sha2::{Digest, Sha256};
 
 use super::browser_session_store::BrowserSessionSqliteStore;
 
+#[path = "browser_control_rows.rs"]
+mod control_rows;
 #[path = "browser_human_handoff.rs"]
 mod human_handoff;
+pub(super) use control_rows::import_migration_control;
+use control_rows::Scope;
 pub(crate) use human_handoff::{
     begin_handoff, begin_reopened_handoff, handoff_intent, prepare_handoff,
     reconcile_recovered_handoff, recovery_rebind_pending,
@@ -156,6 +160,14 @@ fn transaction<T>(
     path: &Path,
     update: impl FnOnce(&mut Control) -> Result<T, String>,
 ) -> Result<T, String> {
+    scoped_transaction(path, Scope::Full, update)
+}
+
+fn scoped_transaction<T>(
+    path: &Path,
+    scope: Scope<'_>,
+    update: impl FnOnce(&mut Control) -> Result<T, String>,
+) -> Result<T, String> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -168,13 +180,12 @@ fn transaction<T>(
         .map_err(|_| "browser_control_store_unavailable")?;
     lock.lock()
         .map_err(|_| "browser_control_lock_unavailable")?;
-    let mut control: Control = match std::fs::read(path) {
-        Ok(raw) => serde_json::from_slice(&raw).map_err(|_| "browser_control_state_invalid")?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Control::default(),
-        Err(_) => return Err("browser_control_read_failed".into()),
-    };
-    human_handoff::retire_legacy_viewers(&mut control);
-    let result = update(&mut control)?;
+    let mut update = Some(update);
+    if let Some(result) = control_rows::update_at(path, scope, &mut update)? {
+        return Ok(result);
+    }
+    let mut control = legacy_read(path)?;
+    let result = update.ok_or("browser_control_update_missing")?(&mut control)?;
     let bytes = serde_json::to_vec(&control).map_err(|_| "browser_control_encode_failed")?;
     let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let mut output = options
@@ -195,8 +206,17 @@ fn transaction<T>(
 }
 
 pub(crate) fn read(browser_id: &str) -> Result<Control, String> {
+    scoped_read(browser_id, Scope::Full)
+}
+fn scoped_read(browser_id: &str, scope: Scope<'_>) -> Result<Control, String> {
     let path = path(browser_id)?;
-    match std::fs::read(&path) {
+    if let Some(control) = control_rows::read_at(&path, scope)? {
+        return Ok(control);
+    }
+    legacy_read(&path)
+}
+fn legacy_read(path: &Path) -> Result<Control, String> {
+    match std::fs::read(path) {
         Ok(bytes) => {
             let mut control = serde_json::from_slice(&bytes)
                 .map_err(|_| "browser_control_state_invalid".to_string())?;
@@ -395,7 +415,7 @@ fn permits(control: &Control, action: &str) -> Result<(), String> {
 }
 
 pub(crate) fn check(browser_id: &str, action: &str) -> Result<(), String> {
-    permits(&read(browser_id)?, action)
+    permits(&scoped_read(browser_id, Scope::Gate)?, action)
 }
 /// Explicit return observation uses the existing caller's authority and exact
 /// retained target. This read exception never transfers ownership or permits input.
@@ -899,20 +919,27 @@ pub(crate) struct Admission {
     path: PathBuf,
     id: String,
     observation_epoch: Option<u64>,
+    /// The runtime store holds this request's original and refuses a repeat.
+    recorded: bool,
 }
 impl Admission {
     pub(crate) fn undispatched(self) -> Result<(), String> {
         if self.observation_epoch.is_some() {
             return Ok(());
         }
-        transaction(&self.path, |control| {
+        scoped_transaction(&self.path, Scope::Flight(&self.id), |control| {
             control.flights.remove(&self.id);
             control.owners.remove(&self.id);
             Ok(())
         })
     }
     pub(crate) fn finish(self, success: bool) -> Result<(), String> {
-        transaction(&self.path, |control| {
+        let scope = if self.observation_epoch.is_some() {
+            Scope::Full
+        } else {
+            Scope::Flight(&self.id)
+        };
+        scoped_transaction(&self.path, scope, |control| {
             if let Some(expected) = self.observation_epoch {
                 if success && control.epoch == expected && !control.human && flight_clear(control) {
                     control.awaiting_observation = false;
@@ -931,6 +958,18 @@ impl Admission {
                 }
                 .into(),
             );
+            // A finished entry only refuses a repeat. Drop it when the stored
+            // original already does that, or this file grows with every action.
+            // Only recorded actions have versioned request IDs.
+            control.flights.retain(|id, state| {
+                state != "observed_completed"
+                    || !(self.recorded && *id == self.id
+                        || super::browser_task_operation_retention::generation(id).is_some())
+            });
+            let Control {
+                flights, owners, ..
+            } = control;
+            owners.retain(|id, _| flights.contains_key(id));
             Ok(())
         })
     }
@@ -938,7 +977,7 @@ impl Admission {
 /// Each cooperating route calls this immediately before actual page dispatch.
 pub(crate) fn admit(browser_id: &str, action: &str, id: &str) -> Result<Option<Admission>, String> {
     if status(action) || observation(action) {
-        let control = read(browser_id)?;
+        let control = scoped_read(browser_id, Scope::Gate)?;
         permits(&control, action)?;
         // Only an actual successful page/capture result may satisfy freshness;
         // process/status proof and passive metadata never do.
@@ -959,6 +998,7 @@ pub(crate) fn admit(browser_id: &str, action: &str, id: &str) -> Result<Option<A
                 path: path(browser_id)?,
                 id: String::new(),
                 observation_epoch: Some(control.epoch),
+                recorded: false,
             }));
         }
         return Ok(None);
@@ -1002,7 +1042,12 @@ fn admit_mutation(
             .ok_or("browser_control_dispatch_owner_unknown")?,
         _ => return Err("browser_control_dispatch_owner_unknown".into()),
     };
-    transaction(&path, |control| {
+    let scope = if owned_close.is_some() {
+        Scope::Full
+    } else {
+        Scope::Flight(&id)
+    };
+    scoped_transaction(&path, scope, |control| {
         if owned_close.is_none() {
             permits(control, action)?;
         }
@@ -1024,6 +1069,7 @@ fn admit_mutation(
         path,
         id,
         observation_epoch: None,
+        recorded: false,
     }))
 }
 
@@ -1038,7 +1084,8 @@ pub(crate) fn guarded(
     addressed["browserId"] = json!(browser_id);
     let admission = admit_command_at(None, None, &addressed, false, cdp_input(&addressed))?;
     let result = run();
-    if let Some(admission) = admission {
+    if let Some(mut admission) = admission {
+        admission.recorded = command.get("taskOperationExpected").is_some();
         if result
             .as_ref()
             .is_ok_and(|value| value["data"]["confirmation_required"] == true)
@@ -1344,6 +1391,29 @@ mod integration_tests {
     }
 
     #[test]
+    fn finished_recorded_actions_leave_no_entry_and_others_still_refuse_a_repeat() {
+        fixture(|| {
+            let run = |id: &str, recorded: bool, success: bool| {
+                let mut admission = admit("browser", "click", id).unwrap().unwrap();
+                admission.recorded = recorded;
+                admission.finish(success).unwrap();
+            };
+            run("caller-id", true, true);
+            run("unrecorded", false, true);
+            run("r1~1~failed", true, false);
+            run("r1~1~finished", true, true);
+            let control = read("browser").unwrap();
+            assert_eq!(
+                control.flights.keys().collect::<Vec<_>>(),
+                ["r1~1~failed", "unrecorded"]
+            );
+            assert!(control.owners.keys().eq(control.flights.keys()));
+            assert!(admit("browser", "click", "unrecorded").is_err());
+            assert!(admit("browser", "click", "r1~1~failed").is_err());
+        });
+    }
+
+    #[test]
     fn returned_control_requires_successful_current_epoch_page_observation() {
         fixture(|| {
             let location = path("browser").unwrap();
@@ -1381,8 +1451,36 @@ mod integration_tests {
     }
 
     #[test]
+    fn host_control_rows_preserve_legacy_flights_and_block_after_takeover() {
+        fixture(|| {
+            let _store = BrowserSessionSqliteStore::default_sqlite().unwrap();
+            let location = path("browser").unwrap();
+            let mut legacy = Control::default();
+            legacy
+                .flights
+                .insert("lost".into(), "uncertain_no_replay".into());
+            let saved = serde_json::to_vec(&legacy).unwrap();
+            std::fs::write(&location, &saved).unwrap();
+            let dispatch = admit("browser", "click", "live").unwrap().unwrap();
+            change("browser", "takeover", 0, "human", "Take control", false).unwrap();
+            assert!(admit("browser", "click", "later").is_err());
+            dispatch.finish(false).unwrap();
+            assert_eq!(
+                std::fs::read(&location).unwrap(),
+                saved,
+                "legacy file was rewritten"
+            );
+            let current = read("browser").unwrap();
+            assert_eq!(current.flights["lost"], "uncertain_no_replay");
+            assert_eq!(current.flights["live"], "uncertain_no_replay");
+            assert!(current.human);
+        });
+    }
+
+    #[test]
     fn host_control_atomic_takeover_retains_dispatch_and_requires_fresh_return() {
         fixture(|| {
+            let _store = BrowserSessionSqliteStore::default_sqlite().unwrap();
             let flight = admit("browser", "click", "effect").unwrap().unwrap();
             let epoch = change(
                 "browser",
@@ -1488,6 +1586,7 @@ mod integration_tests {
     #[test]
     fn host_control_concurrent_takeovers_have_one_winner() {
         fixture(|| {
+            let _store = BrowserSessionSqliteStore::default_sqlite().unwrap();
             let workers = (0..2)
                 .map(|_| {
                     std::thread::spawn(|| {
@@ -1506,6 +1605,7 @@ mod integration_tests {
     #[test]
     fn host_control_in_flight_effect_and_takeover_run_concurrently() {
         fixture(|| {
+            let _store = BrowserSessionSqliteStore::default_sqlite().unwrap();
             let (started_tx, started_rx) = std::sync::mpsc::channel();
             let (finish_tx, finish_rx) = std::sync::mpsc::channel();
             let worker = std::thread::spawn(move || {

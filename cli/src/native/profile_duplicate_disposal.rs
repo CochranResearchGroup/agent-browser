@@ -2,8 +2,7 @@
 //! lineage remain immutable; this is not general persistent-profile retention.
 use super::profile_duplicate_custody::{load_document, LaunchLedger};
 use super::*;
-use agent_browser_service_model::{BrowserSessionState, BROWSER_SESSION_STATE_SCHEMA_V1};
-use rusqlite::params;
+use agent_browser_service_model::BrowserSessionState;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -490,7 +489,8 @@ impl CopyDisposalCustody {
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(|_| "profile_duplicate_disposal_runtime_unavailable")?;
-        if !(2..=crate::native::browser_session_store::BROWSER_RUNTIME_DATABASE_MAX_SCHEMA)
+        if !(crate::native::browser_session_store::BROWSER_RUNTIME_DATABASE_RECORD_SCHEMA
+            ..=crate::native::browser_session_store::BROWSER_RUNTIME_DATABASE_MAX_SCHEMA)
             .contains(&version)
         {
             return Err("profile_duplicate_disposal_schema_unqualified".into());
@@ -500,11 +500,7 @@ impl CopyDisposalCustody {
             .map_err(|_| "profile_duplicate_disposal_runtime_busy")?;
         let result = (|| {
             disposal::initialize(&connection)?;
-            let state: BrowserSessionState = load_document(
-                &connection,
-                "browser_session_state",
-                BROWSER_SESSION_STATE_SCHEMA_V1,
-            )?;
+            let state = super::profile_duplicate_custody::load_session(&connection)?;
             let catalog: agent_browser_service_model::BrowserProfileCatalog = load_document(
                 &connection,
                 "browser_profile_catalog",
@@ -676,26 +672,17 @@ impl CopyDisposalCustody {
             return Err("profile_duplicate_disposal_receipt_conflict".into());
         }
         super::profile_duplicate_disposal::write_on(&self.connection, record)?;
-        for (kind, value) in [
-            ("browser_session_state", serde_json::to_string(&self.state)),
-            (
-                "browser_profile_catalog",
-                serde_json::to_string(&self.catalog),
-            ),
-        ] {
-            let changed = self
-                .connection
-                .execute(
-                    "UPDATE state_documents SET json=?1 WHERE kind=?2",
-                    params![
-                        value.map_err(|_| "profile_duplicate_disposal_encode_failed")?,
-                        kind
-                    ],
-                )
-                .map_err(|_| "profile_duplicate_disposal_publication_failed")?;
-            if changed != 1 {
-                return Err("profile_duplicate_disposal_publication_failed".into());
-            }
+        super::profile_duplicate_custody::save_session(&self.connection, &self.state)?;
+        let changed = self
+            .connection
+            .execute(
+                "UPDATE state_documents SET json=?1 WHERE kind='browser_profile_catalog'",
+                [serde_json::to_string(&self.catalog)
+                    .map_err(|_| "profile_duplicate_disposal_encode_failed")?],
+            )
+            .map_err(|_| "profile_duplicate_disposal_publication_failed")?;
+        if changed != 1 {
+            return Err("profile_duplicate_disposal_publication_failed".into());
         }
         self.connection
             .execute_batch("COMMIT")

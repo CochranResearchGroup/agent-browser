@@ -5103,6 +5103,8 @@ Cold runtime startup uses a persistent kernel-owned admission lock. A healthy ex
 
 ## Profile startup, recovery and handoff context
 
+Only the runtime host upgrades an older Browser Runtime database to schema 10. It verifies a separate backup of the database and control files before converting records. If a client reports that migration is required, arrange an authorized host upgrade. Reconnect MCP with the current executable afterward. Preserve the upgraded store and its action receipts. Restoring an older backup could repeat a completed action.
+
 Change operation, artifact, reconnect and lane budgets live: [capacity guide](cli-and-service.md#task-operation-capacity).
 
 Use `task_operation new_request_id` before a retriable dispatch, then reuse its ID. Settled originals have a seven-day default retry window. An expired ID sends no input. Only a fresh instruction warrants a fresh ID.

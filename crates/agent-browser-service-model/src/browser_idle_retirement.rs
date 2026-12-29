@@ -760,6 +760,15 @@ pub trait BrowserIdleRetirementCustodyStore {
         })
     }
 
+    /// An ordinary operation needs only its profile. Backends that cannot
+    /// narrow the read may return the full snapshot for caller-side filtering.
+    fn profile_operation_custody(
+        &mut self,
+        _profile: &str,
+    ) -> std::result::Result<BrowserOperationCustody, &'static str> {
+        self.browser_operation_custody()
+    }
+
     /// Stores without activity admission cannot have activity obligations.
     fn browser_activity_records(&mut self) -> Result<Vec<BrowserActivityRecord>> {
         Ok(Vec::new())

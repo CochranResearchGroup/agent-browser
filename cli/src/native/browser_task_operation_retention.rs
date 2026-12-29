@@ -8,6 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 
 mod active_import;
+mod pending_index;
 
 pub(crate) const RETRY_WINDOW_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 const BATCH: i64 = 64;
@@ -80,20 +81,53 @@ fn initialize(connection: &Connection) -> Result<(), String> {
           UPDATE task_receipt_counts SET legacy_markers=legacy_markers+(NEW.expired AND NEW.issued IS NULL)-(OLD.expired AND OLD.issued IS NULL),
              held=held+NEW.held-OLD.held WHERE id=1;
         END;
-    ").map_err(|_| STORE_ERROR.to_owned())
+    ").map_err(|_| STORE_ERROR.to_owned())?;
+    install_receipt_queue_triggers(connection)
+}
+
+fn install_receipt_queue_triggers(connection: &Connection) -> Result<(), String> {
+    connection.execute_batch("
+        CREATE TRIGGER IF NOT EXISTS task_receipt_indexed_insert AFTER INSERT ON task_receipt_lifetimes BEGIN
+          DELETE FROM task_receipt_dirty WHERE task=NEW.task_id AND request=NEW.request_id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS task_receipt_indexed AFTER UPDATE OF ended ON task_receipt_lifetimes BEGIN
+          DELETE FROM task_receipt_dirty WHERE task=NEW.task_id AND request=NEW.request_id;
+        END;
+    ").map_err(|_| STORE_ERROR.into())
+}
+
+/// Reuse the existing clock and replay fences. Only their queue and the source
+/// of change notifications differ after converting the old session document.
+pub(super) fn attach_migrated_receipt_queue(connection: &Connection) -> Result<(), String> {
+    if !has_table(connection, "task_receipt_clock")? {
+        return Ok(());
+    }
+    install_receipt_queue_triggers(connection)?;
+    if has_table(connection, "task_receipt_import_watch")? {
+        // The active importer recreates these triggers on session_records
+        // before using the dirty bit. An already-frozen snapshot is retained.
+        connection
+            .execute_batch(
+                "
+            DROP TRIGGER IF EXISTS task_receipt_watch_insert;
+            DROP TRIGGER IF EXISTS task_receipt_watch_update;
+            UPDATE task_receipt_import_watch SET dirty=1 WHERE id=1;
+        ",
+            )
+            .map_err(|_| STORE_ERROR)?;
+    }
+    Ok(())
 }
 
 fn clock(connection: &Connection) -> Result<(i64, i64), String> {
-    if !has_table(connection, "task_receipt_clock")? {
-        return Ok((BOOTSTRAP, 0));
+    let read = connection
+        .prepare_cached("SELECT current,retired FROM task_receipt_clock WHERE id=1")
+        .and_then(|mut query| query.query_row([], |row| Ok((row.get(0)?, row.get(1)?))));
+    // The table almost always exists, so look for it only after a failure.
+    match read {
+        Err(_) if !has_table(connection, "task_receipt_clock")? => Ok((BOOTSTRAP, 0)),
+        read => read.map_err(|_| STORE_ERROR.into()),
     }
-    connection
-        .query_row(
-            "SELECT current,retired FROM task_receipt_clock WHERE id=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .map_err(|_| STORE_ERROR.into())
 }
 
 /// Mint a client-addressable ID without a reservation or provider operation.
@@ -167,6 +201,13 @@ pub(super) fn finish_client_migration(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| STORE_ERROR)?;
     initialize(&tx)?;
+    if !pending_index::index(&tx)? {
+        tx.commit().map_err(|_| STORE_ERROR)?;
+        return Err(
+            "browser_task_operation_legacy_import_pending: wait for background receipt indexing"
+                .into(),
+        );
+    }
     if !only_versioned(&tx, task)? {
         let indexed: bool = tx
             .query_row(
@@ -222,6 +263,35 @@ pub(super) const FORGOTTEN_ORIGINAL: &str = "(
           <=(SELECT retired FROM task_receipt_clock WHERE id=1))
         OR EXISTS(SELECT 1 FROM task_receipt_versioned_tasks v WHERE v.task_id=task.key AND op.key NOT LIKE 'r1~%'))))";
 
+/// Called inside the transaction that records a pending ordinary page action.
+/// Its lifetime follows with its outcome or from `pending_index`.
+pub(crate) fn record_admission(connection: &Connection) -> Result<(), String> {
+    initialize(connection)
+}
+
+/// Record the lifetime inside the settlement transaction so a subsequent policy
+/// change cannot shorten or extend a known outcome's retry window. The action
+/// write queues the task for background archiving. Reindexing preserves the
+/// settlement epoch and window already recorded here.
+pub(crate) fn record_outcome(
+    connection: &Connection,
+    row: &BrowserTaskOperation,
+) -> Result<(), String> {
+    if row.state == BrowserTaskOperationState::OwnerAcknowledged {
+        let window = super::browser_session_store::task_operation_archive::retry_window_ms(
+            connection,
+            &row.task_id,
+        )?;
+        // Freeze the settlement evidence on the already queued key. Building
+        // the expiry indexes can wait for the bounded background pass.
+        connection.execute("INSERT INTO task_receipt_dirty(task,request,ended,window_ms) VALUES(?1,?2,?3,?4)
+            ON CONFLICT(task,request) DO UPDATE SET ended=excluded.ended,window_ms=excluded.window_ms
+            WHERE task_receipt_dirty.ended IS NULL",params![row.task_id,row.request_id,clock(connection)?.0,window as i64]).map_err(|_|STORE_ERROR)?;
+        return Ok(());
+    }
+    record(connection, row)
+}
+
 /// Called inside the transaction that creates or settles the original. A
 /// background authority observation bounds completion. No time client or
 /// inventory lookup runs on the dispatch path.
@@ -252,11 +322,21 @@ fn record_at(
     let issued = generation(&row.request_id);
     // Only a known outcome starts the result window. An exhausted unknown
     // stays recoverable until its request namespace independently blocks replay.
-    let ended = row.state.is_terminal().then_some(current);
-    let window = super::browser_session_store::task_operation_archive::retry_window_ms(
-        connection,
-        &row.task_id,
-    )?;
+    let frozen: Option<(i64, i64)> = if row.state == BrowserTaskOperationState::OwnerAcknowledged {
+        connection.query_row("SELECT ended,window_ms FROM task_receipt_dirty WHERE task=?1 AND request=?2 AND ended IS NOT NULL",params![row.task_id,row.request_id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|STORE_ERROR)?
+    } else {
+        None
+    };
+    let (ended, window) = match frozen {
+        Some((ended, window)) => (Some(ended), window),
+        None => (
+            row.state.is_terminal().then_some(current),
+            super::browser_session_store::task_operation_archive::retry_window_ms(
+                connection,
+                &row.task_id,
+            )? as i64,
+        ),
+    };
     let input = row.action == "native_input"
         && row.state != BrowserTaskOperationState::OwnerRefusedNoEffect;
     let observation = row
@@ -274,7 +354,7 @@ fn record_at(
          window_ms=CASE WHEN task_receipt_lifetimes.ended IS NOT NULL AND excluded.ended IS NOT NULL
                         THEN task_receipt_lifetimes.window_ms ELSE excluded.window_ms END,
          needs_investigation=excluded.needs_investigation,exhausted=excluded.exhausted,native_input=excluded.native_input,observation_id=excluded.observation_id",
-        params![row.task_id,row.request_id,issued,ended,window as i64,exhausted,input,observation,needs_investigation]).map_err(|_|STORE_ERROR)?;
+        params![row.task_id,row.request_id,issued,ended,window,exhausted,input,observation,needs_investigation]).map_err(|_|STORE_ERROR)?;
     Ok(())
 }
 
@@ -436,6 +516,10 @@ pub(crate) fn cleanup_expired_receipts(
         import_history(&tx)?;
         protect_against_downgrade(&tx)?;
     }
+    // Before the clock moves, so no original can expire without a lifetime.
+    if !pending_index::index(&tx)? {
+        return tx.commit().map_err(|_| STORE_ERROR.into());
+    }
     let work: bool = tx
         .query_row(
             "SELECT rows>legacy_markers OR EXISTS(
@@ -495,7 +579,7 @@ fn reclaim(connection: &Connection) -> Result<(), String> {
                     ORDER BY closed_upper_ms DESC,generation DESC LIMIT 1)
             UNION ALL
             SELECT l.rowid FROM task_receipt_lifetimes l WHERE l.held=1 AND l.task_id NOT IN (
-                SELECT s.key FROM state_documents d,json_each(d.json,'$.sessions') s WHERE d.kind='browser_session_state')
+                SELECT key FROM session_records WHERE collection='sessions')
             LIMIT ?1
          ) SELECT l.task_id,l.request_id,l.issued,l.native_input,l.expired
            FROM due CROSS JOIN task_receipt_lifetimes l WHERE l.rowid=due.row_id",
@@ -519,7 +603,6 @@ fn reclaim(connection: &Connection) -> Result<(), String> {
     }
     let archived = has_table(connection, "task_operation_archive")?;
     let (_, floor) = clock(connection)?;
-    let mut removals = json!({});
     let mut reclaimed = 0_i64;
     for (task, id, issued, native_input, expired) in due {
         if !expired {
@@ -527,7 +610,7 @@ fn reclaim(connection: &Connection) -> Result<(), String> {
                 "SELECT EXISTS(SELECT 1 FROM task_receipt_lifetimes WHERE task_id=?1 AND observation_id=?2 AND native_input=1)",
                 params![task,id],|r|r.get::<_,bool>(0)).map_err(|_|STORE_ERROR)?;
             if protects_native {
-                let live:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM state_documents d,json_each(d.json,'$.sessions') s WHERE d.kind='browser_session_state' AND s.key=?1)",[&task],|r|r.get(0)).map_err(|_|STORE_ERROR)?;
+                let live:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM session_records WHERE collection='sessions' AND owner='' AND key=?1)",[&task],|r|r.get(0)).map_err(|_|STORE_ERROR)?;
                 if live {
                     connection.execute("UPDATE task_receipt_lifetimes SET held=1 WHERE task_id=?1 AND request_id=?2",params![task,id]).map_err(|_|STORE_ERROR)?;
                     continue;
@@ -541,7 +624,12 @@ fn reclaim(connection: &Connection) -> Result<(), String> {
                     )
                     .map_err(|_| STORE_ERROR)?;
             }
-            removals["taskOperations"][&task][&id] = Value::Null;
+            connection
+                .execute(
+                    "DELETE FROM session_records WHERE collection='taskOperations' AND owner=?1 AND key=?2",
+                    params![task, id],
+                )
+                .map_err(|_| STORE_ERROR)?;
             reclaimed += 1;
         }
         if issued.is_some_and(|g| g <= floor)
@@ -567,14 +655,6 @@ fn reclaim(connection: &Connection) -> Result<(), String> {
                 [reclaimed],
             )
             .map_err(|_| STORE_ERROR)?;
-        // One merge patch removes active copies; IDs are literal JSON keys.
-        connection.execute("WITH patched(doc) AS MATERIALIZED (
-            SELECT json_patch(json,?1) FROM state_documents WHERE kind='browser_session_state'),
-            empty_tasks(patch) AS (
-            SELECT json_object('taskOperations',json_group_object(t.key,NULL))
-              FROM patched,json_each(doc,'$.taskOperations') t WHERE t.value='{}')
-            UPDATE state_documents SET json=json_patch((SELECT doc FROM patched),(SELECT patch FROM empty_tasks))
-            WHERE kind='browser_session_state'",[removals.to_string()]).map_err(|_|STORE_ERROR)?;
     }
     protect_against_downgrade(connection)
 }
@@ -582,6 +662,11 @@ fn reclaim(connection: &Connection) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::native::browser_session_store::session_records;
+
+    fn publish(c: &Connection, state: Value) {
+        session_records::save(c, "fixture", state).unwrap();
+    }
 
     fn original(id: &str, state: BrowserTaskOperationState) -> BrowserTaskOperation {
         serde_json::from_value(json!({
@@ -594,14 +679,27 @@ mod tests {
     fn database() -> Connection {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("CREATE TABLE state_documents(kind TEXT PRIMARY KEY,schema_version TEXT NOT NULL,json TEXT NOT NULL);
-            INSERT INTO state_documents VALUES('browser_session_state','fixture','{}');
             PRAGMA user_version=8;").unwrap();
+        session_records::install(&c).unwrap();
+        publish(&c, json!({}));
         c
     }
 
     fn put(c: &Connection, row: &BrowserTaskOperation) {
-        c.execute("UPDATE state_documents SET json=json_patch(json,?1) WHERE kind='browser_session_state'",[json!({"taskOperations":{&row.task_id:{&row.request_id:row}}}).to_string()]).unwrap();
+        session_records::put(
+            c,
+            session_records::ACTIONS,
+            &row.task_id,
+            &row.request_id,
+            &serde_json::to_string(row).unwrap(),
+        )
+        .unwrap();
         record(c, row).unwrap();
+    }
+
+    fn schema(c: &Connection) -> i64 {
+        c.query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap()
     }
 
     fn sweep(c: &mut Connection, ms: u64) -> Result<(), String> {
@@ -609,6 +707,177 @@ mod tests {
             c,
             &ServiceTimeOrigin::new("fixture".into(), ms, ms).unwrap(),
         )
+    }
+
+    fn store_only(c: &Connection, row: &BrowserTaskOperation) {
+        let json = serde_json::to_value(row).unwrap().to_string();
+        session_records::put(
+            c,
+            session_records::ACTIONS,
+            &row.task_id,
+            &row.request_id,
+            &json,
+        )
+        .unwrap();
+    }
+
+    fn lifetimes(c: &Connection) -> i64 {
+        c.query_row("SELECT count(*) FROM task_receipt_lifetimes", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    }
+
+    /// A store whose older originals are already imported.
+    fn current_store() -> Connection {
+        let mut c = database();
+        put(
+            &c,
+            &original("r1~1~first", BrowserTaskOperationState::OwnerAcknowledged),
+        );
+        for pass in 1..4 {
+            sweep(&mut c, pass * 120_000).unwrap();
+        }
+        assert_eq!(lifetimes(&c), 1);
+        c
+    }
+
+    #[test]
+    fn ordinary_owner_outcome_keeps_its_retry_window_when_policy_changes_before_sweep() {
+        let mut c = current_store();
+        let id = issue(&c).unwrap();
+        let short_window = 60_000_i64;
+        let config = json!({"taskOverrides":{"task":{
+            "initialCapacity":8,"extensionIncrement":8,"maximumCapacity":16,
+            "retryWindowMs":short_window
+        }}});
+        c.execute(
+            "INSERT INTO state_documents VALUES('task_operation_capacity', 'agent-browser.task-operation-capacity.v1', ?1)",
+            [config.to_string()],
+        )
+        .unwrap();
+
+        let pending = original(&id, BrowserTaskOperationState::Pending);
+        let settled = original(&id, BrowserTaskOperationState::OwnerAcknowledged);
+        let transaction = c.transaction().unwrap();
+        record_admission(&transaction).unwrap();
+        store_only(&transaction, &pending);
+        transaction.commit().unwrap();
+
+        let transaction = c.transaction().unwrap();
+        record_outcome(&transaction, &settled).unwrap();
+        store_only(&transaction, &settled);
+        transaction.commit().unwrap();
+
+        c.execute(
+            "DELETE FROM state_documents WHERE kind='task_operation_capacity'",
+            [],
+        )
+        .unwrap();
+        sweep(&mut c, 600_000).unwrap();
+
+        let stored_window: i64 = c
+            .query_row(
+                "SELECT window_ms FROM task_receipt_lifetimes WHERE task_id='task' AND request_id=?1",
+                [&id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_window, short_window);
+    }
+
+    #[test]
+    fn background_pass_gives_a_settled_action_its_full_lifetime() {
+        let mut c = current_store();
+        let id = issue(&c).unwrap();
+        store_only(
+            &c,
+            &original(&id, BrowserTaskOperationState::OwnerAcknowledged),
+        );
+        assert_eq!(lifetimes(&c), 1, "the action itself writes no lifetime");
+        assert_eq!(check(&c, "task", &id, true), Ok(()));
+        sweep(&mut c, 600_000).unwrap();
+        assert_eq!(lifetimes(&c), 2);
+        sweep(&mut c, 600_000 + RETRY_WINDOW_MS / 2).unwrap();
+        assert_eq!(check(&c, "task", &id, true), Ok(()));
+        for pass in 1..4 {
+            sweep(&mut c, 600_000 + RETRY_WINDOW_MS * 2 + pass * 120_000).unwrap();
+        }
+        assert_eq!(check(&c, "task", &id, false), Err(EXPIRED.into()));
+    }
+
+    #[test]
+    fn background_pass_finds_actions_when_the_change_log_was_pruned() {
+        let mut c = current_store();
+        let id = issue(&c).unwrap();
+        store_only(&c, &original(&id, BrowserTaskOperationState::Pending));
+        c.execute("DELETE FROM session_changes WHERE record IS NOT NULL", [])
+            .unwrap();
+        c.execute(
+            "INSERT INTO session_changes(seq,collection,owner,key) VALUES(9000,'document','','x')",
+            [],
+        )
+        .unwrap();
+        sweep(&mut c, 600_000).unwrap();
+        assert_eq!(lifetimes(&c), 2);
+    }
+
+    #[test]
+    fn settlement_lost_from_the_change_log_still_expires_after_the_retry_window() {
+        let mut c = current_store();
+        let id = issue(&c).unwrap();
+        store_only(&c, &original(&id, BrowserTaskOperationState::Pending));
+        sweep(&mut c, 600_000).unwrap();
+        store_only(
+            &c,
+            &original(&id, BrowserTaskOperationState::OwnerAcknowledged),
+        );
+        c.execute(
+            "INSERT INTO session_changes(seq,collection,owner,key) VALUES(9000,'document','','x')",
+            [],
+        )
+        .unwrap();
+        sweep(&mut c, 720_000).unwrap();
+        // A later observation closes the settlement epoch before the retry window starts.
+        sweep(&mut c, 840_000).unwrap();
+        assert_eq!(check(&c, "task", &id, true), Ok(()));
+        for pass in 1..4 {
+            sweep(&mut c, 720_000 + RETRY_WINDOW_MS * 2 + pass * 120_000).unwrap();
+        }
+        assert!(!session_records::task_actions(&c, "task")
+            .unwrap()
+            .contains_key(&id));
+        assert_eq!(check(&c, "task", &id, false), Err(EXPIRED.into()));
+    }
+
+    #[test]
+    fn background_pass_archives_a_half_full_task_and_keeps_pending_actions() {
+        let mut c = current_store();
+        let pending = issue(&c).unwrap();
+        store_only(&c, &original(&pending, BrowserTaskOperationState::Pending));
+        let done: Vec<String> = (0..130).map(|_| issue(&c).unwrap()).collect();
+        for id in &done {
+            store_only(
+                &c,
+                &original(id, BrowserTaskOperationState::OwnerAcknowledged),
+            );
+        }
+        let before = lifetimes(&c);
+        sweep(&mut c, 360_000).unwrap();
+        assert_eq!(
+            lifetimes(&c) - before,
+            BATCH,
+            "a sweep bounds the lifetime backlog"
+        );
+        sweep(&mut c, 480_000).unwrap();
+        sweep(&mut c, 600_000).unwrap();
+        let active = session_records::task_actions(&c, "task").unwrap();
+        assert_eq!(active.keys().collect::<Vec<_>>(), [&pending]);
+        for id in &done {
+            use crate::native::browser_session_store::task_operation_archive::archived;
+            assert!(archived(&c, "task", id).unwrap().is_some());
+            assert_eq!(check(&c, "task", id, true), Ok(()));
+        }
     }
 
     /// Advance only the disposable private Chromium acceptance database. The
@@ -787,16 +1056,15 @@ mod tests {
         let mut c = database();
         let start = 1_700_000_000_000;
         sweep(&mut c, start).unwrap();
-        super::super::browser_session_store::validate_runtime_schema_with_max(&c, 8).unwrap();
-        // This publication has exactly the old schema and no receipt index entry.
+        assert_eq!(schema(&c), 8);
+        // This publication has no receipt index entry.
         let legacy = original("legacy-click", BrowserTaskOperationState::OwnerAcknowledged);
-        c.execute(
-            "UPDATE state_documents SET json=?1 WHERE kind='browser_session_state'",
-            [json!({"taskOperations":{"task":{"legacy-click":legacy}}}).to_string()],
-        )
-        .unwrap();
+        publish(
+            &c,
+            json!({"taskOperations":{"task":{"legacy-click":legacy}}}),
+        );
         sweep(&mut c, start + 60_000).unwrap();
-        super::super::browser_session_store::validate_runtime_schema_with_max(&c, 8).unwrap_err();
+        assert_eq!(schema(&c), 9);
         assert_eq!(stats(&c).unwrap()["trackedRequests"], 1);
         check(&c, "task", "legacy-click", true).unwrap();
         sweep(&mut c, start + 120_000).unwrap();
@@ -818,7 +1086,7 @@ mod tests {
         sweep(&mut c, start).unwrap();
         sweep(&mut c, start + 60_000).unwrap();
         let expires = start + 60_000 + RETRY_WINDOW_MS;
-        c.execute_batch("CREATE TRIGGER fail_gc BEFORE UPDATE ON state_documents BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+        c.execute_batch("CREATE TRIGGER fail_gc BEFORE DELETE ON session_records BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
         assert!(sweep(&mut c, expires).is_err());
         check(&c, "task", &id, true).unwrap();
         assert_eq!(
@@ -828,12 +1096,6 @@ mod tests {
         );
         c.execute_batch("DROP TRIGGER fail_gc").unwrap();
         sweep(&mut c, expires).unwrap();
-        assert_eq!(
-            super::super::browser_session_store::validate_runtime_schema_with_max(&c, 8)
-                .unwrap_err(),
-            "browser_runtime_database_schema_unsupported:9"
-        );
-        super::super::browser_session_store::validate_runtime_schema_with_max(&c, 9).unwrap();
         assert!(check(&c, "task", &id, false)
             .unwrap_err()
             .starts_with("browser_task_operation_expired"));
@@ -855,28 +1117,22 @@ mod tests {
                 )
             })
             .collect::<serde_json::Map<_, _>>();
-        c.execute(
-            "UPDATE state_documents SET json=?1",
-            [json!({"taskOperations":{"task":rows}}).to_string()],
-        )
-        .unwrap();
+        publish(&c, json!({"taskOperations":{"task":rows}}));
         let now = 1_700_000_000_000;
         sweep(&mut c, now).unwrap();
         assert_eq!(stats(&c).unwrap()["trackedRequests"], 64);
-        // Policy rows share the same table and JSON column. Fail only on
-        // evaluation of the canonical session payload, allowing indexed
-        // configuration reads and unrelated metadata lookups.
+        // Fail only on evaluation of an action's stored payload.
         c.execute_batch(
-            "CREATE TEMP VIEW state_documents AS
-                SELECT kind,schema_version,
-                       CASE WHEN kind='browser_session_state' THEN json('invalid canonical read')
+            "CREATE TEMP VIEW session_records AS
+                SELECT collection,owner,key,
+                       CASE WHEN collection='taskOperations' THEN json('invalid canonical read')
                             ELSE json END AS json
-                  FROM main.state_documents;",
+                  FROM main.session_records;",
         )
         .unwrap();
         assert!(c
             .query_row(
-                "SELECT json FROM state_documents WHERE kind='browser_session_state'",
+                "SELECT json FROM session_records WHERE collection='taskOperations'",
                 [],
                 |r| r.get::<_, String>(0)
             )
@@ -898,8 +1154,9 @@ mod tests {
             std::env::temp_dir().join(format!("active-import-{}.sqlite3", uuid::Uuid::new_v4()));
         let mut db = Connection::open(&path).unwrap();
         db.execute_batch("PRAGMA journal_mode=WAL;PRAGMA user_version=8;
-            CREATE TABLE state_documents(kind TEXT PRIMARY KEY,schema_version TEXT,json TEXT NOT NULL);
-            INSERT INTO state_documents VALUES('browser_session_state','v1','{}')").unwrap();
+            CREATE TABLE state_documents(kind TEXT PRIMARY KEY,schema_version TEXT,json TEXT NOT NULL);").unwrap();
+        session_records::install(&db).unwrap();
+        publish(&db, json!({}));
         let start = 1_700_000_000_000;
         sweep(&mut db, start).unwrap();
         let rows = (0..140)
@@ -912,11 +1169,7 @@ mod tests {
                 )
             })
             .collect::<serde_json::Map<_, _>>();
-        db.execute(
-            "UPDATE state_documents SET json=?1",
-            [json!({"taskOperations":{"task":rows}}).to_string()],
-        )
-        .unwrap();
+        publish(&db, json!({"taskOperations":{"task":rows}}));
         let writer = Connection::open(&path).unwrap();
         writer.busy_timeout(std::time::Duration::ZERO).unwrap();
         // With only receipt import pending, a held foreground writer must
@@ -930,13 +1183,28 @@ mod tests {
         writer.execute_batch("ROLLBACK").unwrap();
         let injected = Arc::new(AtomicBool::new(false));
         let once = injected.clone();
-        db.authorizer(Some(move |ctx:AuthContext<'_>|{
-            if matches!(ctx.action,AuthAction::Read{table_name:"state_documents",column_name:"json"}) && !once.swap(true,Ordering::SeqCst) {
-                let late=original("late",BrowserTaskOperationState::OwnerAcknowledged);
-                writer.execute("UPDATE state_documents SET json=json_set(json,'$.taskOperations.task.late',json(?1))",[serde_json::to_string(&late).unwrap()]).unwrap();
+        db.authorizer(Some(move |ctx: AuthContext<'_>| {
+            if matches!(
+                ctx.action,
+                AuthAction::Read {
+                    table_name: "session_records",
+                    column_name: "json"
+                }
+            ) && !once.swap(true, Ordering::SeqCst)
+            {
+                let late = original("late", BrowserTaskOperationState::OwnerAcknowledged);
+                session_records::put(
+                    &writer,
+                    session_records::ACTIONS,
+                    "task",
+                    "late",
+                    &serde_json::to_string(&late).unwrap(),
+                )
+                .unwrap();
             }
             Authorization::Allow
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(
             sweep(&mut db, start).unwrap_err(),
             super::super::browser_diagnostic_retention::YIELDED_TO_WRITER,
@@ -1047,11 +1315,7 @@ mod tests {
     #[test]
     fn retry_window_keeps_native_attempt_accounting_while_its_task_is_live() {
         let mut c = database();
-        c.execute(
-            "UPDATE state_documents SET json=?1",
-            [json!({"sessions":{"task":{"id":"task"}}}).to_string()],
-        )
-        .unwrap();
+        publish(&c, json!({"sessions":{"task":{"id":"task"}}}));
         let capture = issue(&c).unwrap();
         let input = issue(&c).unwrap();
         let mut observed = original(&capture, BrowserTaskOperationState::OwnerAcknowledged);
@@ -1073,7 +1337,7 @@ mod tests {
             .unwrap_err()
             .starts_with("browser_task_operation_expired"));
         c.execute(
-            "UPDATE state_documents SET json=json_remove(json,'$.sessions.task')",
+            "DELETE FROM session_records WHERE collection='sessions' AND key='task'",
             [],
         )
         .unwrap();

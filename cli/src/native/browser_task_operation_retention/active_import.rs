@@ -24,9 +24,9 @@ pub(super) fn prepare(db: &mut Connection) -> Result<bool, String> {
         tx.execute_batch("CREATE TABLE IF NOT EXISTS task_receipt_active_snapshot(id INTEGER PRIMARY KEY, originals BLOB NOT NULL, consumed INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS task_receipt_import_watch(id INTEGER PRIMARY KEY,dirty INTEGER NOT NULL);
             INSERT OR IGNORE INTO task_receipt_import_watch VALUES(1,1);
-            CREATE TRIGGER IF NOT EXISTS task_receipt_watch_update AFTER UPDATE ON state_documents WHEN NEW.kind='browser_session_state'
+            CREATE TRIGGER IF NOT EXISTS task_receipt_watch_update AFTER UPDATE ON session_records WHEN NEW.collection='taskOperations'
               BEGIN UPDATE task_receipt_import_watch SET dirty=1 WHERE dirty=0; END;
-            CREATE TRIGGER IF NOT EXISTS task_receipt_watch_insert AFTER INSERT ON state_documents WHEN NEW.kind='browser_session_state'
+            CREATE TRIGGER IF NOT EXISTS task_receipt_watch_insert AFTER INSERT ON session_records WHEN NEW.collection='taskOperations'
               BEGIN UPDATE task_receipt_import_watch SET dirty=1 WHERE dirty=0; END;").map_err(|_| STORE_ERROR)?;
         tx.commit().map_err(|_| STORE_ERROR)?;
     }
@@ -47,10 +47,9 @@ pub(super) fn prepare(db: &mut Connection) -> Result<bool, String> {
         .map_err(|_| STORE_ERROR)?;
     let snapshot: Option<String> = if dirty {
         tx.query_row(
-            "SELECT group_concat(json_array(t.key,o.key,json(o.value)),char(10))
-            FROM state_documents d,json_each(d.json,'$.taskOperations') t,json_each(t.value) o
-            WHERE d.kind='browser_session_state' AND NOT EXISTS(
-              SELECT 1 FROM task_receipt_lifetimes l WHERE l.task_id=t.key AND l.request_id=o.key)",
+            "SELECT group_concat(json_array(o.owner,o.key,json(o.json)),char(10))
+            FROM session_records o WHERE o.collection='taskOperations' AND o.key<>'' AND NOT EXISTS(
+              SELECT 1 FROM task_receipt_lifetimes l WHERE l.task_id=o.owner AND l.request_id=o.key)",
             [],
             |r| r.get(0),
         )

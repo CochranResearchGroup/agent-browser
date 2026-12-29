@@ -186,7 +186,7 @@ fn call(request: Value) -> Value {
     crate::mcp::handle_jsonrpc_line(&request.to_string(), "unused").unwrap()
 }
 fn read_control() -> Value {
-    serde_json::from_slice(&std::fs::read(control::path("browser").unwrap()).unwrap()).unwrap()
+    serde_json::to_value(control::read("browser").unwrap()).unwrap()
 }
 #[test]
 fn terminal_control611_public_reconcile_preserves_original_without_human_return() {

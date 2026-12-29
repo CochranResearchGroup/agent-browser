@@ -8,14 +8,13 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from known_desktop_dashboard_performance import DashboardSelections
+from session_state_store import load_state
 
 if __name__ == '__main__':
     fixture = json.load(sys.stdin)
     database = Path(fixture['home']) / 'service/runtime.sqlite3'
     with sqlite3.connect(database) as db:
-        state = json.loads(db.execute(
-            "select json from state_documents where kind='browser_session_state'"
-        ).fetchone()[0])
+        state = load_state(db)
     first = fixture['tasks'][0]
     desktop = state['browsers'][first['browserId']]['desktop']['desktop_id']
     benchmark = DashboardSelections({'assignment': {'desktopId': desktop}}, None)

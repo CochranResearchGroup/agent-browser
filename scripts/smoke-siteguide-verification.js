@@ -71,7 +71,7 @@ try {
   const binding=JSON.parse(execFileSync('/usr/bin/python3',['-c',`
 import json,sqlite3,sys
 connection=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True)
-state=json.loads(connection.execute("SELECT json FROM state_documents WHERE kind='browser_session_state'").fetchone()[0])
+state=json.loads(connection.execute("SELECT json FROM selection_live WHERE kind='browser_session_state'").fetchone()[0])
 tab=state['tabs'][sys.argv[2]]
 print(json.dumps({'endpoint':state['browsers'][tab['browserId']]['cdpEndpoint'],'targetId':tab['targetId']}))
 `,join(context.agentHome,'service','runtime.sqlite3'),alice.tabId],{encoding:'utf8'}));

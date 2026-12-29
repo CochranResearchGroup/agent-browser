@@ -25,6 +25,8 @@ Read [Profile startup, recovery and handoff context](references/cli-and-service.
 
 ## MCP task workflow
 
+Reconnect MCP after a host upgrade.
+
 Read [Chromium popup handling](references/cli-and-service.md#chromium-popup-handling).
 
 Writer custody survives executable unlink.

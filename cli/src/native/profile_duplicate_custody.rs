@@ -1,5 +1,7 @@
 //! Runtime SQLite custody for stopped-source duplication. This adapter never
 //! infers clean shutdown from missing inventory and is not a public wire API.
+use crate::native::browser_session_store::session_records;
+
 use super::profile_duplicate_copy::{DuplicateProfile, SourceProfile};
 use agent_browser_service_model::{
     BrowserLaunchCustodyRecord, BrowserSessionState, RecordedProcessIdentity,
@@ -185,7 +187,8 @@ impl SourceCustody {
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(|_| "profile_duplicate_runtime_unavailable")?;
-        if !(2..=crate::native::browser_session_store::BROWSER_RUNTIME_DATABASE_MAX_SCHEMA)
+        if !(crate::native::browser_session_store::BROWSER_RUNTIME_DATABASE_RECORD_SCHEMA
+            ..=crate::native::browser_session_store::BROWSER_RUNTIME_DATABASE_MAX_SCHEMA)
             .contains(&version)
         {
             return Err("profile_duplicate_runtime_schema_unsupported".into());
@@ -196,11 +199,7 @@ impl SourceCustody {
         if observe_original(evidence.original.pid) != OriginalProcessState::Absent {
             return Err("profile_duplicate_original_exit_readback_required".into());
         }
-        let state: BrowserSessionState = load_document(
-            &connection,
-            "browser_session_state",
-            BROWSER_SESSION_STATE_SCHEMA_V1,
-        )?;
+        let state = load_session(&connection)?;
         if state
             .browsers
             .values()
@@ -362,11 +361,7 @@ impl SourceCustody {
                         _ => return Err("browser_build_mode_invalid".into()),
                     }
                 }
-                let mut state: BrowserSessionState = load_document(
-                    &self.connection,
-                    "browser_session_state",
-                    BROWSER_SESSION_STATE_SCHEMA_V1,
-                )?;
+                let mut state = load_session(&self.connection)?;
                 if state
                     .profile_executables
                     .contains_key(&profile.destination.id)
@@ -381,7 +376,7 @@ impl SourceCustody {
                     profile.destination.id.clone(),
                     configuration.executable.into(),
                 );
-                self.connection.execute("UPDATE state_documents SET json=?1 WHERE kind='browser_session_state' AND schema_version=?2",params![serde_json::to_string(&state).map_err(|_|"profile_duplicate_state_encode_failed")?,BROWSER_SESSION_STATE_SCHEMA_V1]).map_err(|_|"profile_duplicate_state_write_failed")?;
+                save_session(&self.connection, &state)?;
             }
             profiles.insert(profile.destination.id.clone(), entry);
             self.connection.execute("UPDATE state_documents SET json=?1 WHERE kind='browser_profile_catalog' AND schema_version='agent-browser.browser-profile-catalog.v1'",[self.catalog.to_string()]).map_err(|_| "profile_duplicate_catalog_write_failed")?;
@@ -411,6 +406,27 @@ impl Drop for SourceCustody {
         }
     }
 }
+/// Read and write the exact stored state. This adapter owns its transaction
+/// and does not archive or project history.
+pub(super) fn load_session(connection: &Connection) -> Result<BrowserSessionState, String> {
+    let (schema, state) = session_records::load(connection)
+        .map_err(|_| "profile_duplicate_runtime_document_invalid")?
+        .ok_or("profile_duplicate_runtime_document_unavailable")?;
+    if schema != BROWSER_SESSION_STATE_SCHEMA_V1 {
+        return Err("profile_duplicate_runtime_document_schema_unsupported".into());
+    }
+    serde_json::from_value(state).map_err(|_| "profile_duplicate_runtime_document_invalid".into())
+}
+
+pub(super) fn save_session(
+    connection: &Connection,
+    state: &BrowserSessionState,
+) -> Result<(), String> {
+    let state = serde_json::to_value(state).map_err(|_| "profile_duplicate_state_encode_failed")?;
+    session_records::save(connection, BROWSER_SESSION_STATE_SCHEMA_V1, state)
+        .map_err(|_| "profile_duplicate_state_write_failed".into())
+}
+
 pub(super) fn load_document<T: serde::de::DeserializeOwned>(
     connection: &Connection,
     kind: &str,
@@ -463,7 +479,8 @@ pub fn publish_recovered_copy(
     let version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|_| "profile_duplicate_runtime_unavailable")?;
-    if !(2..=crate::native::browser_session_store::BROWSER_RUNTIME_DATABASE_MAX_SCHEMA)
+    if !(crate::native::browser_session_store::BROWSER_RUNTIME_DATABASE_RECORD_SCHEMA
+        ..=crate::native::browser_session_store::BROWSER_RUNTIME_DATABASE_MAX_SCHEMA)
         .contains(&version)
     {
         return Err("profile_duplicate_runtime_schema_unsupported".into());
