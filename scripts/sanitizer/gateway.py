@@ -450,7 +450,7 @@ def serve_command_connection(client, dispatch):
     dispatch(json.loads(line), deliver)
 
 
-def serve(path, session, stop, *, ready=None, on_ready=None, close_on_stop=False):
+def serve(path, session, stop, *, ready=None, on_ready=None, close_on_stop=False, on_tick=None):
     """Run on the browser thread and announce a bound listener before accepting commands."""
     with ExitStack() as lifetime:
         if close_on_stop:
@@ -469,6 +469,8 @@ def serve(path, session, stop, *, ready=None, on_ready=None, close_on_stop=False
             ready.set()
         server.settimeout(0.2)
         while not stop.is_set():
+            if on_tick is not None:
+                on_tick()
             try:
                 client, _ = server.accept()
             except TimeoutError:

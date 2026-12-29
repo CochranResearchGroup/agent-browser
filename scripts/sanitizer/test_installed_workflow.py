@@ -27,17 +27,16 @@ from sanitizer_client import redeem
 from sanitizer_editor import Client
 from sanitizer_editor.web import standalone_editor
 
-from codex_host import CodexStatusFrontend, OperatorPeer
-from delegation import Binding, DelegationStore, serve_operator_cli
-from gateway import Runtime, Session
-from lifecycle import Admission, BrowserTask, Lifecycle, TaskIdentity, serve
+from codex_host import OperatorPeer
+from dependency import OwnerUnavailable
+from supervisor import BrowserLease, Supervisor
+from delegation import DelegationStore, serve_operator_cli
+from lifecycle import Admission, TaskIdentity
 from operator_status import OperatorSettings
 from overrides import stable_time_bounds
-from protected import BrowserHost
 from settings import SettingsStore
 import test_clients
 from test_clients import start_process
-from trusted_host import HostedTask
 
 
 ORIGIN = "https://editor.test"
@@ -176,10 +175,17 @@ class InstalledWorkflow(unittest.TestCase):
             journal = DelegationStore(root / "journal")
             deadline = stable_time_bounds()[1] + 180
             operator = lifetime.enter_context(OperatorPeer(OWNER, pid=os.getpid(), uid=os.geteuid()))
-            frontends = []
             live = Event()
             live.set()
-            runtime = Runtime(isolated=live.is_set, settings=settings.store)
+            inventory = root / "inventory.json"
+            inventory.touch(mode=0o600)
+            inventory.write_text(json.dumps({
+                "schema": "agent-browser.sanitizer-inventory.v1", "owner": OWNER,
+                "generation": 1, "asbaApplication": peer.app,
+                "consumers": [{"name": name, "protocols": [1]} for name in (peer.app, "agent-browser")],
+                "active": {"revision": "a" * 40, "protocol": 1, "editorSocket": str(root / "manage"),
+                           "serviceUid": os.geteuid()}, "previous": None,
+            }))
             launched, final = [], []
 
             def launch(request):
@@ -238,38 +244,32 @@ class InstalledWorkflow(unittest.TestCase):
                     browser.close()
                     return not browser.is_connected() and process_generation(binding.process_pid) != generation
 
-                host = BrowserHost(active, Identity("host", OWNER, "agent-browser", task_id),
-                                   page, endpoint, lambda url, title: (url, title) == (URL, TITLE))
-                task = Session(PROFILE, ordinary, runtime=runtime, host=host)
-                authority = HostedTask(
-                    journal, Binding(OWNER, request.agent, request.task_key, task_id, PROFILE),
-                    task, binary=self.cli, task_deadline=deadline, settings=settings,
-                )
-                frontend = CodexStatusFrontend(
-                    authority, operator, codex=os.environ["P319_WORKFLOW_CODEX"], cwd=root,
-                    env={"PATH": os.environ["PATH"]},
-                    launch_isolated=lambda *a, **v: self.fail("No model process required for this operator control"),
-                )
-                frontends.append(frontend)
-                return BrowserTask(binding, task, verify, close, authority=authority)
+                return BrowserLease(binding, page, ordinary, lambda url, title: (url, title) == (URL, TITLE),
+                                    verify, close)
 
             stop, ready = Event(), Event()
             def spawn_agent(args, **kwargs):
                 return subprocess.Popen([*sandbox, *args], **kwargs)
 
-            lifecycle = Lifecycle(admission, launch=launch, isolated=live.is_set, spawn_agent=spawn_agent)
+            host = Supervisor(
+                admission, operator=operator, inventory=inventory, generation=1, broker=active,
+                endpoint=endpoint, settings=settings, journal=journal, binary=self.cli, deadline=deadline,
+                codex=os.environ["P319_WORKFLOW_CODEX"], cwd=root, env={"PATH": os.environ["PATH"]},
+                launch_isolated=lambda *a, **v: self.fail("Unexpected model launch"),
+                launch_browser=launch, isolated=live.is_set, spawn_agent=spawn_agent,
+            )
 
             def workflow():
                 try:
                     self.assertTrue(ready.wait(5), "Task listener did not mount")
                     self.exercise_workflow(sandbox, seat, settings, editor, redemption, endpoint,
-                                           active, initial, admission, frontends, asba)
+                                           active, initial, admission, host, asba, inventory)
                 finally:
                     stop.set()
 
             with ThreadPoolExecutor(1) as supervisor:
                 result = supervisor.submit(workflow)
-                serve(seat, lifecycle, stop, ready=ready)
+                host.serve(seat, stop, ready=ready)
                 result.result()
             live.clear()
             self.assertEqual(len(launched), 1, "CLI and MCP share one actual browser")
@@ -305,7 +305,7 @@ class InstalledWorkflow(unittest.TestCase):
         return json.loads(run.stdout)["result"]
 
     def exercise_workflow(self, sandbox, seat, settings, editor, redemption, endpoint, active,
-                          initial, admission, frontends, asba):
+                          initial, admission, host, asba, inventory):
         command = [*sandbox, str(self.cli)]
         query = test_clients.ClientParity().rpc
 
@@ -319,6 +319,19 @@ class InstalledWorkflow(unittest.TestCase):
                 self.assertNotIn(MARKER, reply.stdout + reply.stderr)
             return message["data"]
 
+        approved = json.loads(inventory.read_text())
+        for expected, deployment in (
+            ("absent", None),
+            ("incompatible", dict(approved["active"], protocol=2)),
+            ("unreachable", dict(approved["active"], editorSocket=str(inventory.parent / "missing"))),
+        ):
+            inventory.write_text(json.dumps(dict(approved, active=deployment)))
+            before = cli("sanitizer", "status")
+            self.assertEqual((before["installation"], before["effectivePolicy"]), (expected, "unresolved"))
+        inventory.write_text(json.dumps(approved))
+        discovery = cli("sanitizer", "status")
+        self.assertEqual(discovery["installation"], "compatible")
+        self.assertEqual(discovery["effectivePolicy"], "unresolved")
         # The agent seat cannot use the owner's control even when it knows the CLI grammar.
         cli("sanitizer", "settings", "master", "off", "--operator", denied=True)
         previous = self.operator(settings)
@@ -346,6 +359,12 @@ class InstalledWorkflow(unittest.TestCase):
                 "serviceName": admission.service, "agentName": admission.agent, "taskName": admission.name,
             })
             task_id = first["taskId"]
+            selected = host.dispatch(lambda owner: owner.selection("viewer-1"))
+            self.assertEqual((selected.owner, selected.browser, selected.session, selected.profile,
+                              selected.page_key[0]), (OWNER, first["browserId"], task_id, PROFILE,
+                                                      first["targetId"]))
+            self.assertEqual(host.dispatch(lambda owner: owner.operator_session()[0].binding),
+                             {"owner": OWNER, "browserId": first["browserId"], "tabId": first["tabId"]})
             task = {"taskId": task_id}
             evaluation = task | {"action": "evaluate", "params": {"script": EVALUATE}}
             fields = ("taskId", "profileId", "browserId", "tabId", "targetId", "briefing")
@@ -431,7 +450,7 @@ class InstalledWorkflow(unittest.TestCase):
 
             # A verified direct turn delegates only this task, with the same CLI
             # and MCP already connected. No additional confirmation or model executes.
-            frontend, = frontends
+            frontend = host.frontend()
 
             def turn(event, text):
                 caller, listener = socket.socketpair()
@@ -489,6 +508,8 @@ class InstalledWorkflow(unittest.TestCase):
             self.assertEqual(len(self.operator(settings)["temporaryOverrides"]), 1)
             self.assertEqual(call("browser_close", task)["disposition"], "browser_closed")
             self.assertEqual(self.operator(settings)["temporaryOverrides"], [])
+            with self.assertRaises(OwnerUnavailable):
+                host.dispatch(lambda owner: owner.selection("viewer-1"))
             self.assertEqual(turn("closed", instruction), {"refused": True})
             self.assertTrue(cli("close", task_id)["closed"])
             call("browser_continue", task, denied=True)

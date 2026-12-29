@@ -32,7 +32,36 @@ the gateway when integration is disabled.
 
 ## Supervise a disposable task from Open to Close
 
-The authenticated supervisor supplies a fresh, private `XDG_RUNTIME_DIR`
+Use `supervisor.Supervisor` in the authenticated shared service for an
+installed disposable seat. The service owner supplies the active ASBA broker,
+redemption endpoint, private inventory and matching deployment generation.
+Both applications must appear in the inventory. Pass the pinned operator
+peer, admission, isolated process launchers, Codex executable, installed CLI,
+settings and delegation journal from that same owner. Do not infer ownership
+from a socket name. The browser owner returns a `BrowserLease` with the
+Playwright page, a live process and target verifier, authorized page scope,
+ordinary operations and an exact close callback.
+
+Run `supervisor.serve(seat, stop, ready=ready)` on the browser thread.
+Check `agent-browser sanitizer status` before Open to read installation
+health. Tab policy stays unresolved until Open. A change to the admitted
+inventory fences the session. Stop the listener and retire the seat before
+admitting the replacement. Direct operator settings remain available from
+the owner’s independent settings service.
+
+After authentication, operator adapters on other threads use
+`supervisor.dispatch(operation)` with a trusted local function. Inside that
+function read `owner.operator_session()` for OperatorStatus and the Codex
+frontend, or `owner.selection(epoch)` for ViewerSelection. Validate the
+actual selected browser and tab against the authenticated surface on every
+request. Obtain the epoch from the viewer lease owner and advance it on
+selection change or reconnect. Compare a fresh selection before publishing
+a preview. Keep page keys and session objects private. The Codex turn
+listener uses `supervisor.frontend()` and independently checks the process
+peer. A timeout leaves the outcome unknown. Do not repeat a mutation.
+
+The lower-level lifecycle is available for browser owners with their own
+composition. The authenticated supervisor supplies a fresh, private `XDG_RUNTIME_DIR`
 for one isolated client seat and constructs `Lifecycle(Admission(...),
 launch=..., isolated=...)`. The enrollment binds the application, executing
 agent, task key, expected initial URL and stable disposable profile before
