@@ -339,6 +339,7 @@ class InstalledDashboard(unittest.TestCase):
             try:
                 context = browser.new_context(ignore_https_errors=True)
                 context.set_default_timeout(10000)
+                context.set_default_navigation_timeout(30000)
 
                 def fixture_network(route):
                     parts = urlsplit(route.request.url)
