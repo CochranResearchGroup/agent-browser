@@ -527,3 +527,75 @@ fn retention_classification_uses_history_metadata_without_payloads() {
     .unwrap();
     active::Active::load(&db, revision, &clock(3)).unwrap();
 }
+
+#[test]
+fn cold_retention_reads_history_metadata_without_seeking_each_payload() {
+    let rows: Vec<_> = (0..512)
+        .map(|i| json!({"visitedAtMs":DAY+i, "url": "x".repeat(1024)}))
+        .collect();
+    let db = fixture(json!({"navigationHistory": rows}));
+    let revision = active::revision(&db).unwrap();
+    fn hits(db: &Connection) -> i32 {
+        let (mut value, mut high) = (0, 0);
+        // SAFETY: the live connection and both counters outlive the synchronous call.
+        let rc = unsafe {
+            rusqlite::ffi::sqlite3_db_status(
+                db.handle(),
+                rusqlite::ffi::SQLITE_DBSTATUS_CACHE_HIT,
+                &mut value,
+                &mut high,
+                0,
+            )
+        };
+        assert_eq!(rc, rusqlite::ffi::SQLITE_OK);
+        value
+    }
+    let start = hits(&db);
+    active::Active::load(&db, revision, &clock(3)).unwrap();
+    let pages = hits(&db) - start;
+    // An index scan should visit fewer pages than there are history entries.
+    assert!(
+        pages < 512,
+        "512 history entries required {pages} page visits"
+    );
+}
+
+#[test]
+fn retention_index_keeps_only_the_pins_and_timestamp_needed_by_each_kind() {
+    let db = fixture(json!({}));
+    let payload = json!({
+        "id": "summary", "tabId": "tab", "browserId": "browser", "sessionId": "session",
+        "visitedAtMs": 1, "lastVisitedAtMs": 2, "endedAtMs": 3, "closedAtMs": 4,
+        "url": "https://example.invalid/é"
+    })
+    .to_string();
+    for (kind, mut expected) in [
+        ("sessionHistory", json!({"id":"summary","endedAtMs":3})),
+        ("tabHistory", json!({"id":"summary","closedAtMs":4})),
+        ("navigationDailySummaries", json!({"lastVisitedAtMs":2})),
+        (
+            "navigationHistory",
+            json!({"tabId":"tab","browserId":"browser","sessionId":"session","visitedAtMs":1}),
+        ),
+    ] {
+        db.execute(
+            "INSERT INTO session_history_rows(collection,owner,ordinal,json) VALUES(?1,'',7,?2)",
+            params![kind, payload],
+        )
+        .unwrap();
+        let facts: String = db
+            .query_row(
+                "SELECT facts FROM session_history_rows WHERE collection=?1",
+                [kind],
+                |row| row.get(0),
+            )
+            .unwrap();
+        expected["ordinal"] = json!(7);
+        expected["bytes"] = json!(payload.len());
+        assert_eq!(
+            serde_json::from_str::<Value>(&facts).unwrap(),
+            expected,
+            "{kind}"
+        );
+    }
+}
