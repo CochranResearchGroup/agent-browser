@@ -535,13 +535,13 @@ fn cold_retention_reads_history_metadata_without_seeking_each_payload() {
         .collect();
     let db = fixture(json!({"navigationHistory": rows}));
     let revision = active::revision(&db).unwrap();
-    fn hits(db: &Connection) -> i32 {
+    fn counter(db: &Connection, metric: i32) -> i32 {
         let (mut value, mut high) = (0, 0);
         // SAFETY: the live connection and both counters outlive the synchronous call.
         let rc = unsafe {
             rusqlite::ffi::sqlite3_db_status(
                 db.handle(),
-                rusqlite::ffi::SQLITE_DBSTATUS_CACHE_HIT,
+                metric,
                 &mut value,
                 &mut high,
                 0,
@@ -550,9 +550,15 @@ fn cold_retention_reads_history_metadata_without_seeking_each_payload() {
         assert_eq!(rc, rusqlite::ffi::SQLITE_OK);
         value
     }
-    let start = hits(&db);
+    // Count pager lookups, including uncached pages. This measures SQLite
+    // work, not physical I/O (direct overflow reads can bypass the cache).
+    let page_accesses = || {
+        counter(&db, rusqlite::ffi::SQLITE_DBSTATUS_CACHE_HIT)
+            + counter(&db, rusqlite::ffi::SQLITE_DBSTATUS_CACHE_MISS)
+    };
+    let start = page_accesses();
     active::Active::load(&db, revision, &clock(3)).unwrap();
-    let pages = hits(&db) - start;
+    let pages = page_accesses() - start;
     // An index scan should visit fewer pages than there are history entries.
     assert!(
         pages < 512,
