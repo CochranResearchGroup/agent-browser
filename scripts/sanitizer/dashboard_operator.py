@@ -34,12 +34,13 @@ class DashboardTarget:
 class DashboardOperator:
     """Serve the existing private operator socket from an authenticated host.
 
-    The selection callback runs on the browser thread. It must read the current
-    owner-controlled workspace selection, with a new epoch on reconnect or
-    replacement. It receives no requested IDs, headers, or page content.
+    Dispatch runs the operation on the workspace's selected supervisor.
+    The selection callback runs on that browser thread. It must read the
+    current owner-controlled selection, with a new epoch on reconnect or
+    replacement. Neither callback receives requested IDs or page content.
     """
 
-    def __init__(self, owner, supervisor, selected, *, editor_origin, settings=None, setup=None):
+    def __init__(self, owner, dispatch, selected, *, editor_origin, settings=None, setup=None):
         url = urlsplit(editor_origin)
         if (url.scheme != "https" or not url.hostname or url.username is not None
                 or url.password is not None or editor_origin != f"https://{url.netloc}"):
@@ -48,8 +49,10 @@ class DashboardOperator:
             raise ValueError("settings owner mismatch")
         if setup is not None and setup.binding["owner"] != owner:
             raise ValueError("setup owner mismatch")
+        if not callable(dispatch) or not callable(selected):
+            raise ValueError("workspace owner dispatch and selection are required")
         self.owner = owner
-        self.supervisor = supervisor
+        self.dispatch = dispatch
         self.selected = selected
         self.editor_origin = editor_origin
         self.settings = settings
@@ -98,7 +101,7 @@ class DashboardOperator:
             return {"result": result}
 
         try:
-            return self.supervisor.dispatch(read)
+            return self.dispatch(read)
         except Exception:
             return {"refused": True}
 
@@ -125,7 +128,7 @@ class DashboardOperator:
         def current(request, identity):
             context = context_for(request, identity)
             try:
-                return self.supervisor.dispatch(lambda owner: resolve(owner, context))[0]
+                return self.dispatch(lambda owner: resolve(owner, context))[0]
             except Exception:
                 raise denied() from None
 
@@ -157,7 +160,7 @@ class DashboardOperator:
             bound = current(request, identity)
             error = HTTPException(409, "Comparison unavailable", headers=PRIVATE_HEADERS)
             try:
-                result = self.supervisor.dispatch(lambda owner: capture(owner, context))
+                result = self.dispatch(lambda owner: capture(owner, context))
             except Exception:
                 raise error from None
             if current(request, identity) != bound:

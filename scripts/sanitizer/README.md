@@ -176,10 +176,11 @@ preceding linked version.
 ## Bind the dashboard shield to the current tab
 
 In the authenticated workspace owner, construct
-`DashboardOperator(owner, supervisor, selected, editor_origin=..., settings=..., setup=...)`.
+`DashboardOperator(owner, dispatch, selected, editor_origin=..., settings=..., setup=...)`.
 Serve it through `gateway.serve` on the existing private operator socket.
-Supply `selected()` from the workspace owner's live selection. It runs on
-the browser thread and returns a `DashboardTarget` containing the verified
+Use `supervisor.dispatch` for one seat. For multiple seats, have the workspace
+owner dispatch to the current selection's supervisor. Supply `selected()`
+from that owner on the browser thread. It returns a `DashboardTarget` with the verified
 browser, tab, task, CDP target and durable profile identifiers, plus the
 owner's selection epoch. Clear the selection when the workspace has no
 live tab. Advance the epoch on reconnect and on each selection change,

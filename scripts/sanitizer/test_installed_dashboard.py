@@ -244,7 +244,7 @@ class InstalledDashboard(unittest.TestCase):
             editor_ticket = secrets.token_hex(16)
             editor_origin = lifetime.enter_context(operator_ingress(http, {}, root,
                                                                     operator_cookie=editor_ticket))
-            dashboard = DashboardOperator(OWNER, host, lambda: scope.get("selected"),
+            dashboard = DashboardOperator(OWNER, host.dispatch, lambda: scope.get("selected"),
                                           editor_origin=editor_origin, settings=settings, setup=setup)
             dashboard.mount(app, client, principal)
             operator_stop, operator_ready = Event(), Event()

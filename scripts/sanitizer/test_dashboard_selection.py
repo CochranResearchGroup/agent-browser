@@ -32,7 +32,7 @@ class DashboardSelectionTest(unittest.TestCase):
                 return ViewerSelection("owner", "browser", "agent-browser", "task", "profile",
                                        document, generation)
 
-        dashboard = DashboardOperator("owner", Supervisor(), lambda: selected,
+        dashboard = DashboardOperator("owner", Supervisor().dispatch, lambda: selected,
                                       editor_origin="https://editor.test")
         app = FastAPI()
 
