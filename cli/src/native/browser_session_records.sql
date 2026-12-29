@@ -24,15 +24,30 @@ CREATE INDEX session_native_bindings ON session_records(
     json_extract(json,'$.nativeObservation.providerTarget.desktopId'))
     WHERE collection='remoteViewTabHandoffs' AND json_extract(json,'$.targetExpired') IS NOT 1;
 CREATE TABLE session_metadata(kind TEXT PRIMARY KEY, schema_version TEXT NOT NULL, shape TEXT NOT NULL) WITHOUT ROWID;
+-- With a rowid, SQLite can defer the payload lookup for indexed virtual
+-- facts. WITHOUT ROWID forces a primary-key seek for every retention entry.
+-- The primary key index also counts unchanged prefixes without reading JSON.
 CREATE TABLE session_history_rows(
     collection TEXT NOT NULL, owner TEXT NOT NULL, ordinal INTEGER NOT NULL,
     json TEXT NOT NULL,
-    facts TEXT GENERATED ALWAYS AS (json_object('ordinal',ordinal,'bytes',length(CAST(json AS BLOB)),
-             'id',json_extract(json,'$.id'),'tabId',json_extract(json,'$.tabId'),
-             'browserId',json_extract(json,'$.browserId'),'sessionId',json_extract(json,'$.sessionId'),
-             'visitedAtMs',json_extract(json,'$.visitedAtMs'),'lastVisitedAtMs',json_extract(json,'$.lastVisitedAtMs'),
-             'endedAtMs',json_extract(json,'$.endedAtMs'),'closedAtMs',json_extract(json,'$.closedAtMs'))) VIRTUAL,
-    PRIMARY KEY(collection,owner,ordinal)) WITHOUT ROWID;
+    -- Only navigation recovery compares the full tab/session/browser identity.
+    -- Keep the indexed fields in sync with Kind::time_field and required_navigation.
+    facts TEXT GENERATED ALWAYS AS (CASE collection
+        WHEN 'sessionHistory' THEN json_object(
+            'ordinal',ordinal,'bytes',length(CAST(json AS BLOB)),
+            'id',json_extract(json,'$.id'),'endedAtMs',json_extract(json,'$.endedAtMs'))
+        WHEN 'tabHistory' THEN json_object(
+            'ordinal',ordinal,'bytes',length(CAST(json AS BLOB)),
+            'id',json_extract(json,'$.id'),'closedAtMs',json_extract(json,'$.closedAtMs'))
+        WHEN 'navigationDailySummaries' THEN json_object(
+            'ordinal',ordinal,'bytes',length(CAST(json AS BLOB)),
+            'lastVisitedAtMs',json_extract(json,'$.lastVisitedAtMs'))
+        WHEN 'navigationHistory' THEN json_object(
+            'ordinal',ordinal,'bytes',length(CAST(json AS BLOB)),
+            'tabId',json_extract(json,'$.tabId'),'browserId',json_extract(json,'$.browserId'),
+            'sessionId',json_extract(json,'$.sessionId'),'visitedAtMs',json_extract(json,'$.visitedAtMs'))
+        END) VIRTUAL,
+    PRIMARY KEY(collection,owner,ordinal));
 -- A covering index lets retention classify dates, pins and sizes without
 -- loading URLs, artifact references or terminal record payloads.
 CREATE INDEX session_history_retention ON session_history_rows(
@@ -117,8 +132,6 @@ CREATE TABLE browser_control(browser TEXT PRIMARY KEY, header TEXT NOT NULL) WIT
 CREATE TABLE browser_control_audit(browser TEXT PRIMARY KEY REFERENCES browser_control(browser), audit TEXT NOT NULL);
 CREATE TABLE browser_flights(browser TEXT NOT NULL, request TEXT NOT NULL, state TEXT, owner TEXT,
     PRIMARY KEY(browser,request), FOREIGN KEY(browser) REFERENCES browser_control(browser)) WITHOUT ROWID;
--- The short ordinal index counts the unchanged prefix without reading payloads.
-CREATE INDEX history_positions ON session_history_rows(collection,owner,ordinal);
 CREATE TRIGGER change_session_history_rows_insert AFTER INSERT ON session_history_rows
     BEGIN INSERT INTO session_changes(collection,owner,key)
         VALUES(NEW.collection,NEW.owner,NEW.ordinal); END;
