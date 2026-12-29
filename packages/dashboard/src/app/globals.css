@@ -5841,7 +5841,7 @@ button {
 .native-workspace-toolbar .sanitizer-shield[data-tone="blocked"] { color: #fca5a5; }
 .native-workspace-toolbar .sanitizer-shield[data-tone="unknown"] { color: #dedee5; }
 .sanitizer-panel .sanitizer-sections { display: flex; height: auto; width: 100%; flex-wrap: wrap; gap: 4px; }
-.sanitizer-panel .sanitizer-sections button { flex: 0 0 auto; white-space: normal; text-align: left; }
+.sanitizer-panel .sanitizer-sections button { flex: 0 0 auto; height: auto; min-height: 36px; white-space: normal; text-align: left; }
 .sanitizer-panel .sanitizer-sections button[aria-selected="true"] { border-color: #93c5fd; background: #26364b; }
 .sanitizer-panel dl { display: grid; gap: 4px; margin: 8px 0; }
 .sanitizer-panel dl div { display: flex; flex-wrap: wrap; gap: 0 10px; }

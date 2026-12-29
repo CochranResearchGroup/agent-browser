@@ -398,6 +398,14 @@ class InstalledDashboard(unittest.TestCase):
                 preview.close()
 
                 page.get_by_role("tab", name="Rules and lists").click()
+                tabs = page.get_by_role("tablist", name="Sanitizer sections")
+                for width in (390, 768, 1280):
+                    page.set_viewport_size({"width": width, "height": 720})
+                    bottom = tabs.bounding_box()
+                    for tab in tabs.get_by_role("tab").all():
+                        box = tab.bounding_box()
+                        self.assertLessEqual(box["y"] + box["height"], bottom["y"] + bottom["height"] + 1,
+                                             f"Tab overlaps the panel at width {width}")
                 editor_link = page.get_by_role("link", name="Open Sanitizer editor")
                 expect(editor_link).to_have_attribute("href", protected["editorUrl"])
                 with page.expect_popup() as opened:

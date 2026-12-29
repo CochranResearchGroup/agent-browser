@@ -10,10 +10,12 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sanitizer.agent_browser import _snapshot
 from sanitizer.delivery import OFF, ON, Refused
+from sanitizer.management import Management
 from sanitizer_editor.web import mount_editor
 from starlette.concurrency import run_in_threadpool
 
 from images import _activation
+from protected import profile_scope
 
 
 PRIVATE_HEADERS = {
@@ -158,7 +160,7 @@ def mount_context_editor(router, client, principal, prefix, current):
 
     def metadata(request, identity):
         bound = current(request, identity)
-        return {"context": "browser", "profile_id": bound.profile,
+        return {"context": "browser", **profile_scope(bound.profile),
                 "page": {"url": bound.page_key[-2], "title": bound.page_key[-1]}}
 
     mount_editor(router, contextual_client, contextual_owner, prefix=prefix,
@@ -210,10 +212,12 @@ def compare(session, client, selection=None):
         if version.rsplit(":", 1)[-1] not in (ON, OFF):
             raise Refused()
         page = {"url": key[-2], "title": key[-1]}
-        snapshot = _snapshot(cdp)
-        check()
-        dom = host.page.locator("body").inner_text(timeout=2000)
-        check()
+        full_compare = hasattr(Management, "_compare")
+        if full_compare:
+            snapshot = _snapshot(cdp)
+            check()
+            dom = host.page.locator("body").inner_text(timeout=2000)
+            check()
         image = cdp.send("Page.captureScreenshot", {
             "format": "png", "captureBeyondViewport": False, "fromSurface": True,
         })["data"]
@@ -222,19 +226,26 @@ def compare(session, client, selection=None):
         def compare_capture(**fields):
             return client("compare", revision=revision, environment=environment,
                           app=host.identity.app, context="browser", page=page,
-                          profile_id=session.profile, **fields)
+                          **profile_scope(session.profile), **fields)
 
         output = {}
-        for name, original, variants in (
-            ("dom", dom, compare_capture(text=dom)),
-            ("snapshot", snapshot, _compare_snapshot(compare_capture, snapshot)),
-            ("image", image, compare_capture(image=image)),
-        ):
+        if full_compare:
+            comparisons = [
+                ("dom", dom, compare_capture(text=dom)),
+                ("snapshot", snapshot, _compare_snapshot(compare_capture, snapshot)),
+                ("image", image, compare_capture(image=image)),
+            ]
+        else:
+            # The original service compares a single authorized screenshot.
+            variants = client("compare-current", revision=revision, environment=environment,
+                              app=host.identity.app, page=page, image=image)
+            comparisons = [("image", image, variants)]
+        for name, original, variants in comparisons:
             active, draft = variants["active"], variants["draft"]
             output[name] = dict(original=original, active=active.get("sanitized"),
                                 draft=draft.get("sanitized"), activeMatches=active["matches"],
-                                draftMatches=draft["matches"], activeMs=active["elapsed_ms"],
-                                draftMs=draft["elapsed_ms"])
+                                draftMatches=draft["matches"], activeMs=active.get("elapsed_ms"),
+                                draftMs=draft.get("elapsed_ms"))
         if (client("read", environment=environment)["revision"] != revision
                 or session.host is not host):
             raise Refused()
@@ -259,6 +270,8 @@ def _render(data, editor_url="/editor"):
              f'<h1>Compare protections</h1><a href="{escape(editor_url)}">Open Sanitizer editor</a>',
              f'<p>Processing upper bound {float(data["elapsedUpperMs"]):.1f} ms</p>']
     for name, title in (("dom", "DOM"), ("snapshot", "Accessibility snapshot"), ("image", "Screenshot")):
+        if name not in data:
+            continue
         group = data[name]
         parts.append(f'<h2>{title}</h2><div class="comparison">')
         for label in ("original", "active", "draft"):
@@ -272,7 +285,8 @@ def _render(data, editor_url="/editor"):
             else:
                 parts.append("<pre>" + escape(json.dumps(value, ensure_ascii=False, indent=2)) + "</pre>")
             if label != "original":
-                parts.append(f'<p>Processing time {group[label + "Ms"]:.1f} ms</p>')
+                if group[label + "Ms"] is not None:
+                    parts.append(f'<p>Processing time {group[label + "Ms"]:.1f} ms</p>')
                 parts.append(f'<details><summary>{label.title()} rule matches</summary><pre>' +
                              escape(json.dumps(group[label + "Matches"])) + "</pre></details>")
             parts.append("</section>")

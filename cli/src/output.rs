@@ -8583,6 +8583,7 @@ Environment:
                                      Never repeat an uncertain action.
   AGENT_BROWSER_SANITIZER_SOCKET  Supervised Unix socket. Use sanitizer status,
                                   snapshot, click @e1 or screenshot (inline JSON).
+                                  Site rules work without profile-specific masking.
                                   Use retained read ID with an owner-issued retained record ID.
                                   Use sanitizer status --delegation-id ID for a host-issued grant.
                                   Private session only: sanitizer original CAPTURE-ID --delegation-id ID.

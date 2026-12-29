@@ -86,3 +86,30 @@ def _result(enabled, installation, registration="unknown", connectivity="unknown
     return dict(integrationEnabled=enabled, installation=installation,
                 registration=registration, connectivity=connectivity,
                 lastProtectedDelivery=last, guidance=_GUIDANCE[installation])
+
+
+class ProductionDiagnostics:
+    """Read the production broker already mounted by Sanitizer's trusted host."""
+
+    def __init__(self, owner, management):
+        self.owner = owner
+        self.management = management
+        self.broker = management.environments["production"]
+
+    def current(self):
+        return self.management.environments.get("production") is self.broker
+
+    def status(self, *, integration_enabled):
+        try:
+            if not self.current():
+                return _result(integration_enabled, "changed")
+            rows = self.broker.connections(self.owner)
+            registration, connectivity, last = _application_status(rows)
+            if registration != "registered":
+                return _result(integration_enabled, "incompatible")
+            if not self.current():
+                return _result(integration_enabled, "changed")
+            return _result(integration_enabled, "compatible", registration, connectivity, last)
+        except Exception:
+            # A stopped service may have already closed its private database.
+            return _result(integration_enabled, "unreachable")

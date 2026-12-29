@@ -59,9 +59,12 @@ HTML = f"""<title>{TITLE}</title>
 """
 
 
-def rule_list(replacement, regions):
+def rule_list(replacement, regions, *, site_only=False):
+    selection = ({"scope": {"url": {"value": r"^https://synthetic\.invalid/", "mode": "regex",
+                                   "match_case": False}}}
+                 if site_only else {"profile_ids": [PROFILE]})
     return [{
-        "name": "Synthetic installed workflow", "app": "agent-browser", "profile_ids": [PROFILE],
+        "name": "Synthetic installed workflow", "app": "agent-browser", **selection,
         "context": "browser",
         "rules": [
             {"search": MARKER, "replace": replacement},
@@ -130,6 +133,12 @@ class InstalledWorkflow(unittest.TestCase):
         self.assertTrue(self.cli.is_file(), "Use an installed pnpm package launcher")
 
     def test_operator_and_ordinary_clients_share_the_retained_tab(self):
+        self.run_workflow(direct=False)
+
+    def test_shared_sanitizer_without_inventory(self):
+        self.run_workflow(direct=True)
+
+    def run_workflow(self, *, direct):
         directory = Path(os.environ["P319_WORKFLOW_ROOT"]).resolve(strict=True)
         with TemporaryDirectory(dir=directory, prefix="w42-") as tmp, ExitStack() as lifetime:
             root = Path(tmp)
@@ -158,7 +167,7 @@ class InstalledWorkflow(unittest.TestCase):
             editor = lifetime.enter_context(operator_editor(self, management, root / "manage"))
             baseline = editor("read")["revision"]
             initial = editor("save", revision=baseline,
-                             lists=rule_list("CobaltA", [FIRST_REGION]))["revision"]
+                             lists=rule_list("CobaltA", [FIRST_REGION], site_only=direct))["revision"]
             editor("activate", revision=initial)
             endpoint = str(root / "redeem")
             redemption = lifetime.enter_context(ExitStack())
@@ -179,14 +188,18 @@ class InstalledWorkflow(unittest.TestCase):
             live = Event()
             live.set()
             inventory = root / "inventory.json"
-            inventory.touch(mode=0o600)
-            inventory.write_text(json.dumps({
-                "schema": "agent-browser.sanitizer-inventory.v1", "owner": OWNER,
-                "generation": 1, "asbaApplication": peer.app,
-                "consumers": [{"name": name, "protocols": [1]} for name in (peer.app, "agent-browser")],
-                "active": {"revision": "a" * 40, "protocol": 1, "editorSocket": str(root / "manage"),
-                           "serviceUid": os.geteuid()}, "previous": None,
-            }))
+            if direct:
+                source = {"management": management}
+            else:
+                source = {"inventory": inventory, "generation": 1, "broker": active}
+                inventory.touch(mode=0o600)
+                inventory.write_text(json.dumps({
+                    "schema": "agent-browser.sanitizer-inventory.v1", "owner": OWNER,
+                    "generation": 1, "asbaApplication": peer.app,
+                    "consumers": [{"name": name, "protocols": [1]} for name in (peer.app, "agent-browser")],
+                    "active": {"revision": "a" * 40, "protocol": 1, "editorSocket": str(root / "manage"),
+                               "serviceUid": os.geteuid()}, "previous": None,
+                }))
             launched, final = [], []
 
             def launch(request):
@@ -253,7 +266,7 @@ class InstalledWorkflow(unittest.TestCase):
                 return subprocess.Popen([*sandbox, *args], **kwargs)
 
             host = Supervisor(
-                admission, operator=operator, inventory=inventory, generation=1, broker=active,
+                admission, operator=operator, **source,
                 endpoint=endpoint, settings=settings, journal=journal, binary=self.cli, deadline=deadline,
                 codex=os.environ["P319_WORKFLOW_CODEX"], cwd=root, env={"PATH": os.environ["PATH"]},
                 launch_isolated=lambda *a, **v: self.fail("Unexpected model launch"),
@@ -264,7 +277,7 @@ class InstalledWorkflow(unittest.TestCase):
                 try:
                     self.assertTrue(ready.wait(5), "Task listener did not mount")
                     self.exercise_workflow(sandbox, seat, settings, editor, redemption, endpoint,
-                                           active, initial, admission, host, asba, inventory)
+                                           active, initial, admission, host, asba, inventory, direct)
                 finally:
                     stop.set()
 
@@ -306,7 +319,7 @@ class InstalledWorkflow(unittest.TestCase):
         return json.loads(run.stdout)["result"]
 
     def exercise_workflow(self, sandbox, seat, settings, editor, redemption, endpoint, active,
-                          initial, admission, host, asba, inventory):
+                          initial, admission, host, asba, inventory, direct):
         command = [*sandbox, str(self.cli)]
         query = test_clients.ClientParity().rpc
 
@@ -320,16 +333,17 @@ class InstalledWorkflow(unittest.TestCase):
                 self.assertNotIn(MARKER, reply.stdout + reply.stderr)
             return message["data"]
 
-        approved = json.loads(inventory.read_text())
-        for expected, deployment in (
-            ("absent", None),
-            ("incompatible", dict(approved["active"], protocol=2)),
-            ("unreachable", dict(approved["active"], editorSocket=str(inventory.parent / "missing"))),
-        ):
-            inventory.write_text(json.dumps(dict(approved, active=deployment)))
-            before = cli("sanitizer", "status")
-            self.assertEqual((before["installation"], before["effectivePolicy"]), (expected, "unresolved"))
-        inventory.write_text(json.dumps(approved))
+        if not direct:
+            approved = json.loads(inventory.read_text())
+            for expected, deployment in (
+                ("absent", None),
+                ("incompatible", dict(approved["active"], protocol=2)),
+                ("unreachable", dict(approved["active"], editorSocket=str(inventory.parent / "missing"))),
+            ):
+                inventory.write_text(json.dumps(dict(approved, active=deployment)))
+                before = cli("sanitizer", "status")
+                self.assertEqual((before["installation"], before["effectivePolicy"]), (expected, "unresolved"))
+            inventory.write_text(json.dumps(approved))
         discovery = cli("sanitizer", "status")
         self.assertEqual(discovery["installation"], "compatible")
         self.assertEqual(discovery["effectivePolicy"], "unresolved")
@@ -451,12 +465,18 @@ class InstalledWorkflow(unittest.TestCase):
                     return response.json()
 
             changed = native("save", revision=initial,
-                             lists=rule_list("CobaltB", [FIRST_REGION, SECOND_REGION]))["revision"]
+                             lists=rule_list("CobaltB", [FIRST_REGION, SECOND_REGION], site_only=direct))["revision"]
             self.assertNotEqual(changed, initial)
-            compare = editor("compare", revision=changed, app="agent-browser", context="browser",
-                             page={"title": TITLE, "url": URL}, profile_id=PROFILE, text=MARKER)
-            self.assertEqual(compare["active"]["sanitized"], "CobaltA")
-            self.assertEqual(compare["draft"]["sanitized"], "CobaltB")
+            if direct:
+                for url, expected in ((URL, "CobaltB"), ("https://other.invalid/demo", MARKER)):
+                    preview = editor("preview", revision=changed, app="agent-browser", context="browser",
+                                     page={"title": TITLE, "url": url}, text=MARKER)
+                    self.assertEqual(preview["sanitized"], expected)
+            else:
+                compare = editor("compare", revision=changed, app="agent-browser", context="browser",
+                                 page={"title": TITLE, "url": URL}, profile_id=PROFILE, text=MARKER)
+                self.assertEqual(compare["active"]["sanitized"], "CobaltA")
+                self.assertEqual(compare["draft"]["sanitized"], "CobaltB")
             assert_bytes("CobaltA", (True, False))
             stale = reference(cli("snapshot"), "button", SAFE_CONTROL)
             native("activate", revision=changed)

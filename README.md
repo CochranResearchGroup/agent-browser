@@ -3544,14 +3544,17 @@ status and editor link. It retries transient failures up to three times and
 offers **Retry status**. A bound operator can open private previews when the
 supervisor supplies a verified HTTPS `/sanitizer/diagnostics` URL on the editor
 origin. Open **Rules and lists** to edit the saved draft in the shared editor.
-With a linked-rules-compatible Sanitizer, assign lists to applications and
-stable profiles and scope them by site, URL pattern or page title. Review every
-affected application and profile and the version history before applying a
-linked change. **Rollback linked rules** restores its previous rules in one step.
-In **Diagnostics and previews**, choose **Compare selected tab** to see the same
-original DOM text, accessibility snapshot and screenshot beside the active and
-saved draft results, with matching rules and processing times. Only the bound
-human operator can open this preview.
+Use site, URL or page title rules for browser masking. These work without
+profile-specific rule support. Browser protection settings still apply to
+each profile. With a linked-rules-compatible Sanitizer, you can also assign
+lists to applications and stable profiles. Review affected applications,
+profiles and version history before applying a linked change.
+**Rollback linked rules** restores its previous rules in one step.
+
+In **Diagnostics and previews**, choose **Compare selected tab** to compare
+the original screenshot with the active and saved draft results. Newer
+services also compare DOM text and accessibility snapshots and report
+processing times. Only the bound human operator can open this preview.
 
 In a Native viewer with the contextual integration mounted, choose the
 **Sanitizer** shield to open the shared editor for the browser's current page.

@@ -101,7 +101,7 @@ class RetainedTest(unittest.TestCase):
                 page.goto("https://example.invalid/demo")
                 self.assertEqual(page.title(), "Demo")
                 broker.activate("demo", [{
-                    "app": "agent-browser", "profile_ids": ["demo"],
+                    "app": "agent-browser", "context": "browser",
                     "scope": {
                         "url": {"value": "example.invalid/retained", "mode": "simple", "match_case": True},
                         "title": {"value": "Captured report", "mode": "simple", "match_case": True},
