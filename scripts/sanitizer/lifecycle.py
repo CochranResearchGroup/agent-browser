@@ -132,7 +132,7 @@ class BrowserTask:
 class Lifecycle:
     """Retain one admitted task for this private seat, without retrying launch or close."""
 
-    def __init__(self, admission, *, launch, isolated, spawn_agent=None):
+    def __init__(self, admission, *, launch, isolated, spawn_agent=None, diagnostics=None):
         if (not isinstance(admission, Admission) or not callable(launch) or not callable(isolated)
                 or (spawn_agent is not None and not callable(spawn_agent))):
             raise ValueError("trusted lifecycle admission required")
@@ -140,6 +140,7 @@ class Lifecycle:
         self._launch = launch
         self._isolated = isolated
         self._spawn_agent = spawn_agent
+        self._diagnostics = diagnostics
         self._launch_attempted = False
         self._close_attempted = False
         self._closed = False
@@ -162,6 +163,10 @@ class Lifecycle:
         return deliver(_REFUSED)
 
     def _cli(self, argv, deliver):
+        if argv == ["sanitizer", "status"] and not self._launch_attempted and self._diagnostics:
+            status = self._diagnostics.status(integration_enabled=False)
+            return deliver({"result": {"installation": status["installation"],
+                                       "effectivePolicy": "unresolved", "guidance": status["guidance"]}})
         match argv:
             case ["open", url] if url == self.admission.url:
                 return self._open(deliver)
@@ -308,7 +313,7 @@ class Lifecycle:
         }})
 
 
-def serve(runtime_directory, lifecycle, stop, *, ready=None):
+def serve(runtime_directory, lifecycle, stop, *, ready=None, on_tick=None):
     """Serve a fresh isolated seat on the owner browser thread."""
     runtime = Path(runtime_directory)
     info = runtime.lstat()
@@ -322,7 +327,8 @@ def serve(runtime_directory, lifecycle, stop, *, ready=None):
     route.mkdir(mode=0o700)
     path = route / _SOCKET
     try:
-        serve_commands(path, lifecycle, stop, ready=ready, on_ready=lambda: path.chmod(0o600))
+        serve_commands(path, lifecycle, stop, ready=ready, on_ready=lambda: path.chmod(0o600),
+                       on_tick=on_tick)
     finally:
         if lifecycle._task is not None:
             try:

@@ -83,7 +83,8 @@ Sanitizer deployment owner. Keep the file and its parent free of symlinks.
   },
   "previous": null,
   "consumers": [
-    {"name": "fixture-asba", "protocols": [1]}
+    {"name": "fixture-asba", "protocols": [1]},
+    {"name": "agent-browser", "protocols": [1]}
   ]
 }
 ```
@@ -103,3 +104,25 @@ current connectivity and last successful protected delivery separately. The
 inventory is checked again before publishing the response. Compatibility
 indicates the owner-declared shared deployment and a successful authenticated
 diagnostics read. Qualify actual delivery through the protected consumer path.
+
+## Private Native viewer adapter
+
+The owner mounts the ASGI app returned by
+`native_provider.native_provider(supervisor, client, origin=origin, token=token, current_lease=resolve)`
+on a private loopback listener for the Native gateway. Use a dedicated random
+bearer from the owner’s private configuration, the exact HTTPS viewer origin
+and the authenticated production management client for this owner. Grant no
+agent access to that listener or its configuration. The adapter has no
+standalone dashboard, browser launch or desktop control route.
+
+Remote View authenticates the operator and live viewer transport before
+asserting its viewer ID. On the browser thread, `resolve(viewer_id)` must
+look up the owner’s unique current handoff, slot, viewing generation and
+selected page. Return a `NativeLease` with those fields, the asserted viewer
+ID and the expected `ViewerSelection`. Return None on ambiguity or revocation.
+Derive the selection epoch from the actual selection history, including
+switching away and back. Never construct the expected selection from a
+request. The provider checks this record against the supervisor before use.
+Replacing the viewer transport or changing the page invalidates old editor
+contexts. The gateway retains ownership of transport revocation and checks
+the lease again before returning a private response.
