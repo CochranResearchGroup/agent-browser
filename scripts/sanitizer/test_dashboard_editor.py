@@ -289,10 +289,14 @@ class DashboardEditorTest(unittest.TestCase):
                     context.set_default_timeout(6000)
                     context.route("**/*", forward)
                     dashboard = context.new_page()
+                    # Cold bundle load and its first status request share the navigation
+                    # budget. Subsequent controls retain the shorter interaction timeout.
                     with dashboard.expect_response(
-                        lambda response: OPERATOR_STATUS in response.url and response.status == 404
+                        lambda response: OPERATOR_STATUS in response.url and response.status == 404,
+                        timeout=30_000,
                     ):
-                        dashboard.goto(DASHBOARD + "/?browser=alice-browser&tab=bob&session=bob-session")
+                        dashboard.goto(DASHBOARD + "/?browser=alice-browser&tab=bob&session=bob-session",
+                                       timeout=30_000)
                     dashboard.get_by_role("button", name="Sanitizer: Unknown or unconfigured").click()
                     expect(dashboard.get_by_role("link", name="Open Sanitizer editor")).to_have_count(0)
                     dashboard.goto(DASHBOARD + "/?browser=alice-browser&tab=alice&session=alice-session")
