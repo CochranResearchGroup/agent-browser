@@ -402,7 +402,7 @@ class DashboardEditorTest(unittest.TestCase):
 
                     pending = broker.capture(host, "MarkerABC", page=PAGE, context="browser", profile_id=PROFILE)
                     editor.get_by_role("button", name="Rollback linked rules").click()
-                    expect(progress).to_contain_text("Draft saved")
+                    expect(progress).to_have_text("Previous linked rules active")
                     with self.assertRaises(Refused):
                         broker.redeem(agent, pending)
                     self.assertEqual(button_name(), "PageOriginal")
