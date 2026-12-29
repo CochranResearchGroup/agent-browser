@@ -32,6 +32,7 @@ from dependency import OwnerUnavailable
 from supervisor import BrowserLease, Supervisor
 from delegation import DelegationStore, serve_operator_cli
 from lifecycle import Admission, TaskIdentity
+from native_provider import NativeLease, native_provider
 from operator_status import OperatorSettings
 from overrides import stable_time_bounds
 from settings import SettingsStore
@@ -422,7 +423,34 @@ class InstalledWorkflow(unittest.TestCase):
             self.assertEqual(call("browser_click", task | {"selector": click})["clicked"], click)
 
             # A saved draft leaves the active outputs intact until the owner activates it.
-            changed = editor("save", revision=initial,
+            viewer = secrets.token_hex(16)
+            token = secrets.token_hex(32)
+            lease = NativeLease("fixture-handoff", 1, 3, viewer, selected)
+            app = native_provider(
+                host, Client(str(inventory.parent / "manage"), os.geteuid(), OWNER),
+                origin=ORIGIN, token=token, current_lease=lambda viewer_id: lease,
+            )
+            gateway_headers = {
+                "authorization": "Bearer " + token, "sec-fetch-site": "same-origin",
+                "x-remote-view-origin": ORIGIN, "x-remote-view-operator": OWNER,
+                "x-remote-view-slot": "1", "x-remote-view-generation": "3",
+                "x-remote-view-handoff": lease.handoff,
+            }
+
+            def native(operation, **body):
+                with TestClient(app, base_url=ORIGIN, headers=dict(gateway_headers)) as gateway:
+                    prefix = "/sanitizer/viewer/" + viewer
+                    opened = gateway.get(prefix + "/editor")
+                    self.assertEqual(opened.status_code, 200)
+                    response = gateway.post(opened.url.path + "/" + operation, json=body, headers={
+                        "origin": ORIGIN, "x-sanitizer-csrf": gateway.cookies["sanitizer_csrf"],
+                    })
+                    self.assertEqual(response.status_code, 200)
+                    if operation == "save":
+                        self.assertEqual(gateway.get(prefix + "/compare").status_code, 200)
+                    return response.json()
+
+            changed = native("save", revision=initial,
                              lists=rule_list("CobaltB", [FIRST_REGION, SECOND_REGION]))["revision"]
             self.assertNotEqual(changed, initial)
             compare = editor("compare", revision=changed, app="agent-browser", context="browser",
@@ -431,7 +459,7 @@ class InstalledWorkflow(unittest.TestCase):
             self.assertEqual(compare["draft"]["sanitized"], "CobaltB")
             assert_bytes("CobaltA", (True, False))
             stale = reference(cli("snapshot"), "button", SAFE_CONTROL)
-            editor("activate", revision=changed)
+            native("activate", revision=changed)
             cli("click", stale, denied=True)
             assert_bytes("CobaltB", (True, True))
             assert_current()
@@ -493,7 +521,7 @@ class InstalledWorkflow(unittest.TestCase):
             redemption.enter_context(serve_redemption(active, endpoint))
             assert_bytes("CobaltB", (True, True))
 
-            editor("rollback")
+            native("rollback")
             assert_bytes("CobaltA", (True, False))
             assert_current()
             restored = self.operator(settings, "profile", PROFILE, "inherit")
