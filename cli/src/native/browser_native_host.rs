@@ -19,7 +19,9 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects + ManagedBrowserComm
             || self.state.sessions.get(&target.session.id) != Some(&target.session)
             || self.state.tabs.get(&target.tab.id) != Some(&target.tab)
         {
-            return Err("browser_native_target_changed:refresh task".into());
+            return Err(super::super::browser_native_control::target_changed(
+                command, false,
+            ));
         }
         if command["action"] == "native_paste_target" && !target.browser.cdp_endpoint.is_empty() {
             return Err("browser_native_paste_mode_changed:refresh task".into());
