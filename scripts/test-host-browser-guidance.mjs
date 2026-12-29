@@ -6,6 +6,13 @@ import {readFileSync,readdirSync,existsSync} from 'node:fs';
 import {isAbsolute} from 'node:path';
 import {createMcpStdioClient,createSmokeContext} from './smoke-utils.js';
 
+for (const guide of ['README.md', 'docs/src/app/commands/page.mdx', 'docs/src/app/remote-view/page.mdx',
+  'skills/agent-browser/references/cli-and-service.md', 'cli/src/output.rs']) {
+  const text = readFileSync(new URL('../' + guide, import.meta.url), 'utf8');
+  assert(!/schema-[45]-capable|reads (?:database|SQLite) schemas 1 through [45]/.test(text), guide);
+  assert(text.includes('browser_runtime_database_schema_unsupported:10'), guide);
+}
+
 const binary=process.env.AGENT_BROWSER_SMOKE_AGENT_BROWSER_CMD;
 assert(binary&&isAbsolute(binary),'Pin an absolute reviewed candidate executable');
 const digest=createHash('sha256').update(readFileSync(binary)).digest('hex');

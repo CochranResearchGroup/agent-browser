@@ -19,6 +19,10 @@ CREATE INDEX session_record_targets
 CREATE INDEX session_record_links
     ON session_records(json_extract(json,'$.tabId'),retention_pin) WHERE collection='remoteViewTabHandoffs';
 -- The schema and empty collection shapes are independent of record payloads.
+-- Authorization consults only live native bindings for this desktop.
+CREATE INDEX session_native_bindings ON session_records(
+    json_extract(json,'$.nativeObservation.providerTarget.desktopId'))
+    WHERE collection='remoteViewTabHandoffs' AND json_extract(json,'$.targetExpired') IS NOT 1;
 CREATE TABLE session_metadata(kind TEXT PRIMARY KEY, schema_version TEXT NOT NULL, shape TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE session_history_rows(
     collection TEXT NOT NULL, owner TEXT NOT NULL, ordinal INTEGER NOT NULL,
@@ -113,12 +117,17 @@ CREATE TABLE browser_control(browser TEXT PRIMARY KEY, header TEXT NOT NULL) WIT
 CREATE TABLE browser_control_audit(browser TEXT PRIMARY KEY REFERENCES browser_control(browser), audit TEXT NOT NULL);
 CREATE TABLE browser_flights(browser TEXT NOT NULL, request TEXT NOT NULL, state TEXT, owner TEXT,
     PRIMARY KEY(browser,request), FOREIGN KEY(browser) REFERENCES browser_control(browser)) WITHOUT ROWID;
+-- The short ordinal index counts the unchanged prefix without reading payloads.
+CREATE INDEX history_positions ON session_history_rows(collection,owner,ordinal);
 CREATE TRIGGER change_session_history_rows_insert AFTER INSERT ON session_history_rows
-    BEGIN INSERT INTO session_changes(collection,owner,key) VALUES('document','','browser_session_state'); END;
+    BEGIN INSERT INTO session_changes(collection,owner,key)
+        VALUES(NEW.collection,NEW.owner,NEW.ordinal); END;
 CREATE TRIGGER change_session_history_rows_delete AFTER DELETE ON session_history_rows
-    BEGIN INSERT INTO session_changes(collection,owner,key) VALUES('document','','browser_session_state'); END;
+    BEGIN INSERT INTO session_changes(collection,owner,key)
+        VALUES(OLD.collection,OLD.owner,OLD.ordinal); END;
 CREATE TRIGGER change_session_history_rows_update AFTER UPDATE ON session_history_rows
-    BEGIN INSERT INTO session_changes(collection,owner,key) VALUES('document','','browser_session_state'); END;
+    BEGIN INSERT INTO session_changes(collection,owner,key)
+        VALUES(NEW.collection,NEW.owner,NEW.ordinal); END;
 CREATE TRIGGER change_session_metadata_insert AFTER INSERT ON session_metadata
     BEGIN INSERT INTO session_changes(collection,owner,key) VALUES('document','','browser_session_state'); END;
 CREATE TRIGGER change_session_metadata_delete AFTER DELETE ON session_metadata

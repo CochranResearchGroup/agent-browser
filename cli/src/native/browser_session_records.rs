@@ -193,7 +193,6 @@ fn assemble(connection: &Connection, history: &str) -> Result<Value, String> {
     Ok(Value::Object(state))
 }
 
-#[cfg(test)]
 pub(super) fn is_history(field: &str) -> bool {
     HISTORY.contains(&field)
 }
@@ -221,30 +220,29 @@ pub(super) fn get(
         .map_err(read_failed)
 }
 
-fn keyed(connection: &Connection, sql: &str, value: &str) -> Result<Vec<(String, String)>, String> {
+/// Keep conflicting provider targets visible to the automation switch.
+/// Unbound tabs and links from other desktops do not participate.
+pub(super) fn desktop_bindings(
+    connection: &Connection,
+    desktop: &str,
+    browser: &str,
+) -> Result<Vec<(String, String)>, String> {
     connection
-        .prepare_cached(sql)
+        .prepare_cached(
+            "SELECT link.key,link.json FROM session_records link
+         CROSS JOIN session_records tab
+         WHERE link.collection='remoteViewTabHandoffs'
+           AND json_extract(link.json,'$.targetExpired') IS NOT 1
+           AND json_extract(link.json,'$.nativeObservation.providerTarget.desktopId')=?1
+           AND tab.collection='tabs' AND tab.owner=''
+           AND tab.key=json_extract(link.json,'$.tabId')
+           AND json_extract(tab.json,'$.browserId')=?2",
+        )
         .map_err(read_failed)?
-        .query_map([value], |row| Ok((row.get(0)?, row.get(1)?)))
+        .query_map([desktop, browser], |row| Ok((row.get(0)?, row.get(1)?)))
         .map_err(read_failed)?
         .collect::<Result<_, _>>()
         .map_err(read_failed)
-}
-
-/// Every tab of one browser, through the target index.
-pub(super) fn browser_tabs(
-    connection: &Connection,
-    browser: &str,
-) -> Result<Vec<(String, String)>, String> {
-    keyed(connection, "SELECT key,json FROM session_records WHERE collection='tabs' AND json_extract(json,'$.browserId')=?1", browser)
-}
-
-/// Every handoff link of one tab, through the link index.
-pub(super) fn tab_links(
-    connection: &Connection,
-    tab: &str,
-) -> Result<Vec<(String, String)>, String> {
-    keyed(connection, "SELECT key,json FROM session_records WHERE collection='remoteViewTabHandoffs' AND json_extract(json,'$.tabId')=?1", tab)
 }
 
 /// One whole collection as it appears in the state.
