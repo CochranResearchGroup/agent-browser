@@ -144,6 +144,7 @@ function isServiceClient(file) {
     'scripts/lib/fixture-handoff-admission.js',
     'scripts/lib/fixture-reply-loss.js',
     'scripts/smoke-task-operation-recovery.mjs',
+    'scripts/test-host-browser-guidance.mjs',
     'scripts/smoke-hosted-browser-attachment.mjs',
     'scripts/smoke-hosted-browser-restart-runner.mjs',
     'scripts/smoke-mcp-manual-login.py',

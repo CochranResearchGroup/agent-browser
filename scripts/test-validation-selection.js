@@ -38,6 +38,7 @@ for (const [file, job] of [
   ['scripts/lib/fixture-handoff-admission.js', 'serviceClient'],
   ['scripts/lib/fixture-reply-loss.js', 'serviceClient'],
   ['scripts/smoke-task-operation-recovery.mjs', 'serviceClient'],
+  ['scripts/test-host-browser-guidance.mjs', 'serviceClient'],
   ['scripts/smoke-hosted-browser-attachment.mjs', 'serviceClient'],
   ['scripts/smoke-hosted-browser-restart-runner.mjs', 'serviceClient'],
   ['scripts/smoke-mcp-manual-login.py', 'serviceClient'],
