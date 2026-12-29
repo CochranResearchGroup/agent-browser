@@ -1316,6 +1316,19 @@ with the exact active operation and pending work first. `historyTruncated`
 reports omitted retained history. Supply a known `operationId` for exact older
 readback; inspection and selection still have no browser effects.
 
+### Native click delivery
+
+Each click requires exactly `kind: "click"`, integer `x` and `y` (0–65535),
+`button` (1–3) and `count` (1–2). A malformed click prevents dispatch of the
+whole batch. Use a fresh observation of the owned window for the position.
+
+For a changed target during native input, `delivery=not_started` means this
+call stopped before submission. Verify the original task operation and
+refresh the target before acting again. With `delivery=unknown`, a missing
+delivery marker or a lost response, inspect the original request with
+`agent-browser --json mcp task-operation TASK REQUEST`. Do not repeat an
+unresolved action, even if the screen looks unchanged.
+
 ### Deterministic saved-login controls
 
 The opt-in `native_capture` parameter `loginControls` accepts profile `english-chrome-v1` and optional `expectedAccount`. Supported flat rectangular fields and saved-entry candidates require same-frame Native pixels plus pinned English Tesseract evidence. It returns safe labels and opaque references without raw OCR, pixels, passwords or field values. Candidate pixels do not independently prove browser-native origin. Compact Chrome saved entries also require an aligned popup, an exact account row and same-frame mask dots. The popup may list several accounts; only the row for the expected account is offered. Several rows for that account are copies of one login, so the topmost is used. One bounded 2x OCR pass may refine that popup with the pinned local English engine; confidence, ambiguity and episode limits stay unchanged. A uniquely bounded dark submit button may use the same refinement only after an exact configured username and pixel-masked password are observed. Its caption must still match an allowed sign-in label at confidence 80 or higher; distinct buttons and conflicting account evidence remain refused.

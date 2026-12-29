@@ -29,7 +29,7 @@ impl NativeOwner for CloseOwner {
         }
     }
 }
-fn run(owner: &mut CloseOwner, command: Value) -> Result<Value, String> {
+fn run(owner: &mut impl NativeOwner, command: Value) -> Result<Value, String> {
     execute(
         &RecordedProcessIdentity {
             pid: 123,
@@ -116,4 +116,82 @@ fn native_mode_close_never_acquires_an_operator_lease_or_autofills_generic_input
         .requests
         .iter()
         .any(|(op, _)| matches!(op.as_str(), "window" | "input")));
+}
+
+struct ClickOwner {
+    inner: CloseOwner,
+    changed_before_submission: bool,
+    submissions: usize,
+}
+
+impl NativeOwner for ClickOwner {
+    fn request(&mut self, operation: &str, body: &Value) -> Result<Value, String> {
+        self.inner.request(operation, body)
+    }
+
+    fn dispatch_input(&mut self, _: &Value, attempt: &mut InputAttempt) -> Result<Value, String> {
+        let changed = "browser_native_target_changed:refresh task";
+        if self.changed_before_submission {
+            return Err(changed.into());
+        }
+        attempt.submit(|| {
+            self.submissions += 1;
+            Err(changed.into())
+        })
+    }
+}
+
+fn click_fixture() -> (ClickOwner, Value) {
+    let inner = CloseOwner {
+        active: true,
+        owner: "agent",
+        epoch: 9,
+        requests: vec![],
+    };
+    let owner = ClickOwner {
+        inner,
+        changed_before_submission: false,
+        submissions: 0,
+    };
+    let command = json!({"action":"native_input","controlEpoch":9,"actions":[{"kind":"click","x":20,"y":30,"button":1,"count":1}]});
+    (owner, command)
+}
+
+#[test]
+fn native_click_delivery_changed_target() {
+    for (before, expected) in [(false, "unknown"), (true, "not_started")] {
+        let (mut owner, command) = click_fixture();
+        owner.changed_before_submission = before;
+        assert_eq!(
+            run(&mut owner, command).unwrap_err(),
+            format!("browser_native_target_changed:refresh task;delivery={expected}")
+        );
+        assert_eq!(owner.submissions, usize::from(!before));
+    }
+}
+
+#[test]
+fn native_click_delivery_incomplete_batch() {
+    for (key, value) in [
+        ("count", json!(3)),
+        ("button", json!(0)),
+        ("x", json!(-1)),
+        ("y", json!(65536)),
+        ("x", json!(1.5)),
+        ("extra", json!(true)),
+        ("count", Value::Null),
+    ] {
+        let (mut owner, mut command) = click_fixture();
+        let mut invalid = command["actions"][0].clone();
+        if value.is_null() {
+            invalid.as_object_mut().unwrap().remove(key);
+        } else {
+            invalid[key] = value;
+        }
+        command["actions"].as_array_mut().unwrap().push(invalid);
+        assert!(run(&mut owner, command)
+            .unwrap_err()
+            .starts_with("browser_native_click_invalid"));
+        assert_eq!(owner.submissions, 0);
+    }
 }

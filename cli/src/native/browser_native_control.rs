@@ -204,6 +204,30 @@ pub trait NativeOwner {
         Err("browser_native_original_operation_unavailable".into())
     }
 }
+const TARGET_CHANGED: &str = "browser_native_target_changed:refresh task";
+
+pub(super) fn target_changed(command: &Value, uncertain: bool) -> String {
+    if command["action"] != "native_input" {
+        return TARGET_CHANGED.into();
+    }
+    let delivery = if uncertain { "unknown" } else { "not_started" };
+    format!("{TARGET_CHANGED};delivery={delivery}")
+}
+
+// Mirror Remote View's click contract before sending any part of a batch.
+fn validate_click(action: &Value) -> Result<(), String> {
+    if action["kind"] == "click"
+        && !(action.as_object().is_some_and(|fields| fields.len() == 5)
+            && matches!(action["x"].as_u64(), Some(0..=65535))
+            && matches!(action["y"].as_u64(), Some(0..=65535))
+            && matches!(action["button"].as_u64(), Some(1..=3))
+            && matches!(action["count"].as_u64(), Some(1..=2)))
+    {
+        return Err("browser_native_click_invalid:expected integer x,y (0-65535), button (1-3), count (1-2)".into());
+    }
+    Ok(())
+}
+
 /// The caller retains browser ownership and establishes current mode. The native
 /// owner independently fences the process, window, geometry and input epoch.
 pub fn execute(
@@ -272,11 +296,22 @@ pub fn execute(
                 )
                 .is_err()
             {
+                let error = if error == TARGET_CHANGED {
+                    target_changed(command, true)
+                } else {
+                    error.clone()
+                };
                 return Err(format!("{error};ownerNoEffectEvidence=unavailable"));
             }
         }
     }
-    result
+    result.map_err(|error| {
+        if error == TARGET_CHANGED {
+            target_changed(command, attempt.attempted)
+        } else {
+            error
+        }
+    })
 }
 /// Match the original kernel process and viewing generation before targeting a native window.
 pub(super) fn original_window<'a>(
@@ -498,6 +533,9 @@ fn execute_inner(
     } else {
         None
     };
+    if let Some(batch) = actions {
+        batch.iter().try_for_each(validate_click)?;
+    }
     let snapshot = owner.request("observe", &json!({"desktopId":target.viewing_desktop_id,"expectedGeneration":target.viewing_generation}))?;
     let window = original_window(&snapshot, target, original)?;
     if command["action"] == "native_paste_target" {
