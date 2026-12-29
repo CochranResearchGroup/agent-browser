@@ -261,18 +261,22 @@ class InstalledDashboard(unittest.TestCase):
             self.assertTrue(operator_ready.wait(5))
             origin, dashboard_ticket, peer_ticket = lifetime.enter_context(
                 dashboard_ingress(binary, root / "web", operator_socket))
+            probe = installed_workflow.InstalledWorkflow.execute([
+                *sandbox, "/bin/sh", "-c",
+                'test ! -e "$1" && test -d /run/ab-seat && test "$HOME" = /tmp',
+                "isolation", str(operator_socket),
+            ])
+            self.assertEqual(probe.returncode, 0, "The agent seat must be isolated from operator access")
+            sandbox_ready.set()
             stop, ready = Event(), Event()
 
             def workflow():
                 try:
                     self.assertTrue(ready.wait(5))
                     probe = installed_workflow.InstalledWorkflow.execute([
-                        *sandbox, "/bin/sh", "-c",
-                        'test ! -e "$1" && test -S /run/ab-seat/ab-san/task.sock && test "$HOME" = /tmp',
-                        "isolation", str(operator_socket),
+                        *sandbox, "/usr/bin/test", "-S", "/run/ab-seat/ab-san/task.sock",
                     ])
-                    self.assertEqual(probe.returncode, 0, "The agent seat must be isolated from operator access")
-                    sandbox_ready.set()
+                    self.assertEqual(probe.returncode, 0, "The isolated agent requires its task socket")
                     first = run_cli("open", URL)
                     self.exercise_shield(chrome, origin, editor_origin, first, host, scope, run_cli,
                                          redemption, active, redemption_path,
