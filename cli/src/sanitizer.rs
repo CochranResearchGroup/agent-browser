@@ -724,10 +724,18 @@ fn operator_status(owner: String, params: Vec<(String, String)>) -> Option<serde
         }
         let result = reply.get("result")?;
         if setup {
-            setup_status_fields(result)
-        } else {
-            status_fields(result)
+            return setup_status_fields(result);
         }
+        let status = status_fields(result)?;
+        if let Some(selection) = status.get("selection") {
+            if ["browserId", "tabId"]
+                .iter()
+                .any(|key| selection[*key] != request[*key])
+            {
+                return None;
+            }
+        }
+        Some(status)
     }
 }
 
@@ -788,8 +796,23 @@ fn status_fields(value: &serde_json::Value) -> Option<serde_json::Value> {
     {
         return None;
     }
-    // Accept only explicitly supplied, canonical HTTPS destinations.
-    let operator_url = |field: &str, path: &str| {
+    let selection = match value.get("selection") {
+        Some(bound) => {
+            let mut selected = serde_json::Map::new();
+            for key in ["browserId", "tabId", "sessionId", "targetId", "profileId"] {
+                let id = bound
+                    .get(key)?
+                    .as_str()
+                    .filter(|id| settings_identifier(id))?;
+                selected.insert(key.to_string(), serde_json::json!(id));
+            }
+            Some(serde_json::Value::Object(selected))
+        }
+        None => None,
+    };
+    // The dashboard only uses contextual links. Keep the original socket
+    // projection for callers using an older owner adapter.
+    let operator_url = |field: &str| {
         let raw = value.get(field)?.as_str()?;
         if raw.len() > 2048 {
             return None;
@@ -800,12 +823,31 @@ fn status_fields(value: &serde_json::Value) -> Option<serde_json::Value> {
             && url.host().is_some()
             && url.username().is_empty()
             && url.password().is_none()
-            && url.path() == path
             && url.query().is_none()
             && url.fragment().is_none())
         .then_some(url)
     };
-    let editor = operator_url("editorUrl", "/editor");
+    let editor = operator_url("editorUrl").filter(|editor| {
+        (connected || !enabled)
+            && if selection.is_some() {
+                dashboard_editor_context(editor.path()).is_some()
+            } else {
+                editor.path() == "/editor"
+            }
+    });
+    let preview = operator_url("previewUrl").filter(|preview| {
+        let Some(editor) = editor.as_ref() else {
+            return false;
+        };
+        connected
+            && editor.origin() == preview.origin()
+            && if selection.is_some() {
+                preview.path().strip_suffix("/diagnostics")
+                    == dashboard_editor_context(editor.path())
+            } else {
+                preview.path() == "/sanitizer/diagnostics"
+            }
+    });
     let mut status = serde_json::json!({
         "enabled": enabled,
         "connected": connected,
@@ -813,13 +855,25 @@ fn status_fields(value: &serde_json::Value) -> Option<serde_json::Value> {
         "lastDelivery": last,
         "editorUrl": editor.as_ref().map(url::Url::as_str)
     });
-    let preview = operator_url("previewUrl", "/sanitizer/diagnostics").filter(|preview| {
-        connected && editor.is_some_and(|editor| editor.origin() == preview.origin())
-    });
+    if let Some(selection) = selection {
+        status["selection"] = selection;
+    }
     if let Some(preview) = preview {
         status["previewUrl"] = serde_json::json!(preview.as_str());
     }
     Some(status)
+}
+
+/// Return the context path for the exact workspace editor destination.
+#[cfg(any(unix, test))]
+fn dashboard_editor_context(path: &str) -> Option<&str> {
+    let context = path.strip_suffix("/editor")?;
+    let id = context.strip_prefix("/sanitizer/dashboard/")?;
+    (id.len() == 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
+    .then_some(context)
 }
 
 pub(crate) fn supervised_reference(selector: &str) -> Option<&str> {
@@ -911,6 +965,46 @@ mod tests {
         message["protection"] = json!("Unavailable · Blocked");
         assert!(status_fields(&message).is_some());
         message["lastDelivery"] = json!("synthetic");
+        assert!(status_fields(&message).is_none());
+    }
+
+    #[test]
+    fn sanitizer_status_projects_only_matching_dashboard_context_links() {
+        let editor = format!(
+            "https://editor.invalid/sanitizer/dashboard/{}/editor",
+            "a".repeat(64)
+        );
+        let diagnostics = format!(
+            "https://editor.invalid/sanitizer/dashboard/{}/diagnostics",
+            "a".repeat(64)
+        );
+        let mut message = json!({
+            "enabled": true,
+            "connected": true,
+            "protection": "On",
+            "lastDelivery": 42,
+            "selection": {
+                "browserId": "browser",
+                "tabId": "tab",
+                "sessionId": "task",
+                "targetId": "target",
+                "profileId": "disposable:profile",
+                "document": "synthetic-must-stay-private",
+            },
+            "editorUrl": editor,
+            "previewUrl": diagnostics,
+        });
+        let projected = status_fields(&message).unwrap();
+        assert_eq!(projected["editorUrl"], editor);
+        assert_eq!(projected["previewUrl"], diagnostics);
+        assert_eq!(projected["selection"]["profileId"], "disposable:profile");
+        assert!(projected["selection"].get("document").is_none());
+
+        message["previewUrl"] = json!(diagnostics.replace(&"a".repeat(64), &"b".repeat(64)));
+        assert!(status_fields(&message).unwrap().get("previewUrl").is_none());
+        message["editorUrl"] = json!("https://editor.invalid/editor");
+        assert!(status_fields(&message).unwrap()["editorUrl"].is_null());
+        message["selection"]["targetId"] = json!("invalid target");
         assert!(status_fields(&message).is_none());
     }
 

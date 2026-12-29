@@ -113,6 +113,9 @@ export function CompactNativeWorkspace({ runtimeEnvironment, nodes, tabs, handof
     ? {
         browserId: selectedTask.browserId,
         tabId: selectedTask.id,
+        sessionId: selectedTask.sessionId ?? null,
+        targetId: selectedTask.targetId ?? null,
+        url: selectedTask.url ?? null,
         title: tabDescription(selectedTask),
         profileId: selectedTask.profileId ?? nodes.find(node => node.browserId === selectedTask.browserId)?.profileId ?? null,
       }

@@ -173,6 +173,37 @@ to assign lists, review affected applications and profiles and inspect version
 history before activation. Its **Rollback linked rules** action restores the
 preceding linked version.
 
+## Bind the dashboard shield to the current tab
+
+In the authenticated workspace owner, construct
+`DashboardOperator(owner, supervisor, selected, editor_origin=..., settings=..., setup=...)`.
+Serve it through `gateway.serve` on the existing private operator socket.
+Supply `selected()` from the workspace owner's live selection. It runs on
+the browser thread and returns a `DashboardTarget` containing the verified
+browser, tab, task, CDP target and durable profile identifiers, plus the
+owner's selection epoch. Clear the selection when the workspace has no
+live tab. Advance the epoch on reconnect and on each selection change,
+including a switch away and back. Treat authenticated dashboard query
+parameters as selectors to check against that owner state.
+
+Mount `dashboard.mount(router, client, principal)` on the configured HTTPS
+editor origin. Use its existing session-bound CSRF cookie and a principal
+that authenticates the human editor session. The private operator socket
+provides effective tab policy and last delivery. Setup and settings are
+independent, including while the processor is offline. The shield checks the
+workspace identity against the supervisor's response before exposing the
+editor or private previews. An open editor rechecks that selection before
+every operation. A new document or connection requires reopening through
+the shield. Private comparisons recheck the current document before
+rendering and keep originals on the authenticated editor origin.
+
+Run `python3 -m unittest -v test_installed_dashboard` from the offline-installed
+package's `scripts/sanitizer` directory. Supply `P319_INSTALLED_PACKAGE`,
+`P319_WORKFLOW_ROOT`, the matching service and restricted client, and the
+Chromium and isolated seat prerequisites from the installed workflow fixture.
+The test uses synthetic identities and checks the installed dashboard ingress,
+shared editor, protected deliveries and disposable task cleanup.
+
 ## Read retained observations through their existing owner
 
 The supervising front end can pass `retained=RetainedSource(owner, lease)`

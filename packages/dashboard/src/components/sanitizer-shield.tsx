@@ -44,7 +44,12 @@ const INSTALLATION = {
 const REGISTRATION = { registered: "Registered", unregistered: "Unregistered", unknown: "Unknown" } as const;
 const CONNECTIVITY = { connected: "Connected", disconnected: "Disconnected", unknown: "Unknown" } as const;
 
+const DASHBOARD_CONTEXT = /^\/sanitizer\/dashboard\/[a-f0-9]{64}$/;
+const SELECTION_FIELDS = ["browserId", "tabId", "sessionId", "targetId", "profileId"] as const;
+type SelectionIdentity = Record<typeof SELECTION_FIELDS[number], string | null>;
+
 type OperatorStatus = {
+  selection: SelectionIdentity | null;
   mode: typeof PROTECTION_MODE[keyof typeof PROTECTION_MODE] | "disabled";
   connected: boolean;
   lastDelivery: Date | null;
@@ -60,15 +65,15 @@ type SetupStatus = {
   lastDelivery: Date | null;
 };
 
-type Selection = { browserId: string; tabId: string; title: string; profileId: string | null };
+type Selection = SelectionIdentity & { browserId: string; tabId: string; title: string; url: string | null };
 type StatusRead = OperatorStatus | "unavailable" | "unknown";
 
-function parseOperatorUrl(value: unknown, path: string): URL | null {
+function parseOperatorUrl(value: unknown): URL | null {
   if (typeof value !== "string" || value.length > 2048) return null;
   try {
     const url = new URL(value);
     if (url.href === value && url.protocol === "https:" && url.hostname
-      && !url.username && !url.password && url.pathname === path
+      && !url.username && !url.password
       && !url.search && !url.hash) return url;
   } catch {
     // An invalid or absent deployment binding supplies no destination.
@@ -85,22 +90,33 @@ function parseDelivery(value: unknown): Date | null | undefined {
 
 function parseStatus(value: unknown): OperatorStatus | null {
   if (!value || typeof value !== "object") return null;
-  const { enabled, connected, protection, lastDelivery, editorUrl, previewUrl } = value as Record<string, unknown>;
+  const { enabled, connected, protection, lastDelivery, editorUrl, previewUrl, selection } = value as Record<string, unknown>;
+  let identity: SelectionIdentity | null = null;
+  if (selection !== undefined) {
+    if (!selection || typeof selection !== "object") return null;
+    const bound = selection as Record<string, unknown>;
+    if (!SELECTION_FIELDS.every(key => typeof bound[key] === "string" && bound[key])) return null;
+    identity = bound as SelectionIdentity;
+  }
   if (typeof enabled !== "boolean" || typeof connected !== "boolean") return null;
   if (!enabled && (connected || protection !== null)) return null;
   if (enabled && (typeof protection !== "string" || !Object.hasOwn(PROTECTION_MODE, protection)
     || (!connected && protection !== "Unavailable · Blocked"))) return null;
   const delivery = parseDelivery(lastDelivery);
   if (delivery === undefined) return null;
-  const editor = connected || !enabled ? parseOperatorUrl(editorUrl, "/editor") : null;
-  const preview = connected ? parseOperatorUrl(previewUrl, "/sanitizer/diagnostics") : null;
+  const editor = connected || !enabled ? parseOperatorUrl(editorUrl) : null;
+  const preview = connected ? parseOperatorUrl(previewUrl) : null;
+  const context = editor?.pathname.slice(0, -"/editor".length) ?? "";
+  const confirmedEditor = identity && DASHBOARD_CONTEXT.test(context) && editor?.pathname === context + "/editor"
+    ? editor : null;
 
   return {
+    selection: identity,
     connected,
     mode: enabled ? PROTECTION_MODE[protection as keyof typeof PROTECTION_MODE] : "disabled",
     lastDelivery: delivery,
-    editorUrl: editor?.href ?? null,
-    previewUrl: preview && preview.origin === editor?.origin ? preview.href : null,
+    editorUrl: confirmedEditor?.href ?? null,
+    previewUrl: preview?.pathname === context + "/diagnostics" && preview.origin === confirmedEditor?.origin ? preview.href : null,
   };
 }
 
@@ -136,11 +152,11 @@ async function readOperatorStatus(path: string, signal: AbortSignal) {
 }
 
 /** Only the server may authorize a human for a particular runtime and tab binding. */
-function useSelectedStatus(path: string | null) {
-  const [read, setRead] = useState<{ path: string | null; status: StatusRead }>({ path, status: "unknown" });
+function useSelectedStatus(path: string | null, key: string | null) {
+  const [read, setRead] = useState<{ key: string | null; status: StatusRead }>({ key, status: "unknown" });
   const retry = useRef<(() => void) | null>(null);
   const invalidate = useRef<(() => void) | null>(null);
-  if (read.path !== path) setRead({ path, status: "unknown" });
+  if (read.key !== key) setRead({ key, status: "unknown" });
 
   useEffect(() => {
     if (!path) return;
@@ -167,7 +183,7 @@ function useSelectedStatus(path: string | null) {
       if (next) {
         previouslyBound = true;
         retryIndex = 0;
-        setRead({ path, status: next });
+        setRead({ key, status: next });
         timer = setTimeout(refresh, STATUS_REFRESH_MS);
         return;
       }
@@ -177,24 +193,24 @@ function useSelectedStatus(path: string | null) {
       const retryable = !denied && (previouslyBound || transportFailure);
       // The backend also uses 404 for a missing or mismatched operator binding.
       const unavailable = retryable && httpStatus !== 404;
-      setRead({ path, status: unavailable ? "unavailable" : "unknown" });
+      setRead({ key, status: unavailable ? "unavailable" : "unknown" });
       if (retryable && retryIndex < RETRY_DELAYS_MS.length) {
         timer = setTimeout(refresh, RETRY_DELAYS_MS[retryIndex++]);
-      } else if (transportFailure) {
+      } else if (transportFailure || httpStatus === 404) {
         timer = setTimeout(refresh, STATUS_REFRESH_MS);
       }
     };
 
     const restart = () => {
       retryIndex = 0;
-      setRead(current => current.path === path && typeof current.status === "object"
-        ? { path, status: { ...current.status, editorUrl: null, previewUrl: null } }
+      setRead(current => current.key === key && typeof current.status === "object"
+        ? { key, status: { ...current.status, editorUrl: null, previewUrl: null } }
         : current);
       void refresh();
     };
     retry.current = restart;
     invalidate.current = () => {
-      setRead({ path, status: "unknown" });
+      setRead({ key, status: "unknown" });
       restart();
     };
     void refresh();
@@ -211,9 +227,9 @@ function useSelectedStatus(path: string | null) {
       window.removeEventListener("focus", restart);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [path]);
+  }, [path, key]);
 
-  return { status: read.path === path ? read.status : "unknown", retry, invalidate };
+  return { status: read.key === key ? read.status : "unknown", retry, invalidate };
 }
 
 function useSetupStatus() {
@@ -269,7 +285,13 @@ export function SanitizerShield({ selection, controls }: {
   controls: SanitizerControls;
 }) {
   const path = selection ? `${STATUS_URL}?${new URLSearchParams({ browserId: selection.browserId, tabId: selection.tabId })}` : null;
-  const { status, retry, invalidate } = useSelectedStatus(path);
+  const selectionKey = selection
+    ? JSON.stringify([...SELECTION_FIELDS.map(field => selection[field]), selection.url, selection.title])
+    : null;
+  const { status: read, retry, invalidate } = useSelectedStatus(path, selectionKey);
+  const matchesSelection = typeof read !== "object" || !read.selection ||
+    SELECTION_FIELDS.every(field => read.selection?.[field] === selection?.[field]);
+  const status = matchesSelection ? read : "unknown";
   const { setup, retry: retrySetup } = useSetupStatus();
   const [open, setOpen] = useState(false);
   const revision = controls.settings?.revision;
@@ -322,6 +344,7 @@ export function SanitizerShield({ selection, controls }: {
             <p role="status"><strong>{indicator.label}</strong></p>
             <p>{selection ? indicator.detail : INDICATORS.noTab.detail}</p>
             {confirmed && <dl>
+              {confirmed.selection?.profileId && <div><dt>Profile</dt><dd>{confirmed.selection.profileId}</dd></div>}
               <div><dt>Connection</dt><dd>{confirmed.connected ? "Connected" : "Disconnected"}</dd></div>
               <div><dt>Last protected delivery</dt><dd><Delivery value={confirmed.lastDelivery} /></dd></div>
             </dl>}

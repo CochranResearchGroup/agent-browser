@@ -91,8 +91,13 @@ test("keyboard opens the persistent shield beside SiteGuides at either rail widt
 });
 
 const tabUrl = tab => `/?browser=alice-browser&tab=${tab}&session=${tab}-session`;
-const editor = "https://sanitizer-editor.test/editor";
-const preview = "https://sanitizer-editor.test/sanitizer/diagnostics";
+const contextualOrigin = "https://sanitizer-editor.test/sanitizer/dashboard/" + "a".repeat(64);
+const editor = contextualOrigin + "/editor";
+const preview = contextualOrigin + "/diagnostics";
+const aliceSelection = {
+  browserId: "alice-browser", tabId: "alice", sessionId: "alice-session",
+  targetId: "target-alice", profileId: "shared-profile",
+};
 
 function reply(route, status, data = {}) {
   return route.fulfill({ status, json: data, headers: { "cache-control": "no-store" } });
@@ -129,7 +134,7 @@ test("the shield describes authenticated tab protection independently of connect
   await page.getByRole("button", { name: "Collapse browser rail" }).click();
   for (const [label, short, icon, tone, detail, protection, connected] of cases) {
     current = { enabled: protection !== null, connected, protection, lastDelivery: connected ? 100 : null,
-      editorUrl: editor, previewUrl: preview };
+      editorUrl: editor, previewUrl: preview, selection: aliceSelection };
     const read = page.waitForResponse(response => new URL(response.url()).searchParams.get("tabId") === "alice");
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     assert.deepEqual(await (await read).json(), current);
@@ -175,7 +180,7 @@ test("changing selection invalidates a bound editor link before a delayed reply 
         await release.promise;
       }
       try {
-        await reply(route, 200, { enabled: true, connected: true, protection: "On", lastDelivery: 100, editorUrl: editor, previewUrl: preview });
+        await reply(route, 200, { enabled: true, connected: true, protection: "On", lastDelivery: 100, editorUrl: editor, previewUrl: preview, selection: aliceSelection });
       } finally {
         if (delayed) answered.resolve();
       }
@@ -216,7 +221,7 @@ test("changing selection invalidates a bound editor link before a delayed reply 
 
 test("an authenticated non-owner sees unknown tab status and no private links or controls", async t => {
   let owner = true;
-  const status = { enabled: true, connected: true, protection: "On", lastDelivery: 100, editorUrl: editor, previewUrl: preview };
+  const status = { enabled: true, connected: true, protection: "On", lastDelivery: 100, editorUrl: editor, previewUrl: preview, selection: aliceSelection };
   const settings = { revision: 0, masterEnabled: true, globalEnabled: false, profiles: {} };
   const page = await workspace(t, {
     status: (route, url) => url.searchParams.has("tabId")
@@ -269,7 +274,7 @@ test("returning to the dashboard clears private links until operator access is v
         return reply(route, 403);
       }
       return reply(route, 200, {
-        enabled: true, connected: true, protection: "On", lastDelivery: 100, editorUrl: editor, previewUrl: preview,
+        enabled: true, connected: true, protection: "On", lastDelivery: 100, editorUrl: editor, previewUrl: preview, selection: aliceSelection,
       });
     },
   });
