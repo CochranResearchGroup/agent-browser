@@ -121,14 +121,17 @@ export function createNativeSavedLoginClient({callTool,store,verifyAccess,expect
        if(!choices.has(key))choices.set(key,{candidate,frame});
       }
      }
-     if(choices.size!==1)fail(kind==='submit'?'native_saved_login_filled_account_unverified':'native_saved_login_target_ambiguous');
-     let {candidate,frame}=choices.values().next().value;
+     // Several rows for the intended account are copies of one login. Use the topmost.
+     const topmost=rows=>kind==='credential_entry'?[...rows].sort((a,b)=>(a.candidate.bounds?.y??0)-(b.candidate.bounds?.y??0)).slice(0,1):[...rows];
+     const chosen=topmost(choices.values());
+     if(chosen.length!==1)fail(kind==='submit'?'native_saved_login_filled_account_unverified':'native_saved_login_target_ambiguous');
+     let {candidate,frame}=chosen[0];
      if(regions.length){
       const fresh=await capture(frame.binding.region);
       if(!same(fresh.binding.window,window,['x','y','width','height'])||!same(fresh.binding,initial.binding,['displayWidth','displayHeight'])||!same(fresh.binding.region,frame.binding.region,['x','y','width','height']))fail('native_saved_login_native_binding_changed');
       const eligible=fresh.controls.controls.filter(c=>c.kind===kind&&(kind!=='credential_entry'||c.configuredAccountMatch===true));
       const matches=eligible.filter(c=>targetKey(c)===targetKey(candidate));
-      if(eligible.length!==1||matches.length!==1)fail('native_saved_login_target_ambiguous');
+      if(kind!=='credential_entry'&&eligible.length!==1||matches.length!==1)fail('native_saved_login_target_ambiguous');
       if(kind==='submit'){
        const user=fresh.controls.controls.filter(c=>c.kind==='username'),password=fresh.controls.controls.filter(c=>c.kind==='password');
        if(user.length!==1||user[0].configuredAccountMatch!==true||password.length!==1||password[0].fieldValueState!=='masked')fail('native_saved_login_filled_account_unverified');

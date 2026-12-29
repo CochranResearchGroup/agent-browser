@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawn,spawnSync,execFileSync} from 'node:child_process';
-import {chmodSync,existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {chmodSync,existsSync,linkSync,mkdirSync,mkdtempSync,readFileSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import test from 'node:test';
@@ -279,4 +279,148 @@ test('invocation metadata is normalized before both identity and check dispatch'
  f.env.npm_lifecycle_event='validation:run';f.env.npm_package_name='synthetic-run';f.env.INIT_CWD='/synthetic/another-launch';f.env.SHLVL='17';
  const ran=f.run('run-validation.js',['--plan',f.planPath,'--output-dir',f.output]);assert.equal(ran.status,0,ran.stderr);
  f.env.npm_lifecycle_event='validation:assess';assert.equal(f.run('assess-validation.mjs',['--plan',f.planPath,'--receipt',join(f.output,'receipt.json'),'--json']).status,0);
+});
+
+test('managed pnpm refuses a neighboring dependency tree before any writes', t => {
+ const f = fixture(t);
+ const neighbor = join(f.root, 'neighbor', 'node_modules');
+ mkdirSync(join(neighbor, '.bin'), {recursive:true});
+ const metadata = join(neighbor, '.pnpm-workspace-state-v1.json');
+ const launcher = join(neighbor, '.bin', 'playwright');
+ writeFileSync(metadata, '{"lastValidatedTimestamp":0}');
+ writeFileSync(launcher, 'neighbor');
+ symlinkSync(neighbor, join(f.repo, 'node_modules'), 'dir');
+ f.env.FIXTURE_MODE = 'touch-pnpm';
+ f.env.FIXTURE_CALLS = join(f.root, 'calls');
+ writeFileSync(f.planPath, JSON.stringify({checks:[{id:'probe',command:'pnpm',args:['test']}]}));
+ const result = f.run('run-validation.js',['--plan',f.planPath,'--output-dir',f.output]);
+ assert.equal(result.status, 1);
+ assert.match(result.stderr, /validation_dependency_tree_unsafe/);
+ assert.equal(existsSync(f.env.FIXTURE_CALLS), false);
+ assert.equal(readFileSync(metadata,'utf8'), '{"lastValidatedTimestamp":0}');
+ assert.equal(readFileSync(launcher,'utf8'), 'neighbor');
+});
+
+test('source-bound planning rejects linked workspace modules and explains missing setup', t => {
+ const f = fixture(t);
+ writeFileSync(join(f.repo,'package.json'), '{"devDependencies":{"fixture":"1"}}');
+ f.git(['add','package.json']);
+ f.git(['commit','-m','declare root dependencies']);
+ const base = f.git(['rev-parse','HEAD']);
+ writeFileSync(join(f.repo,'docs','package.json'), '{"devDependencies":{"docs-fixture":"1"}}');
+ const plan = () => f.run('validation-plan.mjs',['--base',base,'--output',f.planPath]);
+ assert.match(plan().stderr, /pnpm install --frozen-lockfile/);
+ mkdirSync(join(f.repo,'node_modules','fixture'), {recursive:true});
+ assert.match(plan().stderr, /Missing checkout dependencies for docs/);
+ symlinkSync(f.root, join(f.repo,'docs','node_modules'), 'dir');
+ assert.match(plan().stderr, /validation_dependency_tree_unsafe/);
+});
+
+test('source-bound planning and dispatch skip missing dependency setup without pnpm checks', t => {
+ const f = fixture(t);
+ writeFileSync(join(f.repo,'package.json'), '{"devDependencies":{"fixture":"1"}}');
+ f.git(['add','package.json']);
+ f.git(['commit','-m','declare root dependencies']);
+ const base = f.git(['rev-parse','HEAD']);
+ const planned = f.run('validation-plan.mjs',['--base',base,'--output',f.planPath]);
+ assert.equal(planned.status, 0, planned.stderr);
+ assert.deepEqual(f.plan().checks.map(check => check.command), ['git']);
+ const ran = f.run('run-validation.js',['--plan',f.planPath,'--output-dir',f.output]);
+ assert.equal(ran.status, 0, ran.stderr);
+});
+
+test('managed pnpm accepts a local dependency tree with shared package-store files', t => {
+ const f = fixture(t);
+ const store = join(f.root,'store');
+ const modules = join(f.repo,'node_modules');
+ mkdirSync(store);
+ mkdirSync(join(modules,'.pnpm'), {recursive:true});
+ mkdirSync(join(modules,'.bin'));
+ writeFileSync(join(store,'file'),'immutable package');
+ linkSync(join(store,'file'),join(modules,'.pnpm','file'));
+ symlinkSync('.pnpm/file',join(modules,'package'));
+ symlinkSync('../package',join(modules,'.bin','local-launcher'));
+ writeFileSync(f.planPath, JSON.stringify({checks:[{id:'probe',command:'pnpm',args:['test']}]}));
+ const result = f.run('run-validation.js',['--plan',f.planPath,'--output-dir',f.output]);
+ assert.equal(result.status, 0,result.stderr);
+ assert.equal(readFileSync(join(store,'file'),'utf8'),'immutable package');
+});
+
+test('managed validation rechecks pnpm roots after a preceding check creates a link', t => {
+ const f = fixture(t);
+ const target = join(f.root,'outside');
+ mkdirSync(target);
+ f.env.FIXTURE_CALLS = join(f.root,'calls');
+ writeFileSync(f.planPath, JSON.stringify({checks:[
+  {id:'setup', command:process.execPath, args:['-e', "require('node:fs').symlinkSync('../outside','node_modules','dir')"]},
+  {id:'probe',command:'pnpm',args:['test']}
+ ]}));
+ const result = f.run('run-validation.js',['--plan',f.planPath,'--output-dir',f.output]);
+ assert.equal(result.status,1);
+ assert.match(result.stderr,/validation_dependency_tree_unsafe/);
+ assert.equal(existsSync(f.env.FIXTURE_CALLS),false);
+});
+
+test('managed pnpm refuses writable dependency links before spawning pnpm', async t => {
+ for (const [path, directory] of [
+  ['.pnpm', true],
+  ['.bin', true],
+  ['.bin/playwright', false],
+  ['.modules.yaml', false],
+  ['.pnpm/lock.yaml', false],
+  ['.pnpm-workspace-state-v1.json', false],
+ ]) {
+  await t.test(path, t => {
+   const f = fixture(t);
+   const outside = join(f.root, 'neighbor');
+   if (directory) mkdirSync(outside);
+   const sentinel = directory ? join(outside, 'sentinel') : outside;
+   writeFileSync(sentinel, 'neighbor');
+   const link = join(f.repo, 'node_modules', path);
+   mkdirSync(join(link, '..'), {recursive:true});
+   symlinkSync(outside, link, directory ? 'dir' : 'file');
+   f.env.FIXTURE_CALLS = join(f.root, 'calls');
+   writeFileSync(f.planPath, JSON.stringify({checks:[{id:'probe',command:'pnpm',args:['test']}]}));
+   const result = f.run('run-validation.js', ['--plan', f.planPath, '--output-dir', f.output]);
+   assert.equal(result.status, 1, result.stderr);
+   assert.match(result.stderr, /validation_dependency_tree_unsafe/);
+   assert.match(result.stderr, /pnpm install --frozen-lockfile/);
+   assert.equal(existsSync(f.env.FIXTURE_CALLS), false);
+   assert.equal(readFileSync(sentinel, 'utf8'), 'neighbor');
+  });
+ }
+});
+
+test('managed pnpm requires dependencies for root and explicit workspace commands', async t => {
+ for (const [name, args] of [
+  ['empty root', ['test']],
+  ['missing docs dependencies', ['--dir', 'docs', 'build']],
+ ]) {
+  await t.test(name, t => {
+   const f = fixture(t);
+   const modules = join(f.repo, 'node_modules');
+   mkdirSync(modules);
+   const manifest = '{"devDependencies":{"fixture":"1"}}';
+   writeFileSync(join(f.repo, 'package.json'), manifest);
+   if (args.includes('docs')) {
+    mkdirSync(join(modules, 'fixture'));
+    writeFileSync(join(f.repo, 'docs', 'package.json'), '{"devDependencies":{"docs-fixture":"1"}}');
+   }
+   f.env.FIXTURE_CALLS = join(f.root, 'calls');
+   writeFileSync(f.planPath, JSON.stringify({checks:[{id:'probe',command:'pnpm',args}]}));
+   const result = f.run('run-validation.js', ['--plan', f.planPath, '--output-dir', f.output]);
+   assert.equal(result.status, 1, result.stderr);
+   assert.match(result.stderr, /validation_dependencies_missing/);
+   assert.match(result.stderr, /pnpm install --frozen-lockfile/);
+   assert.equal(existsSync(f.env.FIXTURE_CALLS), false);
+  });
+ }
+});
+
+test('managed node-only batches work without workspace dependencies', t => {
+ const f = fixture(t);
+ writeFileSync(join(f.repo, 'package.json'), '{"devDependencies":{"fixture":"1"}}');
+ writeFileSync(f.planPath, JSON.stringify({checks:[{id:'probe',command:process.execPath,args:['-e','0']}]}));
+ const result = f.run('run-validation.js', ['--plan', f.planPath, '--output-dir', f.output]);
+ assert.equal(result.status, 0, result.stderr);
 });

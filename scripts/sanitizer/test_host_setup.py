@@ -14,8 +14,10 @@ from threading import Event
 import time
 import unittest
 
+from gateway import Runtime, Session
 from host_setup import host_setup_diagnostics
-from operator_status import OperatorSetup
+from operator_status import OperatorSettings, OperatorSetup
+from settings import SettingsChange, SettingsStore
 
 
 OWNER = "fixture-owner"
@@ -26,7 +28,8 @@ NOW = "2026-01-01T00:00:00Z"
 
 class HostSetup(unittest.TestCase):
     def setUp(self):
-        directory = TemporaryDirectory(prefix="su-")
+        # Keep the discovery socket within the Unix path limit even in deep CI workspaces.
+        directory = TemporaryDirectory(prefix="su-", dir="/tmp")
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.path = self.root / "inventory.json"
@@ -108,11 +111,41 @@ class HostSetup(unittest.TestCase):
             self.assertEqual(redeem(self.production, browser_grant, observation), "filtered")
             self.assertEqual(self.status()["lastProtectedDelivery"], 1767225600)
 
+            production_socket = self.production
+
+            class BrowserHost:
+                def connected(self):
+                    return True
+
+                def dispatch(self, _argv):
+                    original = broker.capture(Identity("host", *browser.binding), "original")
+                    return redeem(production_socket, browser_grant, original)
+
+            settings = SettingsStore(self.root / "browser-policy", OWNER, clock=lambda: (100, 101))
+            controls = OperatorSettings(settings, profiles=("fixture-profile",))
+            controls.apply(SettingsChange("global", "on"), source="cli")
+            browser_session = Session("fixture-profile", lambda _: "original", host=BrowserHost(),
+                                      runtime=Runtime(isolated=lambda: True, settings=settings))
+            self.assertEqual(browser_session.command(["snapshot"]), {"result": "filtered"})
+            suspended = controls.suspend_global(60, source="cli")["result"]["globalSuspension"]
+            self.assertEqual(browser_session.command(["snapshot"]), {"result": "original"})
+            self.assertEqual(adapter.text("private", "original"), "filtered")
+            controls.revoke_override(suspended["id"])
+            self.assertEqual(browser_session.command(["snapshot"]), {"result": "filtered"})
+
+            with self.operator_worker(inventory=True):
+                with socket.socket(socket.AF_UNIX) as client:
+                    client.settimeout(3)
+                    client.connect(str(self.root / "agent-browser-sanitizer-status.sock"))
+                    with client.makefile("rb") as source:
+                        self.assertEqual(source.read(64), b"compatible\n")
+
         self.assertEqual(self.status()["installation"], "unreachable")
 
     @contextmanager
-    def operator_worker(self, *, inventory=False):
-        operator_socket = self.root / "dashboard"
+    def operator_worker(self, *, inventory=False, abrupt=False, runtime=None):
+        runtime = self.root if runtime is None else runtime
+        operator_socket = runtime / "dashboard"
         flags = [] if inventory else ["-E", "-S"]
         command = [
             sys.executable, *flags, str(Path(__file__).with_name("host_setup.py")),
@@ -130,25 +163,79 @@ class HostSetup(unittest.TestCase):
                 with connection.makefile("rb") as source:
                     return json.loads(source.readline())
 
-        with subprocess.Popen(command, stderr=subprocess.PIPE) as worker:
+        env = {**os.environ, "XDG_RUNTIME_DIR": str(runtime)}
+        with subprocess.Popen(command, stderr=subprocess.PIPE, env=env) as worker:
             try:
                 for _ in range(100):
                     try:
-                        with socket.socket(socket.AF_UNIX) as readiness:
-                            readiness.connect(str(operator_socket))
+                        # The kernel can queue connections before discovery
+                        # starts. The worker serves settings only after both
+                        # listeners are ready.
+                        self.assertIn("result", request(action="settings"))
                         break
                     except (FileNotFoundError, ConnectionRefusedError):
                         if worker.poll() is not None:
-                            self.fail("settings worker exited before listening")
+                            self.fail(f"settings worker exited before listening: {worker.stderr.read().decode()}")
                         time.sleep(0.02)
                 else:
                     self.fail("settings worker failed to listen")
                 yield request
             finally:
                 if worker.poll() is None:
-                    worker.terminate()
-                worker.communicate(timeout=5)
-        self.assertFalse(operator_socket.exists())
+                    if abrupt:
+                        worker.kill()
+                    else:
+                        worker.terminate()
+                _, stderr = worker.communicate(timeout=5)
+            self.assertEqual(worker.returncode, -9 if abrupt else 0, stderr.decode())
+        self.assertEqual(operator_socket.exists(), abrupt)
+
+    def test_discovery_exposes_only_installation_and_tracks_inventory(self):
+        endpoint = self.root / "agent-browser-sanitizer-status.sock"
+
+        def installation():
+            with socket.socket(socket.AF_UNIX) as connection:
+                connection.settimeout(3)
+                connection.connect(str(endpoint))
+                with connection.makefile("rb") as source:
+                    return source.read(64)
+
+        with self.operator_worker(inventory=True):
+            self.assertEqual(installation(), b"unreachable\n")
+            self.document["active"]["protocol"] = 2
+            self.write_inventory()
+            self.assertEqual(installation(), b"incompatible\n")
+            self.document["active"] = None
+            self.write_inventory()
+            self.assertEqual(installation(), b"absent\n")
+        self.assertFalse(endpoint.exists())
+
+    @unittest.skipUnless(os.environ.get("P319_CLI"), "set P319_CLI to the branch binary")
+    def test_ordinary_clients_discover_before_open(self):
+        binary = os.environ["P319_CLI"]
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.root),
+               "XDG_RUNTIME_DIR": str(self.root)}
+        query = dict(jsonrpc="2.0", id=1, method="tools/call",
+                     params=dict(name="browser_discover", arguments=dict(category="sanitizer")))
+        self.document["active"] = None
+        self.write_inventory()
+        with self.operator_worker(inventory=True):
+            cli = subprocess.run([binary, "sanitizer", "status"], env=env, text=True,
+                                 capture_output=True, check=True, timeout=20)
+            status = json.loads(cli.stdout)["result"]
+            for args in (["--json", "sanitizer", "status"], ["sanitizer", "status", "--json"]):
+                with self.subTest(args=args):
+                    machine = subprocess.run([binary, *args], env=env, text=True,
+                                             capture_output=True, check=True, timeout=20)
+                    self.assertEqual(json.loads(machine.stdout), {"result": status})
+            self.assertEqual(status["installation"], "absent")
+            self.assertEqual(status["effectivePolicy"], "unresolved")
+            self.assertEqual(set(status), {"installation", "effectivePolicy", "guidance"})
+            mcp = subprocess.run([binary, "mcp", "serve"], env=env, text=True,
+                                 input=json.dumps(query) + "\n", capture_output=True,
+                                 check=True, timeout=60)
+            payload = json.loads(mcp.stdout)["result"]["content"][0]["text"]
+            self.assertEqual(json.loads(payload)["data"], status)
 
     def test_standalone_settings_work_without_a_browser_or_sanitizer_packages(self):
         with self.operator_worker() as request:
@@ -167,6 +254,89 @@ class HostSetup(unittest.TestCase):
             self.assertFalse(request(action="setup")["result"]["integrationEnabled"])
         with self.operator_worker() as request:
             self.assertEqual(request(action="settings")["result"], off)
+
+    def test_abrupt_restart_recovers_offline_settings_and_both_listeners(self):
+        with self.operator_worker(abrupt=True) as request:
+            self.assertFalse(request(action="settings")["result"]["globalEnabled"])
+            enabled = request(action="settings", setting="profile", value="enabled",
+                              profile="fixture-profile", revision=0)["result"]
+            off = request(action="settings", setting="master", value="off",
+                          revision=enabled["revision"])["result"]
+        discovery = self.root / "agent-browser-sanitizer-status.sock"
+        self.assertTrue(discovery.is_socket())
+
+        with self.operator_worker() as request:
+            self.assertEqual(request(action="settings")["result"], off)
+            self.assertEqual(off["profiles"]["fixture-profile"],
+                             {"configured": "enabled", "effectiveEnabled": False})
+            self.assertEqual(request(action="setup")["result"]["installation"], "unconfigured")
+            with socket.socket(socket.AF_UNIX) as connection:
+                connection.settimeout(3)
+                connection.connect(str(discovery))
+                with connection.makefile("rb") as source:
+                    self.assertEqual(source.read(64), b"unconfigured\n")
+            on = request(action="settings", setting="master", value="on",
+                         revision=off["revision"])["result"]
+            self.assertEqual(on["profiles"]["fixture-profile"],
+                             {"configured": "enabled", "effectiveEnabled": True})
+
+    def test_fresh_runtime_directory_restores_the_same_owner_preferences(self):
+        def change(request, initial, setting, value, profile=None):
+            fields = dict(action="settings", setting=setting, value=value, revision=initial["revision"])
+            if profile is not None:
+                fields["profile"] = profile
+            return request(**fields)["result"]
+
+        with self.operator_worker() as request:
+            initial = request(action="settings")["result"]
+            self.assertFalse(initial["globalEnabled"])
+            disabled = change(request, initial, "profile", "disabled", "fixture-profile")
+            default_on = change(request, disabled, "global", "on")
+            off = change(request, default_on, "master", "off")
+
+        # A boot allocates new transient sockets but mounts the same persistent state.
+        fresh_runtime = self.root / "next-boot"
+        fresh_runtime.mkdir(mode=0o700)
+        with self.operator_worker(runtime=fresh_runtime) as request:
+            self.assertEqual(request(action="settings")["result"], off)
+            on = change(request, off, "master", "on")
+            self.assertEqual((on["masterEnabled"], on["globalEnabled"]), (True, True))
+            self.assertEqual(on["profiles"]["fixture-profile"],
+                             {"configured": "disabled", "effectiveEnabled": False})
+            inherited = change(request, on, "profile", "inherit", "fixture-profile")
+            self.assertEqual(inherited["profiles"]["fixture-profile"],
+                             {"configured": "inherit", "effectiveEnabled": True})
+
+    def test_worker_leaves_live_and_non_socket_paths_in_place(self):
+        path = self.root / "dashboard"
+        command = [
+            sys.executable, "-E", "-S", str(Path(__file__).with_name("host_setup.py")),
+            "--owner", OWNER, "--operator-socket", str(path),
+            "--settings", str(self.root / "settings.db"),
+        ]
+        env = {**os.environ, "XDG_RUNTIME_DIR": str(self.root)}
+
+        def invoke():
+            before = path.lstat()
+            result = subprocess.run(command, env=env, capture_output=True, timeout=5)
+            self.assertNotEqual(result.returncode, 0, result.stderr.decode())
+            self.assertEqual(path.lstat().st_ino, before.st_ino)
+            return result.stderr
+
+        with self.operator_worker() as request:
+            self.assertIn(b"operator listener already active", invoke())
+            self.assertFalse(request(action="settings")["result"]["globalEnabled"])
+
+        # A worker from an older generation does not hold the new lock.
+        with socket.socket(socket.AF_UNIX) as previous:
+            previous.bind(str(path))
+            previous.listen(1)
+            self.assertIn(b"operator listener already active", invoke())
+        path.unlink()
+
+        path.write_text("unrelated")
+        self.assertIn(b"operator listener path must be an owned Unix socket", invoke())
+        self.assertEqual(path.read_text(), "unrelated")
 
     def test_offline_settings_complete_while_management_is_stalled(self):
         from sanitizer.delivery import Identity

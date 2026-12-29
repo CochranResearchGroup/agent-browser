@@ -5885,6 +5885,17 @@ MCP hosts must reconnect to start the selected generation. Install doctor report
 installedMcpClients and fails on stale or unproven client inventory. Current,
 isolated development and foreign clients are preserved. Private install
 transactions retain the targets and retirement outcome.
+Inspect latestTransaction.mcpClientPopulation for installed MCP process counts
+before retirement and after acceptance or rollback. An observed zero means no
+processes were found. Unavailable counts are null. A null after sample means
+no final observation was recorded. Counts alone cannot prove reconnection.
+The adjacent mcpClientRecovery report counts exact prior process births
+still running the selected generation (returnedCount), exact survivors outside
+that generation or confirmed exits, including unreaped processes
+(needsAttentionCount), and uncertain outcomes such as PID reuse (unknownCount).
+Null counts mean comparison was unavailable. Check the connection in each
+affected MCP host and reconnect there if needed.
+These observations do not test the host connection or restart clients.
 
 Fresh install and upgrade use one durable transaction engine. Before candidate
 staging, real-host apply joins two read-only runtime census rounds across
@@ -7439,7 +7450,7 @@ Notes:
   - Service-scoped launches reject active exclusive profile conflicts by default before browser start; set profileLeasePolicy=wait and profileLeaseWaitTimeoutMs to keep the job queued while polling for release, leaving the worker available for other commands. Same-session retained browser reuse remains allowed.
   - service status includes launchConfig, a no-launch diagnostic for service.defaultBrowserBuild and the resolved executablePath from config, AGENT_BROWSER_EXECUTABLE_PATH, or service.browserBuildManifests.<build>.manifestPath. launchConfig.profileSmoke tells API, MCP, and CLI clients whether the WSL Windows chromiumQ profile-write smoke is applicable. If chromiumQ is selected but no executable path or ready manifest exists, status reports a warning. Ordinary launch and queued tab paths consume service.defaultBrowserBuild through the service access-plan resolver unless the caller explicitly supplies a profile, browser host, headless mode, executable, or browser build. When no explicit default is configured and a ready chromiumQ manifest is available, fresh installs prefer that build automatically.
   - Ordinary service status retains every live or referenced tab and at most 50 unreferenced closed-tab rows. closedTabProjection reports retained, omitted, cap, and ordering metadata. Use --full-tab-history for the complete response-only diagnostic projection; persisted service state is never compacted by a status read.
-  - Service profiles can set browserBuild to stock_chrome, chromiumQ, or cdp_free_headed. Exact authenticated target, account, and target-site matches win first; browserBuild then breaks ties and can select a generic default profile for new identities.
+  - Service profiles can set browserBuild to stock_chrome, chromiumQ, or cdp_free_headed. Lookup with --account-id requires a matching account ID or label. An authenticated target wins among eligible profiles. Launch planning can use a generic browserBuild default for a new identity.
   - service.browserCapabilityRegistry carries draft browser host, executable, capability, profile compatibility, preference binding, and validation evidence arrays into service_state.browserCapabilityRegistry for no-launch status consumers. Access-plan recommendations can use preference bindings for browserBuild selection, and populated target, account, service, and task filters are conjunctive. Guarded launches record browserCapabilityLaunch diagnostics explaining whether a local executable binding was applied or skipped. A matching failed, stale, incompatible, or operator-override row blocks launch routing even if another matching row passed.
   - service browser-capability preflight is the operator no-launch gate check for that same guarded launch path. It accepts the requested build, site/login/account hints, caller labels, profile hint, headed or headless posture, and CDP-free posture, evaluates effective configured service state, and returns browserCapabilityLaunch plus selected evidence IDs when the route passes. Manifest-derived default executables do not count as explicit operator overrides.
   - Commands should include serviceName, agentName, and taskName when available for traceability.
@@ -7506,6 +7517,13 @@ Examples:
             r##"
 agent-browser mcp - Browser task workflow over stdio
 
+A supervised disposable task uses the ordinary browser_open, browser_continue,
+and browser_close tools. Use the returned taskId for page tools and status.
+CLI equivalents in the enrolled runtime are open URL, continue TASK_ID, and
+close TASK_ID. Agent Browser discovers the supervisor connection.
+When Sanitizer integration is disabled, browser_command accepts action
+evaluate with params.script (up to 4096 bytes) for the admitted tab.
+
 Usage:
   agent-browser mcp serve
   agent-browser mcp resources
@@ -7563,6 +7581,7 @@ Commands:
   Native field outlines: pixel-proven duplicates only; conflicting mask/value stays unverified.
   Native saved login: capture loginControls english-chrome-v1; select opaque loginTarget
   Compact saved entries/dark submit: pinned bounded OCR; exact account/mask/ambiguity required
+  Several saved accounts: only expectedAccount is selectable; its topmost copy is used
   Native params: ownerTimeoutMs100..300000; optional ownerDeadlineAtMs; no freshness/retry extension
   Native login episode: same task/episode; at most3 ordered inputs; unknown input never replays
   Login continuation: inspect the original request when the verification failure changes
@@ -8554,9 +8573,21 @@ Environment:
   AGENT_BROWSER_CDP_BOOTSTRAP_MODE Local Chrome CDP bootstrap: eager (default) or experimental navigation_minimal
   AGENT_BROWSER_ALLOW_PROFILE_BROWSER_MISMATCH
                                  Force an unsafe launch when a runtime profile browserFamily does not match the resolved executable family
+  Owner upgrade and rollback order (package root, read only):
+    python3 scripts/sanitizer/upgrade.py --owner OWNER --inventory FILE --reviewed-releases FILE
+    Use absolute private paths. Each product owner applies its own step.
+
+  AGENT_BROWSER_SANITIZER_JOB_SOCKET  Private supervisor listener for one scheduled worker.
+  AGENT_BROWSER_SANITIZER_JOB_BINDING Canonical session ID for that worker.
+  AGENT_BROWSER_SANITIZER_JOB_CLIENT  Enrolled CLI worker name. Inspect service jobs --id ID.
+                                     Never repeat an uncertain action.
   AGENT_BROWSER_SANITIZER_SOCKET  Supervised Unix socket. Use sanitizer status,
                                   snapshot, click @e1 or screenshot (inline JSON).
+                                  Use retained read ID with an owner-issued retained record ID.
                                   Use sanitizer status --delegation-id ID for a host-issued grant.
+                                  Private session only: sanitizer original CAPTURE-ID --delegation-id ID.
+                                  Requires a separate operator grant for that capture and recipient.
+                                  The Codex status host redeems direct and standing grants privately.
                                   The trusted operator host supplies a connected input descriptor
                                   for sanitizer status, settings and overrides with --operator.
                                   Settings commands: master on|off, global on|off,
@@ -8566,13 +8597,19 @@ Environment:
                                   Protected mode requires supervisor isolation.
                                   Conflicting modes on a shared browser withhold commands.
                                   Get fresh references after a mode change.
+                                  Owner: sanitizer overrides suspend SECONDS --operator (1 to 86400).
+                                  Use sanitizer overrides activity --operator to inspect changes.
+                                  Use sanitizer settings master on --operator to end a suspension.
                                   Unsupported commands are withheld.
   AGENT_BROWSER_SANITIZER_DASHBOARD_SOCKET  Private Unix listener for a supervised dashboard backend.
   AGENT_BROWSER_SANITIZER_DASHBOARD_AGENT   Verified ingress username for that backend.
   AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET  Private dashboard status, settings and overrides socket.
                                   A trusted operator binding can supply an HTTPS /editor URL
                                   and a private /sanitizer/diagnostics URL on the editor origin.
+                                  The bound human can compare the selected tab against active and draft rules.
                                   Profile-specific rules depend on shared Sanitizer support.
+                                  A mounted Native viewer shield opens the same shared editor for its current page.
+                                  Open it again after switching tabs, navigation or reconnect.
   AGENT_BROWSER_PROFILE_LEASE_MODE
                                  Emergency service acquisition mode. fail_open_ephemeral redirects duplicate or exclusively leased requests to an isolated unauthenticated profile. unsafe_claim_any lets an attributable client reuse an explicitly named session/profile across principal-continuity and profile-lease conflicts. Upgrade, action-policy, owner-generation, viewer, and controller authority remain enforced.
   AGENT_BROWSER_EXTENSIONS       Comma-separated browser extension paths
@@ -8675,8 +8712,9 @@ Examples:
   agent-browser --auto-connect snapshot  # Auto-discover running Chrome
   agent-browser stream enable            # Start runtime streaming on an auto-selected port
   agent-browser stream status            # Inspect runtime streaming state
-  agent-browser sanitizer status         # Inspect your supervised session
-  agent-browser sanitizer status --delegation-id ID # Redeem the host's grant
+  agent-browser retained read ID         # Read a retained observation in an admitted Sanitizer session
+  agent-browser sanitizer status         # Discover setup or inspect your supervised session
+  agent-browser sanitizer status --delegation-id ID # Or supervised MCP sanitizer_status with delegationId
   agent-browser sanitizer status --operator # From the authenticated operator host
   agent-browser sanitizer settings --operator # Read persistent settings
   agent-browser sanitizer settings master off --operator # Restore ordinary automation

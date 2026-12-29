@@ -12,6 +12,8 @@ Agent Browser coordinates browser automation and operator-visible remote control
 
 **Agent observation**: Information about a browser or page delivered to an agent, including screenshots, snapshots and results derived from the document object model (DOM).
 
+**Sanitizer availability**: An agent can discover its effective protection policy and request a change through its usual browser tools without special setup. Availability alone says nothing about whether a particular observation was protected.
+
 **Protected browser session**: A session in which agents receive only **agent observations** approved for delivery by Sanitizer. An authenticated human may still see the original desktop.
 
 **Sanitizer integration**: The operator's choice to route Agent Browser observations through Sanitizer. Disabling the integration restores ordinary browser automation.

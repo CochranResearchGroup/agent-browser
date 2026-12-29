@@ -6,8 +6,9 @@ import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger,
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import {
-  SanitizerProfileControls, SanitizerProtectionControls, useSanitizerSettings,
+  SanitizerProfileControls, SanitizerProtectionControls, type SanitizerControls,
 } from "@/components/sanitizer-settings";
 
 const RETRY_DELAYS_MS = [500, 1000, 2000];
@@ -172,11 +173,14 @@ function useSelectedStatus(path: string | null) {
       }
 
       const denied = httpStatus === 401 || httpStatus === 403;
-      const unavailable = !denied && (previouslyBound || httpStatus === 0 || httpStatus >= 500);
+      const transportFailure = httpStatus === 0 || httpStatus >= 500;
+      const retryable = !denied && (previouslyBound || transportFailure);
+      // The backend also uses 404 for a missing or mismatched operator binding.
+      const unavailable = retryable && httpStatus !== 404;
       setRead({ path, status: unavailable ? "unavailable" : "unknown" });
-      if (unavailable && retryIndex < RETRY_DELAYS_MS.length) {
+      if (retryable && retryIndex < RETRY_DELAYS_MS.length) {
         timer = setTimeout(refresh, RETRY_DELAYS_MS[retryIndex++]);
-      } else if (httpStatus === 0 || httpStatus >= 500) {
+      } else if (transportFailure) {
         timer = setTimeout(refresh, STATUS_REFRESH_MS);
       }
     };
@@ -194,13 +198,18 @@ function useSelectedStatus(path: string | null) {
       restart();
     };
     void refresh();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") restart();
+    };
     window.addEventListener("focus", restart);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       clearTimeout(timer);
       current?.abort();
       retry.current = null;
       invalidate.current = null;
       window.removeEventListener("focus", restart);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [path]);
 
@@ -255,15 +264,23 @@ function EditorLink({ url }: { url: string }) {
   return <a href={url} target="_blank" rel="noopener noreferrer">Open Sanitizer editor</a>;
 }
 
-export function SanitizerShield({ selection }: { selection: Selection | null }) {
+export function SanitizerShield({ selection, controls }: {
+  selection: Selection | null;
+  controls: SanitizerControls;
+}) {
   const path = selection ? `${STATUS_URL}?${new URLSearchParams({ browserId: selection.browserId, tabId: selection.tabId })}` : null;
   const { status, retry, invalidate } = useSelectedStatus(path);
   const { setup, retry: retrySetup } = useSetupStatus();
   const [open, setOpen] = useState(false);
-  const controls = useSanitizerSettings(open, () => {
-    invalidate.current?.();
-    retrySetup.current?.();
-  });
+  const revision = controls.settings?.revision;
+  const previousRevision = useRef(revision);
+  useEffect(() => {
+    if (previousRevision.current !== undefined && revision !== previousRevision.current) {
+      invalidate.current?.();
+      retrySetup.current?.();
+    }
+    previousRevision.current = revision;
+  }, [invalidate, retrySetup, revision]);
   const confirmed = typeof status === "object" ? status : null;
   const indicator = selection ? INDICATORS[typeof status === "object" ? status.mode : status] : setupIndicator(setup);
   const label = `Sanitizer: ${indicator.label}`;
@@ -271,13 +288,19 @@ export function SanitizerShield({ selection }: { selection: Selection | null }) 
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <button type="button" className="sanitizer-shield" data-tone={indicator.tone} aria-label={label}
-          title={`${label}. ${indicator.detail}`}>
-          <Icon size={14} aria-hidden />
-          <span aria-hidden>{indicator.short}</span>
-        </button>
-      </DialogTrigger>
+      <TooltipProvider>
+        <Tooltip>
+          <DialogTrigger asChild>
+            <TooltipTrigger asChild>
+              <button type="button" className="sanitizer-shield" data-tone={indicator.tone} aria-label={label}>
+                <Icon size={14} aria-hidden />
+                <span aria-hidden>{indicator.short}</span>
+              </button>
+            </TooltipTrigger>
+          </DialogTrigger>
+          <TooltipContent side="right" sideOffset={4}>{indicator.detail}</TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
       <DialogContent className="native-task-dialog sanitizer-panel">
         <DialogHeader>
           <DialogTitle>Sanitizer</DialogTitle>
@@ -313,7 +336,7 @@ export function SanitizerShield({ selection }: { selection: Selection | null }) 
           </TabsContent>
           <TabsContent value="rules">
             {confirmed?.editorUrl
-              ? <><p>Assign shared lists to applications and pages, then edit, activate or roll back rules.</p>
+              ? <><p>Assign shared lists to applications and profiles, and review affected consumers before applying a draft.</p>
                 <EditorLink url={confirmed.editorUrl} /></>
               : <p>The shared editor requires a verified operator binding for a live managed tab.</p>}
           </TabsContent>

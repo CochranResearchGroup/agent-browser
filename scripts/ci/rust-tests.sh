@@ -37,6 +37,47 @@ usage() {
   echo "Compartments: candidate, challenge-control, desktop-services, lease-authority, transport, cli-native, cli-native-actions, cli-native-browser, cli-native-service, cli-native-stream, cli-native-other, cli-workstation, cli-core, cli-integration"
 }
 
+focused_test_requires_dashboard() {
+  # libtest matches a filter anywhere in the full test name. These four tests
+  # probe the dashboard asset manifest as part of current-installation proof.
+  local module="workstation_install::current_selection::tests" test_name
+  for test_name in \
+    recovery_observes_selected_dashboard_assets_not_controller_assets \
+    recovery_rejects_dashboard_claiming_another_executable \
+    accepted_upgrade_recovery_allows_absent_presentation_with_live_physical_proof \
+    unrelated_terminal_history_requires_current_payload_host_and_dashboard_proof; do
+    if [[ "$module::$test_name" == *"$1"* ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+require_built_dashboard() {
+  # The physical current-installation tests are compiled only on Linux.
+  if [[ "$(uname -s)" != Linux ]]; then
+    return 0
+  fi
+
+  local dashboard_out="$repo_root/packages/dashboard/out"
+  local index="$dashboard_out/index.html" javascript placeholder_status=0
+  if [[ -f "$index" && -s "$index" && -r "$index" ]]; then
+    # Use the placeholder marker and script layout from dashboard_assets_built
+    # in cli/src/native/stream/http.rs.
+    LC_ALL=C grep -aFq -- "Dashboard not built." "$index" || placeholder_status=$?
+    if [[ "$placeholder_status" -eq 1 ]] &&
+      javascript="$(find "$dashboard_out/_next/static" -type f -name '*.js' -size +0c -print -quit 2>/dev/null)" &&
+      [[ -n "$javascript" ]]; then
+      return 0
+    fi
+  fi
+
+  printf '%s\n' \
+    "dashboard_test_setup_required: Dashboard-dependent installation tests require a built dashboard in $dashboard_out." \
+    "Run pnpm build:dashboard from $repo_root, then retry the same test command." >&2
+  return 78
+}
+
 run_cli_isolated() {
   local test_root status
   test_root="$(mktemp -d "${TMPDIR:-/tmp}/agent-browser-rust-home.XXXXXX")"
@@ -108,14 +149,16 @@ run_cli_native_service_without_performance_oracle() {
   echo "Running Rust compartment: cli-native-service"
   run_cli_isolated --bin agent-browser native::service -- \
     --skip native::service_store::tests::production_scale_independent_mutations_do_not_timeout_behind_slow_preparation \
+    --skip native::service_store::tests::sqlite_production_scale_independent_mutations_do_not_timeout_behind_slow_preparation \
     --test-threads=1
 }
 
 run_cli_native_service_performance_oracle() {
   echo "Running Rust compartment: cli-native-service-performance"
   run_cli_isolated --bin agent-browser \
-    native::service_store::tests::production_scale_independent_mutations_do_not_timeout_behind_slow_preparation -- \
-    --exact \
+    -- --exact \
+    native::service_store::tests::production_scale_independent_mutations_do_not_timeout_behind_slow_preparation \
+    native::service_store::tests::sqlite_production_scale_independent_mutations_do_not_timeout_behind_slow_preparation \
     --test-threads=1
 }
 
@@ -261,12 +304,16 @@ run_comprehensive() {
 
 case "${1:-}" in
   "")
+    require_built_dashboard
     run_comprehensive
     ;;
   --focused)
     if [[ $# -ne 2 || -z "$2" || "$2" == -* ]]; then
       usage >&2
       exit 2
+    fi
+    if focused_test_requires_dashboard "$2"; then
+      require_built_dashboard
     fi
     echo "Running focused CLI Rust tests: $2"
     run_cli_isolated --bin agent-browser "$2" -- --test-threads=1
@@ -275,6 +322,9 @@ case "${1:-}" in
     if [[ $# -ne 2 || -z "$2" ]]; then
       usage >&2
       exit 2
+    fi
+    if [[ "$2" == cli-workstation ]]; then
+      require_built_dashboard
     fi
     run_compartment "$2"
     ;;

@@ -9,14 +9,14 @@ fn issue(error: impl Into<String>) -> JsonRpcError {
     JsonRpcError::invalid_params(&error.into())
 }
 pub(super) fn tool() -> Value {
-    json!({"name":"browser_policy","title":"Configure optional app/task rules","description":"App defaults and explicit per-task replacement/clear. Unrestricted operations need no additional grant. Scoped operator override is attributable and bound to one task/action/request and current effective policy; it never bypasses human takeover or peer custody.","inputSchema":{"type":"object","additionalProperties":false,"properties":{
+    json!({"name":"browser_policy","title":"Configure optional app/task rules","description":"Set app defaults or replace/clear task rules. Attributed overrides bind task, action, request and policy. Respect takeover and peer custody.","inputSchema":{"type":"object","additionalProperties":false,"properties":{
         "taskId":{"type":"string"},"operation":{"type":"string","enum":["status","set_app","set_task","clear_app","clear_task","override","override_capacity","override_lookup"]},"expectedRevision":{"type":"integer","minimum":0},"actor":{"type":"string"},"reason":{"type":"string"},
         "policy":{"type":"object","additionalProperties":false,"properties":{"version":{"const":1},"deniedActions":{"type":"array","items":{"type":"string"},"maxItems":128},"artifactDestinations":{"type":"object","additionalProperties":{"type":"string"}}},"required":["version"]},
         "scope":{"type":"string","enum":["app","task"]},"capacity":{"type":"object","additionalProperties":false,"properties":{"activeLimit":{"type":"integer","minimum":1}},"required":["activeLimit"]},
         "overrideId":{"type":"string"},"overrideAction":{"type":"string"},"requestId":{"type":"string"}},"required":["taskId","operation"]}})
 }
 pub(super) fn artifact_tool() -> Value {
-    json!({"name":"browser_artifact","title":"Capture or download to an app-authorized handle","description":"Write a screenshot or triggered download to one new file below the task's configured artifact handle. Returns local metadata only; does not publish/share the file. Existing files and symlinked destinations are refused.","inputSchema":{"type":"object","additionalProperties":false,"properties":{
+    json!({"name":"browser_artifact","title":"Capture or download to an app-authorized handle","description":"Save screenshot or download to a new file under an authorized handle. No symlinks or publishing. Returns metadata.","inputSchema":{"type":"object","additionalProperties":false,"properties":{
         "taskId":{"type":"string"},"kind":{"type":"string","enum":["screenshot","download"]},"handle":{"type":"string"},"name":{"type":"string"},"selector":{"type":"string"},"fullPage":{"type":"boolean"},"requestId":{"type":"string"},"policyOverrideId":{"type":"string"}},"required":["taskId","kind","handle","name"]}})
 }
 pub(super) fn call(arguments: &Value, transport: &str) -> Result<Value, JsonRpcError> {

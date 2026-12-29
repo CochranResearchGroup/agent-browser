@@ -48,6 +48,9 @@ use super::service_terminal_outcome::{
     ServiceTerminalOutcome, ServiceTerminalPhase, ServiceTerminalState,
 };
 
+#[cfg(unix)]
+pub(super) mod scheduled;
+
 const DEFAULT_QUEUE_CAPACITY: usize = 256;
 const MAX_SERVICE_EVENTS: usize = 100;
 
@@ -113,6 +116,8 @@ pub struct ControlRequest {
     pub naming_warnings: Vec<String>,
     pub command: Value,
     pub priority: ControlPriority,
+    #[cfg(unix)]
+    scheduled: Option<scheduled::ScheduledJob>,
     /// Optional worker-bound execution timeout. The worker records timed-out
     /// requests as service jobs with `timed_out` state.
     pub timeout_ms: Option<u64>,
@@ -142,6 +147,8 @@ impl ControlRequest {
             naming_warnings: self.naming_warnings.clone(),
             command: self.command.clone(),
             priority: self.priority,
+            #[cfg(unix)]
+            scheduled: self.scheduled.clone(),
             timeout_ms: self.timeout_ms,
             cancellation: self.cancellation.clone(),
             submitted_at_wall: self.submitted_at_wall.clone(),
@@ -420,6 +427,21 @@ impl ControlPlaneHandle {
         command: Value,
         connection_instance_id: &str,
     ) -> Value {
+        self.submit_command(
+            command,
+            connection_instance_id,
+            #[cfg(unix)]
+            None,
+        )
+        .await
+    }
+
+    async fn submit_command(
+        &self,
+        command: Value,
+        connection_instance_id: &str,
+        #[cfg(unix)] scheduled: Option<scheduled::ScheduledJob>,
+    ) -> Value {
         let id = command
             .get("id")
             .and_then(|v| v.as_str())
@@ -506,6 +528,8 @@ impl ControlPlaneHandle {
             naming_warnings,
             command,
             priority: ControlPriority::Normal,
+            #[cfg(unix)]
+            scheduled,
             timeout_ms,
             cancellation: RunningJobCancel::new(),
             submitted_at_wall: current_timestamp(),
@@ -520,8 +544,17 @@ impl ControlPlaneHandle {
         };
         let terminal_fallback = request.terminal_snapshot();
 
-        self.status.queue_depth.fetch_add(1, Ordering::Relaxed);
+        #[cfg(unix)]
+        if request.scheduled.is_some() {
+            if scheduled::reserve(&request).is_err() {
+                return scheduled::withheld(&id);
+            }
+        } else {
+            persist_service_job_queued(&request);
+        }
+        #[cfg(not(unix))]
         persist_service_job_queued(&request);
+        self.status.queue_depth.fetch_add(1, Ordering::Relaxed);
         request.latency_queue = Some(crate::connection::latency::PhaseCapture::start("queue"));
         match self.tx.try_send(WorkerMessage::Request(Box::new(request))) {
             Ok(()) => {}
@@ -1089,8 +1122,12 @@ fn persist_service_job(job: ServiceJob) {
 }
 
 fn persist_service_job_queued(request: &ControlRequest) {
+    persist_service_job(queued_service_job(request));
+}
+
+fn queued_service_job(request: &ControlRequest) -> ServiceJob {
     let allocation_refs = service_job_allocation_refs(request, None);
-    persist_service_job(ServiceJob {
+    ServiceJob {
         id: service_job_id(request),
         action: request.action.clone(),
         provenance: request.provenance.clone(),
@@ -1120,7 +1157,7 @@ fn persist_service_job_queued(request: &ControlRequest) {
         submitted_at: Some(request.submitted_at_wall.clone()),
         timeout_ms: request.timeout_ms,
         ..ServiceJob::default()
-    });
+    }
 }
 
 fn persist_service_job_waiting_profile_lease(
@@ -1626,6 +1663,8 @@ fn enqueue_due_monitor_run(
         naming_warnings: Vec::new(),
         command,
         priority: ControlPriority::Lifecycle,
+        #[cfg(unix)]
+        scheduled: None,
         timeout_ms: service_job_timeout_ms,
         cancellation: RunningJobCancel::new(),
         submitted_at_wall: current_timestamp(),
@@ -2086,6 +2125,16 @@ async fn run_worker(
                                 ServiceTerminalPhase::Dispatch,
                             );
                             let _ = request.response_tx.send(response);
+                            continue;
+                        }
+                        #[cfg(unix)]
+                        if let Some(job) = request.scheduled.clone() {
+                            status.set_state(WorkerState::Busy);
+                            let response = scheduled::execute(
+                                &request, job, service_job_timeout_ms, &running_cancellations,
+                            ).await;
+                            let _ = request.response_tx.send(response);
+                            status.set_state(WorkerState::Ready);
                             continue;
                         }
                         let managed_selection = if let Some(host) = state.managed_session_host.clone() {
@@ -3153,6 +3202,8 @@ mod tests {
             naming_warnings: Vec::new(),
             command,
             priority: ControlPriority::Normal,
+            #[cfg(unix)]
+            scheduled: None,
             timeout_ms: None,
             cancellation: RunningJobCancel::new(),
             submitted_at_wall: current_timestamp(),
@@ -4810,7 +4861,7 @@ mod tests {
                 "serviceName": "JournalDownloader",
                 "agentName": "article-probe-agent",
                 "taskName": "probeACSwebsite",
-                "ms": 100,
+                "ms": 600_000,
                 "jobTimeoutMs": 10,
             }))
             .await;
@@ -4846,7 +4897,8 @@ mod tests {
             }))
             .await;
         assert_eq!(next.get("success").and_then(Value::as_bool), Some(true));
-        assert!(next_started.elapsed() < Duration::from_millis(100));
+        // Well short of the timed-out job, but generous to a busy machine.
+        assert!(next_started.elapsed() < Duration::from_secs(60));
 
         handle.shutdown().await;
         let _ = std::fs::remove_dir_all(&home);

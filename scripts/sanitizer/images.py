@@ -9,6 +9,9 @@ from sanitizer.delivery import Refused
 
 def _activation(broker, user):
     with broker.lock:
+        # Broker restarts keep the rules and lazily establish a new delivery fence.
+        if user not in broker._activations:
+            broker._invalidate(user)
         revision = broker._activations[user]
         mode = broker._protection(user)["state"]
         return f"{revision}:{mode}"
@@ -37,7 +40,7 @@ def screenshot(host, argv):
     broker, user = host.broker, host.identity.user
     with suppress(Exception):
         with host.target() as (cdp, key, check):
-            version = _activation(broker, user)
+            version = host.start_delivery()
             capture = cdp.send("Page.captureScreenshot", {
                 "format": "png", "captureBeyondViewport": False, "fromSurface": True,
             })

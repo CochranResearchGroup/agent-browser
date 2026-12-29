@@ -922,6 +922,17 @@ isolated development and foreign processes are preserved. Install doctor exposes
 `installedMcpClients` and fails when old clients remain or inventory is unproven.
 Retirement targets and outcomes are retained in the private install transaction.
 Forward recovery also reconciles MCP clients against the selected candidate.
+Inspect latestTransaction.mcpClientPopulation for installed MCP process counts
+before retirement and after acceptance or rollback. An observed zero means no
+processes were found. Unavailable counts are null. A null after sample means
+no final observation was recorded. Counts alone cannot prove reconnection.
+The adjacent mcpClientRecovery report counts exact prior process births
+still running the selected generation (returnedCount), exact survivors outside
+that generation or confirmed exits, including unreaped processes
+(needsAttentionCount), and uncertain outcomes such as PID reuse (unknownCount).
+Null counts mean comparison was unavailable. Check the connection in each
+affected MCP host and reconnect there if needed.
+These observations do not test the host connection or restart clients.
 
 Only an executing workstation writer delays a conflicting change. Renaming or
 unlinking its executable does not release that custody. Stale PID diagnostics
@@ -3477,6 +3488,27 @@ This is useful for multimodal AI models that can reason about visual layout, unl
 
 ## Supervised Sanitizer sessions
 
+Before changing versions, the owner can run
+`python3 scripts/sanitizer/upgrade.py --owner OWNER --inventory ABS_PRIVATE_FILE --reviewed-releases ABS_PRIVATE_FILE`
+from the package root to check the upgrade and rollback order for Agent Browser,
+Sanitizer and ASBA SDK. Each product owner applies its own step. Stop if the
+command returns no compatible sequence.
+
+Outside an enrolled disposable runtime, run `agent-browser sanitizer status` or
+call `browser_discover` with only `category: "sanitizer"` before opening a tab. Ordinary clients need
+no socket argument. The result reports shared installation availability and
+guidance. An unconfigured host has no discovery binding. Only a verified
+inventory can establish absence. Even a compatible installation leaves
+`effectivePolicy` unresolved until a task and profile are bound. Check the
+supervised session before relying on protection. Discovery grants no access
+to rules, private comparisons or operator commands.
+
+In an already-admitted legacy MCP session, call `sanitizer_status` without
+arguments for self-status.
+Only when the trusted host supplies a single-use grant for this task, pass it
+as `delegationId` instead of redeeming it through the CLI. A normal Codex
+conversation alone does not establish that host binding.
+
 Use `snapshot` to get protected accessibility rows and fresh element references.
 Use `get text @e1`, `get value @e1`, `get attr @e1 title`, `get html @e1`,
 `is visible @e1`, `fill @e1 hello`, `type @e1 world` or `click @e1` with an
@@ -3484,8 +3516,23 @@ actual returned reference. Click consumes its reference. A runtime mode change
 requires a fresh snapshot. Form edits focus the original field and use browser
 input. Use `get title`,
 `get url` or `screenshot` for protected page information. Results are JSON.
-Screenshots contain an inline JPEG and metadata. File output, arbitrary
-evaluation and unsupported reads are withheld. Never repeat an uncertain action.
+Screenshots contain an inline JPEG and metadata. The protected session
+withholds file output, evaluation and unsupported reads. Never repeat an
+uncertain action.
+
+With integration disabled, evaluate on an admitted tab with `eval SCRIPT`
+or native MCP `browser_command` using `action: "evaluate"` and
+`params: {script: "..."}`. In a managed MCP task, also supply its `taskId`.
+The supervised MCP bridge accepts scripts up to 4096 bytes and applies the
+current policy at execution and delivery.
+
+When the supervisor connects a retained record's owner, run
+`agent-browser retained read ID` or call supervised MCP
+`browser_read_retained` with the owner-issued `recordId`. Managed task MCP
+also takes the task's `taskId`. Current rules apply to the original capture
+context, including records created while integration was disabled. The owner
+still checks existing read access. If the read is withheld, ask the authorized
+record owner to verify the original profile, capture and permissions.
 
 The dashboard server can receive a separate private status endpoint through
 `AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET`. An authenticated, bound human
@@ -3496,8 +3543,23 @@ If a previously available status read fails, the dashboard clears the displayed
 status and editor link. It retries transient failures up to three times and
 offers **Retry status**. A bound operator can open private previews when the
 supervisor supplies a verified HTTPS `/sanitizer/diagnostics` URL on the editor
-origin. The shared editor supports rules scoped by application and URL or page
-title. Profile-specific rules require support from Sanitizer.
+origin. Open **Rules and lists** to edit the saved draft in the shared editor.
+With a linked-rules-compatible Sanitizer, assign lists to applications and
+stable profiles and scope them by site, URL pattern or page title. Review every
+affected application and profile and the version history before applying a
+linked change. **Rollback linked rules** restores its previous rules in one step.
+In **Diagnostics and previews**, choose **Compare selected tab** to see the same
+original DOM text, accessibility snapshot and screenshot beside the active and
+saved draft results, with matching rules and processing times. Only the bound
+human operator can open this preview.
+
+In a Native viewer with the contextual integration mounted, choose the
+**Sanitizer** shield to open the shared editor for the browser's current page.
+The viewer's settings also offer **Compare protections** to the bound owner.
+After switching tabs, navigating or reconnecting, return to the viewer and
+open the shield again. A stale editor session refuses further requests.
+The existing authenticated desktop stays available while integration is off
+or the Sanitizer service is unreachable.
 
 In **Protection settings**, the master switch controls integration across
 all profiles. With the master off, supervised sessions can resume ordinary
@@ -3508,13 +3570,30 @@ choice and effective integration setting. Use the selected tab’s status to
 verify protection on that tab. The operator supervisor keeps the settings in
 private state across executable updates and rollbacks.
 
+### Disposable task lifecycle
+
+In a supervisor-enrolled disposable task, run `agent-browser --json open URL`
+and retain the returned `taskId`. Use `agent-browser --json continue TASK_ID`
+to observe the same tab and `agent-browser --json close TASK_ID` to release it.
+With ordinary `agent-browser mcp serve`, use `browser_open` with the enrolled
+disposable task arguments, then pass its `taskId` to `browser_continue`,
+`browser_snapshot`, other page tools and `browser_close`. Continue preserves
+the original target and does not replay input or navigation.
+
+Agent Browser discovers the connection in the isolated runtime the supervisor
+provides. Use `sanitizer status` in the CLI or `sanitizer_status` with the task ID
+in managed MCP to verify effective protection. If the profile has integration
+disabled, the owner’s ordinary browser handlers can serve the same tab without
+the Sanitizer service. The enrolled transport withholds commands if its listener
+is unavailable.
+
 A trusted supervisor can bind a Unix agent process to a private command
 socket with `AGENT_BROWSER_SANITIZER_SOCKET`. Run `agent-browser sanitizer status`
 to check integration, profile inheritance and connection status. The supervisor
 applies the effective setting before delivering observations. Protected mode requires an
 explicit supervisor isolation check covering the runtime's ordinary access
-paths. An unset socket preserves ordinary native startup. An unreachable
-configured socket refuses commands. If the protected service disconnects,
+paths. Clients outside a lifecycle enrollment use ordinary native startup when no
+legacy socket is configured. An unreachable configured socket refuses commands. If the protected service disconnects,
 status reports **Unavailable · Blocked** and retains the last successful
 protected delivery time.
 
@@ -3533,6 +3612,11 @@ Sanitizer status?” and preauthorized standing policies enter through the
 operator's trusted front end. The agent CLI can redeem grants through its
 session socket. See [the supervisor integration](scripts/sanitizer/README.md).
 
+The [Codex status host](scripts/sanitizer/README.md#trusted-codex-status-host) can handle a direct
+operator turn or an enrolled task start. It runs an isolated Codex turn with
+one status tool. The supervisor redeems the grant privately. An ordinary
+Codex conversation has no operator authority.
+
 The operator host can launch `agent-browser sanitizer settings --operator`
 to read preferences, or use `settings master off --operator`,
 `settings global on --operator`, and
@@ -3544,10 +3628,59 @@ single-use settings grant from the trusted operator front end. For example,
 has no independent settings authority. Refresh element references after a
 change.
 
-Tell the trusted Codex host “Temporarily disable Sanitizer” for the current
-task, or explicitly request session, profile or global scope. The host
-issues one exact `sanitizer override on|off SCOPE --delegation-id ID`
-command. Every scope stays bound to the executing agent. A conflicting
+“Temporarily disable Sanitizer” defaults to the current task. Ask the
+trusted instruction host for a session or profile exception to change that
+scope. “Temporarily disable Sanitizer globally for this agent” applies
+across that agent's profiles. Redeem only the exact host-issued command.
+A trusted Codex frontend with operator controls can apply these changes
+offline. The host redeems the exact instruction without a model turn.
+
+An explicit global disable applies across Agent Browser agents, profiles
+and jobs. It leaves unrelated ASBA work alone. To suspend for one minute,
+ask the trusted instruction host “Disable Sanitizer globally for 1 minute”
+or use `agent-browser sanitizer overrides suspend 60 --operator` on the
+private operator connection. Enter 1 to 86400 seconds. The dashboard shows
+the countdown. The original deadline survives restart. If trusted time
+cannot confirm the suspension, protection resumes according to saved settings.
+Use `agent-browser sanitizer settings master on --operator` to end it early.
+
+In Protection settings, edit standing task instructions by profile and
+filter activity by scope or outcome. Use
+`agent-browser sanitizer overrides activity --operator` for the latest
+100 entries without observation content.
+
+### Limited access to an original capture
+
+Use a separate private task session for an original. The authenticated
+operator can grant one exact capture to the current agent or explicitly
+include verified members of its task team. The host supplies the command
+`agent-browser sanitizer original CAPTURE-ID --delegation-id ID` for
+that session. Never copy the grant, original content or private preview URL
+into shared history or reports. Settings access alone cannot authorize
+a read. Existing source permissions still apply. A changed target, loss of
+membership, revocation or expiry can withhold access.
+
+### Scheduled browser work
+
+In a supervisor-enrolled job, use `snapshot`, `screenshot`, `get title`,
+`get url`, `get text @e1`, `is visible @e1` or `click @e1`. Evaluation
+requires integration to be off. Inspect an existing job with
+`agent-browser service jobs --id ID`. A policy change or loss of task
+custody can withhold the result. Check the outcome before issuing another
+action. Never resubmit an uncertain click.
+
+The supervisor provisions a private worker for one task. It supplies
+`AGENT_BROWSER_SANITIZER_JOB_SOCKET` and the canonical session ID in
+`AGENT_BROWSER_SANITIZER_JOB_BINDING` to the worker. The supervised CLI
+receives the worker's local session name in `AGENT_BROWSER_SANITIZER_JOB_CLIENT`.
+The session name selects the worker and does not confer access. The job
+channel is separate from interactive task enrollment. Agent Browser checks
+policy at scheduling, dispatch and retrieval. Durable job records keep
+terminal metadata and omit observation content.
+
+### Override scope
+
+A conflicting
 override needs an isolated browser runtime before it can affect delivery.
 Completion, cancellation, expiry and revocation restore the current
 preferences, including subsequent settings changes.
@@ -4116,7 +4249,7 @@ Set `service.defaultBrowserBuild` to `chromiumQ` when service-owned launches sho
 
 `chromiumQ` is worthwhile for the default service posture because it keeps the CDP control plane available while reducing the obvious automation signal exposed by ordinary DevTools-attached Chromium. The built-in Google and Gmail policies therefore use headed stealth Chromium and allow attachable first sign-in. A detached CDP-free first login remains mandatory only when the effective site policy sets `requiresCdpFree: true`. A failed sign-in or challenge can still require operator intervention. An explicit `--browser-build` selection wins over site, profile, preference-binding, and service defaults, including when a service request carries `browserBuild` inside `params`.
 
-Profile records can set `browserBuild` to `chromiumQ`, `stock_chrome`, or `cdp_free_headed`. Profile discovery prefers exact authenticated target, account or account label, profile ID or name, alias, login, origin or hostname, tag, auth or freshness state, caller service, and free-text matches before browser build. An identity search never substitutes an unrelated generic browser-build default. Use `agent-browser service profiles lookup --search <text>` or the narrower `--hostname`, `--profile-id`, `--profile-name`, `--login-id`, `--account-id`, `--authentication-state`, `--freshness-state`, and `--tag` filters to receive ranked match evidence and a concrete launch, add-tab, view, seed, wait, or holder-inspection recommendation without launching a browser. The same contract is available from `GET /api/service/profiles/lookup`, MCP profile lookup, and `lookupServiceProfile()`. Use `agent-browser service profiles <profile-id> diagnose`, HTTP `GET /api/service/profiles/<profile-id>/diagnosis`, MCP `agent-browser://profiles/{profile_id}/diagnosis`, or `getServiceProfileDiagnosis()` to join current process, owner, lease, Chrome lock, authentication, and presentation evidence without changing the profile. Task continuation and handoff resolution reconcile resident and durable snapshots inside the SQLite writer transaction. Independent task edits continue together; current resource identity wins an overlapping observation, whose differing evidence is retained in private append-only runtime receipts. Reconciliation publishes metadata only and never repeats a browser action. Open the existing profile normally. When there is no runtime owner and a local Chrome lock points to a missing process, Agent Browser clears the stale lock during authorized startup. Do not delete lock files or request repair for that finding alone. A live or unobserved Chrome singleton lock is an advisory finding, not a workflow veto: an otherwise ready diagnosis recommends `continue_authorized_workflow`. Continue with exact browser/process checks and preserve the lock; actual execution failures retain their request evidence. A shared-local profile can continue with a stable self-declared identity when no stricter policy applies; retained historical identity remains advisory unless current occupancy proves a conflict.
+Profile records can set `browserBuild` to `chromiumQ`, `stock_chrome`, or `cdp_free_headed`. With an explicit account, discovery considers only profiles matching a requested account ID or label. It returns `not_found` if none qualify. Among eligible profiles, discovery prefers exact authenticated target, account or account label, profile ID or name, alias, login, origin or hostname, tag, auth or freshness state, caller service, and free-text matches before browser build. An identity search never substitutes an unrelated generic browser-build default. Use `agent-browser service profiles lookup --search <text>` or the narrower `--hostname`, `--profile-id`, `--profile-name`, `--login-id`, `--account-id`, `--authentication-state`, `--freshness-state`, and `--tag` filters to receive ranked match evidence and a concrete launch, add-tab, view, seed, wait, or holder-inspection recommendation without launching a browser. The same contract is available from `GET /api/service/profiles/lookup`, MCP profile lookup, and `lookupServiceProfile()`. Use `agent-browser service profiles <profile-id> diagnose`, HTTP `GET /api/service/profiles/<profile-id>/diagnosis`, MCP `agent-browser://profiles/{profile_id}/diagnosis`, or `getServiceProfileDiagnosis()` to join current process, owner, lease, Chrome lock, authentication, and presentation evidence without changing the profile. Task continuation and handoff resolution reconcile resident and durable snapshots inside the SQLite writer transaction. Independent task edits continue together; current resource identity wins an overlapping observation, whose differing evidence is retained in private append-only runtime receipts. Reconciliation publishes metadata only and never repeats a browser action. Open the existing profile normally. When there is no runtime owner and a local Chrome lock points to a missing process, Agent Browser clears the stale lock during authorized startup. Do not delete lock files or request repair for that finding alone. A live or unobserved Chrome singleton lock is an advisory finding, not a workflow veto: an otherwise ready diagnosis recommends `continue_authorized_workflow`. Continue with exact browser/process checks and preserve the lock; actual execution failures retain their request evidence. A shared-local profile can continue with a stable self-declared identity when no stricter policy applies; retained historical identity remains advisory unless current occupancy proves a conflict.
 
 Known occupied or reserved capacity can justify separate bounded capacity for
 an independent task. The original reservation stays intact. Failed window
@@ -8011,7 +8144,7 @@ Configure the native Remote View origin, pool, application and public origin in 
 
 
 Native task observation and input use the existing Remote View owner. MCP
-The opt-in `native_capture` parameter `loginControls: {profile: "english-chrome-v1", expectedAccount: "configured@example.invalid"}` enumerates supported login fields and saved-account entry candidates from current Native pixels and pinned English Tesseract evidence. It returns opaque frame-bound references and safe labels, with no raw OCR, image, password or field values. `native_input` parameter `loginTarget: {observationRequestId, targetRef, episodeId}` derives one OS click from the owner-retained observation. An immutable per-task episode permits username focus, the matching saved entry and independently observed filled-form submission, with at most three ordered inputs; unknown input never permits replay. Native window, generation, controller and visual fences remain required. Pixel candidates alone do not prove browser-native origin or authenticated access. Compact Chrome saved entries also require an aligned popup, an exact account row and same-frame mask dots. One bounded 2x OCR pass may refine that popup with the pinned local English engine; confidence, ambiguity and episode limits stay unchanged. A uniquely bounded dark submit button may use the same refinement only after an exact configured username and pixel-masked password are observed. Its caption must still match an allowed sign-in label at confidence 80 or higher; distinct buttons and conflicting account evidence remain refused.
+The opt-in `native_capture` parameter `loginControls: {profile: "english-chrome-v1", expectedAccount: "configured@example.invalid"}` enumerates supported login fields and saved-account entry candidates from current Native pixels and pinned English Tesseract evidence. It returns opaque frame-bound references and safe labels, with no raw OCR, image, password or field values. `native_input` parameter `loginTarget: {observationRequestId, targetRef, episodeId}` derives one OS click from the owner-retained observation. An immutable per-task episode permits username focus, the matching saved entry and independently observed filled-form submission, with at most three ordered inputs; unknown input never permits replay. Native window, generation, controller and visual fences remain required. Pixel candidates alone do not prove browser-native origin or authenticated access. Compact Chrome saved entries also require an aligned popup, an exact account row and same-frame mask dots. The popup may list several accounts; only the row for the expected account is offered. Several rows for that account are copies of one login, so the topmost is used. One bounded 2x OCR pass may refine that popup with the pinned local English engine; confidence, ambiguity and episode limits stay unchanged. A uniquely bounded dark submit button may use the same refinement only after an exact configured username and pixel-masked password are observed. Its caption must still match an allowed sign-in label at confidence 80 or higher; distinct buttons and conflicting account evidence remain refused.
 
 Native `native_capture` and `native_input` accept optional `ownerTimeoutMs` (100 through 300000; omitted keeps the existing 10000 ms owner RPC default). An explicit allowance is one shared deadline from original command admission, including queue time and all owner subrequests. Optional `ownerDeadlineAtMs` requires `ownerTimeoutMs` and caps that allowance at the caller’s wall-clock deadline. Pass the remaining invocation allowance and deadline; expiry refuses a new owner request. These options never extend frame freshness, renew an episode, or permit replay after uncertain input.
 

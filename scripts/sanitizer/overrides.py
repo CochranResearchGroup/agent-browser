@@ -6,6 +6,9 @@ import re
 import subprocess
 
 
+MAX_SUSPENSION_SECONDS = 86400
+MAX_UTC_SECONDS = 253402300799
+
 SCOPES = ("task", "session", "profile", "global")
 
 
@@ -88,4 +91,29 @@ class ActiveOverride:
             "target": None if self.scope == "global" else getattr(self, self.scope),
             "enabled": self.enabled,
             "expiresAt": self.expires_at,
+        }
+
+
+def suspension_seconds(value):
+    """Parse the explicit owner-facing duration in seconds."""
+    if type(value) is str and re.fullmatch(r"[1-9][0-9]{0,4}", value):
+        seconds = int(value)
+        if seconds <= MAX_SUSPENSION_SECONDS:
+            return seconds
+    return None
+
+
+@dataclass(frozen=True)
+class GlobalSuspension:
+    id: str
+    operator: str
+    agent: str | None
+    issued_at: int
+    expires_at: int
+    remaining_seconds: int
+
+    def project(self):
+        return {
+            "id": self.id, "operator": self.operator, "agent": self.agent,
+            "expiresAt": self.expires_at, "remainingSeconds": self.remaining_seconds,
         }

@@ -11,11 +11,16 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from dependency import Consumer, Deployment, OwnerUnavailable, SharedDependency, SharedState
+from dependency import (
+    Consumer,
+    Deployment,
+    OwnerUnavailable,
+    SharedDependency,
+    SharedState,
+)
 
-
-PINNED_PRIOR = "0f065c125a3ece06e673d7cf2561143eeaa4f8a3"
-PINNED_CURRENT = "0fdb29404f144832a261e99e66e126bd28186e0d"
+PINNED_PRIOR = "d517968f75b3a739593376fdf029b151f11dc24d"
+PINNED_CURRENT = "944f46e869be5e654fff7e6c94ef633dce1a6e8b"
 
 
 class CompatibleReuse(unittest.TestCase):
@@ -147,7 +152,8 @@ class PinnedOwner(IsolatedOwner):
         value = json.loads(reply.stdout)
         if active:
             self.active_deliveries.append((deployment.revision, consumer.name, value))
-        return value == {"agent-browser": "[browser]", "scrapaper": "[paper]"}[consumer.name]
+        replacement = {"agent-browser": "[browser]", "scrapaper": "[paper]"}[consumer.name]
+        return value == [replacement + " [shared]", replacement + " shared-marker"]
 
 
 class IsolatedInstall(unittest.TestCase):
@@ -188,7 +194,7 @@ class IsolatedInstall(unittest.TestCase):
         self.assertEqual(self.owner.snapshot().active.revision, PINNED_PRIOR)
         self.assertEqual(self.owner.snapshot().previous.revision, PINNED_CURRENT)
         self.assertEqual(self.owner.active_deliveries, [
-            (revision, name, expected)
+            (revision, name, [expected + " [shared]", expected + " shared-marker"])
             for revision in (PINNED_PRIOR, PINNED_PRIOR, PINNED_CURRENT, PINNED_PRIOR)
             for name, expected in (("scrapaper", "[paper]"), ("agent-browser", "[browser]"))
         ])

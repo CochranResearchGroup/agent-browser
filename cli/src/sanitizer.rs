@@ -1,6 +1,129 @@
 //! A supervised agent process has one private command socket. Never enter
 //! native dispatch (including daemon, debugger or archive modes) on failure.
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+
+/// Discover the task socket inside a supervisor-provisioned private runtime.
+/// An enrolled directory keeps routing fenced even when its listener is down.
+pub fn managed_socket() -> Option<Result<OsString, ()>> {
+    #[cfg(not(unix))]
+    return None;
+    #[cfg(unix)]
+    {
+        use std::io::ErrorKind;
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        use std::path::PathBuf;
+
+        let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+        if !runtime.is_absolute() {
+            return None;
+        }
+        let directory = runtime.join("ab-san");
+        let enrollment = match directory.symlink_metadata() {
+            Ok(enrollment) => enrollment,
+            Err(error) if error.kind() == ErrorKind::NotFound => return None,
+            Err(_) => return Some(Err(())),
+        };
+        let path = directory.join("task.sock");
+        Some((|| {
+            // SAFETY: geteuid takes no arguments and has no preconditions.
+            let uid = unsafe { libc::geteuid() };
+            let private =
+                |entry: &std::fs::Metadata| entry.uid() == uid && entry.mode() & 0o077 == 0;
+            let root = runtime.symlink_metadata().map_err(|_| ())?;
+            let socket = path.symlink_metadata().map_err(|_| ())?;
+            if root.is_dir()
+                && enrollment.is_dir()
+                && socket.file_type().is_socket()
+                && [&root, &enrollment, &socket].into_iter().all(private)
+            {
+                Ok(path.into_os_string())
+            } else {
+                Err(())
+            }
+        })())
+    }
+}
+
+/// Dispatch the ordinary clients under the managed task admission. Transport
+/// loss or refusal is terminal for this invocation, including lifecycle calls.
+pub fn run_managed(socket: Result<&OsStr, &()>) -> i32 {
+    let (json_flags, args): (Vec<_>, Vec<_>) =
+        std::env::args_os().skip(1).partition(|arg| arg == "--json");
+    let help = |arg: &OsString| matches!(arg.to_str(), Some("--help" | "-h"));
+    match args.as_slice() {
+        [arg] if arg == "--version" || arg == "-V" => {
+            crate::output::print_version();
+            return 0;
+        }
+        [] => {
+            crate::output::print_help();
+            return 0;
+        }
+        [arg] if help(arg) => {
+            crate::output::print_help();
+            return 0;
+        }
+        [command, arg] if command == "mcp" && help(arg) => {
+            crate::output::print_command_help("mcp");
+            return 0;
+        }
+        _ => (),
+    }
+    if args.as_slice() == ["mcp", "serve"] {
+        return crate::mcp::run_managed_stdio(socket.ok());
+    }
+    let json_mode = !json_flags.is_empty();
+    let retained_read = matches!(args.as_slice(), [command, action, _]
+        if command == "retained" && action == "read");
+    let reply = socket.ok().and_then(|socket| {
+        let args = args
+            .iter()
+            .map(|arg| arg.to_str())
+            .collect::<Option<Vec<_>>>()?;
+        let argv = ["lifecycle", "cli"]
+            .into_iter()
+            .chain(args.iter().copied())
+            .collect::<Vec<_>>();
+        let mut reply = supervised_request(socket, &argv)?;
+        crate::mcp::managed_cli_data(&args, reply.as_object_mut()?.remove("result")?)
+    });
+    if let Some(data) = reply {
+        println!(
+            "{}",
+            serde_json::json!({"success": true, "data": data, "error": null})
+        );
+        return 0;
+    }
+    let (code, error) = if retained_read {
+        (RETAINED_WITHHELD, RETAINED_RECOVERY)
+    } else {
+        (
+            "sanitizer_withheld",
+            "Sanitizer withheld this request. Check the supervised session.",
+        )
+    };
+    if json_mode {
+        println!(
+            "{}",
+            serde_json::json!({"success": false, "data": null, "error": error,
+            "failure": {"code": code}})
+        );
+    } else {
+        eprintln!("{error}");
+    }
+    1
+}
+
+pub(crate) const RETAINED_WITHHELD: &str = "retained_observation_withheld";
+pub(crate) const RETAINED_RECOVERY: &str =
+    "Ask the authorized record owner to verify the original profile, capture and access. If the source cannot be verified, request a fresh observation within your task.";
+
+pub(crate) fn retained_id(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
 
 pub fn run(socket: OsString) -> i32 {
     #[cfg(unix)]
@@ -20,15 +143,93 @@ pub fn run(socket: OsString) -> i32 {
     }
 }
 
+/// Pre-task discovery carries no authority or assertion of session protection.
+pub(crate) fn discovery() -> serde_json::Value {
+    #[cfg(unix)]
+    let installation = read_installation().unwrap_or("unreachable");
+    #[cfg(not(unix))]
+    let installation = "unconfigured";
+    let guidance = match installation {
+        "compatible" => "Check the bound session before relying on protected delivery.",
+        "absent" => "Ask the owner to install a compatible shared Sanitizer release.",
+        "incompatible" => "Ask the owner to coordinate an upgrade across consumers.",
+        "changed" => "The deployment changed. Check status again.",
+        "unreachable" => "Ask the owner to check shared deployment connectivity.",
+        _ => "Ask the operator to configure shared Sanitizer diagnostics.",
+    };
+    serde_json::json!({
+        "installation": installation, "effectivePolicy": "unresolved", "guidance": guidance
+    })
+}
+
+/// Read a bounded installation label only. Never send commands to the operator socket.
+#[cfg(unix)]
+fn read_installation() -> std::io::Result<&'static str> {
+    use socket2::{Domain, SockAddr, Socket, Type};
+    use std::io::{self, Read};
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    use std::time::Duration;
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+    else {
+        return Ok("unconfigured");
+    };
+    let path = dir.join("agent-browser-sanitizer-status.sock");
+    let info = match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok("unconfigured"),
+        other => other?,
+    };
+    let parent = dir.symlink_metadata()?;
+    // SAFETY: geteuid takes no arguments and has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    if !parent.is_dir()
+        || !info.file_type().is_socket()
+        || [parent, info]
+            .iter()
+            .any(|m| m.uid() != uid || m.mode() & 0o077 != 0)
+    {
+        return Ok("unreachable");
+    }
+    let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
+    socket.connect_timeout(&SockAddr::unix(path)?, Duration::from_secs(1))?;
+    socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut reply = Vec::new();
+    (&socket).take(32).read_to_end(&mut reply)?;
+    Ok(match reply.as_slice() {
+        b"absent\n" => "absent",
+        b"incompatible\n" => "incompatible",
+        b"compatible\n" => "compatible",
+        b"changed\n" => "changed",
+        b"unconfigured\n" => "unconfigured",
+        _ => "unreachable",
+    })
+}
+
+/// Discovery already emits JSON. Consume its optional formatting flag before
+/// dispatch without changing any operator grant or browser command arguments.
+fn command_args() -> Vec<OsString> {
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args == ["--json", "sanitizer", "status"] || args == ["sanitizer", "status", "--json"] {
+        args.retain(|arg| arg != "--json");
+    }
+    args
+}
+
 /// Route the human CLI before any native browser launch, using the supervisor's
 /// inherited connected descriptor as the operator channel.
 pub fn run_local() -> Option<i32> {
-    let mut args = std::env::args_os().skip(1);
+    let mut args = command_args().into_iter();
     if args.next()?.as_os_str() != "sanitizer" {
         return None;
     }
+    let args = args.collect::<Vec<_>>();
+    if args == ["status"] {
+        println!("{}", serde_json::json!({"result": discovery()}));
+        return Some(0);
+    }
     #[cfg(unix)]
-    if operator_command(&args.collect::<Vec<_>>()) {
+    if operator_command(&args) {
         use std::os::fd::AsFd;
         use std::os::unix::net::UnixStream;
         if let Ok(fd) = std::io::stdin().as_fd().try_clone_to_owned() {
@@ -77,12 +278,14 @@ fn print_reply(reply: Result<serde_json::Value, Box<dyn std::error::Error>>) -> 
         }
         Some("delegation_expired") => "This operator grant has expired.",
         Some("delegation_replayed") => "This operator grant has already been used.",
+        Some("delegation_task_ended") => "The task authorized to apply this change has ended.",
         Some("delegation_override_unavailable") => {
             "The supervisor could not commit the temporary override."
         }
         Some("temporary_override_isolation_required") => {
             "The override conflicts with this browser's mode. Ask the supervisor for an isolated session."
         }
+        Some(RETAINED_WITHHELD) => RETAINED_RECOVERY,
         _ => "Check the supervised session.",
     };
     eprintln!("Sanitizer withheld this request. {reason}");
@@ -93,8 +296,8 @@ fn print_reply(reply: Result<serde_json::Value, Box<dyn std::error::Error>>) -> 
 fn command(
     stream: std::os::unix::net::UnixStream,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    let args: Vec<_> = std::env::args_os()
-        .skip(1)
+    let args: Vec<_> = command_args()
+        .into_iter()
         .map(|s| s.into_string())
         .collect::<Result<_, _>>()
         .map_err(|_| "invalid argument")?;
@@ -194,7 +397,13 @@ impl SettingsMutation {
                 self.profile.is_none() && matches!(self.value.as_str(), "on" | "off")
             }
             "revoke-override" => self.profile.is_none() && override_identifier(&self.value),
-            "profile" => {
+            "suspend-global" => {
+                self.profile.is_none()
+                    && self.value.parse::<u64>().ok().is_some_and(|duration| {
+                        (1..=86_400).contains(&duration) && self.value == duration.to_string()
+                    })
+            }
+            "profile" | "standing-override" => {
                 self.profile.as_deref().is_some_and(settings_identifier)
                     && matches!(self.value.as_str(), "inherit" | "enabled" | "disabled")
             }
@@ -265,6 +474,7 @@ fn settings_fields(value: &serde_json::Value, owner: &str) -> Option<serde_json:
     if revision > (1_u64 << 53) - 1 {
         return None;
     }
+    let suspension = value.get("globalSuspension").filter(|data| !data.is_null());
     let mut profiles = Map::new();
     for (profile, mode) in value.get("profiles")?.as_object()? {
         let configured = mode.get("configured")?.as_str()?;
@@ -275,7 +485,8 @@ fn settings_fields(value: &serde_json::Value, owner: &str) -> Option<serde_json:
             _ => return None,
         };
         let effective = mode.get("effectiveEnabled")?.as_bool()?;
-        if !settings_identifier(profile) || effective != (master && enabled) {
+        if !settings_identifier(profile) || effective != (master && enabled && suspension.is_none())
+        {
             return None;
         }
         profiles.insert(
@@ -302,7 +513,134 @@ fn settings_fields(value: &serde_json::Value, owner: &str) -> Option<serde_json:
         settings["temporaryOverridesClockQualified"] =
             json!(value.get("temporaryOverridesClockQualified")?.as_bool()?);
     }
+    if value.get("globalSuspension").is_some() {
+        settings["globalSuspension"] = match suspension {
+            Some(data) => suspension_fields(data, owner)?,
+            None => Value::Null,
+        };
+    }
+    if let Some(standing) = value.get("standingOverrides") {
+        let mut projected = Map::new();
+        for (profile, choice) in standing.as_object()? {
+            let choice = choice.as_str()?;
+            if !settings["profiles"].as_object()?.contains_key(profile)
+                || !matches!(choice, "inherit" | "enabled" | "disabled")
+            {
+                return None;
+            }
+            projected.insert(profile.clone(), json!(choice));
+        }
+        settings["standingOverrides"] = Value::Object(projected);
+    }
+    if let Some(activity) = value.get("activity") {
+        let activity = activity.as_array()?;
+        if activity.len() > 100 {
+            return None;
+        }
+        settings["activity"] = Value::Array(
+            activity
+                .iter()
+                .map(|entry| activity_fields(entry, owner, revision))
+                .collect::<Option<Vec<_>>>()?,
+        );
+    }
     Some(settings)
+}
+
+#[cfg(unix)]
+fn nullable_identifier(value: &serde_json::Value) -> bool {
+    value.is_null() || value.as_str().is_some_and(settings_identifier)
+}
+
+#[cfg(unix)]
+fn suspension_fields(value: &serde_json::Value, owner: &str) -> Option<serde_json::Value> {
+    use serde_json::json;
+    let id = value.get("id")?.as_str()?;
+    let operator = value.get("operator")?.as_str()?;
+    let agent = value.get("agent")?;
+    let expires = value.get("expiresAt")?.as_u64()?;
+    let remaining = value.get("remainingSeconds")?.as_u64()?;
+    if !override_identifier(id)
+        || operator != owner
+        || !nullable_identifier(agent)
+        || expires > 253_402_300_799
+        || !(1..=86_400).contains(&remaining)
+    {
+        return None;
+    }
+    Some(json!({
+        "id": id, "operator": operator, "agent": agent,
+        "expiresAt": expires, "remainingSeconds": remaining,
+    }))
+}
+
+#[cfg(unix)]
+fn activity_fields(
+    value: &serde_json::Value,
+    owner: &str,
+    current_revision: u64,
+) -> Option<serde_json::Value> {
+    use serde_json::json;
+    let revision = value.get("revision")?.as_u64()?;
+    let id = value.get("id")?;
+    let operator = value.get("operator")?.as_str()?;
+    let agent = value.get("agent")?;
+    let scope = value.get("scope")?.as_str()?;
+    let target = value.get("target")?;
+    let action = value.get("action")?.as_str()?;
+    let source = value.get("source")?.as_str()?;
+    let outcome = value.get("outcome")?.as_str()?;
+    let expires = value.get("expiresAt")?;
+    let restored = value.get("restoredRevision")?;
+    if operator != owner
+        || revision > current_revision
+        || !nullable_identifier(agent)
+        || !matches!(scope, "global" | "task" | "session" | "profile")
+        || (scope == "global" && !target.is_null())
+        || (scope != "global" && !target.as_str().is_some_and(settings_identifier))
+        || !matches!(source, "dashboard" | "cli" | "codex")
+        || !matches!(
+            outcome,
+            "applied"
+                | "active"
+                | "completed"
+                | "cancelled"
+                | "expired"
+                | "clock-unavailable"
+                | "revoked"
+                | "superseded"
+                | "re-enabled"
+        )
+        || !(id.is_null() || id.as_str().is_some_and(override_identifier))
+        || !(expires.is_null() || expires.as_u64().is_some_and(|time| time <= 253_402_300_799))
+        || !(restored.is_null()
+            || restored
+                .as_u64()
+                .is_some_and(|restored| revision < restored && restored <= current_revision))
+        || !matches!(
+            action,
+            "settings:master:on"
+                | "settings:master:off"
+                | "settings:global:on"
+                | "settings:global:off"
+                | "settings:profile:inherit"
+                | "settings:profile:enabled"
+                | "settings:profile:disabled"
+                | "settings:standing-override:inherit"
+                | "settings:standing-override:enabled"
+                | "settings:standing-override:disabled"
+                | "suspend-global"
+                | "override-on"
+                | "override-off"
+        )
+    {
+        return None;
+    }
+    Some(json!({
+        "revision": revision, "id": id, "operator": operator, "agent": agent,
+        "scope": scope, "target": target, "action": action, "source": source,
+        "outcome": outcome, "expiresAt": expires, "restoredRevision": restored,
+    }))
 }
 
 /// Project only the identifiers and policy metadata needed by the operator.
@@ -484,10 +822,85 @@ fn status_fields(value: &serde_json::Value) -> Option<serde_json::Value> {
     Some(status)
 }
 
+pub(crate) fn supervised_reference(selector: &str) -> Option<&str> {
+    let digits = selector.strip_prefix("@e")?;
+    (!digits.is_empty() && digits.len() <= 20 && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .then_some(&selector[1..])
+}
+
+pub(crate) fn supervised_snapshot(result: &serde_json::Value) -> Option<serde_json::Value> {
+    use serde_json::{json, Map};
+    if let Some(text) = result.as_str() {
+        return Some(json!({"snapshot": text, "refs": {}}));
+    }
+    if result["snapshot"].is_string() && result["refs"].is_object() {
+        return Some(result.clone());
+    }
+    let mut refs = Map::new();
+    let mut lines = Vec::new();
+    for row in result.as_array()? {
+        let role = row["role"].as_str()?;
+        let name = row["name"].as_str().unwrap_or_default();
+        let role = if role
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            role.to_owned()
+        } else {
+            json!(role).to_string()
+        };
+        let mut line = format!("- {role}");
+        if !name.is_empty() {
+            line.push_str(&format!(" {}", json!(name)));
+        }
+        if let Some(reference) = row["ref"].as_str() {
+            let reference = supervised_reference(reference)?;
+            refs.insert(
+                reference.to_owned(),
+                json!({"role": row["role"], "name": name}),
+            );
+            line.push_str(&format!(" [ref={reference}]"));
+        }
+        lines.push(line);
+    }
+    Some(json!({"snapshot": lines.join("\n"), "refs": refs}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::status_fields;
     use serde_json::json;
+
+    #[cfg(unix)]
+    #[test]
+    fn sanitizer_operator_settings_project_suspension_and_content_free_activity() {
+        use super::settings_fields;
+
+        let mut value = json!({
+            "revision": 4, "masterEnabled": true, "globalEnabled": true,
+            "profiles": {"profile": {"configured": "enabled", "effectiveEnabled": false}},
+            "standingOverrides": {"profile": "disabled"},
+            "globalSuspension": {
+                "id": "0123456789abcdef0123456789abcdef", "operator": "owner",
+                "agent": null, "expiresAt": 160, "remainingSeconds": 59,
+                "raw": "must stay private",
+            },
+            "activity": [{
+                "revision": 4, "id": "0123456789abcdef0123456789abcdef", "operator": "owner",
+                "agent": null, "action": "suspend-global", "scope": "global", "target": null,
+                "expiresAt": 160, "source": "cli", "outcome": "active",
+                "restoredRevision": null, "raw": "must stay private",
+            }],
+        });
+        let projected = settings_fields(&value, "owner").unwrap();
+        assert_eq!(projected["standingOverrides"]["profile"], "disabled");
+        assert_eq!(projected["globalSuspension"]["remainingSeconds"], 59);
+        assert_eq!(projected["activity"][0]["action"], "suspend-global");
+        assert!(!projected.to_string().contains("must stay private"));
+        assert!(settings_fields(&value, "agent").is_none());
+        value["profiles"]["profile"]["effectiveEnabled"] = json!(true);
+        assert!(settings_fields(&value, "owner").is_none());
+    }
 
     #[test]
     fn sanitizer_status_excludes_private_and_inconsistent_fields() {

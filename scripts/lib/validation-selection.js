@@ -182,7 +182,7 @@ function isServiceClient(file) {
 function isRepositoryTooling(file) {
   if (['scripts/lib/development-runtime.js', 'scripts/lib/stable-time-launcher.sh', 'scripts/test-development-runtime.js'].includes(file)) return true;
   if (['scripts/postinstall.js', 'scripts/test-route-confusion-gates.js',
-    'scripts/ci/rust-tests.sh', 'scripts/test-cargo-safe-capacity.js'].includes(file)) return true;
+    'scripts/ci/rust-tests.sh', 'scripts/test-rust-dashboard-prerequisite.js', 'scripts/test-cargo-safe-capacity.js'].includes(file)) return true;
   if (['scripts/measure-command-latency.mjs', 'scripts/measure-click-history-cost.mjs', 'scripts/lib/synthetic-session-history.mjs'].includes(file)) return true;
   if (['scripts/measure-desktop-custody-cost.mjs', 'scripts/lib/click-store-trace.mjs', 'scripts/test-click-store-trace.mjs'].includes(file)) return true;
   if (['scripts/dev/check-login-workflow.mjs', 'scripts/test-login-validation.mjs', '.husky/pre-push'].includes(file)) return true;
@@ -213,7 +213,7 @@ function isRustSource(file) { return serviceSmokeFixtures.has(file) || nativeTab
 function isServiceSmokeSurface(file) {
   return serviceSmokeFixtures.has(file) || file.startsWith('cli/src/native/service_') || file.startsWith('cli/src/native/mcp') || file === 'cli/src/native/stream/http.rs' || file === 'cli/src/mcp.rs';
 }
-function isClassifierOrWorkflow(file) { return file === 'scripts/test-lease-authority-crate-architecture.js' || file === 'package.json' || file === 'scripts/lib/validation-selection.js' || file === 'scripts/test-validation-selection.js' || file === 'scripts/test-validation-selector-cli.js' || file === 'scripts/dev/select-validation.js' || file.startsWith('.github/workflows/'); }
+function isClassifierOrWorkflow(file) { return file === 'scripts/test-cdp-crate-architecture.js' || file === 'scripts/test-lease-authority-crate-architecture.js' || file === 'package.json' || file === 'scripts/lib/validation-selection.js' || file === 'scripts/test-validation-selection.js' || file === 'scripts/test-validation-selector-cli.js' || file === 'scripts/dev/select-validation.js' || file.startsWith('.github/workflows/'); }
 function isMaterialDependencyOrToolchain(file) {
   return new Set(['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'Cargo.lock', 'Cargo.toml', 'cli/Cargo.toml', 'rust-toolchain', 'rust-toolchain.toml']).has(file) || /^crates\/[^/]+\/Cargo\.toml$/.test(file) || file.startsWith('.cargo/') || file.startsWith('.github/actions/');
 }

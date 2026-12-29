@@ -4,6 +4,14 @@ Filtering screenshots alone leaves the same information available through DOM re
 
 Start with opt-in qualification. Once compatibility and reliability are established, the authorized human operator decides when to make protection the default. Qualification alone never changes the operator's settings.
 
+## Installed availability
+
+Agent Browser manages the connection for ordinary CLI and MCP clients, including Codex and Claude Code. Agents need no special launch instructions or environment variables. They can inspect effective policy and request changes. Weakening protection requires operator authorization.
+
+Apply the same policy to new and existing sessions, dashboard agent results, automation through ASBA and scheduled or unattended jobs. Show that policy in Remote View while preserving the authenticated human's original desktop. Independent ASBA activity retains its own controls.
+
+After installed acceptance, the intended global default is protection on, including for new profiles. Changing the default requires explicit operator activation and preserves profile overrides.
+
 ## Automation and compatibility
 
 Preserve supported DOM structure and types where safe. Treat page-derived keys and attributes as content. Keep element references usable for actions without revealing concealed values. Restrict arbitrary JavaScript in protected sessions and provide reviewed DOM operations. During development the operator must be able to disable the integration and recover existing automation, including arbitrary evaluation. A failed protected operation must never trigger that switch.

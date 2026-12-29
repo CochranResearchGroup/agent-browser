@@ -818,6 +818,19 @@ pub(crate) fn linux_live_process_start_token(pid: u32) -> Option<String> {
     }
 }
 
+/// Check whether a prior birth has exited without inspecting the executable or
+/// asking a namespace observer. A dead PID with a different birth is ambiguous.
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_process_birth_has_exited(pid: u32, birth: &str) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => {
+            matches!(linux_process_state(&stat), Some("Z" | "X" | "x"))
+                && linux_start_token(&stat).as_deref() == Some(birth)
+        }
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn same_live_process_birth(identity: &RecordedProcessIdentity) -> bool {
     linux_live_process_start_token(identity.pid).as_deref() == Some(identity.start_token.as_str())

@@ -3,6 +3,8 @@ import {execFileSync,spawnSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 
+import {assertLocalDependencies} from '../lib/local-validation.mjs';
+
 const selector=fileURLToPath(new URL('./select-validation.js',import.meta.url));
 const allowed=new Set(['pnpm test:login-workflow','pnpm test:login-workflow-gate']);
 const git=args=>execFileSync('git',args,{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
@@ -33,6 +35,7 @@ try {
   }
   const head=commit('HEAD');
   for(const command of selected) {
+    assertLocalDependencies();
     const result=spawnSync('pnpm',[command.slice(5)],{stdio:'inherit'});
     if(result.status!==0||result.error||result.signal)throw Error('login_workflow_check_failed');
   }
@@ -40,6 +43,6 @@ try {
   console.log(JSON.stringify({qualification:'focused_source_only',sourceHead:head,checks:[...selected],passed:true}));
 } catch(error) {
   const known=new Set(['login_gate_arguments_invalid','login_gate_push_input_invalid','login_gate_coverage_unresolved','login_gate_source_not_clean_current_head','login_gate_source_changed','login_workflow_check_failed']);
-  console.error(known.has(error.message)?error.message:'login_workflow_gate_unavailable');
+  console.error(error.problems || known.has(error.message)?error.message:'login_workflow_gate_unavailable');
   process.exitCode=1;
 }

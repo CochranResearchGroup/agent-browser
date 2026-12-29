@@ -48,7 +48,13 @@ class DelegationCliTests(unittest.TestCase):
                 self.assertIn("already been used", replayed.stderr)
                 self.assertEqual(run("--operator", environment=agent_env).returncode, 1)
                 self.assertEqual(run("--operator").returncode, 1)
-                self.assertEqual(run().returncode, 1)
+                discovery = run()
+                self.assertEqual(discovery.returncode, 0, discovery.stderr)
+                report = json.loads(discovery.stdout)["result"]
+                self.assertEqual(report["effectivePolicy"], "unresolved")
+                self.assertEqual(report["installation"], "unconfigured")
+                self.assertNotIn("authority", report)
+                self.assertEqual(run("--delegation-id", "fake").returncode, 1)
 
                 control, frontend = socket.socketpair()
                 with control, frontend:

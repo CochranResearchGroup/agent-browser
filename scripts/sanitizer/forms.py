@@ -50,7 +50,7 @@ def form(host, argv):
         case _:
             raise Refused()
     bound, node = host.refs[ref]
-    with host.target() as (cdp, key, check):
+    with host.target(observation=action not in ("type", "fill")) as (cdp, key, check):
         if key != bound:
             raise Refused()
         value = element_call(cdp, key, node, check, _OPERATION, [action, arg])

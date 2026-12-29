@@ -64,12 +64,14 @@ pub(super) fn tools() -> Vec<Value> {
                 "properties":{"taskId":{"type":"string"},"action":{"type":"string"},
                     "params":{"type":"object"},"policyOverrideId":{"type":"string"},"requestId":{"type":"string"}},"required":["action"],"anyOf":[{"required":["taskId"]},{"properties":{"action":{"enum":["profile_duplicate","browser_build","failure_recovery","launch_status"]}},"required":["params"]},{"properties":{"action":{"const":"failure_log"},"params":{"required":["occurrenceId"]}},"required":["params"]}]}}),
         json!({"name":"browser_discover","title":"Discover advanced operations",
-            "description":"Find learned procedures by site URL and task, or discover browser operation schemas.",
+            "description":"Find learned procedures by site URL and task, discover browser operations or check Sanitizer setup.",
             "inputSchema":{"type":"object","additionalProperties":false,
-                "properties":{"category":{"enum":["browser","diagnostics","administration","playbooks"]},
+                "properties":{"category":{"enum":["browser","diagnostics","administration","playbooks","sanitizer"]},
                     "operation":{"type":"string"},"site":{"type":"string","description":"Site URL for playbook discovery"},"task":{"type":"string","description":"Describe the work to do on that site"}},"required":["category"]}}),
     ]);
     for tool in &mut tools {
+        // The public selection catalog already carries a name and description.
+        tool.as_object_mut().unwrap().remove("title");
         if matches!(
             tool["name"].as_str(),
             Some(
@@ -93,6 +95,20 @@ pub(super) fn tools() -> Vec<Value> {
 /// and administrative effects use the independently supported CLI/API surface.
 pub(super) fn discover(arguments: &Value, session: &str) -> Result<Value, super::JsonRpcError> {
     let category = super::required_string_argument(arguments, "category")?;
+    if category == "sanitizer" {
+        if arguments.as_object().is_none_or(|fields| fields.len() != 1) {
+            return Err(super::JsonRpcError::invalid_params(
+                "Sanitizer discovery accepts only category",
+            ));
+        }
+        return Ok(super::tool_response_from_payload(
+            "browser_discover",
+            session,
+            json!({}),
+            crate::sanitizer::discovery(),
+            false,
+        ));
+    }
     if category == "playbooks" {
         return super::playbooks::discover(arguments, session);
     }

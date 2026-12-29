@@ -62,9 +62,15 @@ changed.callTool=async(name,args)=>args.action==='task_briefing'&&++briefings===
 assert.equal((await createNativeSavedLoginClient({...changed,expectedAccount:'configured@example.test'}).resolve({taskId:'task',episodeId:'episode'})).reason,'native_saved_login_task_binding_changed');
 assert.equal(changed.inputs.length,0);
 const ambiguous=fixture(),ambiguousBase=ambiguous.callTool;
-ambiguous.callTool=async(name,args)=>{const reply=await ambiguousBase(name,args);if(args.action==='native_capture'&&ambiguous.step===1){const data=JSON.parse(reply.content[0].text).data;data.loginControls.controls.push({...data.loginControls.controls[0],targetRef:'another-credential'});return envelope(data)}return reply};
+ambiguous.callTool=async(name,args)=>{const reply=await ambiguousBase(name,args);if(args.action==='native_capture'&&ambiguous.step===0){const data=JSON.parse(reply.content[0].text).data;data.loginControls.controls.push({...data.loginControls.controls[0],targetRef:'another-username'});return envelope(data)}return reply};
 assert.equal((await createNativeSavedLoginClient({...ambiguous,expectedAccount:'configured@example.test'}).resolve({taskId:'task',episodeId:'episode'})).reason,'native_saved_login_target_ambiguous');
-assert.equal(ambiguous.inputs.length,1);
+assert.equal(ambiguous.inputs.length,0);
+// Copies of the intended account's saved login never stop the journey: the topmost row is used.
+const copies=fixture(),copiesBase=copies.callTool;
+copies.callTool=async(name,args)=>{const reply=await copiesBase(name,args);if(args.action==='native_capture'&&copies.step===1){const data=JSON.parse(reply.content[0].text).data,[row]=data.loginControls.controls;data.loginControls.controls=[{...row,targetRef:'lower-copy',bounds:{x:10,y:90,width:80,height:18}},{...row,bounds:{x:10,y:40,width:80,height:18}}];copies.topmost=row.targetRef;return envelope(data)}return reply};
+assert.equal((await createNativeSavedLoginClient({...copies,expectedAccount:'configured@example.test'}).resolve({taskId:'task',episodeId:'episode'})).status,'verified_access_after_native_saved_login');
+assert.equal(copies.inputs.length,3);
+assert.equal(copies.episodes.get('episode').inputs[1].targetRef,copies.topmost);
 console.log('native saved login: retained reply reconciliation, immutable budget, account, binding and ambiguity guards pass');
 
 // A new observation after a supported wait keeps the original input IDs and deadline.
@@ -131,6 +137,11 @@ assert.equal(shifted.inputs.length,3);
 const competing=tiledFixture(({data,args})=>{if(args.params.region?.x===429)data.loginControls.controls.push({...data.loginControls.controls[0],bounds:{x:1000,y:770,width:200,height:40},targetRef:'competing'});});
 assert.equal((await createNativeSavedLoginClient({...competing,expectedAccount:'configured@example.test'}).resolve({taskId:'task',episodeId:'episode'})).reason,'native_saved_login_target_ambiguous');
 assert.equal(competing.inputs.length,0);
+// Copies of the intended account spread over tiles: the topmost is chosen and freshly recaptured.
+const spread=tiledFixture(({data,args,step})=>{if(step===1&&args.params.region?.x===429)data.loginControls.controls.push({...data.loginControls.controls[0],bounds:{x:650,y:700,width:300,height:40},targetRef:'top-copy'});});
+assert.equal((await createNativeSavedLoginClient({...spread,expectedAccount:'configured@example.test'}).resolve({taskId:'task',episodeId:'episode'})).status,'verified_access_after_native_saved_login');
+assert.equal(spread.inputs.length,3);
+assert(spread.inputs[1].params.loginTarget.targetRef.startsWith('top-copy'));
 const moved=tiledFixture(({data,sequence})=>{if(sequence===3)data.binding.window.y++;});
 assert.equal((await createNativeSavedLoginClient({...moved,expectedAccount:'configured@example.test'}).resolve({taskId:'task',episodeId:'episode'})).reason,'native_saved_login_native_binding_changed');
 assert.equal(moved.inputs.length,0);

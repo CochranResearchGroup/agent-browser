@@ -13,6 +13,82 @@ const stable=value=>JSON.stringify(value);
 const fail=code=>{throw Object.assign(Error(code),{code});};
 const gitEnvironment=()=>({...Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith('GIT_'))),GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1',GIT_OPTIONAL_LOCKS:'0'});
 function git(args){return execFileSync('git',['-c','core.fsmonitor=false',...args],{encoding:'utf8',stdio:['ignore','pipe','pipe'],env:gitEnvironment()}).trim();}
+export function isPnpmCommand(command) {
+ return ['pnpm', 'pnpm.cmd'].includes(basename(command));
+}
+
+// Writable pnpm scaffolding stays inside the checkout. Package links and the
+// content-addressable store can be shared.
+export function assertLocalDependencies(checks = [{args:[]}]) {
+ const root = realpathSync(git(['rev-parse', '--show-toplevel']));
+ const manifests = git(['ls-files', '--full-name', '--cached', '--others', '--exclude-standard', '-z', '--', ':(top)package.json', ':(top,glob)**/package.json']);
+ const directories = new Set([root, ...manifests.split('\0').filter(Boolean).map(file => dirname(join(root, file)))]);
+ for (const directory of directories) {
+  const modules = join(directory, 'node_modules');
+  if (!assertLocalPnpmEntry(root, modules, 'directory', true)) continue;
+  const bin = join(modules, '.bin');
+  if (assertLocalPnpmEntry(root, bin, 'directory')) {
+   for (const launcher of readdirSync(bin)) assertLocalPnpmEntry(root, join(bin, launcher), 'file');
+  }
+  const virtualStore = join(modules, '.pnpm');
+  assertLocalPnpmEntry(root, virtualStore, 'directory');
+  for (const metadata of [
+   join(modules, '.modules.yaml'),
+   join(modules, '.pnpm-workspace-state-v1.json'),
+   join(virtualStore, 'lock.yaml'),
+  ]) assertLocalPnpmEntry(root, metadata, 'file');
+ }
+ const required = new Set();
+ for (const {args} of checks) {
+  required.add(root);
+  const [option, value] = args;
+  const target = option === '--dir' || option === '-C' ? value
+   : option?.startsWith('--dir=') ? option.slice('--dir='.length) : undefined;
+  const directory = resolve(process.cwd(), target ?? '.');
+  if (directories.has(directory)) required.add(directory);
+ }
+ for (const directory of required) {
+  const manifest = join(directory, 'package.json');
+  if (!existsSync(manifest)) continue;
+  const pkg = JSON.parse(readFileSync(manifest, 'utf8'));
+  const dependencies = Object.keys({...pkg.dependencies, ...pkg.devDependencies})
+   .filter(name => !Object.hasOwn(pkg.optionalDependencies ?? {}, name));
+  // Detect entirely missing installs. A workspace can resolve hoisted packages
+  // from the checkout root, so directory presence alone is not sufficient.
+  const hasDependency = dependencies.some(name =>
+   existsSync(join(directory, 'node_modules', name)) || existsSync(join(root, 'node_modules', name)));
+  if (dependencies.length && !hasDependency) {
+   const scope = relative(root, directory) || 'the checkout root';
+   dependencyError('validation_dependencies_missing', `Missing checkout dependencies for ${scope}.`);
+  }
+ }
+}
+
+function assertLocalPnpmEntry(root, path, type, requirePhysicalDirectory = false) {
+ const entry = lstatSync(path, {throwIfNoEntry:false});
+ if (!entry) return false;
+ let target;
+ if (entry.isSymbolicLink()) {
+  try { target = realpathSync(path); } catch { /* The target cannot be proven local. */ }
+ } else {
+  target = realpathSync(path);
+ }
+ const rel = target === undefined ? undefined : relative(root, target);
+ const inside = rel !== undefined && rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+ const stat = inside && lstatSync(target);
+ if (!stat || (requirePhysicalDirectory && target !== path)
+     || (type === 'directory' ? !stat.isDirectory() : !stat.isFile())) {
+  const location = relative(root, path);
+  dependencyError('validation_dependency_tree_unsafe', `Use a checkout-local ${type} for ${location}. Leave shared targets intact.`);
+ }
+ return true;
+}
+
+function dependencyError(code, reason) {
+ const guidance = reason + ' Run pnpm install --frozen-lockfile in the isolated checkout.';
+ throw Object.assign(new Error(code + ': ' + guidance), {code, problems:[guidance]});
+}
+
 export function parseOptions(args,allowed,required){
  const options={};
  for(let i=0;i<args.length;i+=2){if(!allowed.includes(args[i])||!args[i+1]||Object.hasOwn(options,args[i]))fail('validation_arguments_invalid');options[args[i]]=args[i+1];}
@@ -122,6 +198,7 @@ export async function createValidationPlan({base,head='HEAD',timeoutMs}){
  if(timeoutMs!==undefined&&(!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>2147483647))fail('validation_timeout_invalid');
  const selection=JSON.parse(execFileSync(process.execPath,[selector,'--base',base,'--head',head,'--json'],{encoding:'utf8',stdio:['ignore','pipe','pipe'],env:gitEnvironment()}));
  const checks=selection.recommendations.map(selectedCheck);
+ assertLocalDependencies(checks.filter(check => !check.hold && isPnpmCommand(check.command)));
  const coverage={complete:selection.coverage.complete,gaps:[...selection.coverage.gaps,...checks.filter(check=>check.hold).map(check=>({checkId:check.id,reason:check.hold}))]};coverage.complete=coverage.complete&&coverage.gaps.length===0;
  let auth;
  if(checks.some(check=>check.args.some(arg=>/^(?:test:owner-auth-source|test:standalone-auth-bootstrap)$/.test(arg))))auth=await preflightAuthComposition({source:process.env.AUTH_RECEIPTS_SOURCE,sdkSource:process.env.AUTH_RECEIPTS_SDK_SOURCE,parentSource:process.env.RECEIPTS_SOURCE});
@@ -160,6 +237,7 @@ export async function runBoundValidation(plan,output,{reuseReceiptText}={}){
    Object.assign(check,{state:'success',outcome:'reused',startedAt:now,finishedAt:now,durationMs:0,exitCode:0,signal:null,errorCode:null,reusedFrom:{receiptDigest:previousDigest,source:previous.source,planDigest:previous.planDigest,checkId:candidate.id,inputDigest:candidate.inputDigest,finishedAt:candidate.finishedAt}});
    writeFileSync(join(output,check.log),`${JSON.stringify({outcome:'reused',provenance:check.reusedFrom})}\n`,{flag:'wx',mode:0o600});save();console.log(`${check.id}: reused`);continue;
   }
+  if (isPnpmCommand(check.command)) assertLocalDependencies([check]);
   check.outcome='executed';check.state='running';check.startedAt=new Date().toISOString();save();const log=openSync(join(output,check.log),'wx',0o600),started=performance.now();let result;
   try{result=spawnSync(check.command,check.args,{shell:false,stdio:['ignore',log,log],timeout:check.timeoutMs,env:checkEnvironment()});}finally{closeSync(log);}
   check.durationMs=Math.round(performance.now()-started);check.finishedAt=new Date().toISOString();check.exitCode=result.status;check.signal=result.signal;check.errorCode=result.error?.code??null;check.state=result.status===0&&!result.signal&&!result.error?'success':'failure';save();console.log(`${check.id}: ${check.state}`);

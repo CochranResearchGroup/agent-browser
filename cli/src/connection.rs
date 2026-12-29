@@ -1526,7 +1526,7 @@ pub(crate) fn send_addressed_page_command(
     send_connected_command(&command, session, stream)
 }
 
-fn send_command_once(cmd: &Value, session: &str) -> Result<Response, String> {
+pub(crate) fn send_command_once(cmd: &Value, session: &str) -> Result<Response, String> {
     let stream = connect(session).map_err(|error| format!("Failed to connect: {error}"))?;
     send_connected_command(cmd, session, stream)
 }

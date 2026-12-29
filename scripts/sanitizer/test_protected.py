@@ -14,11 +14,14 @@ from protected import BrowserHost
 
 
 @contextmanager
-def fixture(*, clock=lambda: (10, 11), runtime=None, transport=serve, **options):
+def fixture(*, clock=lambda: (10, 11), runtime=None, transport=serve, retained=None, reopen=False, **options):
     with TemporaryDirectory() as directory, sync_playwright() as driver:
         root = Path(directory)
         broker = Broker(root / "broker", clock, **options)
         broker.activate("demo", [{"rules": [{"search": "MarkerABC", "replace": "Customer"}]}])
+        if reopen:
+            broker.db.close()
+            broker = Broker(root / "broker", clock, **options)
         browser = driver.chromium.launch(executable_path="/opt/google/chrome/chrome")
         try:
             page = browser.new_context().new_page()
@@ -33,13 +36,21 @@ def fixture(*, clock=lambda: (10, 11), runtime=None, transport=serve, **options)
                                    url == "https://example.invalid/demo" and title == "Demo")
                 if runtime is None:
                     runtime = Runtime(Policy(True), isolated=lambda: True)
-                yield Session("demo", None, host=host, runtime=runtime), page, broker
+                yield Session("demo", None, host=host, runtime=runtime, retained=retained), page, broker
         finally:
             browser.close()
             broker.db.close()
 
 
 class ProtectedTest(unittest.TestCase):
+    def test_reopened_rule_store_protects_the_first_observation(self):
+        with fixture(reopen=True) as (session, _, _):
+            result = session.command(["snapshot"])
+            self.assertIn("result", result)
+            rows = result["result"]
+            self.assertEqual(next(row["name"] for row in rows if row["role"] == "button"),
+                             "Customer")
+
     def test_reference_is_bound_to_the_admission_that_received_it(self):
         runtime = Runtime(Policy(True), isolated=lambda: True)
         with fixture(runtime=runtime) as (first, page, _):

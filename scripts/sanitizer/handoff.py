@@ -1,15 +1,17 @@
 """Operator-only hooks for an authenticated native viewer and trusted host."""
-import base64
+from contextvars import ContextVar
+from dataclasses import dataclass
+from hashlib import sha256
 from html import escape
 import json
-from time import perf_counter_ns
+import re
 
 from fastapi import Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from sanitizer.agent_browser import _snapshot
-from sanitizer.delivery import ON, Refused
-from sanitizer.management import _Inspection
+from sanitizer.delivery import OFF, ON, Refused
 from sanitizer_editor.web import mount_editor
+from starlette.concurrency import run_in_threadpool
 
 from images import _activation
 
@@ -22,108 +24,222 @@ PRIVATE_HEADERS = {
 }
 
 
-def viewer_tools(shell):
-    """Extend only the bound human's native viewer. Never wrap the desktop."""
-    marker = 'id="settings-panel"'
-    if shell.count(marker) != 1:
-        raise Refused()
-    start = shell.index(">", shell.index(marker)) + 1
+VIEWER_PREFIX = "/sanitizer/viewer"
+VIEWER_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+
+
+@dataclass(frozen=True)
+class ViewerSelection:
+    """Native owner's live selection, independent of agent protection or delivery."""
+
+    owner: str
+    browser: str
+    application: str
+    session: str
+    profile: str
+    page_key: tuple[str, str, str, str, str]
+    generation: str
+
+    def context_id(self, viewer_id):
+        fields = (viewer_id, self.owner, self.browser, self.application, self.session,
+                  self.profile, self.page_key, self.generation)
+        return sha256(json.dumps(fields).encode()).hexdigest()
+
+
+def viewer_tools(shell, viewer_id=None):
+    """Add a shield to the existing authenticated Native viewer's actions."""
+    settings = '<button id="settings"'
+    panel = 'id="settings-panel"'
+    if (not isinstance(viewer_id, str) or not VIEWER_ID.fullmatch(viewer_id)
+            or shell.count(settings) != 1 or shell.count(panel) != 1):
+        return shell
+    root = f"{VIEWER_PREFIX}/{viewer_id}"
+    shield = (
+        f'<a id="sanitizer-shield" class="icon-button" href="{root}/editor"'
+        ' aria-label="Sanitizer" title="Sanitizer" target="_blank" rel="noopener noreferrer">'
+        '<svg aria-hidden="true" viewBox="0 0 24 24">'
+        '<path d="M12 22s7-3 7-10V5l-7-3-7 3v7c0 7 7 10 7 10z"/></svg></a>'
+    )
     controls = (
-        '<nav aria-label="Sanitizer">'
-        '<a href="/editor" target="_blank" rel="noopener noreferrer">Open Sanitizer editor</a> '
-        '<a href="/sanitizer/compare" target="_blank" rel="noopener noreferrer">Compare protections</a>'
+        '<nav aria-label="Sanitizer previews">'
+        f'<a href="{root}/compare" target="_blank" rel="noopener noreferrer">Compare protections</a>'
         '</nav>'
     )
-    return shell[:start] + controls + shell[start:]
+    start = shell.index(">", shell.index(panel)) + 1
+    return (shell[:start] + controls + shell[start:]).replace(settings, shield + settings, 1)
 
 
-def _timed(variant):
-    start = perf_counter_ns()
-    value, matches = variant()
-    return value, matches, (perf_counter_ns() - start) / 1_000_000
+def _mount_viewer(router, client, principal, selection, capture):
+    """Resolve the Native viewer lease through its owner on every editor request."""
+    viewer = VIEWER_PREFIX + "/{viewer_id}"
+    context = viewer + "/{context_id}"
+    editor_request = ContextVar("native_sanitizer_request")
+    mutations = {"configure", "assign-scope", "rollback-linked", "save", "activate", "rollback"}
+
+    def current(request, identity):
+        viewer_id = request.path_params["viewer_id"]
+        error = HTTPException(403, "viewer_selection_unavailable", headers=PRIVATE_HEADERS)
+        if (not identity or identity != client.owner or not VIEWER_ID.fullmatch(viewer_id)
+                or request.headers.get("sec-fetch-site") != "same-origin"):
+            raise error
+        try:
+            bound = selection(request, viewer_id)
+        except Exception:
+            raise error from None
+        if (type(bound) is not ViewerSelection or bound.owner != identity
+                or bound.application != "agent-browser"
+                or not all(type(field) is str and field for field in (
+                    bound.browser, bound.session, bound.profile, bound.generation,
+                ))
+                or type(bound.page_key) is not tuple or len(bound.page_key) != 5
+                or not all(type(field) is str and field for field in bound.page_key[:-1])
+                or type(bound.page_key[-1]) is not str):
+            raise error
+        expected = request.path_params.get("context_id")
+        if expected is not None and expected != bound.context_id(viewer_id):
+            raise error
+        return bound
+
+    def location(request, bound, page):
+        viewer_id = request.path_params["viewer_id"]
+        return f"{VIEWER_PREFIX}/{viewer_id}/{bound.context_id(viewer_id)}/{page}"
+
+    @router.get(viewer + "/editor")
+    def open_editor(request: Request, identity=Depends(principal)):
+        bound = current(request, identity)
+        return RedirectResponse(location(request, bound, "editor") + "?presentation=panel",
+                                303, headers=PRIVATE_HEADERS)
+
+    @router.get(viewer + "/compare")
+    def open_compare(request: Request, identity=Depends(principal)):
+        bound = current(request, identity)
+        return RedirectResponse(location(request, bound, "compare"), 303, headers=PRIVATE_HEADERS)
+
+    async def contextual_owner(request: Request, identity=Depends(principal)):
+        await run_in_threadpool(current, request, identity)
+        token = editor_request.set((request, identity))
+        try:
+            yield identity
+        finally:
+            editor_request.reset(token)
+
+    def contextual_client(operation, **args):
+        # The editor parses the request before dispatch. Revalidate the lease
+        # immediately before effects and again before returning private reads.
+        request, identity = editor_request.get()
+        bound = current(request, identity)
+        if operation == "scope-status":
+            args["page"] = {"url": bound.page_key[-2], "title": bound.page_key[-1]}
+        result = client(operation, **args)
+        if operation not in mutations:
+            current(request, identity)
+        return result
+
+    contextual_client.owner = client.owner
+    contextual_client.environment = getattr(client, "environment", "development")
+
+    def metadata(request, identity):
+        bound = current(request, identity)
+        return {"context": "browser", "profile_id": bound.profile,
+                "page": {"url": bound.page_key[-2], "title": bound.page_key[-1]}}
+
+    mount_editor(router, contextual_client, contextual_owner, prefix=context + "/editor",
+                 application="agent-browser", observation=metadata)
+
+    @router.get(context + "/compare")
+    def comparison(request: Request, identity=Depends(principal)):
+        bound = current(request, identity)
+        try:
+            result = capture(bound)
+        except Exception:
+            raise HTTPException(409, "Comparison unavailable", headers=PRIVATE_HEADERS) from None
+        if current(request, identity) != bound:
+            raise HTTPException(403, "viewer_selection_unavailable", headers=PRIVATE_HEADERS)
+        return HTMLResponse(_render(result, location(request, bound, "editor") + "?presentation=panel"),
+                            headers=PRIVATE_HEADERS)
 
 
-def _inspect_active(broker, lists, app, page, value):
-    trace = _Inspection()
-    try:
-        result = broker.transform(lists, app, page, value, context="browser", trace=trace)
-    except Refused:
-        result = None
-    return result, list(trace.matches.values())
+def _compare_snapshot(compare_text, rows):
+    variants = {
+        name: {"sanitized": [], "matches": {}, "elapsed_ms": 0, "refused": False}
+        for name in ("active", "draft")
+    }
+    for row in rows:
+        for variant in variants.values():
+            variant["sanitized"].append({})
+        for field, value in row.items():
+            for name, result in compare_text(text=value).items():
+                variant = variants[name]
+                variant["elapsed_ms"] += result["elapsed_ms"]
+                variant["refused"] |= result.get("refused", False)
+                variant["matches"].update({
+                    (match["list"], match["rule"]): match for match in result["matches"]
+                })
+                if not variant["refused"]:
+                    variant["sanitized"][-1][field] = result["sanitized"]
+    for variant in variants.values():
+        variant["matches"] = list(variant["matches"].values())
+        if variant["refused"]:
+            del variant["sanitized"]
+    return variants
 
 
-def _inspect_draft(client, revision, app, page, channel, original):
-    def inspect(**fields):
-        return client("inspect", revision=revision, app=app, context="browser", page=page, **fields)
-
-    if channel != "snapshot":
-        fields = {"image": original} if channel == "image" else {"text": original}
-        result = inspect(**fields)
-        return result.get("sanitized"), result["matches"]
-
-    draft = []
-    matches = {}
-    for row in original:
-        updated = {}
-        for field, text in row.items():
-            result = inspect(text=text)
-            for match in result["matches"]:
-                matches[(match["list"], match["rule"])] = match
-            if result.get("refused"):
-                return None, list(matches.values())
-            updated[field] = result["sanitized"]
-        draft.append(updated)
-    return draft, list(matches.values())
-
-
-def compare(host, client):
-    """Called in the service on the page thread after human authorization."""
-    if client.owner != host.identity.user:
+def compare(session, client, selection=None):
+    """Compare one snapshot per channel for the admitted browser profile and page."""
+    host = session.host
+    if host is None or client.owner != host.identity.user:
+        raise Refused()
+    if selection is not None and (
+            selection.owner != host.identity.user or selection.application != host.identity.app
+            or selection.session != host.identity.session or selection.profile != session.profile):
         raise Refused()
     broker = host.broker
     start = broker._now()[0]
-    revision = client("read", environment="development")["revision"]
+    environment = getattr(client, "environment", "development")
+    revision = client("read", environment=environment)["revision"]
     with host.target() as (cdp, key, check):
-        with broker.lock:
-            version = _activation(broker, client.owner)
-            if not version.endswith(":" + ON):
-                raise Refused()
-            # Only the trusted service can read an active collection. Never
-            # send rule contents to the viewer or create a delivery grant.
-            active, = broker.db.execute(
-                "SELECT body FROM active WHERE user=?", (client.owner,)
-            ).fetchone()
-        lists = json.loads(active)
-        app = host.identity.app
+        if selection is not None and selection.page_key != key:
+            raise Refused()
+        version = _activation(broker, client.owner)
+        if version.rsplit(":", 1)[-1] not in (ON, OFF):
+            raise Refused()
         page = {"url": key[-2], "title": key[-1]}
-        check()
         snapshot = _snapshot(cdp)
         check()
         dom = host.page.locator("body").inner_text(timeout=2000)
         check()
-        image = cdp.send("Page.captureScreenshot", {"format": "png"})["data"]
+        image = cdp.send("Page.captureScreenshot", {
+            "format": "png", "captureBeyondViewport": False, "fromSurface": True,
+        })["data"]
         check()
-        output = {"page": page}
-        for name, original in (("dom", dom), ("snapshot", snapshot), ("image", image)):
-            value = base64.b64decode(image, validate=True) if name == "image" else original
-            current, active_matches, active_ms = _timed(
-                lambda: _inspect_active(broker, lists, app, page, value))
-            draft, draft_matches, draft_ms = _timed(
-                lambda: _inspect_draft(client, revision, app, page, name, original))
-            output[name] = dict(original=original, active=current, draft=draft, matches=draft_matches,
-                                activeMatches=active_matches, draftMatches=draft_matches,
-                                activeMs=active_ms, draftMs=draft_ms)
-        check()
-        if client("read", environment="development")["revision"] != revision:
+
+        def compare_capture(**fields):
+            return client("compare", revision=revision, environment=environment,
+                          app=host.identity.app, context="browser", page=page,
+                          profile_id=session.profile, **fields)
+
+        output = {}
+        for name, original, variants in (
+            ("dom", dom, compare_capture(text=dom)),
+            ("snapshot", snapshot, _compare_snapshot(compare_capture, snapshot)),
+            ("image", image, compare_capture(image=image)),
+        ):
+            active, draft = variants["active"], variants["draft"]
+            output[name] = dict(original=original, active=active.get("sanitized"),
+                                draft=draft.get("sanitized"), activeMatches=active["matches"],
+                                draftMatches=draft["matches"], activeMs=active["elapsed_ms"],
+                                draftMs=draft["elapsed_ms"])
+        if (client("read", environment=environment)["revision"] != revision
+                or session.host is not host):
             raise Refused()
-        with broker.lock:
-            if version != _activation(broker, client.owner):
-                raise Refused()
+        check()
+        if version != _activation(broker, client.owner):
+            raise Refused()
         output["elapsedUpperMs"] = max(0, (broker._now()[1] - start) * 1000)
         return output
 
 
-def _render(data):
+def _render(data, editor_url="/editor"):
     parts = ['<!doctype html><html lang="en"><meta charset="utf-8">'
              '<meta name="viewport" content="width=device-width, initial-scale=1">'
              '<title>Compare protections</title><style>'
@@ -134,7 +250,7 @@ def _render(data):
              'img {max-width: 100%; height: auto;}'
              '@media (max-width: 48rem) {.comparison {grid-template-columns: 1fr;}}'
              '</style>',
-             '<h1>Compare protections</h1><a href="/editor">Open Sanitizer editor</a>',
+             f'<h1>Compare protections</h1><a href="{escape(editor_url)}">Open Sanitizer editor</a>',
              f'<p>Processing upper bound {float(data["elapsedUpperMs"]):.1f} ms</p>']
     for name, title in (("dom", "DOM"), ("snapshot", "Accessibility snapshot"), ("image", "Screenshot")):
         group = data[name]
@@ -158,23 +274,24 @@ def _render(data):
     return "".join(parts)
 
 
-def mount(router, client, principal, capture):
+def mount(router, client, principal, capture, *, viewer_selection=None, viewer_capture=None):
     """Mount on a session-bound human origin with the editor's existing CSRF middleware.
 
     The principal verifies the current authenticated human and exact desktop.
     The private capture callback schedules compare on the owning page thread.
+    The optional Native hooks read only the current owner-authenticated viewer
+    lease and run compare(session, client, selection) for its exact session.
     """
-    def observation(request, identity):
-        data = capture()
-        return {"context": "browser", "page": data["page"], "image": data["image"]["original"],
-                "text": data["dom"]["original"]}
-
-    mount_editor(router, client, principal, application="agent-browser", observation=observation)
+    if (viewer_selection is None) != (viewer_capture is None):
+        raise ValueError("both Native viewer callbacks are required")
+    if viewer_selection is not None:
+        _mount_viewer(router, client, principal, viewer_selection, viewer_capture)
+    mount_editor(router, client, principal, application="agent-browser")
 
     @router.get("/sanitizer/diagnostics")
     def diagnostics(identity=Depends(principal)):
         if not identity or identity != client.owner:
-            raise HTTPException(403, "human_owner_required")
+            raise HTTPException(403, "human_owner_required", headers=PRIVATE_HEADERS)
         return HTMLResponse(
             '<!doctype html><meta charset="utf-8"><title>Sanitizer private previews</title>'
             '<h1>Sanitizer private previews</h1>'
@@ -186,8 +303,8 @@ def mount(router, client, principal, capture):
     def comparison(request: Request, identity=Depends(principal)):
         if (not identity or identity != client.owner
                 or request.headers.get("sec-fetch-site") != "same-origin"):
-            raise HTTPException(403, "human_owner_required")
+            raise HTTPException(403, "human_owner_required", headers=PRIVATE_HEADERS)
         try:
             return HTMLResponse(_render(capture()), headers=PRIVATE_HEADERS)
         except Exception:
-            raise HTTPException(409, "Comparison unavailable") from None
+            raise HTTPException(409, "Comparison unavailable", headers=PRIVATE_HEADERS) from None

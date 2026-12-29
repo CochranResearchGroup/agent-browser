@@ -1,5 +1,6 @@
 """Read the Sanitizer owner's deployment inventory from the trusted operator host."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 import os
@@ -197,14 +198,110 @@ class _OperatorControls:
 
     def _integration_enabled(self):
         with self.settings.store.snapshot() as current:
-            return current.master and (
-                current.default or any(current.enabled(profile) for profile in self.settings.profiles)
+            return current.enabled(None) or any(
+                current.enabled(profile) for profile in self.settings.profiles
             )
 
     def command(self, request):
         if type(request) is dict and request.get("action") == "settings":
             return self.settings.command(request)
         return self.setup.command(request)
+
+
+def _socket_identity(path):
+    entry = path.lstat()
+    if not stat.S_ISSOCK(entry.st_mode) or entry.st_uid != os.geteuid():
+        raise ValueError("operator listener path must be an owned Unix socket")
+    return entry.st_dev, entry.st_ino
+
+
+@contextmanager
+def _private_listener(path, server_type, handler):
+    """Reclaim a dead listener under a stable lock in its private directory."""
+    import fcntl
+    import socket
+
+    lock_path = path.with_name(path.name + ".lock")
+    flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open(lock_path, flags, 0o600)
+    try:
+        lock = os.fstat(fd)
+        if (not stat.S_ISREG(lock.st_mode) or lock.st_uid != os.geteuid()
+                or lock.st_mode & 0o077 or lock.st_nlink != 1):
+            raise ValueError("private operator listener lock required")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("operator listener already active") from None
+        try:
+            stale = _socket_identity(path)
+        except FileNotFoundError:
+            pass
+        else:
+            # Also detect an older worker that does not hold the lock.
+            with socket.socket(socket.AF_UNIX) as probe:
+                probe.settimeout(1)
+                try:
+                    probe.connect(str(path))
+                except ConnectionRefusedError:
+                    if _socket_identity(path) != stale:
+                        raise ValueError("operator listener changed during startup")
+                    path.unlink()
+                else:
+                    raise ValueError("operator listener already active")
+
+        with server_type(str(path), handler) as server:
+            bound = _socket_identity(path)
+            try:
+                path.chmod(0o600)
+                yield server
+            finally:
+                try:
+                    if _socket_identity(path) == bound:
+                        path.unlink()
+                except (FileNotFoundError, ValueError):
+                    pass
+    finally:
+        # Keep the lock file itself so all worker generations share one inode.
+        os.close(fd)
+
+
+@contextmanager
+def _discovery_listener(diagnostics):
+    """Publish only deployment availability, never a command or management channel."""
+    import socketserver
+    from threading import Thread
+
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime:
+        yield
+        return
+    directory = Path(runtime)
+    info = directory.lstat()
+    if (not directory.is_absolute() or not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.geteuid() or info.st_mode & 0o077):
+        raise ValueError("private runtime directory required")
+    path = directory / "agent-browser-sanitizer-status.sock"
+
+    class Discovery(socketserver.BaseRequestHandler):
+        def handle(self):
+            # No caller input, settings access, or operator identity crosses this boundary.
+            result = diagnostics.status(integration_enabled=False)
+            try:
+                self.request.settimeout(1)
+                self.request.sendall((result["installation"] + "\n").encode("ascii"))
+            except OSError:
+                pass
+
+    # Serialize diagnostics independently of offline operator commands.
+    with _private_listener(path, socketserver.UnixStreamServer, Discovery) as server:
+        worker = Thread(target=server.serve_forever, args=(0.1,), daemon=True)
+        worker.start()
+        try:
+            yield
+        finally:
+            server.shutdown()
+            worker.join()
 
 
 def _main():
@@ -252,22 +349,15 @@ def _main():
 
     signal.signal(signal.SIGINT, request_stop)
     signal.signal(signal.SIGTERM, request_stop)
-    with socketserver.ThreadingUnixStreamServer(str(path), Handler) as server:
+    # A crash between bind and chmod must leave an owner-only socket.
+    os.umask(0o077)
+    with (_private_listener(path, socketserver.ThreadingUnixStreamServer, Handler) as server,
+          _discovery_listener(controls.setup.diagnostics)):
         # A slow shared management read must not block offline settings.
         server.daemon_threads = True
         server.timeout = 0.2
-        bound = path.lstat()
-        try:
-            path.chmod(0o600)
-            while not stop.is_set():
-                server.handle_request()
-        finally:
-            try:
-                current = path.lstat()
-            except FileNotFoundError:
-                current = None
-            if current is not None and (current.st_dev, current.st_ino) == (bound.st_dev, bound.st_ino):
-                path.unlink()
+        while not stop.is_set():
+            server.handle_request()
 
 
 if __name__ == "__main__":

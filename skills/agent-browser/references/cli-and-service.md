@@ -259,6 +259,17 @@ isolated development and foreign processes are preserved. Install doctor exposes
 `installedMcpClients` and fails when old clients remain or inventory is unproven.
 Retirement targets and outcomes are retained in the private install transaction.
 Forward recovery also reconciles MCP clients against the selected candidate.
+Inspect latestTransaction.mcpClientPopulation for installed MCP process counts
+before retirement and after acceptance or rollback. An observed zero means no
+processes were found. Unavailable counts are null. A null after sample means
+no final observation was recorded. Counts alone cannot prove reconnection.
+The adjacent mcpClientRecovery report counts exact prior process births
+still running the selected generation (returnedCount), exact survivors outside
+that generation or confirmed exits, including unreaped processes
+(needsAttentionCount), and uncertain outcomes such as PID reuse (unknownCount).
+Null counts mean comparison was unavailable. Check the connection in each
+affected MCP host and reconnect there if needed.
+These observations do not test the host connection or restart clients.
 
 When you reapply the accepted workstation installation with the default
 preserve policy, an exact match returns `already_selected` and the original
@@ -4812,6 +4823,8 @@ Use browser_command native_capture with loginControls profile english-chrome-v1
 and expectedAccount to obtain deterministic current Native control candidates.
 The profile pins English Tesseract5.3.4/model metadata and flat rectangular
 control geometry. Return values exclude raw OCR/pixels, field values and passwords.
+A saved-login popup can list several accounts. Only the expected account is selectable,
+and the topmost of several rows for that account is used.
 Use native_input loginTarget with observationRequestId, opaque targetRef and the
 original episodeId. The owner derives the OS click and fences current Native
 window, geometry, control and pixels. Never supply coordinates or mix raw actions.
@@ -5327,6 +5340,54 @@ After a reattached browser closes, the service retries exit observations for up 
 
 ## Supervised Sanitizer sessions
 
+Before changing versions, the owner can run
+`python3 scripts/sanitizer/upgrade.py --owner OWNER --inventory ABS_PRIVATE_FILE --reviewed-releases ABS_PRIVATE_FILE`
+from the package root to check the upgrade and rollback order for Agent Browser,
+Sanitizer and ASBA SDK. Each product owner applies its own step. Stop if the
+command returns no compatible sequence.
+
+In a supervisor-enrolled disposable task, run `agent-browser --json open URL`
+and retain the returned `taskId`. Use `agent-browser --json continue TASK_ID`
+to observe the same tab and `agent-browser --json close TASK_ID` to release it.
+With ordinary `agent-browser mcp serve`, use `browser_open` with the enrolled
+disposable task arguments, then pass its `taskId` to `browser_continue`,
+`browser_snapshot`, other page tools and `browser_close`. Continue preserves
+the original target and does not replay input or navigation.
+
+Agent Browser discovers the connection in the isolated runtime the supervisor
+provides. Use `sanitizer status` in the CLI or `sanitizer_status` with the task ID
+in managed MCP to verify effective protection. If the profile has integration
+disabled, the owner’s ordinary browser handlers can serve the same tab without
+the Sanitizer service. The enrolled transport withholds commands if its listener
+is unavailable.
+
+In a Native viewer with the contextual integration mounted, choose the
+**Sanitizer** shield to open the shared editor for the browser's current page.
+The viewer's settings also offer **Compare protections** to the bound owner.
+After switching tabs, navigating or reconnecting, return to the viewer and
+open the shield again. A stale editor session refuses further requests.
+The existing authenticated desktop stays available while integration is off
+or the Sanitizer service is unreachable.
+
+
+Outside an enrolled disposable runtime, run `agent-browser sanitizer status` or
+call `browser_discover` with only `category: "sanitizer"` before opening a tab. Ordinary clients need
+no socket argument. The result reports shared installation availability and
+guidance. An unconfigured host has no discovery binding. Only a verified
+inventory can establish absence. Even a compatible installation leaves
+`effectivePolicy` unresolved until a task and profile are bound. Check the
+supervised session before relying on protection. Discovery grants no access
+to rules, private comparisons or operator commands.
+
+In an already-admitted legacy MCP session, call `sanitizer_status` without
+arguments for self-status.
+Only when the trusted host supplies a single-use grant for this task, pass it
+as `delegationId` instead of redeeming it through the CLI. A normal Codex
+conversation alone does not establish that host binding.
+The dedicated Codex status host handles direct and enrolled requests with
+one isolated status tool. It redeems the grant internally. Never request a
+grant from the user or repeat the command after a completed turn.
+
 Use `snapshot` to get protected accessibility rows and fresh element references.
 Use `get text @e1`, `get value @e1`, `get attr @e1 title`, `get html @e1`,
 `is visible @e1`, `fill @e1 hello`, `type @e1 world` or `click @e1` with an
@@ -5334,8 +5395,23 @@ actual returned reference. Click consumes its reference. A runtime mode change
 requires a fresh snapshot. Form edits focus the original field and use browser
 input. Use `get title`,
 `get url` or `screenshot` for protected page information. Results are JSON.
-Screenshots contain an inline JPEG and metadata. File output, arbitrary
-evaluation and unsupported reads are withheld. Never repeat an uncertain action.
+Screenshots contain an inline JPEG and metadata. The protected session
+withholds file output, evaluation and unsupported reads. Never repeat an
+uncertain action.
+
+With integration disabled, evaluate on an admitted tab with `eval SCRIPT`
+or native MCP `browser_command` using `action: "evaluate"` and
+`params: {script: "..."}`. In a managed MCP task, also supply its `taskId`.
+The supervised MCP bridge accepts scripts up to 4096 bytes and applies the
+current policy at execution and delivery.
+
+When the supervisor connects a retained record's owner, run
+`agent-browser retained read ID` or call supervised MCP
+`browser_read_retained` with the owner-issued `recordId`. Managed task MCP
+also takes the task's `taskId`. Current rules apply to the original capture
+context, including records created while integration was disabled. The owner
+still checks existing read access. If the read is withheld, ask the authorized
+record owner to verify the original profile, capture and permissions.
 
 The dashboard server can receive a separate private status endpoint through
 `AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET`. An authenticated, bound human
@@ -5344,7 +5420,13 @@ supervisor supplies `OperatorStatus(..., editor_url=...)` with the deployment's
 canonical HTTPS `/editor` URL, without credentials, a query or a fragment.
 If a previously available status read fails, the dashboard clears the displayed
 status and editor link. It retries transient failures up to three times and
-offers **Retry status**.
+offers **Retry status**. A bound operator can use **Rules and lists** to open
+the shared editor, scope lists and review affected applications and profiles.
+**Diagnostics and previews** opens the private comparison for the selected tab
+when a linked-rules-compatible Sanitizer is bound. The owner can review the
+original, active result and saved draft for DOM text, accessibility and the
+screenshot, with rule matches and timings. Agents use their regular protected
+observation commands.
 
 A trusted supervisor can bind a Unix agent process to a private command
 socket with `AGENT_BROWSER_SANITIZER_SOCKET`. Run `agent-browser sanitizer status`
@@ -5383,6 +5465,55 @@ current task and restore current preferences on task completion, cancellation,
 deadline or revocation. The authenticated operator can list and revoke them
 in Protection settings or through `sanitizer overrides --operator` and
 `sanitizer overrides revoke ID --operator` on the private owner connection.
+
+A trusted Codex frontend with operator controls can apply these changes
+offline. The host redeems the exact instruction without a model turn.
+
+An explicit global disable applies across Agent Browser agents, profiles
+and jobs. It leaves unrelated ASBA work alone. To suspend for one minute,
+ask the trusted instruction host “Disable Sanitizer globally for 1 minute”
+or use `agent-browser sanitizer overrides suspend 60 --operator` on the
+private operator connection. Enter 1 to 86400 seconds. The dashboard shows
+the countdown. The original deadline survives restart. If trusted time
+cannot confirm the suspension, protection resumes according to saved settings.
+Use `agent-browser sanitizer settings master on --operator` to end it early.
+
+In Protection settings, edit standing task instructions by profile and
+filter activity by scope or outcome. Use
+`agent-browser sanitizer overrides activity --operator` for the latest
+100 entries without observation content.
+
+### Limited access to an original capture
+
+Use a separate private task session for an original. The authenticated
+operator can grant one exact capture to the current agent or explicitly
+include verified members of its task team. The host supplies the command
+`agent-browser sanitizer original CAPTURE-ID --delegation-id ID` for
+that session. Never copy the grant, original content or private preview URL
+into shared history or reports. Settings access alone cannot authorize
+a read. Existing source permissions still apply. A changed target, loss of
+membership, revocation or expiry can withhold access.
+
+### Scheduled browser work
+
+In a supervisor-enrolled job, use `snapshot`, `screenshot`, `get title`,
+`get url`, `get text @e1`, `is visible @e1` or `click @e1`. Evaluation
+requires integration to be off. Inspect an existing job with
+`agent-browser service jobs --id ID`. A policy change or loss of task
+custody can withhold the result. Check the outcome before issuing another
+action. Never resubmit an uncertain click.
+
+The supervisor provisions a private worker for one task. It supplies
+`AGENT_BROWSER_SANITIZER_JOB_SOCKET` and the canonical session ID in
+`AGENT_BROWSER_SANITIZER_JOB_BINDING` to the worker. The supervised CLI
+receives the worker's local session name in `AGENT_BROWSER_SANITIZER_JOB_CLIENT`.
+The session name selects the worker and does not confer access. The job
+channel is separate from interactive task enrollment. Agent Browser checks
+policy at scheduling, dispatch and retrieval. Durable job records keep
+terminal metadata and omit observation content.
+
+### Override scope
+
 If the shared service disconnects, protected observations are withheld. On
 recovery, take a fresh observation on the same tab without replaying an
 uncertain interaction.

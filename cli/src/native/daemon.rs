@@ -110,7 +110,25 @@ fn file_sha256(path: &Path) -> Result<String, std::io::Error> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+#[cfg(unix)]
+pub(crate) use super::control_plane::scheduled::run_client as run_scheduled_client;
+
 pub async fn run_daemon(session: &str) {
+    #[cfg(not(unix))]
+    if env::var_os("AGENT_BROWSER_SANITIZER_JOB_SOCKET").is_some() {
+        eprintln!("sanitizer_scheduled_job_withheld");
+        process::exit(1);
+    }
+    #[cfg(unix)]
+    if let Some(broker) = env::var_os("AGENT_BROWSER_SANITIZER_JOB_SOCKET") {
+        if let Err(error) =
+            super::control_plane::scheduled::run_daemon(session, broker, shutdown_signal()).await
+        {
+            eprintln!("{error}");
+            process::exit(1);
+        }
+        return;
+    }
     let startup_started = Instant::now();
     super::service_failure_journal::initialize_failure_journal();
     let socket_dir = get_daemon_socket_dir();

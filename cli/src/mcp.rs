@@ -24,7 +24,7 @@ mod native_policy_tests;
 mod playbooks;
 mod profile_duplicate;
 mod supervised;
-pub(crate) use supervised::run_supervised_stdio;
+pub(crate) use supervised::{managed_cli_data, run_managed_stdio, run_supervised_stdio};
 #[cfg(all(test, target_os = "linux"))]
 mod session_history_cost_tests;
 mod task_operations;
@@ -12437,6 +12437,19 @@ mod tests {
     }
 
     #[test]
+    fn sanitizer_discovery_before_task() {
+        let response = handle_jsonrpc_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"browser_discover","arguments":{"category":"sanitizer"}}}"#,
+            "default",
+        ).unwrap();
+        let payload: Value =
+            serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(payload["data"]["effectivePolicy"], "unresolved");
+        assert!(payload["data"]["installation"].is_string());
+    }
+
+    #[test]
     fn tools_list_returns_only_bounded_workflow_catalog() {
         let response = handle_jsonrpc_line(
             r#"{"jsonrpc":"2.0","id":"tools","method":"tools/list"}"#,
@@ -12490,18 +12503,19 @@ mod tests {
         );
         for tool in tools {
             if tool["name"] == "browser_command" {
-                // Profile-copy and build choices bind a profile without an open
-                // task. Every other advanced
-                // operation still advertises an exact task requirement.
+                // Launch and failure readbacks can precede task creation.
+                // A taskless failure log must identify the exact occurrence.
                 assert_eq!(tool["inputSchema"]["required"], json!(["action"]));
-                let alternatives = tool["inputSchema"]["anyOf"].as_array().unwrap();
-                assert_eq!(alternatives.len(), 2);
-                assert_eq!(alternatives[0]["required"], json!(["taskId"]));
                 assert_eq!(
-                    alternatives[1]["properties"]["action"]["enum"],
-                    json!(["profile_duplicate", "browser_build"])
+                    tool["inputSchema"]["anyOf"],
+                    json!([
+                        {"required":["taskId"]},
+                        {"properties":{"action":{"enum":["profile_duplicate","browser_build",
+                            "failure_recovery","launch_status"]}},"required":["params"]},
+                        {"properties":{"action":{"const":"failure_log"},
+                            "params":{"required":["occurrenceId"]}},"required":["params"]}
+                    ])
                 );
-                assert_eq!(alternatives[1]["required"], json!(["params"]));
             } else if !matches!(
                 tool["name"].as_str(),
                 Some("browser_open" | "browser_discover")

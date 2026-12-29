@@ -890,3 +890,115 @@ fn native_login_perception_dark_submit_refinement596_preserves_tiles_and_refusal
     }
     assert_eq!(outputs[0], outputs[1]);
 }
+
+#[test]
+fn native_login_perception_copies_of_the_intended_account_offer_the_first_row() {
+    let c = corpus_capture(
+        &[(100, 100, 350, 250)],
+        json!([
+            line("Passwords", 110, 115, 100),
+            line("other@example.invalid", 120, 170, 190),
+            line("saved@example.invalid", 120, 220, 190),
+            line("saved@example.invalid", 120, 270, 190)
+        ]),
+    );
+    let r = detect(&c, Some("saved@example.invalid"));
+    assert_eq!(r["status"], "observed", "{r}");
+    let matched = r["controls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["configuredAccountMatch"] == true)
+        .collect::<Vec<_>>();
+    assert_eq!(matched.len(), 1);
+    assert_eq!(matched[0]["bounds"]["y"], 220);
+    // Without an intended account there is still nothing to choose by.
+    assert_eq!(detect(&c, None)["status"], "ambiguous");
+}
+
+/// Chrome's compact popup with one row of mask dots under each account.
+fn compact_popup(rows: &[&str], read: &[&str]) -> Value {
+    let footer = 113 + 52 * rows.len() as u32;
+    let mut lines = vec![line("Manage passwords...", 145, footer + 15, 150)];
+    for (index, account) in rows.iter().enumerate() {
+        if read.contains(account) {
+            lines.push(line(account, 140, 115 + 52 * index as u32, 150));
+        }
+    }
+    let mut c = corpus_capture(
+        &[(100, 100, 240, footer - 100), (100, footer + 1, 240, 38)],
+        json!(lines),
+    );
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(c["image"]["data"].as_str().unwrap())
+        .unwrap();
+    let mut image = image::load_from_memory(&bytes).unwrap().to_rgba8();
+    for index in 0..rows.len() as u32 {
+        for x in [145, 155, 165, 175] {
+            for dx in 0..4 {
+                for dy in 0..4 {
+                    image.put_pixel(x + dx, 150 + 52 * index + dy, Rgba([20, 20, 20, 255]));
+                }
+            }
+        }
+    }
+    let mut png = Cursor::new(vec![]);
+    image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    c["capture"]["sha256"] = json!(hex(png.get_ref()));
+    c["image"]["data"] = json!(base64::engine::general_purpose::STANDARD.encode(png.get_ref()));
+    c
+}
+fn matched_rows(observed: &Value) -> Vec<u64> {
+    observed["controls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["kind"] == "credential_entry" && c["configuredAccountMatch"] == true)
+        .map(|c| c["bounds"]["y"].as_u64().unwrap())
+        .collect()
+}
+
+#[test]
+fn native_login_perception_compact_popup_offers_the_intended_account_among_others() {
+    let (saved, other) = ("saved@example.invalid", "other@example.invalid");
+    for (rows, expected) in [
+        (vec![other, saved], vec![167]),
+        // Copies of the intended account: the first is offered.
+        (vec![other, saved, saved], vec![167]),
+        (vec![other, "third@example.invalid"], vec![]),
+    ] {
+        let r = detect(&compact_popup(&rows, &rows), Some(saved));
+        assert_ne!(r["status"], "ambiguous", "{r}");
+        assert_eq!(matched_rows(&r), expected, "{rows:?}");
+    }
+}
+
+#[test]
+fn native_login_perception_refines_when_only_another_account_was_read() {
+    let (saved, other) = ("saved@example.invalid", "other@example.invalid");
+    let request = json!({"profile":"english-chrome-v1","expectedAccount":saved});
+    let region = json!({"x":0,"y":0,"width":800,"height":600});
+    let popup = compact_popup(&[other, saved], &[other]);
+    // The refinement sees the popup alone at twice its size.
+    let row = |text: &str, y: u32| json!({"text":text,"confidence":95,"bounds":{"x":80,"y":y,"width":300,"height":28}});
+    let refined = observe_refined(&popup, &region, &request, |_| {
+        Ok(vec![row(other, 30), row(saved, 134)])
+    })
+    .unwrap();
+    assert_eq!(matched_rows(&refined), vec![167], "{refined}");
+    // One unreadable row leaves the first observation as it was.
+    let unclear = json!({"text":"s?ved@example.invalid","confidence":40,"bounds":{"x":80,"y":134,"width":300,"height":28}});
+    let kept = observe_refined(&popup, &region, &request, |_| {
+        Ok(vec![row(other, 30), unclear.clone()])
+    })
+    .unwrap();
+    assert_eq!(kept, observe(&popup, &region, &request).unwrap());
+    // Nothing more to read once the intended account is found.
+    observe_refined(
+        &compact_popup(&[other, saved], &[other, saved]),
+        &region,
+        &request,
+        |_| panic!("already found"),
+    )
+    .unwrap();
+}

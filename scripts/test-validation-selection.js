@@ -12,6 +12,7 @@ function selection(files, options) {
 
 for (const [file, job] of [
   ['scripts/lib/stable-time-launcher.sh', 'repositoryTooling'],
+  ['scripts/test-rust-dashboard-prerequisite.js', 'repositoryTooling'],
   ['scripts/lib/terminal-shutdown-process.js', 'workstation'],
   ['scripts/test-terminal-shutdown-process.js', 'workstation'],
   ['scripts/test-native-checkbox-assistance.js', 'serviceClient'],
@@ -271,3 +272,8 @@ const leaseArchitecture = selection(['scripts/test-lease-authority-crate-archite
 assert.deepEqual(leaseArchitecture.unknownFiles, []);
 assert.equal(leaseArchitecture.tier, 'broad');
 assert(leaseArchitecture.rustCompartments.includes('lease-authority'));
+
+const cdpArchitecture = selection(['scripts/test-cdp-crate-architecture.js']);
+assert.deepEqual(cdpArchitecture.unknownFiles, []);
+assert.equal(cdpArchitecture.tier, 'broad');
+assert(cdpArchitecture.rustCompartments.includes('transport'));

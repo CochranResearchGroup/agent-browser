@@ -1,6 +1,6 @@
 """Exercise protected client bytes on one synthetic Chromium fixture."""
 import base64
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from functools import partial
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,6 +20,7 @@ from unittest.mock import patch
 from PIL import Image
 
 from gateway import Policy, Runtime, serve
+from retained import RetainedObservation, RetainedSource
 from settings import SettingsChange, SettingsStore
 from test_protected import fixture
 
@@ -27,6 +28,17 @@ MODULE = Path(__file__).resolve().with_name("protected-client.mjs")
 REFUSAL = {"refused": True}
 MARKER = "MarkerABC"
 EXPRESSION = "document.querySelector('button').textContent"
+RETAINED_ID = "4" * 32
+RETAINED_OTHER = "5" * 32
+RETAINED_DATA = {"kind": "history", "contentType": "text/plain", "observation": "Public Customer"}
+
+
+def retained_fixture():
+    row = RetainedObservation(
+        RETAINED_ID, "history", "text/plain", "demo", "demo",
+        "https://example.invalid/demo", "Demo", lambda: "Public MarkerABC", lambda: True)
+    return RetainedSource("demo", lambda record: nullcontext(row if record == RETAINED_ID else None))
+
 
 
 class UnixHTTP(http.client.HTTPConnection):
@@ -57,11 +69,12 @@ def start_process(env, *command):
 
 class ClientParity(unittest.TestCase):
     def run_fixture(self, check, *, disabled=False, disconnected=False, expected_clicks=5,
-                    settings=None, live_fixture=False):
+                    settings=None, live_fixture=False, retained=None, expected_evaluations=None):
         available = True
         runtime = Runtime(isolated=lambda: True, settings=settings) if settings else None
         with (
-            fixture(processing_available=lambda: available, runtime=runtime) as (session, page, broker),
+            fixture(processing_available=lambda: available, runtime=runtime,
+                    retained=retained) as (session, page, broker),
             TemporaryDirectory() as directory,
             ExitStack() as cleanup,
         ):
@@ -136,6 +149,7 @@ class ClientParity(unittest.TestCase):
                 raise results[0]
             self.assertEqual(page.evaluate("window.calls"),
                              None if disabled or disconnected else expected_clicks)
+            self.assertEqual(page.evaluate("window.evaluations"), expected_evaluations)
 
     def cli(self, env, command, params):
         args = {
@@ -192,8 +206,58 @@ class ClientParity(unittest.TestCase):
         result = self.rpc(process, "tools/call", {"name": command, "arguments": params})
         reply = result["structuredContent"]
         self.assertEqual(json.loads(result["content"][0]["text"]), reply)
-        self.assertEqual(result.get("isError", False), reply == REFUSAL)
+        self.assertEqual(result.get("isError", False), "refused" in reply)
         return reply
+
+    def test_retained_node_clients_apply_source_access_and_current_rules(self):
+        def check(env, http):
+            with self.channels(env, http) as clients:
+                for enabled in (True, False, True):
+                    settings.change(SettingsChange("master", "on" if enabled else "off"), source="cli")
+                    observation = RETAINED_DATA if enabled else {
+                        **RETAINED_DATA, "observation": "Public MarkerABC",
+                    }
+                    for name in ("JavaScript", "job", "MCP", "HTTP"):
+                        with self.subTest(client=name, enabled=enabled):
+                            call = clients[name]
+                            self.assertEqual(call("retained_read", {"recordId": RETAINED_ID}),
+                                             {"result": observation})
+                            self.assertEqual(call("retained_read", {"recordId": RETAINED_OTHER}),
+                                             {"refused": "retained_observation_withheld"})
+                            self.assertEqual(call("retained_read", {"recordId": RETAINED_ID, "original": True}),
+                                             REFUSAL)
+
+        with TemporaryDirectory() as directory:
+            settings = SettingsStore(Path(directory) / "settings", "demo")
+            settings.change(SettingsChange("global", "on"), source="cli")
+            self.run_fixture(check, expected_clicks=None, settings=settings, retained=retained_fixture())
+
+    def test_retained_native_cli_and_mcp_apply_source_access_and_current_rules(self):
+        def check(env, _):
+            binary = os.environ["P319_CLI"]
+            ok = subprocess.run([binary, "retained", "read", RETAINED_ID], env=env,
+                                capture_output=True, text=True, timeout=30)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            self.assertEqual(json.loads(ok.stdout), {"result": RETAINED_DATA})
+            withheld = subprocess.run([binary, "retained", "read", RETAINED_OTHER], env=env,
+                                      capture_output=True, text=True, timeout=30)
+            self.assertEqual((withheld.returncode, withheld.stdout), (1, ""))
+            self.assertIn("authorized record owner", withheld.stderr)
+            with start_process(env, binary, "mcp", "serve") as process:
+                names = {tool["name"] for tool in self.rpc(process, "tools/list", {})["tools"]}
+                name = "browser_read_retained"
+                self.assertIn(name, names)
+                ok = self.rpc(process, "tools/call", {"name": name,
+                              "arguments": {"recordId": RETAINED_ID}})
+                self.assertFalse(ok["isError"])
+                self.assertEqual(ok["structuredContent"]["data"], RETAINED_DATA)
+                for args in ({"recordId": RETAINED_OTHER}, {"recordId": RETAINED_ID, "path": "/tmp/raw"}):
+                    response = self.rpc(process, "tools/call", {"name": name, "arguments": args})
+                    self.assertTrue(response["isError"])
+                    self.assertEqual(response["structuredContent"]["code"],
+                                     "retained_observation_withheld")
+
+        self.run_fixture(check, expected_clicks=None, retained=retained_fixture())
 
     def test_native_mcp_uses_supervised_gateway(self):
         def native_call(process, name, arguments):
@@ -210,6 +274,10 @@ class ClientParity(unittest.TestCase):
                 names = {tool["name"] for tool in self.rpc(process, "tools/list", {})["tools"]}
                 self.assertIn("browser_snapshot", names)
                 self.assertNotIn("browser_console", names)
+                script = f"window.evaluations = (window.evaluations || 0) + 1; {EXPRESSION}"
+                expression = {"action": "evaluate", "params": {"script": script}}
+                self.assertEqual(native_call(process, "browser_command", expression)["code"],
+                                 "sanitizer_withheld")
                 snapshot = native_call(process, "browser_snapshot", {})
                 self.assertNotIn(MARKER, json.dumps(snapshot))
                 rows = snapshot["data"]
@@ -235,7 +303,14 @@ class ClientParity(unittest.TestCase):
                 settings.change(SettingsChange("master", "off"), source="cli")
                 self.assertEqual(native_call(process, "browser_snapshot", {})["data"]["snapshot"], MARKER)
                 self.assertFalse(native_call(process, "sanitizer_status", {})["data"]["enabled"])
+                self.assertEqual(native_call(process, "browser_command", expression)["data"],
+                                 {"result": MARKER})
+                self.assertEqual(native_call(process, "browser_command", {
+                    **expression, "params": {"script": script, "target": "other-task"},
+                })["code"], "sanitizer_withheld")
                 settings.change(SettingsChange("master", "on"), source="cli")
+                self.assertEqual(native_call(process, "browser_command", expression)["code"],
+                                 "sanitizer_withheld")
                 retained = next(value for value, row in rows["refs"].items() if row.get("name") == "Safe DOM")
                 denied = native_call(process, "browser_get_html", {"selector": "@" + retained})
                 self.assertEqual(denied["code"], "sanitizer_withheld")
@@ -243,7 +318,8 @@ class ClientParity(unittest.TestCase):
         with TemporaryDirectory() as directory:
             settings = SettingsStore(Path(directory) / "settings", "demo")
             settings.change(SettingsChange("global", "on"), source="cli")
-            self.run_fixture(check, expected_clicks=1, settings=settings, live_fixture=True)
+            self.run_fixture(check, expected_clicks=1, settings=settings, live_fixture=True,
+                             retained=retained_fixture(), expected_evaluations=1)
 
     def test_dashboard_agent_exec_uses_bound_gateway(self):
         class Verifier(BaseHTTPRequestHandler):
@@ -306,7 +382,17 @@ class ClientParity(unittest.TestCase):
                         status, text_reply = call(["get", "text", button["ref"]])
                         self.assertEqual(status, 200)
                         self.assertEqual(json.loads(text_reply["stdout"]), {"result": "Customer"})
-                        self.assertEqual(call(["eval", EXPRESSION]), (403, REFUSAL))
+                        unsupported = (["console"], ["errors"], ["network", "requests"],
+                                       ["download", "@e1"], ["artifact", "read", "previous"], ["history"],
+                                       ["screenshot", "raw.jpg"])
+                        for args in (["eval", EXPRESSION], *unsupported):
+                            self.assertEqual(call(args), (403, REFUSAL))
+                        read = ["retained", "read", RETAINED_ID]
+                        status, retained = call(read)
+                        self.assertEqual(status, 200)
+                        self.assertEqual(json.loads(retained["stdout"]), {"result": RETAINED_DATA})
+                        self.assertEqual(call(read, cookie="test=peer"), (403, REFUSAL))
+                        self.assertEqual(call(["retained", "read", RETAINED_OTHER]), (403, REFUSAL))
                         for path in ("/api/session-console", "/api/session-screenshot",
                                      "/api/service/request", "/api/operator/sanitizer/status"):
                             self.assertEqual(call(["snapshot"], path=path), (403, REFUSAL))
@@ -320,6 +406,14 @@ class ClientParity(unittest.TestCase):
                             status, reply = call(argv)
                             self.assertEqual(status, 200)
                             self.assertEqual(json.loads(reply["stdout"]), {"result": MARKER})
+                        status, retained = call(read)
+                        self.assertEqual(status, 200)
+                        self.assertEqual(json.loads(retained["stdout"]), {"result": {
+                            **RETAINED_DATA, "observation": "Public MarkerABC",
+                        }})
+                        self.assertEqual(call(read, cookie="test=peer"), (403, REFUSAL))
+                        for args in unsupported:
+                            self.assertEqual(call(args), (403, REFUSAL))
                         settings.change(SettingsChange("master", "on"), source="cli")
                         self.assertEqual(call(["eval", EXPRESSION]), (403, REFUSAL))
                 finally:
@@ -329,7 +423,8 @@ class ClientParity(unittest.TestCase):
         with TemporaryDirectory() as directory:
             settings = SettingsStore(Path(directory) / "settings", "demo")
             settings.change(SettingsChange("global", "on"), source="cli")
-            self.run_fixture(check, expected_clicks=1, settings=settings, live_fixture=True)
+            self.run_fixture(check, expected_clicks=1, settings=settings, live_fixture=True,
+                             retained=retained_fixture())
 
     def assert_image(self, reply):
         self.assertNotIn(MARKER, json.dumps(reply))
@@ -357,12 +452,18 @@ class ClientParity(unittest.TestCase):
         connection = UnixHTTP(path)
         try:
             data = {"operation": command, "arguments": params} if command else {"action": "snapshot"}
-            connection.request("POST", route, body=json.dumps(data),
-                               headers={"Content-Type": "application/json"})
+            try:
+                connection.request("POST", route, body=json.dumps(data),
+                                   headers={"Content-Type": "application/json"})
+            except BrokenPipeError:
+                # Unsupported routes can send 403 and close after reading just
+                # the headers. Still require the complete refusal below.
+                if route == "/protected":
+                    raise
             response = connection.getresponse()
             self.assertEqual(response.getheader("Cache-Control"), "no-store")
             reply = json.loads(response.read())
-            self.assertEqual(response.status, 403 if reply == REFUSAL else 200)
+            self.assertEqual(response.status, 403 if "refused" in reply else 200)
             return reply
         finally:
             connection.close()
