@@ -100,13 +100,9 @@ class ProductionDiagnostics:
         return self.management.environments.get("production") is self.broker
 
     def status(self, *, integration_enabled):
-        from inspect import signature
-
         try:
             if not self.current():
                 return _result(integration_enabled, "changed")
-            if "profile_id" not in signature(self.broker.capture).parameters:
-                return _result(integration_enabled, "incompatible")
             rows = self.broker.connections(self.owner)
             registration, connectivity, last = _application_status(rows)
             if registration != "registered":

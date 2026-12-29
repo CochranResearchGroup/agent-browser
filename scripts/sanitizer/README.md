@@ -165,17 +165,19 @@ optional `preview_url` argument. Supply it only when the editor and preview
 are bound to the same verified owner, browser and tab as `OperatorStatus`.
 The mount's principal must revalidate the authenticated human and exact tab
 on each request. Its capture callback must call `compare` on the owning page
-thread with the admitted `Session` and authenticated owner client. That
-requires the shared linked-rules `compare` operation and the same owner,
+thread with the admitted `Session` and authenticated owner client. Use
+the same owner,
 application, profile, page and environment as protected delivery. The
 supervisor supplies a durable profile ID when admitting the session.
 Agent Browser sends it only to a profile-aware broker. The P318 broker
-continues to deliver with its existing application and page scopes.
+continues to deliver with its existing application and page scopes. Its
+`compare-current` operation supports screenshot comparison. Services with
+`compare` also show DOM and accessibility comparisons.
 
 The diagnostics page provides a same-origin link to fresh, no-store
 comparisons. For each channel the active collection and saved draft process
 the same original. The explicit preview on the operator origin shows the
-original, both results, matching rules and processing times. The editor's
+original, both results, matching rules and available processing times. The editor's
 ordinary observation endpoint returns no page capture. Use the shared editor
 to assign lists, review affected applications and profiles and inspect version
 history before activation. Its **Rollback linked rules** action restores the

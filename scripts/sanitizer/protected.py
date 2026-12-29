@@ -19,6 +19,11 @@ from images import screenshot, _activation, _validate_image
 _validate_profile = getattr(delivery, "_valid_profile_id", None)
 
 
+def profile_scope(profile_id):
+    """Use the installed Sanitizer's rule selectors for capture and preview."""
+    return {"profile_id": profile_id} if _validate_profile is not None else {}
+
+
 class BrowserHost:
     """One supervisor-selected page, one authenticated owner and one grant."""
 
@@ -165,7 +170,7 @@ class BrowserHost:
         version = self._delivery_version if activation is None else activation
         if _activation(self.broker, self.identity.user) != version:
             raise Refused()
-        scope = {"profile_id": self._profile_id} if _validate_profile is not None else {}
+        scope = profile_scope(self._profile_id)
         ref, self._capture_activation = self.broker.capture(
             self.identity, data, page=dict(url=key[-2], title=key[-1]), context="browser",
             with_activation=True, activation=self._capture_activation, **scope)
@@ -297,8 +302,8 @@ class BrowserHost:
         return self._observe(lambda: self._dispatch(argv))
 
     def dispatch_retained(self, observation):
-        """Apply current profile rules using the retained source's original page."""
-        if _validate_profile is None or observation.profile != self._profile_id:
+        """Apply current rules using the retained source's original page."""
+        if self._profile_id is None or observation.profile != self._profile_id:
             raise Refused()
 
         def observation_delivery():

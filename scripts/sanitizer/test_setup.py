@@ -131,8 +131,11 @@ class ProductionSetupTest(unittest.TestCase):
         self.assertFalse(diagnostics.current())
         self.assertEqual(diagnostics.status(integration_enabled=True)["installation"], "changed")
 
-    def test_old_capture_api_does_not_claim_profile_support(self):
-        broker = SimpleNamespace(capture=lambda host, data: None)
+    def test_site_only_broker_is_compatible_before_browser_connects(self):
+        broker = SimpleNamespace(
+            capture=lambda host, data, *, page: None,
+            connections=lambda owner: [{"application": "agent-browser", "status": "disconnected"}],
+        )
         service = SimpleNamespace(environments={"production": broker})
-        diagnostics = ProductionDiagnostics("owner", service)
-        self.assertEqual(diagnostics.status(integration_enabled=True)["installation"], "incompatible")
+        status = ProductionDiagnostics("owner", service).status(integration_enabled=True)
+        self.assertEqual((status["installation"], status["connectivity"]), ("compatible", "disconnected"))

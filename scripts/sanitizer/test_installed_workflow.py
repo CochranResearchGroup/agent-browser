@@ -59,9 +59,12 @@ HTML = f"""<title>{TITLE}</title>
 """
 
 
-def rule_list(replacement, regions):
+def rule_list(replacement, regions, *, site_only=False):
+    selection = ({"scope": {"url": {"value": r"^https://synthetic\.invalid/", "mode": "regex",
+                                   "match_case": False}}}
+                 if site_only else {"profile_ids": [PROFILE]})
     return [{
-        "name": "Synthetic installed workflow", "app": "agent-browser", "profile_ids": [PROFILE],
+        "name": "Synthetic installed workflow", "app": "agent-browser", **selection,
         "context": "browser",
         "rules": [
             {"search": MARKER, "replace": replacement},
@@ -164,7 +167,7 @@ class InstalledWorkflow(unittest.TestCase):
             editor = lifetime.enter_context(operator_editor(self, management, root / "manage"))
             baseline = editor("read")["revision"]
             initial = editor("save", revision=baseline,
-                             lists=rule_list("CobaltA", [FIRST_REGION]))["revision"]
+                             lists=rule_list("CobaltA", [FIRST_REGION], site_only=direct))["revision"]
             editor("activate", revision=initial)
             endpoint = str(root / "redeem")
             redemption = lifetime.enter_context(ExitStack())
@@ -274,7 +277,7 @@ class InstalledWorkflow(unittest.TestCase):
                 try:
                     self.assertTrue(ready.wait(5), "Task listener did not mount")
                     self.exercise_workflow(sandbox, seat, settings, editor, redemption, endpoint,
-                                           active, initial, admission, host, asba, inventory)
+                                           active, initial, admission, host, asba, inventory, direct)
                 finally:
                     stop.set()
 
@@ -316,7 +319,7 @@ class InstalledWorkflow(unittest.TestCase):
         return json.loads(run.stdout)["result"]
 
     def exercise_workflow(self, sandbox, seat, settings, editor, redemption, endpoint, active,
-                          initial, admission, host, asba, inventory):
+                          initial, admission, host, asba, inventory, direct):
         command = [*sandbox, str(self.cli)]
         query = test_clients.ClientParity().rpc
 
@@ -330,7 +333,7 @@ class InstalledWorkflow(unittest.TestCase):
                 self.assertNotIn(MARKER, reply.stdout + reply.stderr)
             return message["data"]
 
-        if inventory.exists():
+        if not direct:
             approved = json.loads(inventory.read_text())
             for expected, deployment in (
                 ("absent", None),
@@ -462,12 +465,18 @@ class InstalledWorkflow(unittest.TestCase):
                     return response.json()
 
             changed = native("save", revision=initial,
-                             lists=rule_list("CobaltB", [FIRST_REGION, SECOND_REGION]))["revision"]
+                             lists=rule_list("CobaltB", [FIRST_REGION, SECOND_REGION], site_only=direct))["revision"]
             self.assertNotEqual(changed, initial)
-            compare = editor("compare", revision=changed, app="agent-browser", context="browser",
-                             page={"title": TITLE, "url": URL}, profile_id=PROFILE, text=MARKER)
-            self.assertEqual(compare["active"]["sanitized"], "CobaltA")
-            self.assertEqual(compare["draft"]["sanitized"], "CobaltB")
+            if direct:
+                for url, expected in ((URL, "CobaltB"), ("https://other.invalid/demo", MARKER)):
+                    preview = editor("preview", revision=changed, app="agent-browser", context="browser",
+                                     page={"title": TITLE, "url": url}, text=MARKER)
+                    self.assertEqual(preview["sanitized"], expected)
+            else:
+                compare = editor("compare", revision=changed, app="agent-browser", context="browser",
+                                 page={"title": TITLE, "url": URL}, profile_id=PROFILE, text=MARKER)
+                self.assertEqual(compare["active"]["sanitized"], "CobaltA")
+                self.assertEqual(compare["draft"]["sanitized"], "CobaltB")
             assert_bytes("CobaltA", (True, False))
             stale = reference(cli("snapshot"), "button", SAFE_CONTROL)
             native("activate", revision=changed)
