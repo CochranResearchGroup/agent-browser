@@ -539,13 +539,7 @@ fn cold_retention_reads_history_metadata_without_seeking_each_payload() {
         let (mut value, mut high) = (0, 0);
         // SAFETY: the live connection and both counters outlive the synchronous call.
         let rc = unsafe {
-            rusqlite::ffi::sqlite3_db_status(
-                db.handle(),
-                metric,
-                &mut value,
-                &mut high,
-                0,
-            )
+            rusqlite::ffi::sqlite3_db_status(db.handle(), metric, &mut value, &mut high, 0)
         };
         assert_eq!(rc, rusqlite::ffi::SQLITE_OK);
         value
