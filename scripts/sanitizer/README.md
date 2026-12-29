@@ -145,13 +145,13 @@ after confirmation in a clean context with fresh grants.
 Serve OperatorStatus on a different private socket. Bind it to the authenticated
 dashboard username, browser identifier, workspace tab identifier and session.
 Supply AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET only to the dashboard server.
-Supply the deployment's canonical HTTPS `/editor` URL as the optional
-`editor_url` argument to `OperatorStatus`. The dashboard checks this URL and
-shows it only for the authorized selection. The URL cannot carry credentials,
-a query or a fragment. Keep agent and dashboard credentials separate.
-Keep the original debugger endpoint private.
+The original status projection accepts the deployment's canonical HTTPS
+`/editor` URL as the optional `editor_url` argument to `OperatorStatus`.
+The URL cannot carry credentials, a query or a fragment. Use the dashboard
+operator adapter below for editor links with a current document binding.
+Keep agent and dashboard credentials separate and the debugger endpoint private.
 
-To offer private comparisons, mount `handoff.mount` on the editor origin.
+For the original operator comparison routes, mount `handoff.mount` on the editor origin.
 Give `OperatorStatus` the canonical HTTPS `/sanitizer/diagnostics` URL as its
 optional `preview_url` argument. Supply it only when the editor and preview
 are bound to the same verified owner, browser and tab as `OperatorStatus`.
