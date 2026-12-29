@@ -33,9 +33,17 @@ the gateway when integration is disabled.
 ## Supervise a disposable task from Open to Close
 
 Use `supervisor.Supervisor` in the authenticated shared service for an
-installed disposable seat. The service owner supplies the active ASBA broker,
-redemption endpoint, private inventory and matching deployment generation.
-Both applications must appear in the inventory. Pass the pinned operator
+installed disposable seat. When running inside Sanitizer, pass its live
+`management` object and the production redemption `endpoint`. The host uses
+the production broker and checks its Agent Browser connection record.
+This path needs no ASBA inventory. A compatible installation still needs a
+bound page and a successful protected delivery.
+
+For inventory-managed deployments, pass `broker`, `inventory` and `generation`
+together with the endpoint. Both applications must appear in the inventory.
+Never combine the two modes or fall back after failed checks.
+
+Pass the pinned operator
 peer, admission, isolated process launchers, Codex executable, installed CLI,
 settings and delegation journal from that same owner. Do not infer ownership
 from a socket name. The browser owner returns a `BrowserLease` with the
@@ -44,8 +52,8 @@ ordinary operations and an exact close callback.
 
 Run `supervisor.serve(seat, stop, ready=ready)` on the browser thread.
 Check `agent-browser sanitizer status` before Open to read installation
-health. Tab policy stays unresolved until Open. A change to the admitted
-inventory fences the session. Stop the listener and retire the seat before
+health. Tab policy stays unresolved until Open. Replacing the production broker or changing
+the admitted inventory fences the session. Stop the listener and retire the seat before
 admitting the replacement. Direct operator settings remain available from
 the owner’s independent settings service.
 

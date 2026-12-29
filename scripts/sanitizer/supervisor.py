@@ -13,6 +13,7 @@ from delegation import Binding
 from dependency import OwnerUnavailable
 from gateway import Runtime, Session
 from host_setup import _load_inventory, host_setup_diagnostics
+from setup import ProductionDiagnostics
 from lifecycle import BrowserTask, Lifecycle, TaskIdentity, serve
 from operator_status import OperatorStatus
 from protected import BrowserHost
@@ -33,30 +34,46 @@ class BrowserLease:
 class Supervisor:
     """Mount once in the authenticated deployment owner's process.
 
-    The owner supplies the active ASBA broker and its redemption service together
-    with the reviewed inventory generation. No seat request selects these inputs.
+    Use Sanitizer management directly inside the service, or provide the
+    existing inventory-bound broker. No seat request selects these inputs.
     """
 
-    def __init__(self, admission, *, operator, inventory, generation, broker, endpoint,
+    def __init__(self, admission, *, operator, endpoint, management=None,
+                 inventory=None, generation=None, broker=None,
                  settings, journal, binary, deadline, codex, cwd, env, launch_isolated,
                  launch_browser, isolated, spawn_agent, editor_url=None, preview_url=None):
         owner = operator.operator
-        if owner != settings.owner or type(generation) is not int:
+        if owner != settings.owner:
             raise OwnerUnavailable
         self._lease = None
         self._status = self._frontend = None
-        inventory = Path(inventory)
-        diagnostics = host_setup_diagnostics(owner, inventory_path=inventory)
+        if management is not None:
+            if any(value is not None for value in (inventory, generation, broker)):
+                raise OwnerUnavailable
+            diagnostics = ProductionDiagnostics(owner, management)
+            broker = diagnostics.broker
+        else:
+            if inventory is None or type(generation) is not int or broker is None:
+                raise OwnerUnavailable
+            inventory = Path(inventory)
+            diagnostics = host_setup_diagnostics(owner, inventory_path=inventory)
         runtime = Runtime(isolated=isolated, settings=settings.store)
         self._cleanup = ExitStack()
         self._pending = Queue(maxsize=8)
 
         def launch(request):
-            approved = _load_inventory(inventory, owner)
-            if (approved.generation != generation or approved.asba_application == "agent-browser"
-                    or not any(c.name == "agent-browser" for c in approved.consumers)
-                    or diagnostics.status(integration_enabled=False)["installation"] != "compatible"
-                    or _load_inventory(inventory, owner) != approved):
+            if management is not None:
+                current = diagnostics.current
+            else:
+                approved = _load_inventory(inventory, owner)
+                if (approved.generation != generation or approved.asba_application == "agent-browser"
+                        or not any(c.name == "agent-browser" for c in approved.consumers)):
+                    raise OwnerUnavailable
+
+                def current():
+                    return _load_inventory(inventory, owner) == approved
+
+            if diagnostics.status(integration_enabled=False)["installation"] != "compatible" or not current():
                 raise OwnerUnavailable
             lease = launch_browser(request)
             attempted = False
@@ -73,7 +90,7 @@ class Supervisor:
             binding = lease.identity
 
             def verify():
-                if isolated() is True and _load_inventory(inventory, owner) == approved:
+                if isolated() is True and current():
                     return lease.verify()
                 return None
 

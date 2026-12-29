@@ -1,10 +1,11 @@
 """Exercise setup through the trusted supervisor and operator interfaces."""
 
 import unittest
+from types import SimpleNamespace
 
 from dependency import Consumer, Deployment, OwnerUnavailable, SharedState
 from gateway import Runtime, Session
-from setup import SetupDiagnostics
+from setup import ProductionDiagnostics, SetupDiagnostics
 
 
 class SetupTest(unittest.TestCase):
@@ -118,3 +119,20 @@ class SetupTest(unittest.TestCase):
             "guidance": "Ask the Sanitizer owner to bind the shared ASBA deployment and its "
                         "private diagnostics interface to the Agent Browser supervisor.",
         })
+
+
+
+class ProductionSetupTest(unittest.TestCase):
+    def test_replaced_production_broker_cannot_keep_the_seat_current(self):
+        service = SimpleNamespace(environments={"production": object()})
+        diagnostics = ProductionDiagnostics("owner", service)
+        self.assertTrue(diagnostics.current())
+        service.environments["production"] = object()
+        self.assertFalse(diagnostics.current())
+        self.assertEqual(diagnostics.status(integration_enabled=True)["installation"], "changed")
+
+    def test_old_capture_api_does_not_claim_profile_support(self):
+        broker = SimpleNamespace(capture=lambda host, data: None)
+        service = SimpleNamespace(environments={"production": broker})
+        diagnostics = ProductionDiagnostics("owner", service)
+        self.assertEqual(diagnostics.status(integration_enabled=True)["installation"], "incompatible")
