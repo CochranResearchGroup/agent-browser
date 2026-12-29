@@ -110,7 +110,7 @@ fn every_live_collection_can_be_applied_from_its_rows() {
 }
 
 #[test]
-fn a_reader_reloads_when_the_log_or_history_cannot_answer() {
+fn warm_reader_tracks_history_until_the_log_is_pruned() {
     let store = BrowserSessionSqliteStore {
         connection: connection(),
     };
@@ -118,11 +118,27 @@ fn a_reader_reloads_when_the_log_or_history_cannot_answer() {
     store.save_session_state(&state(value.clone())).unwrap();
     let cursor = store.change_cursor().unwrap();
     value["sessionHistory"] = json!([{"id":"old","name":"old","profileId":"p","browserId":"x","createdAtMs":1,"lastActivityAtMs":1,"endedAtMs":2,"reason":"explicit_close"}]);
+    let mut held = store.load_session_state().unwrap();
     store.save_session_state(&state(value)).unwrap();
-    assert!(
-        store.changes_since(cursor).unwrap().is_none(),
-        "history changed"
-    );
+    let changes = store.changes_since(cursor).unwrap().expect("history delta");
+    for _ in 0..2 {
+        assert!(changes.apply(&mut held).unwrap());
+        assert_eq!(held, store.load_session_state().unwrap());
+    }
+    let cursor = store.change_cursor().unwrap();
+    store
+        .connection
+        .execute(
+            "DELETE FROM session_history_rows WHERE collection='sessionHistory'",
+            [],
+        )
+        .unwrap();
+    let changes = store
+        .changes_since(cursor)
+        .unwrap()
+        .expect("retention delta");
+    assert!(changes.apply(&mut held).unwrap());
+    assert_eq!(held, store.load_session_state().unwrap());
 
     let cursor = store.change_cursor().unwrap();
     for _ in 0..6000 {
@@ -220,4 +236,39 @@ fn mode_inspection_needs_only_the_addressed_task_and_browser() {
             json!({"mode":"cdp"})
         })
         .unwrap();
+}
+
+#[test]
+fn desktop_authorization_ignores_tabs_without_provider_bindings() {
+    let store = BrowserSessionSqliteStore {
+        connection: connection(),
+    };
+    let mut value = populated();
+    value["browsers"]["one"]["desktop"] =
+        json!({"desktop_id":"desktop","friendly_route_label":"test","generation":1});
+    let link = |id: &str, desktop: &str| {
+        json!({
+            "id":id,"sessionId":"b","tabId":"tab-b",
+            "nativeObservation":{"targetDigest":"digest","idempotencyKey":id,
+                "providerTarget":{"assignmentId":"assignment","registrationId":"registration",
+                    "desktopId":desktop,"lifecycleGeneration":1,"viewingDesktopId":id,"viewingGeneration":2}}
+        })
+    };
+    value["remoteViewTabHandoffs"] = json!({
+        "first":link("first","desktop"),"second":link("second","desktop"),
+        "expired":link("expired","desktop"),"other":link("other","elsewhere")
+    });
+    value["remoteViewTabHandoffs"]["expired"]["targetExpired"] = json!(true);
+    store.save_session_state(&state(value)).unwrap();
+    let scope = store.load_task_scope("a").unwrap();
+    assert!(scope.view().tabs.is_empty());
+    assert!(scope.view().sessions.contains_key("b"));
+    assert_eq!(
+        scope
+            .view()
+            .remote_view_tab_handoffs
+            .keys()
+            .collect::<Vec<_>>(),
+        ["first", "second"]
+    );
 }

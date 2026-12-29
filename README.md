@@ -5221,13 +5221,11 @@ Use `service status` to inspect the service-mode control plane and configured se
 
 Only the runtime host upgrades an older Browser Runtime database to schema 10. It verifies a separate backup of the database and control files before converting records. If a client reports that migration is required, arrange an authorized host upgrade. Reconnect MCP with the current executable afterward. Preserve the upgraded store and its action receipts. Restoring an older backup could repeat a completed action.
 
-Browser Runtime reads database schemas 1 through 5. The first native idle-retirement
-custody claim atomically promotes schema 1 to schema 2 with its durable record.
-Command-activity reservations require at least schema 3. Original-process
-activity evidence and ended-resource settlement require schema 4. Each write
-atomically advances the database to its required reader version without downgrading it.
-Explicit live handoff retention requires schema 5. Keep a schema-5-capable binary with that database and its
-backups; older readers reject it. Activity reservations prevent automatic retirement
+Use a schema 10 reader with the upgraded database and its backups.
+An older MCP client may report `browser_runtime_database_schema_unsupported:10`
+before reaching the host. Restart that client with the current executable and reconnect.
+
+Activity reservations prevent automatic retirement
 through command execution and session publication. Unknown effects retain their
 veto and original readback obligation; acknowledgement alone does not release it.
 Positive original-process exit permits resource recovery while preserving the

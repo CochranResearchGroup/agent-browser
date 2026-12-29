@@ -25,6 +25,7 @@ use super::browser_session_store::BrowserSessionSqliteStore;
 mod control_rows;
 #[path = "browser_human_handoff.rs"]
 mod human_handoff;
+pub(super) use control_rows::finish_page;
 pub(super) use control_rows::import_migration_control;
 use control_rows::Scope;
 pub(crate) use human_handoff::{
@@ -1024,6 +1025,15 @@ pub(crate) fn admit_owned_browser_close(
     )
 }
 
+fn dispatch_owner() -> Result<String, String> {
+    match crate::process_identity::observe_process(std::process::id()) {
+        crate::process_identity::ProcessObservation::Observed(process) => process
+            .start_token
+            .ok_or_else(|| "browser_control_dispatch_owner_unknown".to_owned()),
+        _ => Err("browser_control_dispatch_owner_unknown".into()),
+    }
+}
+
 fn admit_mutation(
     browser_id: &str,
     action: &str,
@@ -1036,12 +1046,7 @@ fn admit_mutation(
     } else {
         id.to_string()
     };
-    let owner = match crate::process_identity::observe_process(std::process::id()) {
-        crate::process_identity::ProcessObservation::Observed(process) => process
-            .start_token
-            .ok_or("browser_control_dispatch_owner_unknown")?,
-        _ => return Err("browser_control_dispatch_owner_unknown".into()),
-    };
+    let owner = dispatch_owner()?;
     let scope = if owned_close.is_some() {
         Scope::Full
     } else {
@@ -1091,6 +1096,16 @@ pub(crate) fn guarded(
             .is_ok_and(|value| value["data"]["confirmation_required"] == true)
         {
             admission.undispatched()?;
+        } else if matches!(
+            command["action"].as_str(),
+            Some("click" | "fill" | "evaluate")
+        ) && command["taskOperationExpected"]["dispatchSeal"].is_string()
+            && command["taskOperationExpected"]["requestId"] == admission.id
+            && result.as_ref().is_ok_and(|value| value["success"] == true)
+        {
+            // The owner releases this flight in the sealed outcome transaction.
+            // A lost reply keeps the dispatch visible for recovery.
+            return result;
         } else {
             let actual_observation = admission.observation_epoch.is_none()
                 || result.as_ref().is_ok_and(|value| {

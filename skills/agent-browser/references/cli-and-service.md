@@ -4094,13 +4094,11 @@ Headless development validation does not require legacy RDP helpers. Explicitly 
 
 ## Runtime custody diagnostics
 
-Browser Runtime reads SQLite schemas 1 through 5. The first native idle-retirement
-custody claim promotes schema 1 to schema 2 in the same transaction as its record.
-Command-activity reservations require at least schema 3. Original-process
-activity evidence and ended-resource settlement require schema 4. Each write
-atomically advances the database to its required reader version without downgrading it.
-Explicit live handoff retention requires schema 5. Keep a schema-5-capable binary with that database and its
-backups; older readers reject it. Activity reservations prevent automatic retirement
+Use a schema 10 reader with the upgraded database and its backups.
+An older MCP client may report `browser_runtime_database_schema_unsupported:10`
+before reaching the host. Restart that client with the current executable and reconnect.
+
+Activity reservations prevent automatic retirement
 through command execution and session publication. Unknown effects retain their
 veto and original readback obligation; acknowledgement alone does not release it.
 Positive original-process exit permits resource recovery while preserving the
@@ -5048,7 +5046,7 @@ Uncorrelated displays stay protected: missing Service State proves no ownership 
 CDP-free idle close uses verified original OS identity and exit confirmation.
 Explicit handoff can supersede idle cleanup after its worker ends and the exact
 original is verified alive. Attempt history stays intact; this retention decision
-requires a schema-5-capable runtime.
+requires a runtime compatible with the current database.
 Deleted handoff links cannot be restored by concurrent lifetime edits.
 Closed-task links offer **Reopen task** on the same URL. GET is read-only;
 missing disposable storage needs a separate disclosed fresh-profile choice.

@@ -561,11 +561,16 @@ fn run_shared_managed_command(
         // Activity was staged outside the cache. The next refresh reads
         // committed rows, even if the owner lost the commit response.
         host.refreshed_revision = None;
+        let ids = host.effects.pending_browser_activity_ids();
+        let receipts = (!ids.is_empty()).then_some((&host.persisted_state, ids.as_slice()));
         if !host
             .persistence
-            .settle_task_operation(command, response, &activity)?
+            .settle_task_operation(command, response, &activity, receipts)?
         {
             return Err("browser_task_operation_uncertain:inspect the original request before further input".into());
+        }
+        if receipts.is_some() {
+            host.effects.finish_idle_retirement_publication(&[])?;
         }
     }
     result
@@ -886,6 +891,7 @@ pub(crate) trait BrowserSessionPersistence {
         _command: &serde_json::Value,
         _response: &serde_json::Value,
         _activity: &[RowEdit],
+        _receipts: Option<(&BrowserSessionState, &[String])>,
     ) -> Result<bool, String> {
         Ok(false)
     }
@@ -1014,8 +1020,9 @@ impl BrowserSessionPersistence for BrowserSessionSqliteStore {
         command: &serde_json::Value,
         response: &serde_json::Value,
         activity: &[RowEdit],
+        receipts: Option<(&BrowserSessionState, &[String])>,
     ) -> Result<bool, String> {
-        super::browser_task_operations::settle(self, command, response, activity)
+        super::browser_task_operations::settle(self, command, response, activity, receipts)
     }
 
     fn publish_selection_links(
@@ -1156,9 +1163,12 @@ impl BrowserSessionPersistence for SharedSessionStore {
         command: &serde_json::Value,
         response: &serde_json::Value,
         activity: &[RowEdit],
+        receipts: Option<(&BrowserSessionState, &[String])>,
     ) -> Result<bool, String> {
         self.with(|store| {
-            BrowserSessionPersistence::settle_task_operation(store, command, response, activity)
+            BrowserSessionPersistence::settle_task_operation(
+                store, command, response, activity, receipts,
+            )
         })
     }
     fn publish_selection_links(
@@ -3431,7 +3441,7 @@ impl<P: BrowserSessionPersistence, E: BrowserSessionEffects> BrowserSessionHost<
         };
         if !self
             .persistence
-            .settle_task_operation(command, response, &edits)?
+            .settle_task_operation(command, response, &edits, None)?
         {
             return Ok(false);
         }
@@ -4837,6 +4847,7 @@ where
         }
         self.recover_browser_for_command(&browser_id, command)?;
         self.apply_leave_open_choice(&session_id, command)?;
+        let joint_publication = activity.is_some();
         let tab_id = if let Some(edits) = activity {
             self.stage_page_activity(&session_id, now_ms, edits)?
         } else if command.get("taskOperationExpected").is_some()
@@ -4992,7 +5003,7 @@ where
                 }
             }
         }
-        if !self.effects.pending_browser_activity_ids().is_empty() {
+        if !joint_publication && !self.effects.pending_browser_activity_ids().is_empty() {
             self.commit_state()?;
         }
         Ok(Some(response))

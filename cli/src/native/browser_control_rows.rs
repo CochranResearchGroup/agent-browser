@@ -25,6 +25,22 @@ fn key(path: &Path) -> Result<&str, String> {
         .ok_or_else(|| "browser_control_path_invalid".into())
 }
 
+/// Release only this owner's dispatched request. Legacy or uncertain flights
+/// stay visible, even if another task supplies a matching request ID.
+pub(in crate::native) fn finish_page(
+    db: &Connection,
+    browser: &str,
+    request: &str,
+) -> Result<(), String> {
+    let path = super::path(browser)?;
+    let owner = (std::process::id(), super::dispatch_owner()?);
+    db.execute(
+        "DELETE FROM browser_flights WHERE browser=?1 AND request=?2 AND state='dispatched' AND owner=?3",
+        params![key(&path)?,request,encode(&owner)?],
+    ).map_err(database_error)?;
+    Ok(())
+}
+
 fn decode<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
     serde_json::from_str(text).map_err(|_| "browser_control_state_invalid".into())
 }

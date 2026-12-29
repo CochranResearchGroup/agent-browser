@@ -2028,7 +2028,8 @@ fn owner_completion_after_a_lost_reply_replaces_the_unknown_outcome() {
             &mut store,
             &command,
             &json!({"success":true}),
-            &activity
+            &activity,
+            None
         )
         .unwrap());
         assert_eq!(
@@ -2093,7 +2094,14 @@ fn activity_write_failure_keeps_the_click_uncertain_and_replay_fenced() {
 
         // A successful browser reply reached the owner, but the second activity
         // write fails after the outcome and first activity write were staged.
-        let failed = settle(&mut store, &command, &json!({"success":true}), &activity).unwrap_err();
+        let failed = settle(
+            &mut store,
+            &command,
+            &json!({"success":true}),
+            &activity,
+            None,
+        )
+        .unwrap_err();
         assert!(
             failed.contains("fixture tab activity write failed"),
             "{failed}"
@@ -2389,5 +2397,92 @@ fn takeover_or_policy_after_the_first_check_still_stops_the_click() {
         assert_eq!(worker(&click), Ok(()));
         browser_host_control::takeover_fixture("browser");
         assert!(worker(&click).unwrap_err().contains("control"));
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn page_outcome_releases_only_its_own_flight_and_activity_receipt() {
+    use crate::native::{
+        browser_host_control,
+        browser_session_store::{
+            task_store::{stored_json, RowEdit},
+            BrowserSessionSqliteStore,
+        },
+        browser_task_operations::settle,
+    };
+    use agent_browser_service_model::BrowserIdleRetirementCustodyStore;
+    with_task_transport_fixture(|| {
+        let command = dispatch_click_and_lose_client("atomic-page");
+        let mut store = BrowserSessionSqliteStore::default_sqlite().unwrap();
+        let before = store.load_session_state().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        store
+            .admit_browser_activity(&id, &before.browsers["browser"], &before)
+            .unwrap();
+        let reply =
+            browser_host_control::guarded("browser", &command, || Ok(json!({"success":true})))
+                .unwrap();
+        store.acknowledge_browser_activity(&id).unwrap();
+        let marked = || {
+            json!(browser_host_control::read("browser").unwrap())["flights"]["atomic-page"]
+                == "dispatched"
+        };
+        assert!(
+            marked(),
+            "worker must leave the in-flight mark until settlement"
+        );
+        let mut session = before.sessions["task"].clone();
+        session.last_activity_at_ms += 1;
+        let edits = [RowEdit {
+            collection: "sessions",
+            key: "task".into(),
+            expected: Some(stored_json(&before.sessions["task"]).unwrap()),
+            next: stored_json(&session).unwrap(),
+        }];
+        store.write_rows(|db| {
+            db.execute_batch("CREATE TRIGGER fail_joint BEFORE UPDATE ON session_records WHEN NEW.collection='sessions' BEGIN SELECT RAISE(ABORT,'joint failure'); END;").map_err(|e|e.to_string())?;
+            Ok(true)
+        }).unwrap();
+        assert!(settle(
+            &mut store,
+            &command,
+            &reply,
+            &edits,
+            Some((&before, std::slice::from_ref(&id)))
+        )
+        .is_err());
+        assert!(marked());
+        assert!(store
+            .browser_activity_records()
+            .unwrap()
+            .iter()
+            .any(|record| record.id == id));
+        store
+            .write_rows(|db| {
+                db.execute_batch("DROP TRIGGER fail_joint")
+                    .map_err(|e| e.to_string())?;
+                Ok(true)
+            })
+            .unwrap();
+        assert!(settle(
+            &mut store,
+            &command,
+            &reply,
+            &edits,
+            Some((&before, std::slice::from_ref(&id)))
+        )
+        .unwrap());
+        assert!(!marked());
+        assert!(!store
+            .browser_activity_records()
+            .unwrap()
+            .iter()
+            .any(|record| record.id == id));
+        assert_eq!(
+            store.load_session_state().unwrap().sessions["task"],
+            session
+        );
+        assert_click_never_replays("atomic-page");
     });
 }

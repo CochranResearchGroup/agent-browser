@@ -7138,11 +7138,11 @@ independently before starting new work.
             r##"
 agent-browser service - Inspect service-mode state
 
-Browser Runtime reads database schemas 1 through 5. Native idle-retirement custody
-requires schema 2; command activity requires at least schema 3. Original-process evidence
-and resource settlement require schema 4. Explicit live handoff retention requires
-schema 5. Keep a schema-5-capable binary with its
-backups. Unknown effects retain their record. Automatic resource settlement
+Use a schema 10 reader with the upgraded database and its backups.
+An older MCP client may report browser_runtime_database_schema_unsupported:10
+before reaching the host. Restart that client with the current executable and reconnect.
+
+Unknown effects retain their record. Automatic resource settlement
 requires positive original-process exit and never replays the command.
 
 CDP-free idle close uses original OS identity and confirms exit without debugging

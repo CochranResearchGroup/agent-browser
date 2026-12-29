@@ -127,17 +127,85 @@ fn apply_row(
     Ok(true)
 }
 
+/// Retention can leave ordinal gaps. Replace the affected suffix by position
+/// so a cursor sampled just before a snapshot can safely replay the same delta.
+struct HistorySuffix {
+    collection: String,
+    owner: String,
+    prefix: usize,
+    rows: Vec<String>,
+}
+
+impl HistorySuffix {
+    fn read(
+        db: &Connection,
+        collection: String,
+        owner: String,
+        first: i64,
+    ) -> Result<Self, String> {
+        let failed = |error| format!("browser_session_history_read_failed:{error}");
+        let prefix = db.query_row(
+            "SELECT count(*) FROM session_history_rows WHERE collection=?1 AND owner=?2 AND ordinal<?3",
+            rusqlite::params![collection,owner,first], |row| row.get::<_, i64>(0)).map_err(failed)?;
+        let prefix = usize::try_from(prefix).map_err(|_| "session_history_prefix_invalid")?;
+        let rows = db.prepare_cached(
+            "SELECT json FROM session_history_rows WHERE collection=?1 AND owner=?2 AND ordinal>=?3 ORDER BY ordinal")
+            .map_err(failed)?.query_map(rusqlite::params![collection,owner,first], |row| row.get(0))
+            .map_err(failed)?.collect::<Result<_,_>>().map_err(failed)?;
+        Ok(Self {
+            collection,
+            owner,
+            prefix,
+            rows,
+        })
+    }
+
+    fn replace<T: DeserializeOwned>(&self, items: &mut Vec<T>) -> Result<bool, String> {
+        if items.len() < self.prefix {
+            return Ok(false);
+        }
+        items.truncate(self.prefix);
+        for json in &self.rows {
+            items.push(record(json, &self.collection)?);
+        }
+        Ok(true)
+    }
+
+    fn apply(&self, state: &mut BrowserSessionState) -> Result<bool, String> {
+        match self.collection.as_str() {
+            "navigationHistory" => self.replace(&mut state.navigation_history),
+            "navigationDailySummaries" => self.replace(&mut state.navigation_daily_summaries),
+            "sessionHistory" => self.replace(&mut state.session_history),
+            "tabHistory" => self.replace(&mut state.tab_history),
+            "historyCompactionEvents" => self.replace(&mut state.history_compaction_events),
+            "taskArtifactReferences" => self.replace(
+                state
+                    .task_artifact_references
+                    .entry(self.owner.clone())
+                    .or_default(),
+            ),
+            _ => Ok(false),
+        }
+    }
+}
+
 /// Changes since a cursor, ready to apply to a state that was current then.
 pub(crate) struct StateChanges {
     pub(crate) cursor: i64,
     pub(crate) catalog: Option<BrowserProfileCatalog>,
     policies: Option<agent_browser_service_model::BrowserHostPolicies>,
+    history: Vec<HistorySuffix>,
     rows: Vec<(Identity, Option<String>)>,
 }
 
 impl StateChanges {
     /// On `false` or an error the state may be part applied and must be reloaded.
     pub(crate) fn apply(&self, state: &mut BrowserSessionState) -> Result<bool, String> {
+        for suffix in &self.history {
+            if !suffix.apply(state)? {
+                return Ok(false);
+            }
+        }
         for (id, json) in &self.rows {
             if !apply_row(state, id, json.as_deref())? {
                 return Ok(false);
@@ -168,7 +236,7 @@ impl BrowserSessionSqliteStore {
     }
 
     /// `None` means the log no longer reaches back to `cursor`, or that the
-    /// remaining history document changed.
+    /// shape of the stored state changed.
     pub(crate) fn changes_since(&self, cursor: i64) -> Result<Option<StateChanges>, String> {
         self.snapshot(|db| {
             let Some((latest, ids)) = session_records::changed(db, cursor)? else {
@@ -179,7 +247,9 @@ impl BrowserSessionSqliteStore {
                 catalog: None,
                 policies: None,
                 rows: Vec::new(),
+                history: Vec::new(),
             };
+            let mut history = std::collections::BTreeMap::new();
             for id in ids {
                 if id.0 == DOCUMENT {
                     if id.2 != PROFILE_CATALOG_DOCUMENT {
@@ -190,6 +260,12 @@ impl BrowserSessionSqliteStore {
                         PROFILE_CATALOG_DOCUMENT,
                         BROWSER_PROFILE_CATALOG_SCHEMA_V1,
                     )?);
+                } else if session_records::is_history(&id.0) {
+                    let ordinal =
+                        id.2.parse::<i64>()
+                            .map_err(|_| "session_history_ordinal_invalid")?;
+                    let first = history.entry((id.0, id.1)).or_insert(ordinal);
+                    *first = (*first).min(ordinal);
                 } else if id.0 == "hostPolicies" {
                     if changes.policies.is_none() {
                         changes.policies = Some(host_policies(db)?);
@@ -198,6 +274,11 @@ impl BrowserSessionSqliteStore {
                     let json = session_records::get(db, &id.0, &id.1, &id.2)?;
                     changes.rows.push((id, json));
                 }
+            }
+            for ((collection, owner), first) in history {
+                changes
+                    .history
+                    .push(HistorySuffix::read(db, collection, owner, first)?);
             }
             Ok(Some(changes))
         })
@@ -503,15 +584,12 @@ fn task_scope(db: &Connection, task: &str) -> Result<BrowserSessionState, String
         load_row(db, &mut state, "hostBindings", peer)?;
         load_row(db, &mut state, "hostedContinuity", peer)?;
     }
-    if !desktop {
-        return Ok(state);
-    }
-    for (key, json) in session_records::browser_tabs(db, &browser)? {
-        set(&mut state.tabs, &key, Some(&json))?;
-    }
-    let tabs: Vec<String> = state.tabs.keys().cloned().collect();
-    for tab in tabs {
-        for (key, json) in session_records::tab_links(db, &tab)? {
+    if let Some(desktop) = state
+        .browsers
+        .get(&browser)
+        .and_then(|b| b.desktop.as_ref())
+    {
+        for (key, json) in session_records::desktop_bindings(db, &desktop.desktop_id, &browser)? {
             set(&mut state.remote_view_tab_handoffs, &key, Some(&json))?;
         }
     }

@@ -961,6 +961,10 @@ For the full service model, including queueing, HTTP and MCP access, browser hea
 
 Only the runtime host upgrades an older Browser Runtime database to schema 10. It verifies a separate backup of the database and control files before converting records. If a client reports that migration is required, arrange an authorized host upgrade. Reconnect MCP with the current executable afterward. Preserve the upgraded store and its action receipts. Restoring an older backup could repeat a completed action.
 
+Use a schema 10 reader with the upgraded database and its backups.
+An older MCP client may report `browser_runtime_database_schema_unsupported:10`
+before reaching the host. Restart that client with the current executable and reconnect.
+
 ```bash
 agent-browser service state validate --path /tmp/candidate-state.json --json
 agent-browser service status          # Inspect worker state, browser health, queue depth, profile lease waits, site policies, and providers

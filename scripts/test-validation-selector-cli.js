@@ -87,6 +87,13 @@ try {
       '--base', before, '--head', 'HEAD', '--ci', '--json',
     ], { cwd: fixtureRepo, encoding: 'utf8' }));
   }
+  for (const [file, command] of [
+    ['scripts/test-click-store-trace.mjs', 'node --test scripts/test-click-store-trace.mjs'],
+    ['scripts/test-host-browser-guidance.mjs', 'pnpm test:host-browser-guidance'],
+  ]) {
+    const selected = reportForChangedPaths([file]);
+    assert.ok(selected.recommendations.some(check => check.command === command), file);
+  }
   for (const file of ['scripts/test-canva-access.mjs', 'skills/agent-browser/scripts/canva-access.mjs', 'packages/client/src/login-progress.js', 'scripts/test-login-continuation.mjs', 'scripts/test-login-workflow.mjs']) {
     const login = reportForChangedPaths([file]);
     assert.equal(login.coverage.complete, true);

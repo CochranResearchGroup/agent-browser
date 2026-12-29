@@ -126,6 +126,8 @@ function selectRecommendations(files, base) {
   }
 
   add('git diff --check', 'patch whitespace and conflict-marker hygiene');
+  if (files.includes('scripts/test-click-store-trace.mjs')) add('node --test scripts/test-click-store-trace.mjs', 'store trace accounting changed');
+  if (files.includes('scripts/test-host-browser-guidance.mjs')) add('pnpm test:host-browser-guidance', 'public MCP guidance changed, requires a pinned candidate');
 
   if (files.includes('package.json') && packageJsonFieldsChanged(base, dependencyMetadataFields())) {
     add('pnpm install --lockfile-only', 'package dependency metadata changed; verify lockfile stays current');

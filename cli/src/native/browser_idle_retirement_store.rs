@@ -859,22 +859,36 @@ impl BrowserSessionSqliteStore {
             .remote_view_mutation_connection()
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::Unavailable)?;
+        Self::stage_session_retirements(&transaction, expected, state, ids, launch, activity_ids)?;
+        transaction.commit().map_err(|_| Error::Unavailable)
+    }
+
+    /// A page owner already holds the writer transaction for its outcome.
+    /// Use the same custody checks as standalone lifecycle publication.
+    pub(super) fn stage_session_retirements(
+        transaction: &Connection,
+        expected: &BrowserSessionState,
+        state: &BrowserSessionState,
+        ids: &[String],
+        launch: Option<&BrowserLaunchIntent>,
+        activity_ids: &[String],
+    ) -> Result<()> {
         let activity_only = ids.is_empty() && launch.is_none() && expected == state;
         let mut records = if activity_only {
-            addressed_activities(&transaction, activity_ids.iter().map(String::as_str))?
+            addressed_activities(transaction, activity_ids.iter().map(String::as_str))?
         } else {
-            ledger(&transaction)?
+            ledger(transaction)?
         };
         if activity_ids.iter().collect::<BTreeSet<_>>().len() != activity_ids.len() {
             return Err(Error::InvalidRecord);
         }
         if !activity_ids.is_empty() {
-            ensure_activity_receipts(&transaction)?;
+            ensure_activity_receipts(transaction)?;
         }
         let mut retries = BTreeMap::new();
         for id in activity_ids {
             if !records.activities.contains_key(id) {
-                retries.insert(id, published_activity_receipt(&transaction, id)?);
+                retries.insert(id, published_activity_receipt(transaction, id)?);
             }
         }
         let actual = if activity_only {
@@ -883,19 +897,19 @@ impl BrowserSessionSqliteStore {
                 .values()
                 .filter(|record| !record.original_ended);
             activity_ownership(
-                &transaction,
+                transaction,
                 live.chain(retries.values())
                     .map(|record| record.browser.id.as_str()),
             )?
         } else {
-            current(&transaction)?
+            current(transaction)?
         };
         let merged = if activity_only {
             None
         } else {
             Some(
                 super::browser_session_host::reconciliation::reconcile_and_record(
-                    &transaction,
+                    transaction,
                     expected,
                     state,
                     &actual,
@@ -933,7 +947,7 @@ impl BrowserSessionSqliteStore {
                 }
                 if let Some(identity) = &receipt.process_identity {
                     if super::browser_launch_custody_store::published_process_identity(
-                        &transaction,
+                        transaction,
                         &receipt.browser,
                     )
                     .map_err(|_| Error::Conflict)?
@@ -959,13 +973,13 @@ impl BrowserSessionSqliteStore {
         }
         if let Some(intent) = launch {
             super::browser_launch_custody_store::confirm_launch_publication(
-                &transaction,
+                transaction,
                 intent,
                 state,
             )
             .map_err(|_| Error::Conflict)?;
             super::browser_launch_custody_store::record_handoff_recovery_bindings(
-                &transaction,
+                transaction,
                 intent,
                 expected,
                 state,
@@ -973,7 +987,7 @@ impl BrowserSessionSqliteStore {
             .map_err(|_| Error::Conflict)?;
         } else {
             super::browser_launch_custody_store::reject_fenced_browser_publication(
-                &transaction,
+                transaction,
                 expected,
                 state,
             )
@@ -981,7 +995,7 @@ impl BrowserSessionSqliteStore {
         }
         if !activity_only {
             save_document(
-                &transaction,
+                transaction,
                 SESSION_STATE_DOCUMENT,
                 BROWSER_SESSION_STATE_SCHEMA_V1,
                 state,
@@ -1005,11 +1019,11 @@ impl BrowserSessionSqliteStore {
                 finished.push(receipt);
             }
         }
-        append_activity_receipts(&transaction, &finished)?;
+        append_activity_receipts(transaction, &finished)?;
         // History projection may archive terminal rows in this transaction.
         // Bind custody to the actual retained session document, not a pre-archive copy.
         if !ids.is_empty() {
-            let published = current(&transaction)?;
+            let published = current(transaction)?;
             for id in ids {
                 records
                     .records
@@ -1019,9 +1033,9 @@ impl BrowserSessionSqliteStore {
             }
         }
         if !ids.is_empty() {
-            save_retirements(&transaction, &records)?;
+            save_retirements(transaction, &records)?;
         }
-        transaction.commit().map_err(|_| Error::Unavailable)
+        Ok(())
     }
 }
 

@@ -814,6 +814,7 @@ pub(crate) fn settle(
     command: &Value,
     response: &Value,
     activity: &[task_store::RowEdit],
+    receipts: Option<(&agent_browser_service_model::BrowserSessionState, &[String])>,
 ) -> Result<bool, String> {
     let action = command["action"].as_str().unwrap_or_default();
     let expected = &command["taskOperationExpected"];
@@ -855,6 +856,17 @@ pub(crate) fn settle(
             .insert(COMPLETION_SOURCE.into(), OWNER_COMPLETION.into());
         super::browser_task_operation_retention::record_outcome(db, &row)?;
         task_store::put_action(db, &row)?;
+        if let Some((state, ids)) = receipts {
+            BrowserSessionSqliteStore::stage_session_retirements(db, state, state, &[], None, ids)
+                .map_err(|_| "browser_task_activity_publication_failed")?;
+        }
+        if !activity.is_empty()
+            && matches!(action, "click" | "fill" | "evaluate")
+            && response["success"] == true
+            && command["id"] == request
+        {
+            super::browser_host_control::finish_page(db, &row.browser_id, request)?;
+        }
         task_store::replace_activity(db, activity)
     })
 }
@@ -1796,7 +1808,7 @@ pub(crate) fn finish_from_owner(command: &Value, response: &Value) -> Result<(),
 pub(crate) fn record_owner_outcome(command: &Value, response: &Value) {
     // The ordinary outcome needs one row. The full path decides everything else.
     let settled = SharedSessionStore::existing()
-        .and_then(|store| store.with(|store| settle(store, command, response, &[])));
+        .and_then(|store| store.with(|store| settle(store, command, response, &[], None)));
     if settled == Ok(true) {
         return;
     }

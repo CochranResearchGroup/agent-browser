@@ -1092,12 +1092,11 @@ positive `params.ttlMs`. New handoff requests can set `params.handoffTtlMs`.
 Retention defaults are persisted in Browser Runtime SQLite. Explicit startup
 settings update that policy; omitted settings preserve it across restart.
 
-Browser Runtime reads database schemas 1 through 4. The first native idle-retirement
-custody claim atomically promotes schema 1 to schema 2 with its durable record.
-Command-activity reservations require at least schema 3. Original-process
-activity evidence and ended-resource settlement require schema 4. Each write
-atomically advances the database to its required reader version without downgrading it. Keep a schema-4-capable binary with that database and its
-backups; older readers reject it. Activity reservations prevent automatic retirement
+Use a schema 10 reader with the upgraded database and its backups.
+An older MCP client may report `browser_runtime_database_schema_unsupported:10`
+before reaching the host. Restart that client with the current executable and reconnect.
+
+Activity reservations prevent automatic retirement
 through command execution and session publication. Unknown effects retain their
 veto and original readback obligation; acknowledgement alone does not release it.
 Positive original-process exit permits resource recovery while preserving the
@@ -1130,8 +1129,7 @@ and freshly verifying the original browser is still alive. The owner preserves
 the attempted close and unsettled physical outcome, publishes unchanged task
 identity and completes the original Native reservation before restoring access.
 The same link, browser and tab continue; normal focus updates task activity.
-This retention decision requires Browser Runtime SQLite schema 5. Keep a
-compatible binary with the database and backups. CDP-free idle closure uses
+CDP-free idle closure uses
 OS termination bound to original PID, start identity and executable, and confirms
 exit without a debugging connection or force-kill fallback.
 An acknowledged link deletion wins a concurrent lifetime edit; stale publication
