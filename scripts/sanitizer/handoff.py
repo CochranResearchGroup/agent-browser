@@ -73,8 +73,6 @@ def _mount_viewer(router, client, principal, selection, capture):
     """Resolve the Native viewer lease through its owner on every editor request."""
     viewer = VIEWER_PREFIX + "/{viewer_id}"
     context = viewer + "/{context_id}"
-    editor_request = ContextVar("native_sanitizer_request")
-    mutations = {"configure", "assign-scope", "rollback-linked", "save", "activate", "rollback"}
 
     def current(request, identity):
         viewer_id = request.path_params["viewer_id"]
@@ -115,6 +113,26 @@ def _mount_viewer(router, client, principal, selection, capture):
         bound = current(request, identity)
         return RedirectResponse(location(request, bound, "compare"), 303, headers=PRIVATE_HEADERS)
 
+    mount_context_editor(router, client, principal, context + "/editor", current)
+
+    @router.get(context + "/compare")
+    def comparison(request: Request, identity=Depends(principal)):
+        bound = current(request, identity)
+        try:
+            result = capture(bound)
+        except Exception:
+            raise HTTPException(409, "Comparison unavailable", headers=PRIVATE_HEADERS) from None
+        if current(request, identity) != bound:
+            raise HTTPException(403, "viewer_selection_unavailable", headers=PRIVATE_HEADERS)
+        return HTMLResponse(_render(result, location(request, bound, "editor") + "?presentation=panel"),
+                            headers=PRIVATE_HEADERS)
+
+
+def mount_context_editor(router, client, principal, prefix, current):
+    """Mount the shared editor for a live owner-supplied selection."""
+    editor_request = ContextVar("sanitizer_editor_request")
+    mutations = {"configure", "assign-scope", "rollback-linked", "save", "activate", "rollback"}
+
     async def contextual_owner(request: Request, identity=Depends(principal)):
         await run_in_threadpool(current, request, identity)
         token = editor_request.set((request, identity))
@@ -143,20 +161,8 @@ def _mount_viewer(router, client, principal, selection, capture):
         return {"context": "browser", "profile_id": bound.profile,
                 "page": {"url": bound.page_key[-2], "title": bound.page_key[-1]}}
 
-    mount_editor(router, contextual_client, contextual_owner, prefix=context + "/editor",
+    mount_editor(router, contextual_client, contextual_owner, prefix=prefix,
                  application="agent-browser", observation=metadata)
-
-    @router.get(context + "/compare")
-    def comparison(request: Request, identity=Depends(principal)):
-        bound = current(request, identity)
-        try:
-            result = capture(bound)
-        except Exception:
-            raise HTTPException(409, "Comparison unavailable", headers=PRIVATE_HEADERS) from None
-        if current(request, identity) != bound:
-            raise HTTPException(403, "viewer_selection_unavailable", headers=PRIVATE_HEADERS)
-        return HTMLResponse(_render(result, location(request, bound, "editor") + "?presentation=panel"),
-                            headers=PRIVATE_HEADERS)
 
 
 def _compare_snapshot(compare_text, rows):

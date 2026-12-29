@@ -6,7 +6,11 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 const { buildWorkspaceViewportFixture } = require('./lib/workspace-viewport-browser-fixture.cjs');
 
-const editorUrl = 'https://sanitizer-editor.test/editor';
+const editorUrl = 'https://sanitizer-editor.test/sanitizer/dashboard/' + 'a'.repeat(64) + '/editor';
+const aliceSelection = {
+  browserId: 'alice-browser', tabId: 'alice', sessionId: 'alice-session',
+  targetId: 'target-alice', profileId: 'shared-profile',
+};
 
 async function main() {
   const root = path.resolve(__dirname, '..');
@@ -35,7 +39,7 @@ async function main() {
     page.on('pageerror', error => pageErrors.push(error.message));
     const requests = [];
     const statuses = {
-      alice: { enabled: true, connected: true, protection: 'On', lastDelivery: 10.5, editorUrl },
+      alice: { enabled: true, connected: true, protection: 'On', lastDelivery: 10.5, editorUrl, selection: aliceSelection },
       bob: { enabled: true, connected: false, protection: 'Unavailable · Blocked', lastDelivery: null },
     };
     let aliceHold;
@@ -91,6 +95,15 @@ async function main() {
     assert.deepEqual(opened, [{ url: editorUrl, referer: undefined }]);
     assert.equal(await popup.evaluate(() => window.opener), null);
     await popup.close();
+
+    statuses.alice.selection = { ...aliceSelection, profileId: 'unbound-profile' };
+    await page.evaluate(() => dispatchEvent(new Event('focus')));
+    await status.getByText('Unknown or unconfigured', { exact: true }).waitFor();
+    assert.equal(await editor.count(), 0);
+    assert.equal(await status.locator('time').count(), 0);
+    statuses.alice.selection = aliceSelection;
+    await page.evaluate(() => dispatchEvent(new Event('focus')));
+    await status.getByText('Protected', { exact: true }).waitFor();
 
     // A focused tab recovers after temporary transport failures without relying on focus changes.
     aliceFailures = 2;

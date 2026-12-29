@@ -6,7 +6,7 @@ allowed-tools: Bash(agent-browser:*)
 
 # Agent Browser
 
-Check `agent-browser sanitizer status`. Follow [policy and upgrades](references/cli-and-service.md#supervised-sanitizer-sessions). Refresh refs on change. Honor refusals. MCP `browser_command` evaluate only when disabled. Scope grants and reads. Never replay uncertain jobs. Originals need private grants. Human previews only. Reopen Native shield on navigation.
+Check `agent-browser sanitizer status`. Follow [policy and upgrades](references/cli-and-service.md#supervised-sanitizer-sessions). Refresh refs on change. Honor refusals. MCP `browser_command` evaluate only when disabled. Scope grants and reads. Never replay uncertain jobs. Originals need private grants. Human previews only. Reopen operator shield links after navigation or reconnect.
 
 For signed-in work, [select an existing profile](references/service-troubleshooting.md#select-an-existing-profile) by account ID or label and service. No account match means `not_found`. Service-only lookup can miss sessions. The guide covers native Remote View.
 

@@ -96,7 +96,7 @@ def bound_page():
 
 
 @contextmanager
-def operator_ingress(http, shell, directory):
+def operator_ingress(http, shell, directory, *, operator_cookie="synthetic-human-session"):
     """Use real HTTPS requests so the editor sees Chrome's fetch metadata."""
     shells = {"/viewer": shell} if isinstance(shell, str) else shell
     class Ingress(BaseHTTPRequestHandler):
@@ -113,7 +113,7 @@ def operator_ingress(http, shell, directory):
         def is_owner(self):
             cookies = SimpleCookie(self.headers.get("Cookie", ""))
             operator = cookies.get("fixture_operator")
-            return operator is not None and operator.value == "synthetic-human-session"
+            return operator is not None and operator.value == operator_cookie
 
         def forward(self):
             headers = {name: self.headers[name] for name in
@@ -302,11 +302,11 @@ class DashboardEditorTest(unittest.TestCase):
                     dashboard.goto(DASHBOARD + "/?browser=alice-browser&tab=alice&session=alice-session")
                     dashboard.get_by_role("button", name="Sanitizer: Protected").click()
                     dashboard.get_by_role("tab", name="Rules and lists").click()
-                    editor_link = dashboard.get_by_role("link", name="Open Sanitizer editor")
-                    expect(editor_link).to_have_attribute("href", deployment_url)
-                    with dashboard.expect_popup() as opened:
-                        editor_link.click()
-                    editor = opened.value
+                    # Legacy status can describe protection but cannot bind
+                    # contextual editor and preview destinations.
+                    expect(dashboard.get_by_role("link", name="Open Sanitizer editor")).to_have_count(0)
+                    editor = context.new_page()
+                    editor.goto(deployment_url)
                     expect(editor).to_have_url(deployment_url)
 
                     viewer = context.new_page()
@@ -340,9 +340,9 @@ class DashboardEditorTest(unittest.TestCase):
                     expect(editor.locator("[data-version-history]")).to_contain_text("Version 2 · active")
 
                     dashboard.get_by_role("tab", name="Diagnostics and previews").click()
-                    with dashboard.expect_popup() as diagnostics_opened:
-                        dashboard.get_by_role("link", name="Open private previews").click()
-                    diagnostics_page = diagnostics_opened.value
+                    expect(dashboard.get_by_role("link", name="Open private previews")).to_have_count(0)
+                    diagnostics_page = context.new_page()
+                    diagnostics_page.goto(operator_origin + DIAGNOSTICS)
                     expect(diagnostics_page).to_have_url(operator_origin + DIAGNOSTICS)
                     captures_before = len(captures)
                     diagnostics_page.get_by_role("link", name="Compare selected tab").click()
@@ -361,22 +361,12 @@ class DashboardEditorTest(unittest.TestCase):
                                      ["MarkerABC", "PageOriginal", "PageEdited"])
                     self.assertNotEqual(comparison["image"]["active"]["jpeg"], comparison["image"]["draft"]["jpeg"])
                     diagnostics_page.close()
-                    preview_link = dashboard.get_by_role("link", name="Open private previews")
-                    expect(preview_link).to_be_visible()
                     dashboard_granted = False
                     with dashboard.expect_response(
                         lambda response: OPERATOR_STATUS in response.url and response.status == 403
                     ):
                         dashboard.evaluate("window.dispatchEvent(new Event('focus'))")
-                    expect(preview_link).to_have_count(0)
-                    dashboard_granted = True
-                    dashboard.evaluate("window.dispatchEvent(new Event('focus'))")
-                    expect(preview_link).to_be_visible()
-                    dashboard.evaluate("""() => {
-                        history.replaceState({}, '', '/?browser=alice-browser&tab=bob&session=bob-session');
-                        window.dispatchEvent(new Event('agent-browser-dashboard-workspace-selection-change'));
-                    }""")
-                    expect(preview_link).to_have_count(0)
+                    expect(dashboard.get_by_role("link", name="Open private previews")).to_have_count(0)
                     with viewer.expect_popup() as opened_comparison:
                         viewer.get_by_role("link", name="Compare protections").click()
                     comparison_page = opened_comparison.value

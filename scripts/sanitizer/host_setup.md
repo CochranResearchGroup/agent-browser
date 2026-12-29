@@ -21,10 +21,11 @@ of agent access. A shared Unix UID requires the supervisor's existing process
 isolation. The launcher supplies each `--profile` from its trusted profile
 catalog. Point managed browser supervisors at the same owner-bound settings
 database to apply these decisions through the existing settings-aware runtime.
-The standalone worker serves setup and settings only. For selected status, the
-supervisor can construct `host_setup_diagnostics(owner, inventory_path=path)`
-for its existing `OperatorSetup` and compose it with `OperatorStatus` and the
-shared settings store.
+The standalone worker serves setup and settings. For the contextual shield,
+construct `host_setup_diagnostics(owner, inventory_path=path)` for
+`OperatorSetup` and give it and the shared settings store to the
+[dashboard operator adapter](README.md#bind-the-dashboard-shield-to-the-current-tab).
+The workspace owner supplies the live tab selection.
 
 Without `--inventory`, setup reports unconfigured and settings remain
 available with the standard library. The setup integration flag summarizes the

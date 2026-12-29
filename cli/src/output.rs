@@ -8603,7 +8603,7 @@ Environment:
                                   Unsupported commands are withheld.
   AGENT_BROWSER_SANITIZER_DASHBOARD_SOCKET  Private Unix listener for a supervised dashboard backend.
   AGENT_BROWSER_SANITIZER_DASHBOARD_AGENT   Verified ingress username for that backend.
-  AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET  Private dashboard status, settings and overrides socket.
+  AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET  Private dashboard socket for selected tab status, settings and overrides.
                                   A trusted operator binding can supply an HTTPS /editor URL
                                   and a private /sanitizer/diagnostics URL on the editor origin.
                                   The bound human can compare the selected tab against active and draft rules.

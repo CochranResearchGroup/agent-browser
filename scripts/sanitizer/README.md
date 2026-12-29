@@ -145,13 +145,13 @@ after confirmation in a clean context with fresh grants.
 Serve OperatorStatus on a different private socket. Bind it to the authenticated
 dashboard username, browser identifier, workspace tab identifier and session.
 Supply AGENT_BROWSER_SANITIZER_OPERATOR_SOCKET only to the dashboard server.
-Supply the deployment's canonical HTTPS `/editor` URL as the optional
-`editor_url` argument to `OperatorStatus`. The dashboard checks this URL and
-shows it only for the authorized selection. The URL cannot carry credentials,
-a query or a fragment. Keep agent and dashboard credentials separate.
-Keep the original debugger endpoint private.
+The original status projection accepts the deployment's canonical HTTPS
+`/editor` URL as the optional `editor_url` argument to `OperatorStatus`.
+The URL cannot carry credentials, a query or a fragment. Use the dashboard
+operator adapter below for editor links with a current document binding.
+Keep agent and dashboard credentials separate and the debugger endpoint private.
 
-To offer private comparisons, mount `handoff.mount` on the editor origin.
+For the original operator comparison routes, mount `handoff.mount` on the editor origin.
 Give `OperatorStatus` the canonical HTTPS `/sanitizer/diagnostics` URL as its
 optional `preview_url` argument. Supply it only when the editor and preview
 are bound to the same verified owner, browser and tab as `OperatorStatus`.
@@ -172,6 +172,38 @@ ordinary observation endpoint returns no page capture. Use the shared editor
 to assign lists, review affected applications and profiles and inspect version
 history before activation. Its **Rollback linked rules** action restores the
 preceding linked version.
+
+## Bind the dashboard shield to the current tab
+
+In the authenticated workspace owner, construct
+`DashboardOperator(owner, dispatch, selected, editor_origin=..., settings=..., setup=...)`.
+Serve it through `gateway.serve` on the existing private operator socket.
+Use `supervisor.dispatch` for one seat. For multiple seats, have the workspace
+owner dispatch to the current selection's supervisor. Supply `selected()`
+from that owner on the browser thread. It returns a `DashboardTarget` with the verified
+browser, tab, task, CDP target and durable profile identifiers, plus the
+owner's selection epoch. Clear the selection when the workspace has no
+live tab. Advance the epoch on reconnect and on each selection change,
+including a switch away and back. Treat authenticated dashboard query
+parameters as selectors to check against that owner state.
+
+Mount `dashboard.mount(router, client, principal)` on the configured HTTPS
+editor origin. Use its existing session-bound CSRF cookie and a principal
+that authenticates the human editor session. The private operator socket
+provides effective tab policy and last delivery. Setup and settings are
+independent, including while the processor is offline. The shield checks the
+workspace identity against the supervisor's response before exposing the
+editor or private previews. An open editor rechecks that selection before
+every operation. A new document or connection requires reopening through
+the shield. Private comparisons recheck the current document before
+rendering and keep originals on the authenticated editor origin.
+
+Run `python3 -m unittest -v test_installed_dashboard` from the offline-installed
+package's `scripts/sanitizer` directory. Supply `P319_INSTALLED_PACKAGE`,
+`P319_WORKFLOW_ROOT`, the matching service and restricted client, and the
+Chromium and isolated seat prerequisites from the installed workflow fixture.
+The test uses synthetic identities and checks the installed dashboard ingress,
+shared editor, protected deliveries and disposable task cleanup.
 
 ## Read retained observations through their existing owner
 
