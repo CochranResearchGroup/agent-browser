@@ -353,7 +353,13 @@ class ClientParity(unittest.TestCase):
                                                 capture_output=True, text=True, timeout=10)
                         self.assertEqual((denied.returncode, denied.stdout), (1, ""))
                         self.assertFalse(Path(peer_dir, "dashboard").exists())
-                    with start_process(dashboard, os.environ["P319_CLI"]) as process:
+                    # Own the backend directly. Terminating a package launcher leaves
+                    # its dashboard child holding the response pipes and listener.
+                    backend = os.environ.get("P318_BACKEND", os.environ["P319_CLI"])
+                    with open(backend, "rb") as executable:
+                        self.assertNotEqual(executable.read(2), b"#!",
+                                            "Set P318_BACKEND to the generation binary")
+                    with start_process(dashboard, backend) as process:
                         self.assertTrue(select.select([process.stdout], [], [], 10)[0])
                         self.assertEqual(process.stdout.readline().strip(), "ready")
                         self.assertEqual(Path(dashboard_socket).stat().st_mode & 0o777, 0o600)
